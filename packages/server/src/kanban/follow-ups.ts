@@ -81,11 +81,20 @@ export type ApproveFindingsOutcome =
 export const approveFindingsWrite = (
   card: CardRow,
   report: ReviewReport,
-  p: { readonly blockedBy: NotFixedCause | null; readonly autoRounds: number },
+  p: {
+    readonly blockedBy: NotFixedCause | null;
+    readonly autoRounds: number;
+    /** Risk policy: a light card's findings are recorded on it, never a follow-up card. */
+    readonly light?: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const open = followUpFindings(report);
     if (open.length === 0) return { kind: "none" } as ApproveFindingsOutcome;
+    if (!isFollowUpCard(card) && p.light === true) {
+      for (const f of open) yield* CardActivity.add(card.id, lightRecordedLine(f));
+      return { kind: "recorded" } as ApproveFindingsOutcome;
+    }
     if (!isFollowUpCard(card)) return { kind: "follow-up", id: yield* followUpsWrite(card, open) } as ApproveFindingsOutcome;
     const { introduced, older } = polishSplit(open);
     const recorded = new Set((yield* CardActivity.list(card.id, RECORDED_LINES_SCAN)).map((r) => r.text));
@@ -103,6 +112,10 @@ export const approveFindingsWrite = (
     for (const f of introduced) yield* CardActivity.add(card.id, notFixedLine(f, p.blockedBy));
     return { kind: "recorded" } as ApproveFindingsOutcome;
   });
+
+/** Risk policy: a light card's minor or nit finding, recorded on it (no follow-up card). */
+export const LIGHT_RECORDED_PREFIX = "Recorded, light change (no follow-up card):";
+export const lightRecordedLine = (f: ReviewFinding): string => `${LIGHT_RECORDED_PREFIX} ${findingLabel(f)}`;
 
 /** How many of a follow-up card's latest activity lines are checked for an already-recorded finding. */
 const RECORDED_LINES_SCAN = 500;

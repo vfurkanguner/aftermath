@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0062_card_risk: `cards.risk`, `cards.risk_raised`;
  * - 0061_auth_account: an `auth_binding` rebuild only (its method CHECK gains `account`), like
  *   0054's: the table goes with 0016's `auth_*` tables below, and the rebuild re-runs on any
  *   `auth_binding` it finds;
@@ -80,8 +81,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0061_auth_account`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 61;
+/** The newest migration this helper undoes (`0062_card_risk`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 62;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -104,6 +105,13 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0062: two columns of `cards`.
+  for (const column of ["risk", "risk_raised"]) {
+    if (hasColumn(db, "cards", column)) {
+      db.exec(`ALTER TABLE cards DROP COLUMN "${column}"`);
+      dropped.push(`cards.${column}`);
+    }
+  }
   // 0061: nothing of its own (an `auth_binding` rebuild; the table goes with the `auth_*` tables below).
   // 0060: the table (its indexes go with it).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_prechecks'").get() !== undefined) {

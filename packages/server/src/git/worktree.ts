@@ -1867,6 +1867,70 @@ const scanText = (dir: string, rel: string): Effect.Effect<string | null, Worktr
     Effect.flatMap((r) => ("text" in r ? Effect.succeed(r.text) : fail("unsafe-input", `unscannable-file:${r.unreadable}`))),
   );
 
+/** Risk policy: the policy files at the card's base, and the size of its change. */
+export interface RiskInputs {
+  /** Each policy file at the branch point: its path and text (null: could not be read). */
+  readonly policies: ReadonlyArray<{ readonly path: string; readonly text: string | null }>;
+  /** Lines added + removed since the branch point, untracked files' lines included; null: unknown (binary, too large). */
+  readonly changedLines: number | null;
+}
+
+/** At most this many policy files are read (more: the rest count as unreadable). */
+export const RISK_POLICY_FILES_MAX = 50;
+
+/**
+ * Risk policy: the files `isPolicyFile` names in the card's BASE tree (the branch point of
+ * `baseSha`, never the card's own change) with their text (each at most `maxBytes`), and the
+ * change's size in lines. Read-only git.
+ */
+export const riskInputs = (
+  worktreePath: string,
+  baseSha: string,
+  isPolicyFile: (path: string) => boolean,
+  maxBytes: number,
+): Effect.Effect<RiskInputs, WorktreeError> =>
+  Effect.gen(function* () {
+    const base = yield* branchPoint(worktreePath, baseSha);
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const tree = yield* gitRecords(dir, ["ls-tree", "-r", "-z", "--name-only", base], env);
+    const found = tree.filter(isPolicyFile);
+    const policies = yield* Effect.forEach(found, (path, i) =>
+      i >= RISK_POLICY_FILES_MAX
+        ? Effect.succeed({ path, text: null })
+        : runGit(dir, ["show", `${base}:${path}`], env, { readOnly: true, notEngine: true, maxBuffer: maxBytes }).pipe(
+            Effect.map((text): { readonly path: string; readonly text: string | null } => ({ path, text })),
+            Effect.catch(() => Effect.succeed({ path, text: null })),
+          ),
+    );
+    const numstat = yield* gitRecords(
+      dir,
+      ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base, "--"],
+      env,
+    );
+    let lines: number | null = 0;
+    for (const record of numstat) {
+      const m = /^(\d+|-)\t(\d+|-)\t/.exec(record);
+      if (m === null) continue;
+      if (m[1] === "-" || m[2] === "-") {
+        lines = null;
+        break;
+      }
+      lines += Number(m[1]) + Number(m[2]);
+    }
+    if (lines !== null) {
+      const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
+      for (const rel of untracked) {
+        const text = yield* scanText(dir, rel).pipe(Effect.catch(() => Effect.succeed(null)));
+        if (text === null) {
+          lines = null;
+          break;
+        }
+        lines += text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+      }
+    }
+    return { policies, changedLines: lines };
+  });
+
 /**
  * C0 §3: the untracked nested git repositories in the worktree (`git ls-files --others` lists one
  * as `dir/`), as `dir/`. Their content is another repository's, which no diff of the card covers:

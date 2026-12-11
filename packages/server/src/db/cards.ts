@@ -13,6 +13,7 @@ import {
   MergeQueuedBy,
   MergeState,
   PermissionMode,
+  RiskLevel,
   SandboxSkips,
 } from "@aftermath/contracts";
 
@@ -93,6 +94,12 @@ export const CardRow = Schema.Struct({
   followUpOf: Schema.NullOr(Schema.String),
   /** Goals (0055): a child card's goal (null: no goal). Two levels only (`kanban/goals.ts`). */
   parentId: Schema.NullOr(Schema.String),
+  /**
+   * Risk policy (0062): the level the policy gave the card's change at its last review's start
+   * (JSON `ChangeRisk`, `kanban/risk-policy.ts`; null: never read), and the owner's raise.
+   */
+  risk: Schema.NullOr(Schema.String),
+  riskRaised: Schema.NullOr(RiskLevel),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -128,7 +135,7 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
-  parent_id AS parentId, created_at AS createdAt, updated_at AS updatedAt`;
+  parent_id AS parentId, risk, risk_raised AS riskRaised, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -543,6 +550,14 @@ export const progress = (id: string) =>
     const rows = yield* sql<{ readonly progress: string | null }>`SELECT progress FROM cards WHERE id = ${id}`;
     return rows[0]?.progress ?? null;
   }).pipe(Effect.orDie);
+
+/** Risk policy: the level the policy gave the card's change (JSON `ChangeRisk`). */
+export const setRisk = (id: string, json: string) =>
+  write((sql, now) => sql`UPDATE cards SET risk = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Risk policy: the owner's raise (null: none). */
+export const setRiskRaised = (id: string, raised: RiskLevel | null) =>
+  write((sql, now) => sql`UPDATE cards SET risk_raised = ${raised}, updated_at = ${now} WHERE id = ${id}`);
 
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>

@@ -15,6 +15,7 @@ import {
   METRICS_RANGES,
   type MetricsRange,
   panelNumbers,
+  riskRows,
   setReportTaskEnabled,
   stallRows,
 } from "@/data/board-metrics";
@@ -27,7 +28,7 @@ import { onTabClosed, type SideTab } from "../side-tabs-store";
  * Metrics 2 (roadmap C4): the side panel's Metrics tab: the current project's board numbers for
  * Today, 7 days or 30 days (first-pass yield, merged / reverted / stuck, waits from review approved
  * to test and to merged, test time by scope, $, rate-limit pauses, the top stall reasons), each
- * opening the list of cards behind it; and the daily report (its newest one, earlier ones, and the
+ * opening the list of cards behind it; first-pass yield and $ by risk level; and the daily report (its newest one, earlier ones, and the
  * switch of its scheduled task).
  */
 
@@ -69,6 +70,7 @@ function CardList({ cards, projectId }: { cards: readonly CardMetrics[]; project
 function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; onOpen: (key: string | null) => void }) {
   const numbers = panelNumbers(m);
   const stalls = stallRows(m);
+  const risks = riskRows(m);
   const opened = open === null ? null : cardsBehind(m, open);
   const toggle = (key: string) => onOpen(open === key ? null : key);
   return (
@@ -96,6 +98,31 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
         <div className="rounded-lg border border-border">
           <CardList cards={opened} projectId={m.projectId} />
         </div>
+      )}
+      {risks.length === 0 ? null : (
+        <section aria-label="By risk level" data-testid="metrics-risk" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">By risk level</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Level</th>
+                <th className="px-2 py-1 text-right font-normal">Cards</th>
+                <th className="px-2 py-1 text-right font-normal">First pass</th>
+                <th className="px-2 py-1 text-right font-normal">Per finished card</th>
+              </tr>
+            </thead>
+            <tbody>
+              {risks.map((r) => (
+                <tr key={r.level} data-testid="metrics-risk-row" data-level={r.level} title={`${r.spent} spent`}>
+                  <td className="px-2 py-1 text-text">{r.label}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.cards}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.firstPass}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.perCard}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
       <section aria-label="Top stall reasons" className="flex flex-col gap-1">
         <h3 className="text-ui-sm font-medium text-text">Top stall reasons</h3>

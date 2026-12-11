@@ -1,4 +1,5 @@
 import {
+  type CardRisk,
   CONTINUE_PROMPT,
   PROGRESS_HEADING,
   PROGRESS_LAST_FAILED,
@@ -11,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
 import type { CardRow } from "../db/cards.js";
+import { reviewRiskSection } from "./risk-policy.js";
 
 /*
  * The text a card run sends. A first run sends the card itself; every later run on the same
@@ -174,8 +176,12 @@ export const reviewPrompt = (
   baseSha: string,
   anchor: ReviewAnchor | null = null,
   followUp = false,
+  risk: CardRisk | null = null,
 ): string => {
-  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}`;
+  const riskSection = reviewRiskSection(risk);
+  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}${
+    riskSection === null ? "" : `\n\n${riskSection}`
+  }`;
   if (anchor === null || anchor.report.findings.length === 0) return head;
   return [
     head,

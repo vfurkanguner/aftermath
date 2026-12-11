@@ -14,6 +14,7 @@ import {
   type BoardSettings,
   type WatchdogLimits,
   type MoveResult,
+  type RiskLevel,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
@@ -1433,6 +1434,19 @@ const mergeErrorCopy = (verb: string, error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "MergeRefused" && "reason" in error
     ? `Couldn't ${verb}: ${String(error.reason)}.`
     : actionErrorCopy(error);
+
+/**
+ * Risk policy `SetCardRisk` (owner only): raises the card's risk level (null: back to the policy's).
+ * False on failure (shown as a toast); the card comes with the next snapshot.
+ */
+export const setCardRisk = async (cardId: string, raised: RiskLevel | null): Promise<boolean> => {
+  const r = await call((c) => c.SetCardRisk({ cardId, raised }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
+};
 
 /**
  * C3 `MergeCard` (owner only): the card joins the merge queue. False on failure (the reason is

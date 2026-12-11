@@ -18,6 +18,7 @@ import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, 
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
+import { riskChipText } from "./card-drawer/risk-view";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -49,6 +50,7 @@ const WAITING_FOR_LOGIN = "Waiting for account login";
 export const dependsOnLabel = (n: number): string => `Depends on ${n} card${n === 1 ? "" : "s"}`;
 /** "Needs you": the rounds chip's tooltip. */
 export const roundsLabel = (used: number, max: number): string => `Automatic rounds used: ${used} of ${max}`;
+
 /** The badges that are a stored attention waiting for the owner: they carry the alert icon. */
 const NEEDS_YOU_BADGES: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
 
@@ -228,6 +230,25 @@ export const CardStatusRow = memo(function CardStatusRow({
       text,
       node: (
         <span data-testid="card-sandbox-skips" data-count={sandboxSkipped} className={SEGMENT_CLASS}>
+          {text}
+        </span>
+      ),
+    });
+  }
+  // Risk policy: a light or strict card says so (normal is the default path: nothing to say).
+  const risk = card.risk;
+  if (risk !== undefined && risk.level !== "normal" && card.column !== "done") {
+    const text = riskChipText(risk.level);
+    segments.push({
+      key: "risk",
+      text,
+      node: (
+        <span
+          data-testid="card-risk"
+          data-level={risk.level}
+          title={risk.reasons.join("\n")}
+          className={cn(SEGMENT_CLASS, risk.level === "strict" ? "text-status-warning" : undefined)}
+        >
           {text}
         </span>
       ),

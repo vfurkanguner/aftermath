@@ -25,6 +25,7 @@ import {
   followUpSeenAgainLine,
   followUpsWrite,
   isFollowUpCard,
+  lightRecordedLine,
   notCollectedLine,
   seedFollowUpsTasksAtBoot,
 } from "./follow-ups.js";
@@ -120,6 +121,39 @@ test("a follow-up card's review opens no new card, by kind or by a Follow-ups ti
       }
       expect((yield* all()).length).toBe(before);
       expect((yield* all()).some((c) => c.title.startsWith("Follow-ups: Follow-ups"))).toBe(false);
+    }),
+  );
+});
+
+// Risk policy: a light change's minor and nit findings opened a follow-up card, a whole pipeline
+// run for a copy fix's nits.
+test("a light card's approve records its findings on it and opens no follow-up card", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const card = yield* makeCard({ title: "Fix README typo" });
+      const before = (yield* all()).length;
+      const outcome = yield* approveFindingsWrite(card, approve([MINOR]), { blockedBy: null, autoRounds: 3, light: true });
+      expect(outcome.kind).toBe("recorded");
+      expect((yield* all()).length).toBe(before);
+      expect(yield* lines(card.id)).toContain(lightRecordedLine(MINOR));
+      // Not light: the follow-up card as before.
+      const other = yield* makeCard({ title: "Engine change" });
+      expect((yield* approveFindingsWrite(other, approve([MINOR]), { blockedBy: null, autoRounds: 3 })).kind).toBe("follow-up");
+    }),
+  );
+});
+
+test("risk policy: the level and the owner's raise are stored on the card", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const card = yield* makeCard({ title: "Docs" });
+      expect(card.risk).toBeNull();
+      expect(card.riskRaised).toBeNull();
+      yield* Cards.setRisk(card.id, JSON.stringify({ level: "light", reasons: ["docs only: README.md"], ownerApproval: false }));
+      yield* Cards.setRiskRaised(card.id, "strict");
+      const after = yield* get(card.id);
+      expect(after.risk).toContain("docs only");
+      expect(after.riskRaised).toBe("strict");
     }),
   );
 });

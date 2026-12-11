@@ -733,6 +733,18 @@ const runRetryMigration = Effect.gen(function* () {
  * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
  * Idempotent.
  */
+/**
+ * 0062 (risk policy, 2026-12-12): `cards.risk`, the level the project's risk policy gave the card's
+ * change at its last review's start (JSON `ChangeRisk`; NULL: never read), and `cards.risk_raised`,
+ * the owner's raise (`light`/`normal`/`strict`; NULL: none). Idempotent.
+ */
+const cardRiskMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "risk")) yield* sql`ALTER TABLE cards ADD COLUMN risk TEXT`;
+  if (!columns.some((c) => c.name === "risk_raised")) yield* sql`ALTER TABLE cards ADD COLUMN risk_raised TEXT`;
+});
+
 const cardProgressMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
@@ -1315,4 +1327,5 @@ export const migrations = {
   "0059_board_reports": boardReportsMigration,
   "0060_card_prechecks": cardPrechecksMigration,
   "0061_auth_account": authAccountMigration,
+  "0062_card_risk": cardRiskMigration,
 };

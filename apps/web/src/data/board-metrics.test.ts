@@ -1,6 +1,6 @@
 import type { BoardMetrics, CardMetrics } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { cardsBehind, durationText, panelNumbers, sinceOf, stallRows, usdText } from "./board-metrics";
+import { cardsBehind, durationText, panelNumbers, riskRows, sinceOf, stallRows, usdText } from "./board-metrics";
 
 /** Metrics 2: the Metrics tab's numbers, read from a `BoardMetrics` fixture. */
 
@@ -54,6 +54,7 @@ const fixture: BoardMetrics = {
     testTime: { wholeMs: 6 * MIN, affectedMs: 5 * MIN, otherMs: 0 },
     rateLimit: { pauses: 2, pausedMs: 20 * MIN },
     behind: { merged: ["a", "b"], firstPass: ["a"], stuck: ["c"], "stall:tests-failed": ["b", "c", "gone"], cost: ["a", "missing"] },
+    byRisk: [],
   },
 };
 
@@ -95,6 +96,19 @@ describe("the Metrics tab's numbers", () => {
 
   test("stall rows link to their cards", () => {
     expect(stallRows(fixture)).toEqual([{ reason: "tests-failed", count: 3, ownerActed: 1, median: "5 min", link: "stall:tests-failed" }]);
+  });
+
+  test("risk policy: first-pass yield and $ per finished card by level, levels with cards only", () => {
+    expect(riskRows(fixture)).toEqual([]);
+    const byRisk = [
+      { level: "light" as const, cards: 3, merged: 2, firstPassYieldPct: 100, costUsd: 1.5, costPerFinishedCardUsd: 0.5 },
+      { level: "normal" as const, cards: 0, merged: 0, firstPassYieldPct: null, costUsd: 0, costPerFinishedCardUsd: null },
+      { level: "strict" as const, cards: 1, merged: 0, firstPassYieldPct: null, costUsd: 9, costPerFinishedCardUsd: null },
+    ];
+    expect(riskRows({ ...fixture, aggregates: { ...fixture.aggregates, byRisk } })).toEqual([
+      { level: "light", label: "Light", cards: 3, firstPass: "100%", perCard: "$0.50", spent: "$1.50" },
+      { level: "strict", label: "Strict", cards: 1, firstPass: "—", perCard: "—", spent: "$9.00" },
+    ]);
   });
 
   test("the period's start: today's local midnight, or 7 / 30 days back", () => {

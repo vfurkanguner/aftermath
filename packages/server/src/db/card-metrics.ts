@@ -1,4 +1,4 @@
-import { BoardColumn, type BoardMetrics, CardMetrics } from "@aftermath/contracts";
+import { BoardColumn, type BoardMetrics, CardMetrics, RiskLevel } from "@aftermath/contracts";
 import { Cause, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -11,6 +11,7 @@ import {
   type MetricsRun,
   type MetricsTransition,
 } from "../kanban/metrics.js";
+import { cardRiskOfRow } from "../kanban/risk-policy.js";
 
 /*
  * Metrics 1 (roadmap C4). Two tables:
@@ -111,6 +112,10 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const num = (v: unknown): number => (typeof v === "number" ? v : v === null || v === undefined ? 0 : Number(v));
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const isColumn = Schema.is(BoardColumn);
+const isRiskLevel = Schema.is(RiskLevel);
+/** Risk policy: the card's level from its row (null: never read nor raised). */
+const riskLevelOfRow = (risk: string | null, raised: string | null): RiskLevel | null =>
+  cardRiskOfRow({ risk, riskRaised: raised !== null && isRiskLevel(raised) ? raised : null })?.level ?? null;
 
 /** Which cards to read: one project's, or one card. Goals never run, so they have no metrics. */
 type Scope = { readonly projectId: string } | { readonly cardId: string };
@@ -128,7 +133,8 @@ const loadInputs = (scope: Scope) =>
   Effect.gen(function* () {
     const [cond, param] = where(scope);
     const cards = yield* query(
-      `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState
+      `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState,
+         c.risk AS risk, c.risk_raised AS riskRaised
        FROM cards c WHERE ${cond}`,
       [param],
     );
@@ -227,7 +233,14 @@ const loadInputs = (scope: Scope) =>
       if (!isColumn(c.col)) return [];
       return [
         {
-          card: { id, title: String(c.title), column: c.col, createdAt: String(c.createdAt), mergeState: str(c.mergeState) },
+          card: {
+            id,
+            title: String(c.title),
+            column: c.col,
+            createdAt: String(c.createdAt),
+            mergeState: str(c.mergeState),
+            risk: riskLevelOfRow(str(c.risk), str(c.riskRaised)),
+          },
           transitions: transitionsOf.get(id) ?? [],
           runs: runsOf.get(id) ?? [],
           ownerLines: ownerOf.get(id) ?? [],
