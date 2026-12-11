@@ -543,6 +543,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 8: the desktop launch screen (apps/web/src/launch/) in every theme, put back over the app
+  // (diagnostics `__aftermathLaunchScreen`); the audit runs under Reduce Motion, so the mark is
+  // still. The default viewport only; the theme before is put back on leave.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `launch-screen-${theme.id}`,
+      viewports: ["default"],
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await ctx.page.evaluate(() => (window as unknown as { __aftermathLaunchScreen: (open: boolean) => void }).__aftermathLaunchScreen(true));
+        await expect(ctx.page.locator('[data-testid="launch-screen"] svg.am-mark')).toBeAttached({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        await page.evaluate(() => (window as unknown as { __aftermathLaunchScreen?: (open: boolean) => void }).__aftermathLaunchScreen?.(false));
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
   {
     // UI 7: the board toolbar's `…` menu (agents at once and the settings dialogs).
     name: "board-menu",

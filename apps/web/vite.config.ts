@@ -3,10 +3,17 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
 import { PHOSPHOR_DEFS, stripPhosphorWeights } from "./src/components/ui/icon-weights";
+import { launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
+import { THEME_STORAGE_KEY, THEMES } from "./src/settings/theme-list";
 
 const DEFAULT_DEV_PORT = 5173;
 /** apps/desktop/dev.mjs reads the same variable, so both sides agree on the port. */
 const DEV_PORT = Number(process.env.AFTERMATH_DEV_PORT) || DEFAULT_DEV_PORT;
+
+/** The launch screen's head script: the saved theme on `<html>` before the first paint. */
+const THEME_BOOT = themeBootScript(THEME_STORAGE_KEY, THEMES);
+/** Its file, beside index.html: a same-origin classic script, so the CSP stays `script-src 'self'`. */
+const THEME_BOOT_FILE = "theme-boot.js";
 
 /** Directives both modes share. The renderer only ever talks to the loopback server. */
 const COMMON_CSP = [
@@ -44,6 +51,29 @@ const csp = (apply: "serve" | "build", directives: readonly string[]): Plugin =>
   ],
 });
 
+/**
+ * The desktop launch screen (src/launch/launch-markup.ts): the theme boot script in `<head>` and
+ * the mark first in `<body>`, so both are in the first HTML and paint before the app bundle loads.
+ */
+const launchScreen = (): Plugin => ({
+  name: "aftermath-launch-screen",
+  // Dev serves the boot script from memory; the build writes it next to index.html.
+  configureServer(server) {
+    server.middlewares.use(`/${THEME_BOOT_FILE}`, (_req, res) => {
+      res.setHeader("Content-Type", "text/javascript");
+      res.end(THEME_BOOT);
+    });
+  },
+  generateBundle() {
+    this.emitFile({ type: "asset", fileName: THEME_BOOT_FILE, source: THEME_BOOT });
+  },
+  transformIndexHtml: (html) => ({
+    html: html.replace("<body>", `<body>\n    ${launchScreenHtml()}`),
+    // Classic and synchronous (no `type="module"`, no defer): it runs before the body paints.
+    tags: [{ tag: "script", attrs: { src: `./${THEME_BOOT_FILE}` }, injectTo: "head" }],
+  }),
+});
+
 /** Only the icon weights the app draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
 const phosphorWeights = (): Plugin => ({
   name: "aftermath-phosphor-weights",
@@ -59,7 +89,7 @@ const phosphorWeights = (): Plugin => ({
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss(), phosphorWeights(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
+  plugins: [react(), tailwindcss(), phosphorWeights(), launchScreen(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
