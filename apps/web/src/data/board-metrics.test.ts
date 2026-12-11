@@ -1,6 +1,6 @@
 import type { BoardMetrics, CardMetrics } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { cardsBehind, durationText, panelNumbers, riskRows, sinceOf, stallRows, usdText } from "./board-metrics";
+import { cardsBehind, durationText, panelNumbers, problemRows, riskRows, sinceOf, stallRows, usdText } from "./board-metrics";
 
 /** Metrics 2: the Metrics tab's numbers, read from a `BoardMetrics` fixture. */
 
@@ -121,5 +121,29 @@ describe("the Metrics tab's numbers", () => {
   test("durations and dollars", () => {
     expect(durationText(185 * MIN)).toBe("3 h 5 min");
     expect(usdText(0.001)).toBe("<$0.01");
+  });
+});
+
+describe("problemRows (2026-12-12: Harness problems)", () => {
+  test("lists the reports newest first with what their kind means; none from an older server", () => {
+    expect(problemRows(fixture)).toEqual([]);
+    const reported: BoardMetrics = {
+      ...fixture,
+      aggregates: {
+        ...fixture.aggregates,
+        problems: [{ id: "r1", cardId: "a", cardTitle: "Login fix", kind: "browser", message: "Chromium: EPERM", at: "2026-12-10T00:00:00.000Z" }],
+      },
+    };
+    expect(problemRows(reported)).toEqual([
+      {
+        id: "r1",
+        kind: "browser",
+        meaning: "the browser or the app could not launch",
+        cardId: "a",
+        cardTitle: "Login fix",
+        message: "Chromium: EPERM",
+        at: "2026-12-10T00:00:00.000Z",
+      },
+    ]);
   });
 });

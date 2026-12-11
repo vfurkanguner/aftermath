@@ -5,6 +5,7 @@ import {
   durationText,
   type MetricsLinkKey,
   type MetricsSpread,
+  PROBLEM_KIND_COPY,
   RISK_LEVEL_LABELS,
   stallLinkKey,
   usdText,
@@ -139,6 +140,21 @@ export const findingRows = (m: BoardMetrics) =>
       worked: `${f.fixed} fixed · ${f.skipped} skipped`,
       ledToChange: f.ledToChangePct === null ? "—" : `${Math.round(f.ledToChangePct)}%`,
     }));
+
+/**
+ * 2026-12-12: the problems card agents reported (`board_report_problem`), newest first: kind, what
+ * it means, the card and the message. None when the numbers carry none (or an older server).
+ */
+export const problemRows = (m: BoardMetrics) =>
+  (m.aggregates.problems ?? []).map((p) => ({
+    id: p.id,
+    kind: p.kind,
+    meaning: PROBLEM_KIND_COPY[p.kind],
+    cardId: p.cardId,
+    cardTitle: p.cardTitle,
+    message: p.message,
+    at: p.at,
+  }));
 
 /** The top stall reasons, each with its `behind` key. */
 export const stallRows = (m: BoardMetrics) =>

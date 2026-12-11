@@ -13,6 +13,7 @@ import {
   PRECHECK_TOOL,
   PROGRESS_TOOL,
   FINDING_OUTCOME_TOOL,
+  PROBLEM_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
   foreignMcpCall,
@@ -667,6 +668,8 @@ export const decide = (d: DecideInput): Decision => {
   if (d.cardTurn === true && d.toolName === PROGRESS_TOOL) return { kind: "allow" };
   // 2026-12-12: so are its finding outcomes (only the findings that card holds).
   if (d.cardTurn === true && d.toolName === FINDING_OUTCOME_TOOL) return { kind: "allow" };
+  // 2026-12-12: and its problem reports (they only add a line, a Metrics row, at most a harness card).
+  if (d.cardTurn === true && d.toolName === PROBLEM_TOOL) return { kind: "allow" };
   // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run
   // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
   // rest). A non-owner's turn falls through to its own rules (never allowed outright).

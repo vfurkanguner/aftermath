@@ -6,6 +6,7 @@ import {
   limitsMs,
   parseWatchdogLimits,
   stuckMessage,
+  totalMs,
   watchdogDue,
   watchdogInvalid,
   watchdogMessage,
@@ -129,5 +130,15 @@ describe("settings", () => {
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, idleMin: 0 })).toBe(true);
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, testMin: 1441 })).toBe(true);
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, reviewMin: 2.5 })).toBe(true);
+  });
+});
+
+describe("totalMs (the limit a board run's turn sees as it works)", () => {
+  it("is the kind's limit; an owner's reply on the card has none", () => {
+    expect(totalMs("first", limits)).toBe(limits.implementMs);
+    expect(totalMs("fix", limits)).toBe(limits.implementMs);
+    expect(totalMs("review", limits)).toBe(limits.reviewMs);
+    expect(totalMs("test", limits)).toBe(limits.testMs);
+    expect(totalMs("reply", limits)).toBeNull();
   });
 });

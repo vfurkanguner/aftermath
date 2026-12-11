@@ -156,6 +156,8 @@ export const BOARD_TOOL_NAMES = [
   "board_run_e2e",
   // 2026-12-12: a follow-up card's turn records what each review finding came to.
   "board_finding_outcome",
+  // 2026-12-12: a card's agent reports a problem with its task or its environment.
+  "board_report_problem",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -186,6 +188,31 @@ export const FINDING_OUTCOME_TOOL_NAME = "board_finding_outcome";
 /** Its full tool name, as the approval gate sees it. */
 export const FINDING_OUTCOME_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${FINDING_OUTCOME_TOOL_NAME}`;
 export const FINDING_OUTCOMES = ["fixed", "skipped"] as const;
+/**
+ * 2026-12-12: a card's agent (implement, fix, test or review run) tells the harness its task or
+ * its environment is broken (a browser that cannot launch, an MCP server that did not connect,
+ * missing dependencies), instead of only mentioning it in a progress note. The report shows on
+ * the card and in Metrics; repeated reports of one environment kind open a "Harness: …" card.
+ */
+export const PROBLEM_TOOL_NAME = "board_report_problem";
+/** Its full tool name, as the approval gate sees it. */
+export const PROBLEM_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROBLEM_TOOL_NAME}`;
+/** What a reported problem is about: the environment's parts, then the task itself. */
+export const PROBLEM_KINDS = ["browser", "mcp", "dependencies", "sandbox", "tool", "network", "environment", "task"] as const;
+export type ProblemKind = (typeof PROBLEM_KINDS)[number];
+/** What each kind means (the tool's parameter, the card's activity line, the "Harness: …" card's title). */
+export const PROBLEM_KIND_COPY: Readonly<Record<ProblemKind, string>> = {
+  browser: "the browser or the app could not launch",
+  mcp: "an MCP server did not connect or failed",
+  dependencies: "dependencies are missing or broken (node_modules, a package)",
+  sandbox: "the sandbox blocked something the task needs",
+  tool: "a command or tool is missing or broken",
+  network: "the network failed",
+  environment: "something else in the environment is broken",
+  task: "the task itself is unclear, contradictory or impossible as written",
+};
+/** The longest message a report keeps, in characters. */
+export const PROBLEM_MESSAGE_MAX = 1000;
 export type FindingOutcome = (typeof FINDING_OUTCOMES)[number];
 /** Spec copy: the heading the note goes under at the start of every run's prompt. */
 export const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
@@ -1635,6 +1662,18 @@ export const BoardOutcomes = Schema.Struct({
 });
 export type BoardOutcomes = typeof BoardOutcomes.Type;
 
+/** 2026-12-12: one problem a card's agent reported (`board_report_problem`), as Metrics lists it. */
+export const ProblemReport = Schema.Struct({
+  id: Schema.String,
+  cardId: Schema.String,
+  cardTitle: Schema.String,
+  kind: Schema.Literals(PROBLEM_KINDS),
+  message: Schema.String,
+  /** ISO time it was reported. */
+  at: Schema.String,
+});
+export type ProblemReport = typeof ProblemReport.Type;
+
 export const BoardMetricsAggregates = Schema.Struct({
   cards: NonNegativeInt,
   finished: NonNegativeInt,
@@ -1672,6 +1711,8 @@ export const BoardMetricsAggregates = Schema.Struct({
   byRisk: Schema.Array(RiskLevelMetrics),
   /** 2026-12-12: outcomes in the window (what broke after a merge, what findings came to). Absent: not read. */
   outcomes: Schema.optionalKey(BoardOutcomes),
+  /** 2026-12-12: problems card agents reported in the window, newest first. Absent: not read. */
+  problems: Schema.optionalKey(Schema.Array(ProblemReport)),
 });
 export type BoardMetricsAggregates = typeof BoardMetricsAggregates.Type;
 

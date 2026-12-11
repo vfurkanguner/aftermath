@@ -53,6 +53,7 @@ import { planUsageFromSdk } from "./plan-usage.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
+import { makeTimeSignal } from "./time-signal.js";
 export { READ_DENIED_MESSAGE, READ_DENY_TOOLS, fileToolReadDenied } from "./read-deny.js";
 
 export {
@@ -345,6 +346,26 @@ const makeForceAskHook =
     if (READ_ONLY_TOOLS.includes(input.tool_name)) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
+
+/**
+ * Card agents: a board run's turn (`ctx.timeLimit`) is told how long it has run of its limit, as
+ * context added after a tool call (`time-signal.ts` says when). A turn with no limit: nothing.
+ */
+const makeTimeSignalHook = (live: () => TurnContext | undefined): HookCallback => {
+  const next = makeTimeSignal();
+  return async (input) => {
+    if (input.hook_event_name !== "PostToolUse") return {};
+    const ctx = live();
+    if (ctx?.timeLimit === undefined) return {};
+    let text: string | null;
+    try {
+      text = next(ctx.turnId, ctx.timeLimit.elapsedMs(), ctx.timeLimit.limitMs);
+    } catch {
+      return {};
+    }
+    return text === null ? {} : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } };
+  };
+};
 
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1237,6 +1258,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
           ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : []),
         ],
+        // Card agents: a board run's time used of its limit (every tool; a turn with no limit: nothing).
+        PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],
       },
       includePartialMessages: true,
       // Stop must end the turn, not the background subagents it left running: without this

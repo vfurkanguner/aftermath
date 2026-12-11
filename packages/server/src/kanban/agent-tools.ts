@@ -14,6 +14,10 @@ import {
   PRECHECK_TOOL_NAME,
   PROGRESS_TOOL_NAME,
   FINDING_OUTCOME_TOOL_NAME,
+  PROBLEM_KIND_COPY,
+  PROBLEM_KINDS,
+  PROBLEM_MESSAGE_MAX,
+  PROBLEM_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
   type TurnTool,
@@ -38,6 +42,15 @@ import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
+import { randomUUID } from "node:crypto";
+import { problemReportWrite } from "./harness-write.js";
+import {
+  parseProblemInput,
+  PROBLEM_REVIEW_NO_CARD,
+  PROBLEM_TOO_MANY,
+  problemRecordedNote,
+  PROBLEMS_PER_TURN_MAX,
+} from "./problem-reports.js";
 import * as Outcomes from "../db/outcomes.js";
 import { OUTCOME_REVIEW_REFUSED, OUTCOME_UNKNOWN, parseOutcomeInput } from "./outcomes.js";
 import * as Settings from "../db/settings.js";
@@ -242,6 +255,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       readonly seen: Map<string, BoardColumn>;
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
+      /** 2026-12-12: problems this turn reported (`PROBLEMS_PER_TURN_MAX`). */
+      problems: number;
     }
     const saw = (turn: TurnState, card: ToolCard) => turn.seen.set(card.id, card.column);
 
@@ -953,6 +968,38 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * 2026-12-12: `board_report_problem`, the turn's card (its own, or a live review run's) gets a
+     * problem with its task or environment on record: on the card's activity, in Metrics, and in
+     * a "Harness: …" card when an environment kind repeats (`problemReportWrite`). Never moves or
+     * stops the card. At most `PROBLEMS_PER_TURN_MAX` per turn.
+     */
+    const reportProblem = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const cardId = engine.isReviewThread(turn.threadId)
+          ? engine.reviewCardOf(turn.threadId)
+          : (Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb))?.id ?? null);
+        if (cardId === null) return refused(PROBLEM_REVIEW_NO_CARD);
+        if (turn.problems >= PROBLEMS_PER_TURN_MAX) return refused(PROBLEM_TOO_MANY);
+        const parsed = parseProblemInput(input);
+        if ("refused" in parsed) return refused(parsed.refused);
+        const first = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (first === null) return refused(PROGRESS_NO_CARD);
+        // Undefined: the card went meanwhile; else the "Harness: …" card's title, or null.
+        const harnessCard: string | null | undefined = yield* engine.withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const card = Option.getOrNull(yield* Cards.get(cardId));
+            if (card === null) return undefined;
+            return yield* problemReportWrite(card, { id: randomUUID(), ...parsed, nowMs: Date.now() });
+          }).pipe(withDb),
+        );
+        if (harnessCard === undefined) return refused(PROGRESS_NO_CARD);
+        turn.problems += 1;
+        yield* engine.changed(first.projectId);
+        return ok({ recorded: true, kind: parsed.kind, harnessCard, note: problemRecordedNote(harnessCard) });
+      });
+
+    /**
      * Goals 3 `board_plan_goal`: the owner's own chat starts a goal's planning run (a read-only turn
      * in the goal's own chat, under this chat). It counts as one agent run: it takes one of the
      * turn's start slots. A card's run, a scheduled run or a grantee is refused.
@@ -1076,9 +1123,27 @@ export const agentToolsLayer = Layer.effectDiscard(
       starterAccountId: string | undefined,
       origin: TurnOrigin,
       cardTurn: boolean,
-      has: { readonly manage: boolean; readonly progress: boolean; readonly planning?: boolean },
+      has: { readonly manage: boolean; readonly progress: boolean; readonly planning?: boolean; readonly problemOnly?: boolean },
     ): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0 };
+      const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0, problems: 0 };
+      const problemTool: TurnTool = {
+        name: PROBLEM_TOOL_NAME,
+        description: `Tells Aftermath that this card's environment or task is broken, so the owner sees it: on the card, in Metrics, and, when other runs report the same kind, on one "Harness: …" card in To do. Use it when something outside your code keeps you from doing or checking the work (the browser or app cannot launch, an MCP server did not connect, node_modules or a tool is missing, the sandbox blocks what the task needs), or when the task itself is unclear, contradictory or impossible as written. A failure your own change caused is not a problem to report: fix it. It never stops or moves the card: carry on with what you can. At most ${PROBLEMS_PER_TURN_MAX} per turn.`,
+        params: [
+          {
+            name: "kind",
+            description: `What it is about: ${PROBLEM_KINDS.map((k) => `${k} (${PROBLEM_KIND_COPY[k]})`).join("; ")}.`,
+            values: PROBLEM_KINDS,
+            required: true,
+          },
+          {
+            name: "message",
+            description: `What failed and how: the command or step, the error it gave, and what you could not do because of it (at most ${PROBLEM_MESSAGE_MAX} characters).`,
+            required: true,
+          },
+        ],
+        call: guarded(PROBLEM_TOOL_NAME, (input) => reportProblem(turn, input), true),
+      };
       const progressTools: TurnTool[] = [
         {
           name: PROGRESS_TOOL_NAME,
@@ -1105,6 +1170,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           params: [],
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
+        problemTool,
       ];
       const manageTools: TurnTool[] = [
         {
@@ -1235,6 +1301,8 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_resume_card", (input) => resumeCard(turn, input)),
         },
       ];
+      // 2026-12-12: a review run reports problems too (its browser, its tools), and nothing else here.
+      if (has.problemOnly) return { name: AGENT_BOARD_SERVER_NAME, tools: [problemTool] };
       // Goals 3: a goal's own chat plans: it reads the board and hands in its plan, nothing else
       // (no card is made, moved or edited from there: only the plan's approval makes them).
       if (has.planning) {
@@ -1249,12 +1317,12 @@ export const agentToolsLayer = Layer.effectDiscard(
           .map((t) => ({ ...t, call: guarded(t.name as BoardToolName, (input) => reads[t.name]!(input), true) }));
         const propose: TurnTool = {
           name: "board_propose_plan",
-          description: `Hands in this goal's plan (once; the planning run only). The plan is 1 to ${GOAL_PLAN_CARDS_MAX} cards; with one card the goal is kept whole (say why in reasons). Steps too small to merge on their own belong in a card's description as a checklist, never as cards.`,
+          description: `Hands in this goal's plan (once; the planning run only). The plan is 1 to ${GOAL_PLAN_CARDS_MAX} cards; with one card the goal is kept whole (say why in reasons). Work too small to merge on its own belongs inside a card, never as a card of its own.`,
           params: [
             {
               name: "cards",
               description:
-                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's task written like the owner's cards: the context, what is wanted, the tests, ending with: Run only the affected tests.), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids of the goal's existing cards, it waits on), and on a re-plan only cardId (the id of an existing card that has not started, to adjust it).",
+                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's brief as the owner writes them: the goal, why, and done when, with the tests that prove it), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids of the goal's existing cards, it waits on), and on a re-plan only cardId (the id of an existing card that has not started, to adjust it).",
               required: true,
             },
             { name: "reasons", description: "Why the goal is split so, or why it stays one card.", required: true },
@@ -1271,11 +1339,17 @@ export const agentToolsLayer = Layer.effectDiscard(
 
     // Asked when each turn starts. Only turns in a project with a board get any (final review B-M1).
     // A review run's turn never gets them (pipeline): the reviewer only reads, so it can neither
-    // make cards nor start runs, nor write the card's progress note.
+    // make cards nor start runs, nor write the card's progress note. It gets `board_report_problem`
+    // alone while its run is live (2026-12-12); an ended review thread gets nothing.
     // The card tools need the setting; C1 §7: a card's turn gets `board_set_progress` regardless.
     // Neither, and the turn gets no server at all.
     chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin }) => {
-      if (!board.hasBoard(projectId) || engine.isReviewThread(threadId)) return [];
+      if (!board.hasBoard(projectId)) return [];
+      if (engine.isReviewThread(threadId)) {
+        return engine.reviewCardOf(threadId) === null
+          ? []
+          : [serverFor(threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, problemOnly: true })];
+      }
       // Goals 3: a goal's chat (its planning run) gets the planning tools, whatever the setting.
       if (planner.goalOfThread(threadId) !== undefined) {
         return [serverFor(threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, planning: true })];

@@ -29,8 +29,9 @@ const TITLE_DESCRIPTION_SEPARATOR = "\n\n";
 const TEST_INSTRUCTIONS = [
   "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, using the project's e2e setup (e2e.config.ts and its test files).",
   "The e2e MCP server is attached to this turn: open a session to drive the app and record the steps and locator assertions you then write into a test file.",
-  "Prefer locator assertions over agent steps. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
+  "Prefer locator assertions over agent steps: they check the same thing the same way on every run. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
   "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
+  "If the e2e MCP server does not connect or the app does not start, report it with board_report_problem and write the tests from the code.",
 ].join("\n");
 const SETUP_INSTRUCTIONS = [
   "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
@@ -86,8 +87,9 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
 const reviewInstructions = (baseSha: string, followUp: boolean): string =>
   [
     "This card is in Code Review. Review the change made in this worktree for the card above.",
-    `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
+    `The change is everything since the card's branch was made: \`git diff ${baseSha}\` shows its committed and uncommitted changes, and \`git status\` its new files. Base the verdict on the whole diff.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
+    PROBLEM_POLICY,
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
     ORIGIN_POLICY,
     PRECISION_POLICY,
@@ -95,6 +97,13 @@ const reviewInstructions = (baseSha: string, followUp: boolean): string =>
     EVIDENCE_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
+
+/**
+ * 2026-12-12: a review that cannot check something because of its environment says so to the
+ * harness (`board_report_problem`), and still judges the diff on what it could check.
+ */
+export const PROBLEM_POLICY =
+  "If the environment keeps you from checking something (a tool, the browser or an MCP server will not start), report it with board_report_problem and judge the diff on what you could check.";
 
 /** 2026-12-08: a finding about code the change did not write says so (`origin`). */
 const ORIGIN_POLICY =

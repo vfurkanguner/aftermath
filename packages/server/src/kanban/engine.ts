@@ -177,6 +177,7 @@ import {
   limitsMs,
   parseWatchdogLimits,
   stuckMessage,
+  totalMs,
   WATCHDOG_TICK_MS,
   watchdogDue,
   watchdogInvalid,
@@ -1099,6 +1100,8 @@ export interface KanbanEngineShape {
    * an owner chat there later gets none either).
    */
   readonly isReviewThread: (threadId: string) => boolean;
+  /** 2026-12-12: the card of the live review run on this thread (its `board_report_problem`), or null. */
+  readonly reviewCardOf: (threadId: string) => string | null;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => {
     readonly agentsManageCards: boolean;
@@ -6806,14 +6809,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = found?.kind === "review" && reviewThreads.get(threadId) !== found.id ? undefined : found;
         // A review turn's restrictions come before any read that can fail (fail closed): a
         // failed preset read still hands it its disallowed tools.
-        if (run?.kind === "review") return yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb));
+        // A board run's turn sees the watchdog's limit for its kind (an owner's reply has none).
+        const limitMs = run === undefined ? null : totalMs(run.kind, watchdogLimits());
+        const timed = limitMs === null ? {} : { timeLimitMs: limitMs };
+        if (run?.kind === "review") {
+          return { ...(yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb))), ...timed };
+        }
         const threadCard = run !== undefined ? Option.none() : yield* Cards.byThread(threadId).pipe(withDb);
         // Goals 3: a goal's chat is its planning run's: the planner's own prompt, never a column preset.
         if (Option.isSome(threadCard) && isGoal(threadCard.value)) return {};
         const cardThread = run !== undefined || Option.isSome(threadCard);
         const kind = presetKindFor(run?.kind ?? null, cardThread);
-        if (kind === null) return {};
-        return yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb));
+        if (kind === null) return timed;
+        return { ...(yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb))), ...timed };
       }),
     );
 
@@ -7131,6 +7139,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ),
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
+      reviewCardOf: (threadId) => runs.get(reviewThreads.get(threadId) ?? "")?.cardId ?? null,
       setAgentSettings,
       setPipelineSettings,
       dispatch,
