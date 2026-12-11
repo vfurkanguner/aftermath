@@ -57,6 +57,11 @@ import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandle
 import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { browserToolsProvider } from "./browser/mcp-tools.js";
 import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
+import { computerToolsProvider } from "./computer/mcp-tools.js";
+import { makeComputerHelper } from "./computer/helper.js";
+import { setComputerAuditFile } from "./computer/grants.js";
+import { computerHandlersLayer } from "./handlers/computer.js";
+import { helperPath } from "./device/ios-session.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
@@ -164,6 +169,8 @@ export interface StartServerOptions {
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
   readonly testDeviceHelper?: string | undefined;
+  /** E2E only: a stand-in for the helper's computer-use mode (a fake app target). */
+  readonly testComputerHelper?: string | undefined;
   /** E2E only: a pass-through xcrun wrapper (see `discovery.ts`). */
   readonly testXcrun?: string | undefined;
   /** E2E only: the idle simulator reaper's idle time and interval (see `ServerConfig.testSimReapMs`). */
@@ -637,6 +644,12 @@ export const startServer = (
     const shellBrowser = makeShellBrowser(opts.shellPort);
     if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
     chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
+    // Computer use (card 2026-12-11): `aftermath-computer` on an owner chat's turn while "Let Claude
+    // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
+    // audited under the data dir.
+    setComputerAuditFile(join(opts.dataDir, "computer-use", "audit.jsonl"));
+    const computerHelper = makeComputerHelper(() => helperPath(opts.testComputerHelper));
+    chatService.addTurnTools(computerToolsProvider({ helper: computerHelper, enabled: () => appSettings.get().computer.claudeUsesApps }));
 
     // MCP servers (Settings, per project): the managed servers, their Keychain-held secrets, and
     // the enabled ones on every owner chat's turn in their project.
@@ -927,6 +940,7 @@ export const startServer = (
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
+      computerHandlersLayer,
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),

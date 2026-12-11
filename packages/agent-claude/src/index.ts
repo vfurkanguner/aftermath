@@ -1,6 +1,7 @@
 import {
   AgentError,
   CLAUDE_MODELS,
+  COMPUTER_ACCESS_TOOL,
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
   QUESTION_TOOL,
@@ -105,6 +106,8 @@ const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
 
 /** The device install tool (Task 5b): its full name, anchored (a PreToolUse matcher is a pattern). */
 const DEVICE_INSTALL_MATCHER = `^${DEVICE_INSTALL_TOOL}$`;
+/** Computer use (card 2026-12-11): the access request, anchored the same way. */
+const COMPUTER_ACCESS_MATCHER = `^${COMPUTER_ACCESS_TOOL}$`;
 
 const DENY_MESSAGE = "The user denied this action.";
 
@@ -1232,6 +1235,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
           // past any allow rule in the owner's or the project's settings.
           { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          // Computer use: access to the owner's apps always reaches the gate (the owner answers app by app).
+          { matcher: COMPUTER_ACCESS_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
           // C0 §2 "Reads": a sandboxed thread's file tools cannot read credential locations.
           ...(ctx.sandbox === null ? [] : [{ matcher: READ_DENY_MATCHER, hooks: [makeReadDenyHook(latest)] }]),
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
