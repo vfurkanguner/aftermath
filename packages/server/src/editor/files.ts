@@ -166,6 +166,10 @@ export const writeEditorFile = async (co: Checkout, rel: string, content: string
     } finally {
       await handle.close();
     }
+    // The etag again, right before the rename: an agent write during the temp file's write is a
+    // conflict too. Agents do not take the engine's git lock, so a write in the instant between
+    // this check and the rename can still be lost; the window is now that instant, not the whole save.
+    if ((await currentEtag(abs)) !== ifMatch) throw refused("conflict", "The file changed on disk since it was opened");
     await rename(tmp, abs);
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);

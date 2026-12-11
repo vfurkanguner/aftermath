@@ -28,10 +28,10 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { type DiffStyle, FileDiffBody } from "@/review/file-diff";
 import { fileIconOf } from "@/scm/file-icon";
 import { requestScmReveal } from "@/scm/scm-reveal";
-import { discardConfirmText, errorText, splitPath } from "@/scm/scm-view";
+import { errorText, splitPath } from "@/scm/scm-view";
 import { openInEditorLater } from "../editor/open-later";
 import { onTabClosed, type SideTab } from "../side-tabs-store";
-import { baseText, emptyText, firstChangedLine, STATUS_BADGE, writesOf } from "./changes-view";
+import { baseText, DISCARD_CONFIRM_TEXT, emptyText, firstChangedLine, inStatus, STATUS_BADGE, writesOf } from "./changes-view";
 
 /*
  * The side panel's Changes tab (owner request 2026-12-10, "git diff on the right side, when
@@ -39,13 +39,13 @@ import { baseText, emptyText, firstChangedLine, STATUS_BADGE, writesOf } from ".
  * base the owner picks: Uncommitted (HEAD) or Branch (everything since the worktree's branch point).
  * A file list with status letters and +/− counts; the selected file's diff below it, split or
  * unified (remembered). Live: the shared diff refresh (a turn's end, focus) plus a re-read every few
- * seconds while the chat's agent runs. Stage and Discard follow the Source Control panel's rules and
+ * seconds while the chat's agent is running (not while it waits on an approval) and the window shows. Stage and Discard follow the Source Control panel's rules and
  * are offered in the project checkout only; a card's worktree is view-only (and says so while its
  * agent runs).
  */
 
 const DIFF_STYLE_KEY = "aftermath.changes.diffStyle";
-/** While the chat's agent runs, its checkout's diff is re-read this often (coalesced with the rest). */
+/** While the chat's agent runs, its checkout's diff is re-read this often (coalesced with the rest; a hidden window skips it). */
 export const CHANGES_LIVE_MS = 3_000;
 
 const readDiffStyle = (): DiffStyle => {
@@ -264,7 +264,9 @@ function ChangesBody({
   // Live while the agent works: the shared, coalesced refresh of this checkout.
   useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(refresh, CHANGES_LIVE_MS);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, CHANGES_LIVE_MS);
     return () => window.clearInterval(id);
   }, [running, refresh]);
 
@@ -379,19 +381,20 @@ function ChangesBody({
           </span>
         </div>
       ) : null}
-      {writeBlock !== null && checkout?.scm?.kind === "card" ? (
+      {/* Why Stage and Discard are off: a card's running agent, or a merge or rebase in progress. */}
+      {writeBlock !== null && checkout?.scm != null ? (
         <div data-testid="changes-readonly" role="status" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-text-muted">
           <Icon name="lock" size="sm" />
           {writeBlock}
         </div>
       ) : null}
       {notice !== null ? (
-        <div data-testid="changes-notice" role="alert" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger">
+        <div data-testid="changes-notice" role="alert" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
           {notice}
         </div>
       ) : null}
       {error !== null && result !== null ? (
-        <div data-testid="changes-stale" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger">
+        <div data-testid="changes-stale" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
           {`Out of date: ${FAILURE_COPY[error]}`}
         </div>
       ) : null}
@@ -428,7 +431,10 @@ function ChangesBody({
                   disabled={selected.status === "deleted"}
                   onClick={() => openEditor(selected)}
                 />
-                {checkout?.scm !== null && checkout?.scm !== undefined ? (
+                {/* Source Control lists uncommitted changes only: a file only on the Branch has no row
+                    there. Until the status is read (or while it fails) the action stays; the panel
+                    says so if the file has no row. */}
+                {checkout?.scm != null && (scmOk === null || inStatus(scmOk.entries, selected.path)) ? (
                   <FileAction label="Open in Source Control" icon="sourceControl" testId="changes-open-scm" onClick={() => openSourceControl(selected)} />
                 ) : null}
                 {checkout?.scm?.kind === "project" && writes !== null && writes.stage ? (
@@ -456,7 +462,7 @@ function ChangesBody({
       <ConfirmDialog
         open={confirmDiscard !== null}
         title="Discard changes?"
-        description={discardConfirmText(1)}
+        description={DISCARD_CONFIRM_TEXT}
         confirmLabel="Discard"
         danger
         testId="changes-discard-confirm"
@@ -486,7 +492,8 @@ export function ChangesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       threadId={meta.id}
       projectId={meta.projectId}
       worktree={worktree}
-      running={meta.status !== "idle"}
+      // Only a running turn edits files; one waiting on an approval (maybe for hours) does not.
+      running={meta.status === "running"}
     />
   );
 }

@@ -21,6 +21,7 @@ import {
   clearNotice,
   closeFile,
   deleteEntry,
+  dirtyUnder,
   type EditorDoc,
   type EditorTabState,
   ensureEditorTab,
@@ -32,14 +33,16 @@ import {
   reveal,
   runningTarget,
   saveFile,
+  setCloseAsk,
   setPane,
   setQuickOpen,
   setShowTree,
   setTarget,
   useEditorTab,
 } from "./editor-store";
+import { closeTabText, deleteText } from "./editor-view";
 import { FileTree } from "./file-tree";
-import { installEditorTabCleanup } from "./open-in-editor";
+import { confirmCloseEditorTab, installEditorTabCleanup } from "./open-in-editor";
 import { ProjectSearch } from "./project-search";
 import { QuickOpen } from "./quick-open";
 
@@ -374,7 +377,9 @@ function Editor({ tabId, s }: { tabId: string; s: EditorTabState }) {
             ? `${nameOf(confirm.path)} has changes that are not saved.`
             : confirm?.kind === "target"
               ? "Open files close when you switch checkouts, and their unsaved changes are lost."
-              : "You can get it back from the Trash."
+              : confirm?.kind === "delete"
+                ? deleteText(dirtyUnder(s.docs, confirm.path).length)
+                : ""
         }
         confirmLabel={confirm?.kind === "delete" ? "Move to Trash" : "Discard"}
         danger
@@ -387,6 +392,16 @@ function Editor({ tabId, s }: { tabId: string; s: EditorTabState }) {
           else if (c.kind === "target") setTarget(tabId, c.target);
           else void deleteEntry(tabId, c.path);
         }}
+      />
+      <ConfirmDialog
+        open={s.closeAsk !== null}
+        testId="editor-close-tab-confirm"
+        title="Close the Editor?"
+        description={closeTabText(s.docs.filter((d) => d.dirty).length)}
+        confirmLabel="Discard"
+        danger
+        onCancel={() => setCloseAsk(tabId, null)}
+        onConfirm={() => confirmCloseEditorTab(tabId)}
       />
     </div>
   );

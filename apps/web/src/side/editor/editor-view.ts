@@ -117,3 +117,12 @@ export const parentsOf = (path: string): string[] => {
 /** A name the owner typed for a new or renamed entry: one path part (or a short relative path), no `..`. */
 export const validName = (name: string): boolean =>
   name.trim() === name && name !== "" && !name.startsWith("/") && name.split("/").every((p) => p !== "" && p !== "." && p !== ".." && p !== ".git");
+
+const files = (n: number): string => (n === 1 ? "1 file" : `${n} files`);
+
+/** The Trash confirm's text: unsaved open files under the entry close with it, and it says so. */
+export const deleteText = (dirty: number): string =>
+  dirty === 0 ? "You can get it back from the Trash." : `You can get it back from the Trash, but unsaved changes in ${files(dirty)} open here are lost.`;
+
+/** Closing an Editor side tab that holds unsaved files. */
+export const closeTabText = (dirty: number): string => `Unsaved changes in ${files(dirty)} are lost.`;

@@ -102,8 +102,14 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   targetRef.current = target;
   /** The target the shown status was read for (a reveal selects only in its own target's rows). */
   const statusFor = useRef<string | null>(null);
-  /** "Open in Source Control" from the side panel's Changes tab: the file to select once listed. */
-  const [reveal, setReveal] = useState<ScmReveal | null>(null);
+  /** Status reads started so far, and the one the shown status came from (a reveal waits for a later one). */
+  const readSeq = useRef(0);
+  const statusSeq = useRef(0);
+  /**
+   * "Open in Source Control" from the side panel's Changes tab: the file to select once listed, by
+   * a status read started after the request (`after`: the reads started before it).
+   */
+  const [reveal, setReveal] = useState<(ScmReveal & { readonly after: number }) | null>(null);
   /** The box as it is now (a ✨ draft lands seconds later; text typed meanwhile must not be lost). */
   const messageRef = useRef(message);
   messageRef.current = message;
@@ -114,6 +120,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
   const running = useRef<Promise<void> | null>(null);
   const refreshOnce = useCallback(async (): Promise<void> => {
     const t = targetRef.current;
+    const seq = ++readSeq.current;
     const [s, list, u] = await Promise.all([
       call((c) => c.ScmGetStatus({ projectId, target: t })),
       call((c) => c.ScmTargets({ projectId })),
@@ -125,8 +132,14 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     }
     if (s.ok) {
       statusFor.current = targetValue(t);
+      statusSeq.current = seq;
       setStatus(s.value);
-    } else setNotice({ kind: "error", text: errorText(s.error) });
+    } else {
+      setNotice({ kind: "error", text: errorText(s.error) });
+      // A reveal waiting on this read is dropped: a later poll must not take the owner's selection.
+      // A read already in flight before the reveal is not the one it waits for: the queued pass is.
+      setReveal((r) => (r !== null && seq > r.after ? null : r));
+    }
     if (list.ok) setTargets(list.value);
     if (u.ok) setUndo(u.value);
     setNow(Date.now());
@@ -181,9 +194,9 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       if (r === null) return;
       setView("changes");
       setTarget((cur) => (targetValue(cur) === targetValue(r.target) ? cur : r.target));
-      // Selected only from a status read after the request: the file may have changed just now.
-      statusFor.current = null;
-      setReveal(r);
+      // Selected only from a status read started after the request (not one in flight already):
+      // the file may have changed just now.
+      setReveal({ ...r, after: readSeq.current });
       void refresh();
     };
     take();
@@ -192,10 +205,13 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     });
   }, [projectId, refresh]);
   useEffect(() => {
-    if (reveal === null || ok === null || statusFor.current !== targetValue(reveal.target) || targetValue(target) !== targetValue(reveal.target)) return;
+    if (reveal === null || ok === null || statusSeq.current <= reveal.after) return;
+    if (statusFor.current !== targetValue(reveal.target) || targetValue(target) !== targetValue(reveal.target)) return;
     const rows = groups.flatMap((g) => g.rows).filter((r) => r.entry.path === reveal.path);
     const row = rows.find((r) => r.side === "unstaged") ?? rows[0];
     if (row !== undefined) setSelected({ path: row.entry.path, side: row.side });
+    // Source Control lists uncommitted changes only (a file committed on the branch has no row).
+    else setNotice({ kind: "ok", text: `${reveal.path} has no uncommitted changes here.` });
     setReveal(null);
   }, [reveal, ok, groups, target]);
   const staged = ok === null ? 0 : stagedCount(ok.entries);
@@ -396,6 +412,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       return;
     }
     setConflictSides(null);
+    // The owner's own pick wins over a reveal still waiting for its status read.
+    setReveal(null);
     setSelected({ path: row.entry.path, side: row.side });
   };
   const detailOpen = (selected !== null && diff !== null) || conflictSides !== null;
