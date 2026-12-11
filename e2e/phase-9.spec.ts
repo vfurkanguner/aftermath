@@ -1115,7 +1115,13 @@ test("sandbox-options-ask-mode", async () => {
   const ask = await createThread(page, projectId, "Ask chat", { permissionMode: "ask" });
   const a = await echoTurn(page, dataDir, auto.id);
   const k = await echoTurn(page, dataDir, ask.id);
-  expect(k.sandbox).toEqual(a.sandbox);
+  // Identical but for each turn's own attachment folder (`<dataDir>/attachments/<threadId>`,
+  // re-allowed for reads per thread): with the thread id masked, the two match exactly.
+  const masked = (sandbox: unknown, threadId: string) => JSON.parse(JSON.stringify(sandbox).replaceAll(threadId, "<thread>")) as unknown;
+  expect(JSON.stringify(a.sandbox)).toContain(`attachments/${auto.id}`);
+  expect(JSON.stringify(k.sandbox)).toContain(`attachments/${ask.id}`);
+  expect(JSON.stringify(k.sandbox)).not.toContain(auto.id);
+  expect(masked(k.sandbox, ask.id)).toEqual(masked(a.sandbox, auto.id));
   await openThread(page, "Ask chat");
   await page.getByTestId("composer-input").fill("ask-bash");
   await page.getByTestId("composer-send").click();

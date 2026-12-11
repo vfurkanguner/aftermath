@@ -217,6 +217,10 @@ export function downgradeTo0012(dataDir: string): Downgrade {
     db.exec("PRAGMA foreign_keys = OFF");
     db.exec("BEGIN IMMEDIATE");
     try {
+      // 0016 and later run again at the next boot: their objects go too. First, so the rebuild
+      // below re-creates only indexes and triggers of the older `cards` (0055's `cards_parent`
+      // names `parent_id`, which the older shape does not have).
+      undoMigrationsSinceAuth(db);
       const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'").get() as { sql: string }).sql;
       const hasTest = sql.includes("'test'");
       let cardsKept = 0;
@@ -234,8 +238,6 @@ export function downgradeTo0012(dataDir: string): Downgrade {
         for (const t of triggers) db.exec(t.sql);
         triggersKept = triggers.length;
       }
-      // 0016 and later run again at the next boot: their objects go too.
-      undoMigrationsSinceAuth(db);
       const ledgerRowsRemoved = Number(
         db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(TEST_COLUMN_MIGRATION_ID).changes,
       );
