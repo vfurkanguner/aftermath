@@ -76,17 +76,31 @@ export const create = (projectId: string | null, title: string, body: string) =>
     return id;
   });
 
-/** Sets title and body; `updated_at` moves only when either changed. False: no such note. */
-export const update = (id: string, title: string, body: string) =>
+export type UpdateOutcome = "ok" | "missing" | "archived" | "stale";
+
+/**
+ * Sets title and body; `updated_at` moves only when either changed. An archived note is not
+ * written (read-only until restored), nor one whose `updated_at` is no longer `baseUpdatedMs`
+ * (when given): the edit started from an older version.
+ */
+export const update = (id: string, title: string, body: string, baseUpdatedMs?: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = yield* Clock.currentTimeMillis;
     const clean = cleanTitle(title);
-    const found = yield* sql<{ found: number }>`SELECT 1 AS found FROM notes WHERE id = ${id}`;
-    if (found.length === 0) return false;
-    yield* sql`UPDATE notes SET title = ${clean}, body = ${body}, updated_at = ${now}
-      WHERE id = ${id} AND (title IS NOT ${clean} OR body IS NOT ${body})`;
-    return true;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const rows = yield* sql<{ updatedMs: number; archivedMs: number | null }>`SELECT updated_at AS "updatedMs",
+          archived_at AS "archivedMs" FROM notes WHERE id = ${id}`;
+        const row = rows[0];
+        if (row === undefined) return "missing" as UpdateOutcome;
+        if (row.archivedMs !== null) return "archived" as UpdateOutcome;
+        if (baseUpdatedMs !== undefined && Number(row.updatedMs) !== baseUpdatedMs) return "stale" as UpdateOutcome;
+        yield* sql`UPDATE notes SET title = ${clean}, body = ${body}, updated_at = ${now}
+          WHERE id = ${id} AND (title IS NOT ${clean} OR body IS NOT ${body})`;
+        return "ok" as UpdateOutcome;
+      }),
+    );
   });
 
 /** False: no such note. Pinning keeps `updated_at`. */

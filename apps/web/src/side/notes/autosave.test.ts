@@ -122,4 +122,20 @@ describe("note autosave", () => {
     await a.flush();
     expect(seen).toEqual(["dirty", "saving", "saved"]);
   });
+
+  test("discard drops the unsaved text and stops its timer", async () => {
+    const clock = manual();
+    const saved: NoteDraft[] = [];
+    const a = makeAutosave({ delayMs: 600, ...clock, save: async (d) => (saved.push(d), false) });
+    a.edit({ title: "t", body: "stale" });
+    await a.flush();
+    expect(a.status()).toBe("failed");
+    a.edit({ title: "t", body: "stale 2" });
+    a.discard();
+    expect(a.pending()).toBeNull();
+    expect(a.status()).toBe("saved");
+    expect(clock.count()).toBe(0);
+    await a.flush();
+    expect(saved).toEqual([{ title: "t", body: "stale" }]);
+  });
 });

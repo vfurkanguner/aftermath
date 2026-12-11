@@ -27,6 +27,8 @@ const boundary =
 
 const notFound = new NoteFailed({ reason: "not-found" });
 const tooLarge = new NoteFailed({ reason: "too-large" });
+const archivedNote = new NoteFailed({ reason: "archived" });
+const stale = new NoteFailed({ reason: "stale" });
 
 /** The stored note after a write; one that vanished meanwhile is `not-found`. */
 const reread = (rpc: string, id: string) =>
@@ -51,10 +53,14 @@ export const notesHandlersLayer = NoteRpcs.toLayer(
           const id = yield* store.create(projectId, title, body).pipe(db("CreateNote"));
           return yield* reread("CreateNote", id);
         }).pipe(provide, boundary("CreateNote")),
-      UpdateNote: ({ id, title, body }) =>
+      UpdateNote: ({ id, title, body, baseUpdatedMs }) =>
         Effect.gen(function* () {
           if (body.length > NOTE_BODY_MAX_CHARS) return yield* tooLarge;
-          if (!(yield* store.update(id, title, body).pipe(db("UpdateNote")))) return yield* notFound;
+          const outcome = yield* store.update(id, title, body, baseUpdatedMs).pipe(db("UpdateNote"));
+          if (outcome === "missing") return yield* notFound;
+          // An archived note is read-only until restored, for every client, not only the editor.
+          if (outcome === "archived") return yield* archivedNote;
+          if (outcome === "stale") return yield* stale;
           return yield* reread("UpdateNote", id);
         }).pipe(provide, boundary("UpdateNote")),
       SetNotePinned: ({ id, pinned }) =>

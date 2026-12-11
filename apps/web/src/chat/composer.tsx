@@ -682,6 +682,8 @@ export function Composer({
   };
   const chooseMention = (m: MentionItem): void => {
     if (mention === null) return;
+    // While the chat is starting the tray takes no file: the menu stays open, to choose again.
+    if (m.kind === "note" && startingRef.current) return;
     const { at, query } = mention;
     setMention(null);
     if (m.kind === "file") {
@@ -690,7 +692,6 @@ export function Composer({
     }
     // A note goes as a markdown file of its text now (unsaved edits included): the agent gets it
     // inlined and fenced as untrusted data, like any text attachment.
-    if (startingRef.current) return;
     const now = noteTextNow(m.note);
     const added = tray.add([new File([now.body], noteFileName(now), { type: "text/markdown" })]);
     const tag = added[0]?.tag;
