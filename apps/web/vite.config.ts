@@ -1,12 +1,20 @@
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
 import { PHOSPHOR_DEFS, stripPhosphorWeights } from "./src/components/ui/icon-weights";
+import { launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
+import { THEME_STORAGE_KEY, THEMES } from "./src/settings/theme-list";
 
 const DEFAULT_DEV_PORT = 5173;
 /** apps/desktop/dev.mjs reads the same variable, so both sides agree on the port. */
 const DEV_PORT = Number(process.env.AFTERMATH_DEV_PORT) || DEFAULT_DEV_PORT;
+
+/** The launch screen's head script: the saved theme on `<html>` before the first paint. */
+const THEME_BOOT = themeBootScript(THEME_STORAGE_KEY, THEMES);
+/** The build's CSP allows that one inline script by its hash, and no other. */
+const THEME_BOOT_HASH = `'sha256-${createHash("sha256").update(THEME_BOOT).digest("base64")}'`;
 
 /** Directives both modes share. The renderer only ever talks to the loopback server. */
 const COMMON_CSP = [
@@ -20,7 +28,7 @@ const COMMON_CSP = [
   "frame-src http://127.0.0.1:*/frame/",
 ];
 /** The built app, loaded from file://. */
-const BUILD_CSP = [...COMMON_CSP, "script-src 'self'", "connect-src ws://127.0.0.1:*"];
+const BUILD_CSP = [...COMMON_CSP, `script-src 'self' ${THEME_BOOT_HASH}`, "connect-src ws://127.0.0.1:*"];
 /**
  * Dev only: the React Refresh preamble is an inline module script, and Vite's HMR
  * client opens a WebSocket back to the dev server.
@@ -44,6 +52,18 @@ const csp = (apply: "serve" | "build", directives: readonly string[]): Plugin =>
   ],
 });
 
+/**
+ * The desktop launch screen (src/launch/launch-markup.ts): the theme boot script in `<head>` and
+ * the mark first in `<body>`, so both are in the first HTML and paint before the app bundle loads.
+ */
+const launchScreen = (): Plugin => ({
+  name: "aftermath-launch-screen",
+  transformIndexHtml: (html) => ({
+    html: html.replace("<body>", `<body>\n    ${launchScreenHtml()}`),
+    tags: [{ tag: "script", children: THEME_BOOT, injectTo: "head" }],
+  }),
+});
+
 /** Only the icon weights the app draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
 const phosphorWeights = (): Plugin => ({
   name: "aftermath-phosphor-weights",
@@ -59,7 +79,7 @@ const phosphorWeights = (): Plugin => ({
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss(), phosphorWeights(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
+  plugins: [react(), tailwindcss(), phosphorWeights(), launchScreen(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
