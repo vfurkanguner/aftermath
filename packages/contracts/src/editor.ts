@@ -189,15 +189,27 @@ export const EditorRpcs = RpcGroup.make(
   }),
 );
 
+/** Endings that make a bare `name.<end>:<n>` a host and port (`example.com:443`), not a file. */
+const HOST_ENDINGS = new Set(["com", "org", "net", "io", "dev", "co", "local", "internal", "localhost"]);
+
+/** A bare name (no folder) that reads as a host: an IP (`127.0.0.1`) or a domain. */
+const looksLikeHost = (path: string): boolean => {
+  if (path.includes("/")) return false;
+  const parts = path.split(".");
+  return parts.every((p) => /^\d+$/.test(p)) || HOST_ENDINGS.has(parts.at(-1)!.toLowerCase());
+};
+
 /**
  * `path:line` (or `path:line:col`) as an agent writes it: a relative path with an extension or a
- * slash, then the 1-based line. Not a URL, not absolute. Returns null when `text` is not one.
+ * slash, then the 1-based line. Not a URL, not absolute, not a host and port. Returns null when
+ * `text` is not one.
  */
 export const parsePathLine = (text: string): { path: string; line: number; column: number | null } | null => {
   const m = /^(?:\.\/)?((?:[\w.@+-]+\/)*[\w.@+-]*\.[\w+-]+|(?:[\w.@+-]+\/)+[\w.@+-]+)(?::(\d+)(?::(\d+))?|#L(\d+))$/.exec(text.trim());
   if (m === null) return null;
   const path = m[1]!;
   if (path.split("/").some((p) => p === ".." || p === "")) return null;
+  if (looksLikeHost(path)) return null;
   const line = Number(m[2] ?? m[4]);
   if (!Number.isSafeInteger(line) || line < 1) return null;
   const column = m[3] === undefined ? null : Number(m[3]);

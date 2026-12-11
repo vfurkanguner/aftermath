@@ -1,6 +1,6 @@
 import { parsePathLine } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { fuzzyRank, fuzzyScore, marksByPath, parentsOf, pathLinesIn, validName } from "./editor-view";
+import { closeTabText, deleteText, fuzzyRank, fuzzyScore, marksByPath, parentsOf, pathLinesIn, validName } from "./editor-view";
 
 describe("fuzzy quick open", () => {
   test("letters in order match; out of order do not", () => {
@@ -34,11 +34,13 @@ describe("path:line", () => {
     ["./README.md:1", { path: "README.md", line: 1, column: null }],
     ["Makefile/inner:2", { path: "Makefile/inner", line: 2, column: null }],
     ["src/a.ts#L9", { path: "src/a.ts", line: 9, column: null }],
+    // A domain-like name inside a folder is still a file.
+    ["docs/example.com:4", { path: "docs/example.com", line: 4, column: null }],
   ])("%s", (text, ref) => {
     expect(parsePathLine(text)).toEqual(ref);
   });
 
-  test.each(["/etc/passwd:1", "../x.ts:1", "http://x.com:80", "a.ts:0", "a.ts", "12:30", "foo:bar"])("not %s", (text) => {
+  test.each(["/etc/passwd:1", "../x.ts:1", "http://x.com:80", "a.ts:0", "a.ts", "12:30", "foo:bar", "127.0.0.1:8080", "example.com:443", "api.example.io:80", "1.2:3"])("not %s", (text) => {
     expect(parsePathLine(text)).toBeNull();
   });
 
@@ -76,4 +78,17 @@ test("line endings: the first one a file uses, kept on save", async () => {
   const { EditorState } = await import("@codemirror/state");
   const doc = EditorState.create({ doc: "a\r\nb\r\n" }).doc;
   expect(doc.sliceString(0, doc.length, "\r\n")).toBe("a\r\nb\r\n");
+});
+
+test("the Trash and close confirms say how many unsaved files go", async () => {
+  expect(deleteText(0)).toBe("You can get it back from the Trash.");
+  expect(deleteText(1)).toContain("unsaved changes in 1 file open here are lost");
+  expect(deleteText(3)).toContain("3 files");
+  expect(closeTabText(2)).toBe("Unsaved changes in 2 files are lost.");
+  const { dirtyUnder } = await import("./editor-store");
+  const doc = (path: string, dirty: boolean) => ({ path, dirty }) as unknown as import("./editor-store").EditorDoc;
+  const docs = [doc("src/a.ts", true), doc("src/b.ts", false), doc("src/deep/c.ts", true), doc("srcx.ts", true), doc("lib/d.ts", true)];
+  expect(dirtyUnder(docs, "src").map((d) => d.path)).toEqual(["src/a.ts", "src/deep/c.ts"]);
+  expect(dirtyUnder(docs, "src/a.ts").map((d) => d.path)).toEqual(["src/a.ts"]);
+  expect(dirtyUnder(docs, "src/b.ts")).toEqual([]);
 });

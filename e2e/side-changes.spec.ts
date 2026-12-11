@@ -6,7 +6,7 @@
 // - a file shows the wrong status letter or no +/− counts; selecting it shows no diff;
 // - the base switch does nothing: Uncommitted still lists a committed change, or Branch drops it;
 // - an agent's edit does not appear until the owner refreshes by hand;
-// - the badge does not count the changed files;
+// - the badge does not count the changed files, or does not say which base it counts;
 // - Open in Editor opens the file at line 1 instead of its first change;
 // - Stage or Discard act on a card's worktree, or are offered while its agent runs.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -81,6 +81,8 @@ test("changes-root-chat-list-diff-editor-stage-discard", async () => {
   await expect(row(page, "notes.md")).toHaveAttribute("data-status", "A");
   await expect(row(page, "src/app.ts").getByTestId("changes-row-counts")).toContainText("+1");
   await expect(badge(page)).toHaveText("2", { timeout: UI_MS });
+  // A root chat's badge counts what is uncommitted, and says so.
+  await expect(badge(page)).toHaveAttribute("aria-label", "2 files uncommitted");
 
   // Selecting a file shows its diff; the split/unified choice is remembered.
   await row(page, "src/app.ts").locator("button").first().click();
@@ -112,6 +114,8 @@ test("changes-root-chat-list-diff-editor-stage-discard", async () => {
   // Discard the modification, after the confirm.
   await row(page, "src/app.ts").locator("button").first().click();
   await page.getByTestId("changes-discard").click();
+  // The undo is in the Source Control panel, not in this tab: the confirm says where.
+  await expect(page.getByTestId("changes-discard-confirm-text")).toContainText("Source Control");
   await page.getByTestId("changes-discard-confirm").getByRole("button", { name: "Discard" }).click();
   await expect.poll(() => readFileSync(join(e.repo, "src/app.ts"), "utf8"), { timeout: UI_MS }).toBe(APP_TS);
   await expect(row(page, "src/app.ts")).toHaveCount(0, { timeout: UI_MS });
@@ -139,6 +143,9 @@ test("changes-worktree-chat-base-switch-and-live-refresh", async () => {
   await sendAndWait(page, e.dataDir, panel, id, "wt-write changes");
   await expect(row(page, "wt-note.txt")).toHaveAttribute("data-status", "A", { timeout: UI_MS });
   await expect(badge(page)).toHaveText("1", { timeout: UI_MS });
+  // The badge says which base it counts (the branch, not whatever the tab is switched to).
+  await expect(badge(page)).toHaveAttribute("aria-label", "1 file changed on this branch");
+  await expect(badge(page)).toHaveAttribute("title", "1 file changed on this branch");
   // A chat worktree is not a card's: no Source Control target, no stage or discard.
   await expect(page.getByTestId("changes-open-scm")).toHaveCount(0);
   await expect(page.getByTestId("changes-stage")).toHaveCount(0);

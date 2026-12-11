@@ -40,7 +40,7 @@ const withoutRepo = (workdir: string): Effect.Effect<{ readonly state: "no-git" 
  * The thread's workdir and base, with `head` asked (the side panel's Changes tab, "Uncommitted"):
  * HEAD of the same checkout, whatever the thread's own base is.
  */
-const baseOf = (threadId: string, choice: DiffBaseChoice | undefined) =>
+export const baseOf = (threadId: string, choice: DiffBaseChoice | undefined) =>
   diffBaseFor(threadId).pipe(
     Effect.map((spec) => (choice === "head" ? { workdir: spec.workdir, base: { kind: "head" as const } } : spec)),
   );

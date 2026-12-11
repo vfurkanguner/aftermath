@@ -5,7 +5,7 @@ import { EDITOR_MAX_FILE_BYTES } from "@aftermath/contracts";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { createEntry, deleteEntry, filterListed, listDir, readEditorFile, renameEntry, walkFiles, writeEditorFile } from "./files.js";
 import { etagOf } from "./paths.js";
-import { parseRgLine, searchByScan, checkQuery } from "./search.js";
+import { parseRgLine, rgErrorText, searchByScan, checkQuery } from "./search.js";
 import { watchFiles } from "./watch.js";
 
 /*
@@ -144,17 +144,29 @@ test("listing: folders first, natural order, hidden names and ignored paths left
   expect(filterListed(["a.ts", "nested/", "node_modules/x.js", "a.ts", ""]).paths).toEqual(["a.ts"]);
 });
 
-test("search without ripgrep: plain and regex, case, and the hidden folders' files never listed", async () => {
+test("search without ripgrep: plain text, case, the hidden folders' files never listed, and no regex", async () => {
   const co = checkout();
   const files = (await walkFiles(co)).paths;
   const plain = await searchByScan(co, { query: "needle", regex: false, caseSensitive: false }, files);
   expect(plain.matches.map((m) => `${m.path}:${m.line}:${m.column}`).sort()).toEqual(["src/b2.ts:1:1", "src/deep/c.md:1:3"]);
   const cased = await searchByScan(co, { query: "Needle", regex: false, caseSensitive: true }, files);
   expect(cased.matches.map((m) => m.path)).toEqual(["src/deep/c.md"]);
-  const re = await searchByScan(co, { query: "const \\w+ = \\d", regex: true, caseSensitive: true }, files);
-  expect(re.matches.map((m) => m.path)).toEqual(["src/a.ts"]);
-  expect(() => checkQuery({ query: "(", regex: true, caseSensitive: false })).toThrow();
+  // Regex chars in a plain search are literal.
+  const literal = await searchByScan(co, { query: "a = 1;", regex: false, caseSensitive: true }, files);
+  expect(literal.matches.map((m) => m.path)).toEqual(["src/a.ts"]);
+  // A regex would run on the server's own thread (a runaway pattern blocks it): refused.
+  expect(await reason(searchByScan(co, { query: "(a+)+$", regex: true, caseSensitive: true }, files))).toBe("bad-query");
   expect(() => checkQuery({ query: "  ", regex: false, caseSensitive: false })).toThrow();
+});
+
+test("a regex is checked by ripgrep (Rust syntax), not by JavaScript; rg's parse error is shortened", () => {
+  // `(?i)` is Rust regex (not JavaScript): it reaches rg.
+  expect(() => checkQuery({ query: "(?i)foo", regex: true, caseSensitive: false })).not.toThrow();
+  const stderr = "regex parse error:\n    (?<=a)b\n    ^^^^\nerror: look-around, including look-ahead and look-behind, is not supported\n";
+  expect(rgErrorText(stderr, "/r")).toBe("Not a valid regular expression: look-around, including look-ahead and look-behind, is not supported");
+  expect(rgErrorText("regex parse error:\n", "/r")).toBe("That is not a valid regular expression");
+  expect(rgErrorText("/r/x: Permission denied\n", "/r")).toBe("./x: Permission denied");
+  expect(rgErrorText("", "/r")).toBe("Search failed");
 });
 
 test("an rg --json match line becomes a match with a character column", () => {

@@ -73,3 +73,16 @@ export const writesOf = (entries: ReadonlyArray<ScmEntry>, path: string): FileWr
 
 /** The tab's badge: the changed-file count, capped for the strip. */
 export const badgeText = (files: number): string | null => (files <= 0 ? null : files > 99 ? "99+" : String(files));
+
+/**
+ * The badge's words: it counts the chat's own base (a worktree's branch point, else HEAD), not the
+ * base the tab may be switched to, so it says which one.
+ */
+export const badgeLabel = (files: number, worktree: boolean, stale: boolean): string =>
+  `${files} ${files === 1 ? "file" : "files"} ${worktree ? "changed on this branch" : "uncommitted"}${stale ? " (out of date)" : ""}`;
+
+/** Whether Source Control lists the path (it shows uncommitted changes only; a branch-only file has no row). */
+export const inStatus = (entries: ReadonlyArray<ScmEntry>, path: string): boolean => entries.some((e) => e.path === path);
+
+/** The Discard confirm: its undo lives in the Source Control panel, not in this tab. */
+export const DISCARD_CONFIRM_TEXT = "Discard the changes to this file? You can undo this from the Source Control panel's toolbar.";
