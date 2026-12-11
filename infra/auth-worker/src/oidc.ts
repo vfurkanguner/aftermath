@@ -232,12 +232,18 @@ const authorizationCodeGrant = async (ctx: Ctx, form: URLSearchParams, clientId:
   try {
     // The code's jti is the family id and generation 0 is unique: a code starts one family only.
     return tokenResponse(await issue(ctx, account, clientId, family, 0, typeof payload.nonce === "string" ? { nonce: payload.nonce, auth_time: payload.auth_time } : { auth_time: payload.auth_time }));
-  } catch {
+  } catch (error) {
+    // Anything but the family's generation 0 already existing is a storage failure, not reuse.
+    if (!isUniqueViolation(error)) return oauthError(500, "server_error", "the tokens could not be stored; try again");
     // Used before: what it gave out is revoked too (RFC 6749 §4.1.2).
     await revokeFamily(ctx, family);
     return oauthError(400, "invalid_grant", "the code was already used");
   }
 };
+
+/** A UNIQUE-constraint failure (D1 and SQLite say "UNIQUE constraint failed"): the one error that means a code or token was used twice. */
+export const isUniqueViolation = (error: unknown): boolean =>
+  /UNIQUE constraint failed/i.test(error instanceof Error ? `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}` : String(error));
 
 interface RefreshRow {
   family_id: string;
@@ -270,7 +276,15 @@ const refreshGrant = async (ctx: Ctx, form: URLSearchParams, clientId: string): 
   }
   try {
     return tokenResponse(await issue(ctx, account, clientId, row.family_id, row.generation + 1));
-  } catch {
+  } catch (error) {
+    if (!isUniqueViolation(error)) {
+      // A storage failure: give the token back so the app can simply retry it.
+      await ctx.env.DB.prepare("UPDATE refresh_tokens SET used_at = NULL WHERE token_hash = ? AND used_at = ? AND revoked_at IS NULL")
+        .bind(hash, ctx.nowS)
+        .run()
+        .catch(() => undefined);
+      return oauthError(500, "server_error", "the tokens could not be stored; try again");
+    }
     await revokeFamily(ctx, row.family_id);
     return oauthError(400, "invalid_grant", "refresh_token is not valid");
   }

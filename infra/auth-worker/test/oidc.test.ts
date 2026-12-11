@@ -190,6 +190,47 @@ describe("/token: authorization code", () => {
   });
 });
 
+/** The next refresh-token insert fails as a storage error (a D1 timeout, say), not as a duplicate. */
+const failNextRefreshInsert = (w: Awaited<ReturnType<typeof setup>>): void => {
+  const db = w.env.DB;
+  const prepare = db.prepare.bind(db);
+  let armed = true;
+  db.prepare = (sql: string) => {
+    const statement = prepare(sql);
+    if (!armed || !sql.startsWith("INSERT INTO refresh_tokens")) return statement;
+    armed = false;
+    return {
+      ...statement,
+      bind: () => ({ ...statement, run: () => Promise.reject(new Error("D1_ERROR: storage operation exceeded timeout")) }),
+    } as unknown as ReturnType<typeof prepare>;
+  };
+};
+
+describe("/token: a storage failure is not reuse", () => {
+  it("code: server_error, nothing revoked, and the same code still works", async () => {
+    const w = await setup();
+    const flow = await w.webSignIn("google");
+    failNextRefreshInsert(w);
+    const failed = await w.exchange(flow.code!, flow.verifier);
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ error: "server_error" });
+    expect((await w.exchange(flow.code!, flow.verifier)).status).toBe(200);
+  });
+
+  it("refresh: server_error, and the token is given back for a retry", async () => {
+    const w = await setup();
+    const t = await w.tokensFor();
+    failNextRefreshInsert(w);
+    const failed = await w.refresh(t.refresh_token);
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toMatchObject({ error: "server_error" });
+    const retried = await w.refresh(t.refresh_token);
+    expect(retried.status).toBe(200);
+    const next = (await retried.json()) as { refresh_token: string };
+    expect((await w.refresh(next.refresh_token)).status).toBe(200);
+  });
+});
+
 describe("/token: refresh rotation and /revoke", () => {
   it("rotates on use: the new token works, the old one is refused and ends the whole line", async () => {
     const w = await setup();
