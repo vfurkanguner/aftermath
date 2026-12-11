@@ -8,6 +8,7 @@ import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
+import { problemReportsMigration } from "./problem-reports.js";
 import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -1330,4 +1331,5 @@ export const migrations = {
   "0061_auth_account": authAccountMigration,
   "0062_card_risk": cardRiskMigration,
   "0063_outcomes": outcomesMigration,
+  "0064_problem_reports": problemReportsMigration,
 };

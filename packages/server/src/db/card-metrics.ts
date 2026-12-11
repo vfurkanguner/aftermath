@@ -14,6 +14,8 @@ import {
 import { outcomeMetrics } from "../kanban/outcomes.js";
 import { cardRiskOfRow } from "../kanban/risk-policy.js";
 import * as Outcomes from "./outcomes.js";
+import { PROBLEMS_LISTED_MAX } from "../kanban/problem-reports.js";
+import * as ProblemReports from "./problem-reports.js";
 
 /*
  * Metrics 1 (roadmap C4). Two tables:
@@ -336,12 +338,15 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
     ].sort(byNewest);
     // 2026-12-12: the window's outcomes (every card's revert counts by its own time, so all rows).
     const outcomes = yield* projectOutcomes(projectId, [...live, ...[...gone.values()].map((g) => g.m)], since, now);
+    const sinceIso = since === null ? null : new Date(since).toISOString();
+    // 2026-12-12: the problems card agents reported in the window (`board_report_problem`).
+    const problems = yield* ProblemReports.list(projectId, sinceIso, PROBLEMS_LISTED_MAX);
     const result: BoardMetrics = {
       projectId,
-      since: since === null ? null : new Date(since).toISOString(),
+      since: sinceIso,
       at,
       cards,
-      aggregates: aggregateMetrics(cards, outcomes),
+      aggregates: { ...aggregateMetrics(cards, outcomes), problems },
     };
     return result;
   }).pipe(Effect.orDie);

@@ -20,6 +20,7 @@ import {
   usdText,
 } from "@aftermath/contracts";
 import { outcomeLines } from "./outcomes.js";
+import { problemsSummaryLine } from "./problem-reports.js";
 
 /*
  * Metrics 1 (roadmap C4): a card's pipeline numbers, derived from what the board already stores.
@@ -543,6 +544,8 @@ export const metricsSummary = (m: {
     lines.push(`Rate-limit pauses: ${a.rateLimit.pauses} (${durationText(a.rateLimit.pausedMs)} lost).`);
   }
   if (a.outcomes !== undefined) lines.push(...outcomeLines(a.outcomes));
+  const problemLine = problemsSummaryLine(a.problems ?? []);
+  if (problemLine !== null) lines.push(problemLine);
   if (a.topStallReasons.length > 0) {
     lines.push(
       `Top stall reasons: ${a.topStallReasons.map((r) => `${r.reason} ×${r.count}${r.ownerActed > 0 ? ` (owner acted ${r.ownerActed})` : ""}`).join(", ")}.`,

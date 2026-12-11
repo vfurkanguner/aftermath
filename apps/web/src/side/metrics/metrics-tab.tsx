@@ -16,6 +16,7 @@ import {
   METRICS_RANGES,
   type MetricsRange,
   panelNumbers,
+  problemRows,
   riskRows,
   setReportTaskEnabled,
   stallRows,
@@ -73,6 +74,7 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
   const stalls = stallRows(m);
   const risks = riskRows(m);
   const findings = findingRows(m);
+  const problems = problemRows(m);
   const opened = open === null ? null : cardsBehind(m, open);
   const toggle = (key: string) => onOpen(open === key ? null : key);
   return (
@@ -154,6 +156,30 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
               ))}
             </tbody>
           </table>
+        </section>
+      )}
+      {problems.length === 0 ? null : (
+        <section aria-label="Harness problems" data-testid="metrics-problems" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Harness problems</h3>
+          <ul className="flex flex-col">
+            {problems.map((p) => (
+              <li key={p.id} data-testid="metrics-problem" data-kind={p.kind}>
+                <button
+                  type="button"
+                  title={`${p.meaning}: open the card`}
+                  onClick={() => openCardTarget(p.cardId, m.projectId)}
+                  className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left text-ui-sm hover:bg-surface-2"
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="shrink-0 rounded bg-surface-2 px-1 text-ui-xs text-text-muted">{p.kind}</span>
+                    <span className="min-w-0 flex-1 truncate text-text">{p.cardTitle}</span>
+                    <span className="shrink-0 text-ui-xs text-text-muted">{agoText(Date.parse(p.at), Date.parse(m.at))}</span>
+                  </span>
+                  <span className="line-clamp-2 text-ui-xs text-text-muted">{p.message}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
       <section aria-label="Top stall reasons" className="flex flex-col gap-1">

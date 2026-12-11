@@ -37,7 +37,7 @@ export const limitsMs = (l: WatchdogLimits): WatchdogLimitsMs => ({
  * The total limit of a run kind's turn, or null for a turn never watched: an owner's reply on the
  * card (the chat's own turn: owner chats keep today's behaviour).
  */
-const totalMs = (kind: CardRunKind, l: WatchdogLimitsMs): number | null => {
+export const totalMs = (kind: CardRunKind, l: WatchdogLimitsMs): number | null => {
   switch (kind) {
     case "first":
     case "continue":

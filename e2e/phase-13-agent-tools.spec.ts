@@ -58,6 +58,9 @@ const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status
 const PROGRESS_TOOL_NAME = "board_set_progress";
 /** 2026-12-11: every card turn's pre-review e2e run, listed after the progress note (it refuses where it cannot run). */
 const PRECHECK_TOOL_NAME = "board_run_e2e";
+/** 2026-12-12: every card turn records finding outcomes (after the progress note) and reports problems (last). */
+const FINDING_OUTCOME_TOOL_NAME = "board_finding_outcome";
+const PROBLEM_TOOL_NAME = "board_report_problem";
 /** Metrics 1: the owner's own chats only, listed right after the read tools. */
 const METRICS_TOOL_NAME = "board_metrics";
 /**
@@ -885,7 +888,7 @@ test("agent-tools-off", async () => {
   // C1 §7: a card's turn also gets its progress note tool.
   // 2026-12-07: the owner-chat tools (`board_plan_goal`, `board_stop_card`, `board_resume_card`)
   // are listed too; they refuse in a card's turn.
-  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME, PRECHECK_TOOL_NAME] });
+  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME] });
   // A chat turn in the project gets it too. Metrics 1: an owner chat also gets `board_metrics`
   // (after the read tools; a card's turn never sees it).
   const chat = await createThread(e.page, e.projectId, "board chat");
@@ -919,7 +922,7 @@ test("agent-tools-off", async () => {
 
   const off = await echoOf("echo-options tools off");
   // C1 §7: the card tools are gone; the progress note tool does not hang on the setting.
-  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME, PRECHECK_TOOL_NAME] });
+  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME] });
   const offTurn = await sendRpc(e.page, chat.id, "tools-list again");
   await waitTurnEnd(e.dataDir, chat.id, offTurn);
   const offEvents = storedEvents(e.dataDir, chat.id).filter((ev) => ev.turnId === offTurn && ev.type === "tool-result");
