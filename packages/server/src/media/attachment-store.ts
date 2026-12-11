@@ -513,11 +513,10 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
                 found.push({ row: { ...row.value, fileName: boundFileName(threadId, row.value.fileName) }, from: row.value.fileName });
               }
               yield* Attachments.bind(unique, threadId, turnId);
-              // The row names the thread folder first: a crash before the move below leaves the file
-              // where it was, and the boot sweep (`reconcileFolders`) moves it into place.
-              for (const { row, from } of found) {
-                if (row.fileName !== from) yield* Attachments.setFileName(row.id, row.fileName);
-              }
+              // Follow-ups 5.3: the row keeps naming the file where it is until the move below
+              // succeeds, so a read by id never names a file not there yet, and a failed move leaves
+              // a row that still finds it. A crash between leaves a bound row with its flat name:
+              // the boot sweep (`reconcileFolders`) moves it into place.
               return { rows: found, priorDocuments };
             }),
           ).pipe(
@@ -525,15 +524,26 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
             withDb,
           );
           // Into the thread's own folder, the only part of the store its sandboxed turns may read.
+          // The row's name follows the file once it is there; a failed move keeps the name it has.
+          const placed: Attachments.AttachmentRow[] = [];
           for (const { row, from } of rows) {
-            if (row.fileName === from) continue;
+            if (row.fileName === from) {
+              placed.push(row);
+              continue;
+            }
             const moved = yield* Effect.promise(() => moveFile(from, row.fileName));
-            if (!moved) yield* log(`attachment ${row.id} not moved into its thread folder`);
+            if (moved) {
+              yield* Attachments.setFileName(row.id, row.fileName).pipe(withDb);
+              placed.push(row);
+            } else {
+              yield* log(`attachment ${row.id} not moved into its thread folder`);
+              placed.push({ ...row, fileName: from });
+            }
           }
           const caps = prefs();
           // The thread's document budget: the CLI re-sends every earlier document with each request.
           let documentBytes = priorDocuments;
-          return yield* Effect.forEach(rows, ({ row }) =>
+          return yield* Effect.forEach(placed, (row) =>
             Effect.promise(async (): Promise<TurnAttachment> => {
               const path = join(dir, row.fileName);
               let inline = await inlineFor(row.kind, row.size, path, caps);

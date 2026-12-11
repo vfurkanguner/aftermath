@@ -92,6 +92,29 @@ test("a pending upload sits flat; binding moves it into the thread's own folder"
   expect(existsSync(join(out.dir, THREAD_B))).toBe(false);
 });
 
+test("a move into the thread folder that fails keeps the row and the turn's path on the file where it is", async () => {
+  const dataDir = freshDir();
+  const out = await run(
+    dataDir,
+    Effect.gen(function* () {
+      yield* seedThreads;
+      const store = yield* AttachmentStore;
+      const id = yield* upload("notes.txt", "still here\n");
+      const flat = Option.getOrThrow(yield* Attachments.get(id)).fileName;
+      // A file where the thread's folder would go: the move cannot make it.
+      writeFileSync(join(store.dir, THREAD_A), "in the way");
+      const [bound] = yield* store.bindForTurn([id], THREAD_A, "turn-1");
+      const row = Option.getOrThrow(yield* Attachments.get(id));
+      return { dir: store.dir, flat, bound: bound!, row, pathOf: Option.getOrThrow(yield* store.pathOf(id)) };
+    }),
+  );
+  expect(out.row.threadId).toBe(THREAD_A);
+  expect(out.row.fileName).toBe(out.flat);
+  expect(out.bound.path).toBe(join(out.dir, out.flat));
+  expect(readFileSync(out.bound.path, "utf8")).toBe("still here\n");
+  expect(out.pathOf).toBe(out.bound.path);
+});
+
 test("boot sweep: a sent file stored flat (before folders) moves into its thread folder", async () => {
   const dataDir = freshDir();
   const id = await run(
