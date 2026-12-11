@@ -3,6 +3,7 @@ import {
   BUG_PROOF_FIELD_MAX,
   BUG_TEST_TOOL_NAME,
   CARD_PRIORITIES,
+  CARD_TYPE_HEADING,
   CARD_PRIORITY_LABELS,
   CARD_TYPE_COPY,
   CARD_TYPE_LABELS,
@@ -207,11 +208,11 @@ export const choreRisk = (change: ChangeRisk, type: CardType | null): ChangeRisk
 const TYPE_LIST = CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join(", ");
 
 /** Asked of a card's run when the card has no type yet. */
-export const TYPE_UNSET_ASK = `This card has no type yet. From what it asks, set one with ${TYPE_TOOL_NAME} before you start: ${TYPE_LIST}.`;
+export const TYPE_UNSET_ASK = `${CARD_TYPE_HEADING} this card has none yet. From what it asks, set one with ${TYPE_TOOL_NAME} before you start: ${TYPE_LIST}.`;
 /** A bug card's run: what its done needs. */
-export const BUG_RUN_ASK = `This card is a bug. It is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with ${BUG_TEST_TOOL_NAME}. The review cannot approve the card without it.`;
+export const BUG_RUN_ASK = `${CARD_TYPE_HEADING} bug. It is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with ${BUG_TEST_TOOL_NAME}. The review cannot approve the card without it.`;
 /** A chore's run. */
-export const CHORE_RUN_NOTE = "This card is a chore: it should change no behaviour. Unless it touches strict paths, it takes the light review path (no Test (e2e) step).";
+export const CHORE_RUN_NOTE = `${CARD_TYPE_HEADING} chore. It should change no behaviour. Unless it touches strict paths, it takes the light review path (no Test (e2e) step).`;
 
 /** The section a card's implement, continue or fix run gets about its type, or null (a feature). */
 export const runTypeSection = (p: { readonly type: CardType | null; readonly kind: CardKind | null; readonly bugProof: BugProof | null }): string | null => {

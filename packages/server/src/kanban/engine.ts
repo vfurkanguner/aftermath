@@ -2565,6 +2565,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 bugProof: parseStoredBugProof(card.value.bugProof),
               })
             : null;
+          // Its own last paragraph, after the task (`CARD_TYPE_HEADING` marks it).
           const body = typeSection === null ? carried : `${carried}\n\n${typeSection}`;
           // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
           // the implementer's claims stay out of the independent review) and, when the

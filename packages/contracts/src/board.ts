@@ -232,6 +232,11 @@ export const CARD_TYPE_COPY: Readonly<Record<CardType, string>> = {
   feature: "new or changed behaviour",
   chore: "refactoring, tests, docs or infrastructure: no behaviour change",
 };
+/**
+ * The heading that starts a card run's type section (the type ask, a bug's regression-test rule, a
+ * chore's note): its own last paragraph, after the task.
+ */
+export const CARD_TYPE_HEADING = "Card type:";
 /** An agent may set every priority but this one (the owner and the harness only). */
 export const AGENT_PRIORITY_REFUSED_COPY = "Only the owner sets Urgent: pick high, medium, low or none.";
 /** The card's agent sets its own card's type (`CardType`), whatever "Let agents manage cards" says. */
