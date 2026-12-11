@@ -71,6 +71,15 @@ export const NO_GOAL_LABEL = "No goal";
 export const laneOf = (card: Pick<BoardCard, "parentId">): string => card.parentId ?? NO_GOAL_LANE;
 
 /**
+ * The lane a card is shown in: its goal's lane while that goal has one (`isLane`: an active goal
+ * of the board), else "No goal" (its goal archived, or not in the snapshot yet), as `laneLists` places it.
+ */
+export const shownLaneOf = (card: Pick<BoardCard, "parentId">, isLane: (goalId: string) => boolean): string => {
+  const lane = laneOf(card);
+  return lane !== NO_GOAL_LANE && isLane(lane) ? lane : NO_GOAL_LANE;
+};
+
+/**
  * The swimlanes' lists: for each lane, its cards per column, in the columns' shown order. The
  * lanes are the goals given (in that order) and then "No goal". A card of a goal not given (an
  * archived goal, a goal not yet in the snapshot) goes to "No goal", so no card is ever lost.
@@ -89,7 +98,7 @@ export const laneLists = (
     for (const id of shown[column]) {
       const c = card(id);
       if (c === undefined) continue;
-      const lane = lanes.get(laneOf(c)) ?? lanes.get(NO_GOAL_LANE);
+      const lane = lanes.get(shownLaneOf(c, (g) => lanes.has(g)));
       lane?.[column].push(id);
     }
   }

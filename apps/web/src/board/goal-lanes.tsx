@@ -4,7 +4,7 @@ import { Fragment, memo, useMemo } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { StatusDot } from "@/components/ui/status";
-import { useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
+import { isActiveGoal, useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
 import { BoardCard } from "./board-card";
 import { useBoardActions } from "./board-context";
 import { COLUMN_ICON } from "./card-drawer/drawer-header";
@@ -17,7 +17,7 @@ import {
   goalProgressValueText,
   isDoneGoal,
   laneLists,
-  laneOf,
+  shownLaneOf,
   NO_GOAL_LABEL,
   NO_GOAL_LANE,
 } from "./goal-view";
@@ -73,15 +73,18 @@ const LaneCell = memo(function LaneCell({
   const { ref } = useDroppable({ id: laneCellId(column, laneId), type: "column", accept: "card", collisionPriority: CELL_COLLISION_PRIORITY });
   const indicator = useDropIndicator(projectId, column);
   const dragged = useBoardCard(projectId, indicator?.cardId ?? "");
+  // The dragged card's shown lane: its goal's while that goal is active, else "No goal" (as `laneLists`).
+  const draggedGoal = useBoardCard(projectId, dragged?.parentId ?? "");
+  const draggedLane = dragged === undefined ? null : shownLaneOf(dragged, () => draggedGoal !== undefined && isActiveGoal(draggedGoal));
   const columnIds = useColumnIds(projectId, column);
   // The drop index counts the whole column with the dragged card left out; the line shows only in
   // the dragged card's own lane (a drag never changes a card's goal).
   const lineAt = useMemo(() => {
-    if (indicator === null || dragged === undefined || laneOf(dragged) !== laneId) return null;
+    if (indicator === null || draggedLane !== laneId) return null;
     const others = columnIds.filter((id) => id !== indicator.cardId);
     const before = ids.find((id) => id !== indicator.cardId && others.indexOf(id) >= indicator.index);
     return before ?? "end";
-  }, [indicator, dragged, laneId, columnIds, ids]);
+  }, [indicator, draggedLane, laneId, columnIds, ids]);
   return (
     <div
       ref={ref}

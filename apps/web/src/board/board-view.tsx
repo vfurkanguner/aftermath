@@ -21,6 +21,7 @@ import {
   type BoardMeta,
   type DropIndicator,
   getBoardCard,
+  isActiveGoal,
   getDropIndicator,
   getShownLists,
   holdLists,
@@ -49,7 +50,7 @@ import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-requ
 import { ConfirmDialog } from "./confirm-dialog";
 import { droppableIdsAt, type MeasurableDroppable, refreshShapes } from "./drag-shapes";
 import { crossesLane, GoalLanes, laneCellColumn } from "./goal-lanes";
-import { laneOf } from "./goal-view";
+import { shownLaneOf } from "./goal-view";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -258,7 +259,13 @@ const computeDrop = (
   if (getBoardView(projectId) === "goals") {
     const dragged = getBoardCard(projectId, cardId);
     const over = getBoardCard(projectId, targetId);
-    if (dragged !== undefined && crossesLane(targetId, laneOf(dragged), over === undefined ? null : laneOf(over))) return previous;
+    // The lanes the cards are shown in: a card whose goal has no lane (archived) is under "No goal".
+    const isLane = (goalId: string) => {
+      const goal = getBoardCard(projectId, goalId);
+      return goal !== undefined && isActiveGoal(goal);
+    };
+    const lane = (c: BoardCardData) => shownLaneOf(c, isLane);
+    if (dragged !== undefined && crossesLane(targetId, lane(dragged), over === undefined ? null : lane(over))) return previous;
   }
   // A column, or a swimlane's cell of one (Goals 2): the end of that column.
   const dropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);

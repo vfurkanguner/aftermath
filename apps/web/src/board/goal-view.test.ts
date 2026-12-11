@@ -10,6 +10,7 @@ import {
   goalProgressValueText,
   goalStatusView,
   laneLists,
+  shownLaneOf,
   laneOf,
   NO_GOAL_LANE,
   splitGoals,
@@ -82,4 +83,12 @@ describe("the swimlanes", () => {
     expect(lanes.get(NO_GOAL_LANE)?.done).toEqual(["orphan"]);
     expect(laneOf(make("q"))).toBe(NO_GOAL_LANE);
   });
+});
+
+test("Follow-ups 5.3: a card whose goal has no lane (archived) is shown, and dragged, in No goal", () => {
+  const active = new Set(["g1"]);
+  const isLane = (id: string) => active.has(id);
+  expect(shownLaneOf({ parentId: "g1" }, isLane)).toBe("g1");
+  expect(shownLaneOf({ parentId: "archived" }, isLane)).toBe(NO_GOAL_LANE);
+  expect(shownLaneOf({ parentId: undefined }, isLane)).toBe(NO_GOAL_LANE);
 });
