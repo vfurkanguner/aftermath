@@ -10,16 +10,33 @@ import { dbBoundary } from "./chat.js";
 const OPEN_BIN = "/usr/bin/open";
 
 /**
+ * Archives a stored file may be (`storedExtension`'s allow-list; nothing that runs is ever stored
+ * under its own extension): Archive Utility would extract one next to it, inside the attachments
+ * store (contents chosen by the uploader, perhaps a paired device). They are revealed in Finder,
+ * never opened.
+ */
+const REVEAL_ONLY = new Set(["zip", "gz", "tgz", "tar", "bz2", "xz", "7z", "zst"]);
+
+/** `open`'s arguments for `path`: `-R` (Finder) when asked, or when opening would unpack or run it. */
+export const openArgs = (path: string, reveal: boolean): string[] => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const ext = dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+  return reveal || REVEAL_ONLY.has(ext) ? ["-R", path] : [path];
+};
+
+/**
  * Hands the file to `open`, detached. A hidden e2e run never reaches the screen: the call is only
  * logged (the same rule as the desktop's own e2e guards).
  */
 const openOnHost = (path: string, reveal: boolean) =>
   Effect.sync(() => {
+    const args = openArgs(path, reveal);
     if (process.env.AFTERMATH_E2E_HIDDEN === "1") {
-      console.error(`[server] attachment ${reveal ? "reveal" : "open"} suppressed (e2e)`);
+      console.error(`[server] attachment ${args[0] === "-R" ? "reveal" : "open"} suppressed (e2e)`);
       return;
     }
-    execFile(OPEN_BIN, reveal ? ["-R", path] : [path], () => undefined).unref();
+    execFile(OPEN_BIN, args, () => undefined).unref();
   });
 
 /** Uploads and grants. Payloads, names and bytes are never logged here. */

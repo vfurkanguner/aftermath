@@ -99,18 +99,27 @@ const escapeHtml = (s: string): string =>
   s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 /**
+ * Failed sends (refunded) per Mac in the window: looser than the sent-mail limits, so an owner
+ * fixing their setup can retry, but a refused token cannot make unbounded calls to Cloudflare.
+ */
+export const EMAIL_FAILED_PER_MAC = 20;
+
+/**
  * Sends per address and per Mac in a sliding window. An address is keyed by the SHA-256 of its
- * lower-cased form; the plain address is never kept.
+ * lower-cased form; the plain address is never kept. The windows live in memory only: a server
+ * restart (an app relaunch) starts them afresh.
  */
 export const makeEmailLimiter = (
-  limits: { perAddress: number; perMac: number; windowMs: number } = {
+  limits: { perAddress: number; perMac: number; windowMs: number; failedPerMac?: number } = {
     perAddress: EMAIL_RATE_PER_ADDRESS,
     perMac: EMAIL_RATE_PER_MAC,
     windowMs: EMAIL_RATE_WINDOW_MS,
   },
 ) => {
+  const failedPerMac = limits.failedPerMac ?? EMAIL_FAILED_PER_MAC;
   const byAddress = new Map<string, number[]>();
   let all: number[] = [];
+  let failed: number[] = [];
   const keyOf = (address: string): string => createHash("sha256").update(address.trim().toLowerCase()).digest("base64url");
   return {
     /** Takes one send for `address` now, or says when the next is allowed (ms from `now`). */
@@ -119,8 +128,9 @@ export const makeEmailLimiter = (
       const key = keyOf(address);
       const mine = (byAddress.get(key) ?? []).filter((t) => t > since);
       all = all.filter((t) => t > since);
-      if (mine.length >= limits.perAddress || all.length >= limits.perMac) {
-        const oldest = mine.length >= limits.perAddress ? mine[0]! : all[0]!;
+      failed = failed.filter((t) => t > since);
+      if (mine.length >= limits.perAddress || all.length >= limits.perMac || failed.length >= failedPerMac) {
+        const oldest = mine.length >= limits.perAddress ? mine[0]! : all.length >= limits.perMac ? all[0]! : failed[0]!;
         byAddress.set(key, mine);
         return { ok: false, retryInMs: oldest + limits.windowMs - now };
       }
@@ -131,7 +141,8 @@ export const makeEmailLimiter = (
     },
     /**
      * Gives back the send `take` reserved for `address` at `at`: the mail did not go out (a bad
-     * token, an unverified sender), so an owner fixing their setup is not locked out by it.
+     * token, an unverified sender), so an owner fixing their setup is not locked out by it. It
+     * counts as a failed attempt instead, against the looser `failedPerMac`.
      */
     refund: (address: string, at: number): void => {
       const key = keyOf(address);
@@ -140,6 +151,7 @@ export const makeEmailLimiter = (
       if (mine !== undefined && i >= 0) mine.splice(i, 1);
       const j = all.lastIndexOf(at);
       if (j >= 0) all.splice(j, 1);
+      failed.push(at);
     },
   };
 };
