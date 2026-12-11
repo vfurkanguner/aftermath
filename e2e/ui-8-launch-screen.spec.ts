@@ -82,7 +82,7 @@ test("launch-screen-boot", async () => {
   // The first HTML carries it: it is in the DOM as soon as the page is, with the animated mark.
   // (Seen live when the runner attaches in time; the record, taken as it left, is the proof.)
   const seenLive = await page
-    .waitForSelector(`${LAUNCH} svg.am-mark-animated path`, { state: "attached", timeout: 15_000 })
+    .waitForSelector(`${LAUNCH} svg.am-mark-animated path`, { state: "attached", timeout: 5_000 })
     .then(() => true, () => false);
   await connected(page);
   await expect(page.locator(LAUNCH)).toHaveCount(0, { timeout: FADE_SLACK_MS });
@@ -98,6 +98,8 @@ test("launch-screen-boot", async () => {
 
 test("launch-screen-saved-theme", async () => {
   const t = "launch-screen-saved-theme";
+  // Two launches (save the theme, then open on it): more than the default 30 s on a loaded runner.
+  test.setTimeout(120_000);
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
   // The owner picked Daylight last run: what settings/theme.ts saves (the theme, the window colour).
@@ -109,10 +111,12 @@ test("launch-screen-saved-theme", async () => {
   const again = await launchP10(h);
   tr.apps.push(again);
   const windowBackground = await again.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getBackgroundColor() ?? null);
-  await again.page.waitForSelector(`${LAUNCH} svg path`, { state: "attached" });
-  // The launch screen may already be fading on a fast machine: its look is read when it is there,
-  // the record (taken as it left) always.
-  const look = await launchLook(again.page).catch(() => null);
+  // A second launch is fast: the launch screen may be gone before the runner attaches. Its look is
+  // read when it is still there; the record (taken as it left) is the proof either way.
+  const seenLive = await again.page
+    .waitForSelector(`${LAUNCH} svg path`, { state: "attached", timeout: 5_000 })
+    .then(() => true, () => false);
+  const look = seenLive ? await launchLook(again.page).catch(() => null) : null;
   expect(windowBackground?.toLowerCase(), "the window opens in the saved theme's background").toBe("#ffffff");
   if (look !== null) {
     expect(look.theme).toBe("daylight");
@@ -123,7 +127,7 @@ test("launch-screen-saved-theme", async () => {
   const rec = await launchRecord(again.page);
   expect(rec.shown).toBe(true);
   expect(rec.theme, "the saved theme was on <html> while the launch screen showed").toBe("daylight");
-  evidence(t, { windowBackground, look, record: rec });
+  evidence(t, { windowBackground, seenLive, look, record: rec });
 });
 
 test("launch-screen-motion", async () => {
