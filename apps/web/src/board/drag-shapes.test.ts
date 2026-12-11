@@ -25,6 +25,13 @@ test("the ids at a point: the topmost card, then its column; the overlay and the
   expect(droppableIdsAt([el("sidebar")])).toEqual([]);
 });
 
+test("Group by goal: the lane cell under the pointer, by its droppable id (column and lane)", () => {
+  const cell = el("lane-cell", { "data-column": "todo", "data-drop-id": "todo@goal-1" });
+  expect(droppableIdsAt([el("board-card", { "data-card-id": "c1" }), cell, el("board-lane")])).toEqual(["c1", "todo@goal-1"]);
+  // An empty cell (the "No goal" lane's id ends at the `@`).
+  expect(droppableIdsAt([el("lane-cell", { "data-column": "done", "data-drop-id": "done@" })])).toEqual(["done@"]);
+});
+
 const droppable = (opts: { accepts?: boolean; disabled?: boolean; fresh?: unknown; shape?: unknown; noRefresh?: boolean }) => {
   const d: { shape?: unknown; disabled: boolean; refreshed: number; accepts(): boolean; refreshShape?: () => unknown } = {
     shape: opts.shape,

@@ -12,6 +12,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { ARCHIVED_MOVE_COPY, archiveWrite, KanbanEngine, kanbanEngineLayer } from "./engine.js";
+import { GOAL_MOVE_REFUSED } from "./goals.js";
 
 /*
  * Follow-ups E (2026-12-08): the engine's own `move`, not only its pure helpers. The engine runs on
@@ -128,6 +129,27 @@ describe("an archived card leaves Backlog only by Restore", () => {
         expect(yield* engine.archive("card-1", true)).toBe(true);
         const again = (yield* CardActivity.list("card-1", 10)).filter((a) => a.text.startsWith("Its earlier flag"));
         expect(again).toHaveLength(1);
+      }),
+    );
+  });
+
+  test("Goals: a goal is never moved out of Backlog, by the owner or an agent", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        yield* Cards.insert({ id: "goal-1", projectId, column: "backlog", rank: "a1", title: "G", description: "", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default", kind: "goal" });
+        const owner = yield* engine.move({ cardId: "goal-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false }).pipe(Effect.flip);
+        expect(owner).toMatchObject({ _tag: "CardInvalid", reason: "goal" });
+        const agent = yield* engine
+          .move({
+            cardId: "goal-1",
+            toColumn: "in_progress",
+            toIndex: 0,
+            confirmInterrupt: false,
+            agent: { expectFrom: "backlog", forOwner: true, stopsLive: true, callerThreadId: "t-owner", callerTurnId: "turn-1", caller: "local", depth: 0, label: "Claude" } as never,
+          })
+          .pipe(Effect.flip);
+        expect(agent).toMatchObject({ _tag: "AgentMoveRefused", message: GOAL_MOVE_REFUSED });
+        expect(Option.getOrThrow(yield* Cards.get("goal-1")).column).toBe("backlog");
       }),
     );
   });

@@ -1323,8 +1323,9 @@ export const archiveWrite = (cardId: string, archived: boolean) =>
 /**
  * Goals, under the project lock, before the goal itself is archived: its open cards (neither Done
  * nor archived). `ask`: there are some and the owner has not confirmed (`withChildren`): nothing
- * is written, and the owner is asked (their titles). `busy`: one has a live run: nothing is written.
- * Else each is moved to the top of Backlog when elsewhere (`beforeArchive` first) and archived.
+ * is written, and the owner is asked (their titles). `busy`: one has a live run, or its chat is
+ * frozen by a thread move (its bundle carries its column): nothing is written. Else each is moved
+ * to the top of Backlog when elsewhere (`beforeArchive` first) and archived.
  */
 export const archiveGoalCardsWrite = <R>(p: {
   readonly projectId: string;
@@ -1338,6 +1339,9 @@ export const archiveGoalCardsWrite = <R>(p: {
     if (open.length === 0) return { kind: "archived", archived: [] as ReadonlyArray<string> } as const;
     if (!p.withChildren) return { kind: "ask", titles: open.map((c) => c.title) } as const;
     if (open.some((c) => p.busy(c.id))) return { kind: "busy" } as const;
+    for (const child of open) {
+      if (yield* ThreadMoves.isFrozen(child.threadId)) return { kind: "busy" } as const;
+    }
     for (const child of open) {
       yield* p.beforeArchive(child.id);
       if (child.column !== "backlog") {
@@ -2364,7 +2368,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const goal = yield* Cards.get(card.parentId).pipe(withDb);
         if (Option.isNone(goal) || !isGoal(goal.value)) return text;
         const plan = yield* GoalPlans.get(goal.value.id).pipe(withDb);
-        const reasons = Option.isSome(plan) && plan.value.state === "applied" ? plan.value.reasons : "";
+        // The plan last applied: a re-plan pending, in review or failed keeps its reasons apart.
+        const reasons = Option.isSome(plan) ? (plan.value.state === "applied" ? plan.value.reasons : plan.value.appliedReasons) : "";
         return `${text}\n\n${goalContextSection(goal.value.title, reasons)}`;
       }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(text))));
 
@@ -3350,12 +3355,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
         // test run (a stamp makes an unchanged one cheap). A review builds nothing.
         if (run.kind !== "review") {
-          // Under the git lock: main's post-merge install (`afterMergeInstall`) takes it, so a
-          // mirror is never read from a half-installed checkout.
-          const modules = yield* withGit(
-            run.projectId,
-            syncWorktreeModules({ root: project.value.path, worktree: worktree.path, baseSha: worktree.baseSha }),
-          );
+          // Main's checkout is read under the git lock: main's post-merge install
+          // (`afterMergeInstall`) takes it, so a mirror is never read from a half-installed
+          // checkout. A card's own install runs after the lock is released (it reads nothing of main's).
+          const modules = yield* syncWorktreeModules({
+            root: project.value.path,
+            worktree: worktree.path,
+            baseSha: worktree.baseSha,
+            mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+          });
           yield* logRun(run.id, `modules:${modules.kind}`);
           const modulesFailure = modulesHarnessFailure(modules);
           if (modulesFailure !== null) {
@@ -5511,6 +5519,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (cascade.kind === "ask") return yield* Effect.fail(new CardInvalid({ reason: "goal-open-children" }));
               if (cascade.kind === "busy") return yield* Effect.fail(new CardBusy({ reason: "running" }));
               archivedChildren = cascade.archived;
+              // As the engine's own move out of a column does: an archived card has no unsaved end to show.
+              for (const id of cascade.archived) unsaved.delete(id);
             }
             const outcome = yield* archiveWrite(cardId, archived).pipe(withDb);
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));

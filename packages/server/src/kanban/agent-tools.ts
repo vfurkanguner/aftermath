@@ -519,7 +519,9 @@ export const agentToolsLayer = Layer.effectDiscard(
           const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
           if (parentId !== null) {
             const parent = cards.find((c) => c.id === parentId) ?? { kind: null, parentId: null };
-            const placement = placementRefusal({ kind, parent, childCount: childrenOf(cards, parentId).length, max });
+            // The goal's follow-up child is the harness's: it never takes a place under the cap.
+            const childCount = childrenOf(cards, parentId).filter((c) => c.kind !== "follow-up").length;
+            const placement = placementRefusal({ kind, parent, childCount, max });
             if (placement !== null) return refused(placement.text);
           }
           if (dependsOn !== undefined && dependsOn.length > 0) {

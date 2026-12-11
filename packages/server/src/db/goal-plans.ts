@@ -25,6 +25,11 @@ interface Row {
 export interface GoalPlanRow extends GoalPlan {
   readonly projectId: string;
   readonly turnId: string | null;
+  /**
+   * Follow-ups 5.3: the reasons of the plan last applied, kept through a re-plan (its `begin`
+   * empties the plan, a draft replaces it): the goal's cards that start meanwhile are told them.
+   */
+  readonly appliedReasons: string;
 }
 
 /** The plan body as stored. */
@@ -58,6 +63,16 @@ const parseIds = (json: string): string[] => {
   }
 };
 
+/** `appliedReasons` lives in the plan's JSON (no column of its own): a string, else none. */
+const appliedReasonsOf = (json: string): string => {
+  try {
+    const raw = JSON.parse(json) as { appliedReasons?: unknown };
+    return typeof raw.appliedReasons === "string" ? raw.appliedReasons : "";
+  } catch {
+    return "";
+  }
+};
+
 const toPlan = (r: Row): GoalPlanRow => {
   const body = parseBody(r.planJson);
   return {
@@ -75,8 +90,17 @@ const toPlan = (r: Row): GoalPlanRow => {
     appliedAt: r.appliedAt,
     appliedCardIds: parseIds(r.appliedCardIds),
     updatedAt: r.updatedAt,
+    appliedReasons: appliedReasonsOf(r.planJson),
   };
 };
+
+/**
+ * SQL: the stored plan's `appliedReasons` (the reasons themselves while it is `applied`), set into
+ * the new plan JSON `next` (an SQL expression): a rewrite of the plan keeps them.
+ */
+const KEEP_APPLIED_REASONS = (next: string, row: string) =>
+  `json_set(${next}, '$.appliedReasons', CASE WHEN ${row}.state = 'applied' THEN json_extract(${row}.plan_json, '$.reasons')
+    ELSE json_extract(${row}.plan_json, '$.appliedReasons') END)`;
 
 const SELECT = `SELECT goal_id AS goalId, project_id AS projectId, state, replan, plan_json AS planJson,
   thread_id AS threadId, turn_id AS turnId, error, applied_by AS appliedBy, applied_at AS appliedAt,
@@ -117,11 +141,15 @@ export const begin = (p: { readonly goalId: string; readonly projectId: string; 
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const at = now();
-    yield* sql`INSERT INTO goal_plans (goal_id, project_id, state, replan, plan_json, thread_id, turn_id, error, applied_by, applied_at, applied_card_ids, updated_at)
-      VALUES (${p.goalId}, ${p.projectId}, 'planning', ${p.replan ? 1 : 0}, ${JSON.stringify(EMPTY)}, ${p.threadId}, NULL, NULL, NULL, NULL, '[]', ${at})
-      ON CONFLICT(goal_id) DO UPDATE SET state = 'planning', replan = excluded.replan, plan_json = excluded.plan_json,
+    yield* sql.unsafe(
+      `INSERT INTO goal_plans (goal_id, project_id, state, replan, plan_json, thread_id, turn_id, error, applied_by, applied_at, applied_card_ids, updated_at)
+      VALUES (?, ?, 'planning', ?, ?, ?, NULL, NULL, NULL, NULL, '[]', ?)
+      ON CONFLICT(goal_id) DO UPDATE SET state = 'planning', replan = excluded.replan,
+        plan_json = ${KEEP_APPLIED_REASONS("excluded.plan_json", "goal_plans")},
         thread_id = COALESCE(excluded.thread_id, goal_plans.thread_id), turn_id = NULL, error = NULL, applied_by = NULL,
-        applied_at = NULL, applied_card_ids = '[]', updated_at = excluded.updated_at`;
+        applied_at = NULL, applied_card_ids = '[]', updated_at = excluded.updated_at`,
+      [p.goalId, p.projectId, p.replan ? 1 : 0, JSON.stringify(EMPTY), p.threadId, at],
+    );
   }).pipe(Effect.asVoid, Effect.orDie);
 
 export const setThread = (goalId: string, threadId: string, turnId: string | null) =>
@@ -136,7 +164,8 @@ export const setDraft = (goalId: string, body: PlanBody, from: ReadonlyArray<Goa
     const sql = yield* SqlClient.SqlClient;
     const placeholders = from.map(() => "?").join(", ");
     const rows = yield* sql.unsafe<{ goalId: string }>(
-      `UPDATE goal_plans SET state = 'draft', plan_json = ?, error = NULL, updated_at = ? WHERE goal_id = ? AND state IN (${placeholders}) RETURNING goal_id AS goalId`,
+      `UPDATE goal_plans SET state = 'draft', plan_json = ${KEEP_APPLIED_REASONS("?", "goal_plans")}, error = NULL, updated_at = ?
+        WHERE goal_id = ? AND state IN (${placeholders}) RETURNING goal_id AS goalId`,
       [JSON.stringify(body), now(), goalId, ...from],
     );
     return rows.length > 0;
@@ -157,8 +186,23 @@ export const setApplied = (goalId: string, body: PlanBody, by: "owner" | "auto",
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const at = now();
-    yield* sql`UPDATE goal_plans SET state = 'applied', plan_json = ${JSON.stringify(body)}, error = NULL, applied_by = ${by},
+    yield* sql`UPDATE goal_plans SET state = 'applied', plan_json = ${JSON.stringify({ ...body, appliedReasons: body.reasons })}, error = NULL, applied_by = ${by},
       applied_at = ${at}, applied_card_ids = ${JSON.stringify(cardIds)}, updated_at = ${at} WHERE goal_id = ${goalId}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/**
+ * Follow-ups 5.3: a planning run that could not be sent (the goal's chat busy, say) puts back the
+ * row it replaced (a draft the owner edited, an applied record), as long as it is still the
+ * `planning` row that run began. Its chat stays (`thread_id`: the one bound meanwhile, if any).
+ */
+export const restore = (row: GoalPlanRow) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const body = { cards: row.cards, reasons: row.reasons, single: row.single, appliedReasons: row.appliedReasons };
+    yield* sql`UPDATE goal_plans SET state = ${row.state}, replan = ${row.replan ? 1 : 0}, plan_json = ${JSON.stringify(body)},
+      thread_id = COALESCE(thread_id, ${row.threadId}), turn_id = ${row.turnId}, error = ${row.error}, applied_by = ${row.appliedBy},
+      applied_at = ${row.appliedAt}, applied_card_ids = ${JSON.stringify(row.appliedCardIds)}, updated_at = ${now()}
+      WHERE goal_id = ${row.goalId} AND state = 'planning'`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /** A discard: the plan goes (the goal keeps its chat: `cards.thread_id`). */

@@ -4,7 +4,7 @@ import { Fragment, memo, useMemo } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { StatusDot } from "@/components/ui/status";
-import { useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
+import { isActiveGoal, useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
 import { BoardCard } from "./board-card";
 import { useBoardActions } from "./board-context";
 import { COLUMN_ICON } from "./card-drawer/drawer-header";
@@ -17,7 +17,7 @@ import {
   goalProgressValueText,
   isDoneGoal,
   laneLists,
-  laneOf,
+  shownLaneOf,
   NO_GOAL_LABEL,
   NO_GOAL_LANE,
 } from "./goal-view";
@@ -40,6 +40,21 @@ export const laneCellColumn = (id: string): BoardColumn | null => {
   return (BOARD_COLUMNS as readonly string[]).includes(column) ? (column as BoardColumn) : null;
 };
 
+/** The lane of a lane cell's droppable id, or null for any other id. */
+export const laneCellLane = (id: string): string | null => (laneCellColumn(id) === null ? null : id.slice(id.indexOf("@") + 1));
+
+/**
+ * Goals 2 follow-up: whether a drag target belongs to another lane than the dragged card's. A drag
+ * never changes a card's goal, so such a target is refused (the drop goes back to the card's own place): else the
+ * card would land in that column of its own lane, away from the pointer, with nothing to say why.
+ * `targetLane`: the target card's lane when the target is a card shown in the lanes.
+ */
+export const crossesLane = (targetId: string, draggedLane: string, targetLane: string | null): boolean => {
+  const cellLane = laneCellLane(targetId);
+  const lane = cellLane ?? targetLane;
+  return lane !== null && lane !== draggedLane;
+};
+
 /** Below a card's own priority, as a column's, so a card under the pointer wins. */
 const CELL_COLLISION_PRIORITY = 1;
 
@@ -58,20 +73,24 @@ const LaneCell = memo(function LaneCell({
   const { ref } = useDroppable({ id: laneCellId(column, laneId), type: "column", accept: "card", collisionPriority: CELL_COLLISION_PRIORITY });
   const indicator = useDropIndicator(projectId, column);
   const dragged = useBoardCard(projectId, indicator?.cardId ?? "");
+  // The dragged card's shown lane: its goal's while that goal is active, else "No goal" (as `laneLists`).
+  const draggedGoal = useBoardCard(projectId, dragged?.parentId ?? "");
+  const draggedLane = dragged === undefined ? null : shownLaneOf(dragged, () => draggedGoal !== undefined && isActiveGoal(draggedGoal));
   const columnIds = useColumnIds(projectId, column);
   // The drop index counts the whole column with the dragged card left out; the line shows only in
   // the dragged card's own lane (a drag never changes a card's goal).
   const lineAt = useMemo(() => {
-    if (indicator === null || dragged === undefined || laneOf(dragged) !== laneId) return null;
+    if (indicator === null || draggedLane !== laneId) return null;
     const others = columnIds.filter((id) => id !== indicator.cardId);
     const before = ids.find((id) => id !== indicator.cardId && others.indexOf(id) >= indicator.index);
     return before ?? "end";
-  }, [indicator, dragged, laneId, columnIds, ids]);
+  }, [indicator, draggedLane, laneId, columnIds, ids]);
   return (
     <div
       ref={ref}
       data-testid="lane-cell"
       data-column={column}
+      data-drop-id={laneCellId(column, laneId)}
       data-drop-target={lineAt !== null ? "true" : undefined}
       className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-2 rounded-lg bg-sidebar p-2"
     >
@@ -136,10 +155,15 @@ const Lane = memo(function Lane({
   collapsed: boolean;
 }) {
   const count = BOARD_COLUMNS.reduce((n, c) => n + lists[c].length, 0);
-  // As the columns count: `shown/total` while the toolbar's filter hides some of the lane's cards.
+  // As the columns count: `shown/total` while the toolbar's filter (or the goal filter, as a
+  // column passes it) hides some of the lane's cards.
   const query = useBoardFilter(projectId);
+  const goalFilter = useGoalFilter(projectId);
   const shown = useBoardSelect(projectId, (_lists, card) =>
-    BOARD_COLUMNS.reduce((n, c) => n + shownCount(lists[c], (id) => card(id)?.title, query), 0),
+    BOARD_COLUMNS.reduce(
+      (n, c) => n + shownCount(lists[c], (id) => card(id)?.title, query, goalFilter, (id) => card(id)?.parentId),
+      0,
+    ),
   );
   const goal = useBoardCard(projectId, laneId);
   const name = laneId === NO_GOAL_LANE ? NO_GOAL_LABEL : (goal?.title ?? "");

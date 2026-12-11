@@ -1195,6 +1195,29 @@ export const useGoalIds = (projectId: string): readonly string[] => {
 };
 
 /**
+ * Goals 2 follow-up: the goal's open cards (neither Done nor archived) as the server leaves them
+ * once it archived them with their goal: at the top of Backlog, archived. `lists` and `cards` are
+ * not changed; the next snapshot confirms (or corrects) what this shows.
+ */
+export const archivedWithGoal = (
+  lists: Readonly<Record<BoardColumn, readonly string[]>>,
+  cards: ReadonlyMap<string, BoardCard>,
+  goalId: string,
+): { readonly lists: Record<BoardColumn, string[]>; readonly cards: BoardCard[] } => {
+  const open = new Set<string>();
+  for (const column of BOARD_COLUMNS) {
+    for (const id of lists[column]) {
+      const card = cards.get(id);
+      if (card !== undefined && card.parentId === goalId && card.column !== "done" && !isArchived(card)) open.add(id);
+    }
+  }
+  const next = perColumn((): string[] => []);
+  for (const column of BOARD_COLUMNS) next[column] = lists[column].filter((id) => !open.has(id));
+  next.backlog = [...open, ...next.backlog];
+  return { lists: next, cards: [...open].map((id) => ({ ...cards.get(id)!, column: "backlog" as const, badge: "cancelled" as const })) };
+};
+
+/**
  * Goals 2: archives a goal from its drawer. `open-children`: the goal still has open cards, and
  * nothing changed (the drawer asks, then sends again `withChildren`, which archives them with it).
  */
@@ -1207,10 +1230,17 @@ export const archiveGoal = async (goalId: string, withChildren: boolean): Promis
   }
   const entry = entryOfCard(goalId);
   if (entry !== undefined) {
+    // The cards archived with it leave their columns and the drawer's open list now, not at the next snapshot.
+    if (withChildren) {
+      const after = archivedWithGoal(entry.server, entry.cards, goalId);
+      entry.server = after.lists;
+      for (const card of after.cards) upsertCard(entry, card);
+    }
     upsertCard(entry, r.value);
     setMeta(entry, {
       ...entry.meta,
       archived: entry.server.backlog.filter((id) => isArchivedId(entry, id)),
+      needsYou: needsYouIds(entry.server, entry.cards, entry.meta.autoRounds),
       goals: goalIdsOf(entry),
     });
     syncShown(entry);

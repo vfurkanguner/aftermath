@@ -260,3 +260,38 @@ test("migration: open loose follow-ups of a goal's cards move into the goal's fo
     }),
   );
 });
+
+// Follow-ups 5.3: a finding that comes while the follow-up child runs is not lost in it (the run
+// would never read it): a new follow-up child takes it. Kept on purpose, so tested.
+test("findings while the goal's follow-up child is running go to a new follow-up child in To do", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const { goal, reviewed, waiting } = yield* goalWithCards();
+      const first = (yield* followUpsWrite(reviewed, [MINOR])) ?? "";
+      yield* moveTo(first, "in_progress");
+      const second = (yield* followUpsWrite(yield* get(waiting.id), [NIT])) ?? "";
+      expect(second).not.toBe(first);
+      expect(yield* get(second)).toMatchObject({ kind: "follow-up", parentId: goal.id, column: "todo" });
+      expect((yield* get(second)).description).toContain("NIT: a typo");
+      expect((yield* get(first)).description).not.toContain("NIT: a typo");
+      expect(yield* goalFollowUps(goal.id)).toHaveLength(2);
+    }),
+  );
+});
+
+// Follow-ups 5.3: a loose card whose findings the goal's child already holds is not written twice.
+test("migration: findings the goal's follow-up child already holds are not added again", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const { goal, reviewed } = yield* goalWithCards();
+      const child = (yield* followUpsWrite(reviewed, [MINOR])) ?? "";
+      const before = (yield* get(child)).description;
+      const loose = yield* makeCard({ title: "Follow-ups: Index", column: "backlog", kind: "follow-up", dependsOn: [reviewed.id] });
+      yield* Cards.setFollowUpKeys(loose.id, [followUpKey(MINOR)]);
+      expect(yield* migrateGoalFollowUps(projectId)).toBe(1);
+      expect((yield* get(child)).description).toBe(before);
+      expect(yield* get(loose.id)).toMatchObject({ attention: "cancelled", followUpOf: child });
+      expect(yield* goalFollowUps(goal.id)).toHaveLength(1);
+    }),
+  );
+});

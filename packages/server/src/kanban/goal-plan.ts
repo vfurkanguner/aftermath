@@ -33,6 +33,8 @@ export interface PlanChild {
   readonly attention: string | null;
   readonly threadId: string | null;
   readonly dependsOn: ReadonlyArray<string>;
+  /** Follow-ups 5.3: the goal's follow-up child, made by the harness: it never counts toward the cap. */
+  readonly harness?: boolean;
 }
 
 /**
@@ -134,7 +136,8 @@ export const checkPlan = (p: {
     }
   }
   const adding = cards.filter((c) => c.cardId === undefined).length;
-  if (p.children.length + adding > p.max) return { refused: planFullText(p.max, p.children.length, adding) };
+  const counted = p.children.filter((c) => c.harness !== true).length;
+  if (counted + adding > p.max) return { refused: planFullText(p.max, counted, adding) };
   const loop = planLoop(cards, p.children);
   if (loop !== null) return { refused: planLoopText(loop) };
   return { plan: { cards, reasons, single: cards.length === 1 && p.children.length === 0 } };

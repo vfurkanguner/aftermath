@@ -26,14 +26,20 @@ export interface MeasurableDroppable {
 
 const CARD_SELECTOR = '[data-testid="board-card"]';
 const COLUMN_SELECTOR = '[data-testid="board-column"]';
+/** Group by goal: a lane's cell of a column, the column-level droppable there (`data-drop-id`: `laneCellId`). */
+const LANE_CELL_SELECTOR = '[data-testid="lane-cell"]';
 
-/** The droppable ids at a point, from the elements there (topmost first): a card, then its column. */
+/**
+ * The droppable ids at a point, from the elements there (topmost first): a card, then its column
+ * (in Group by goal, the lane cell under the pointer, whose id names its lane too).
+ */
 export const droppableIdsAt = (elements: readonly Element[]): string[] => {
   let card: string | null = null;
   let column: string | null = null;
   for (const el of elements) {
     if (card === null && el.matches(CARD_SELECTOR)) card = el.getAttribute("data-card-id");
     else if (column === null && el.matches(COLUMN_SELECTOR)) column = el.getAttribute("data-column");
+    else if (column === null && el.matches(LANE_CELL_SELECTOR)) column = el.getAttribute("data-drop-id");
     if (card !== null && column !== null) break;
   }
   return [card, column].filter((id): id is string => id !== null);

@@ -183,6 +183,32 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("main is read under its lock; the card's own install runs after the lock is released", async () => {
+    const { root, wt } = setup();
+    let held = false;
+    const seen: string[] = [];
+    const mainLock = async <A,>(read: () => Promise<A>): Promise<A> => {
+      held = true;
+      seen.push("lock");
+      try {
+        return await read();
+      } finally {
+        held = false;
+      }
+    };
+    // A mirror: done inside the lock.
+    expect((await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainLock }))).kind).toBe("mirrored");
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# zod\n`);
+    const install = (cwd: string) =>
+      Effect.sync(() => {
+        seen.push(held ? "install under lock" : "install");
+        expect(cwd).toBe(wt);
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainLock, install }))).toEqual({ kind: "installed" });
+    expect(seen).toEqual(["lock", "lock", "install"]);
+  });
+
   test("a package.json edit outside the dependency fields keeps the mirror (no install)", async () => {
     const { root, wt } = setup();
     write(join(wt, "apps/web/package.json"), '{"name":"web","version":"2.0.0","scripts":{"x":"y"},"dependencies":{"react":"1"}}\n');

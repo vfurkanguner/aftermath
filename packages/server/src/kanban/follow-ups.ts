@@ -379,7 +379,13 @@ export const migrateGoalFollowUps = (projectId: string, busy: (cardId: string) =
         if (goal !== null) break;
       }
       if (goal === null) continue;
-      const id = yield* goalFollowUpAdd(goal, batchSection(c), c.followUpKeys, cards, c);
+      // Follow-ups 5.3: findings the goal's follow-up child holds already (written before this
+      // migration ran) are not written twice; the loose card is still archived into it.
+      const held = goalFollowUpOf(cards, goal.id);
+      const id =
+        held !== undefined && c.followUpKeys.length > 0 && c.followUpKeys.every((k) => held.followUpKeys.includes(k))
+          ? held.id
+          : yield* goalFollowUpAdd(goal, batchSection(c), c.followUpKeys, cards, c);
       if (id === null) continue;
       const line = movedToGoalLine(followUpsTitle(goal.title));
       if (c.column !== "backlog") {

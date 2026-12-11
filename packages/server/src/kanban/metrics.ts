@@ -386,13 +386,16 @@ export const byNewest = (a: CardMetrics, b: CardMetrics): number =>
 /**
  * Whether a row belongs to a window starting at `since` (epoch ms; null: no window): a card
  * reverted in it (a reverted card is parked in Backlog); a finished card that finished in it; one
- * not finished while it is on the way (To do … Merge), or made in it.
+ * not finished while it is on the way (To do … Merge), or made in it. `goneAt`: when a deleted
+ * card's row was recorded (Follow-ups 5.3): one deleted unfinished was on the way only until then,
+ * so a window starting after its delete leaves it out (else it counts as on the way for ever).
  */
-export const inWindow = (c: CardMetrics, since: number | null): boolean => {
+export const inWindow = (c: CardMetrics, since: number | null, goneAt: string | null = null): boolean => {
   if (since === null) return true;
   if ((ms(c.revertedAt) ?? -Infinity) >= since) return true;
   if (c.finishedAt !== null) return (ms(c.finishedAt) ?? 0) >= since;
-  return c.column !== "backlog" || (ms(c.createdAt) ?? 0) >= since;
+  if (c.column !== "backlog") return goneAt === null || (ms(goneAt) ?? Infinity) >= since;
+  return (ms(c.createdAt) ?? 0) >= since;
 };
 
 /** The most cards `board_metrics` lists (the aggregates cover every card of the window). */

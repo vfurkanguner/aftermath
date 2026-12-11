@@ -259,17 +259,21 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
     yield* record(projectId, live, at);
     const liveIds = new Set(live.map((m) => m.cardId));
     const stored = yield* query(
-      `SELECT card_id AS cardId, metrics FROM card_metrics WHERE project_id = ? ORDER BY finished_at, recorded_at`,
+      `SELECT card_id AS cardId, metrics, recorded_at AS recordedAt FROM card_metrics WHERE project_id = ? ORDER BY finished_at, recorded_at`,
       [projectId],
     );
-    const gone = new Map<string, CardMetrics>();
+    const gone = new Map<string, { readonly m: CardMetrics; readonly at: string }>();
     for (const row of stored) {
       const id = String(row.cardId);
       if (liveIds.has(id)) continue;
       const m = decode(row.metrics);
-      if (m._tag === "Some") gone.set(id, { ...m.value, recorded: true });
+      if (m._tag === "Some") gone.set(id, { m: { ...m.value, recorded: true }, at: String(row.recordedAt) });
     }
-    const cards = [...live, ...gone.values()].filter((m) => inWindow(m, since)).sort(byNewest);
+    // A gone card's newest row was recorded when it was deleted: it is in a window only up to then.
+    const cards = [
+      ...live.filter((m) => inWindow(m, since)),
+      ...[...gone.values()].filter((g) => inWindow(g.m, since, g.at)).map((g) => g.m),
+    ].sort(byNewest);
     const result: BoardMetrics = {
       projectId,
       since: since === null ? null : new Date(since).toISOString(),
