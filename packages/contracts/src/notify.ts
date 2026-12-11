@@ -36,7 +36,11 @@ export const NotifySettings = Schema.Struct({
 export type NotifySettings = typeof NotifySettings.Type;
 
 /** The board's notification kinds (`BoardNotice.kind`), each under its own switch (default on). */
-export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing"] as const;
+/**
+ * Goals 3: `goal-planned`: a goal's plan was applied automatically ("Approve goal plans
+ * automatically"), under the needs-you switch.
+ */
+export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned"] as const;
 export type BoardNoticeKind = (typeof BOARD_NOTICE_KINDS)[number];
 
 /** Whether the owner's switches let a board notice of `kind` through (the master switch included). */

@@ -274,3 +274,23 @@ describe("watchBoardNotices", () => {
     );
   });
 });
+
+describe("Goals 3: an automatically applied plan is told once", () => {
+  const goal = (plan?: BoardCard["plan"]) =>
+    card("g", { kind: "goal", column: "backlog", threadId: "t-g", ...(plan === undefined ? {} : { plan }) });
+  test("auto-applied: one goal-planned notice naming the cards; a draft or the owner's Approve: none", () => {
+    const t = new BoardNoticeTracker();
+    t.observe(board([goal()]));
+    expect(t.observe(board([goal({ state: "draft", cards: 2, appliedBy: null, updatedAt: "1" })]))).toEqual([]);
+    expect(t.observe(board([goal({ state: "applied", cards: 2, appliedBy: "owner", updatedAt: "2" })]))).toEqual([]);
+    const auto = goal({ state: "applied", cards: 3, appliedBy: "auto", updatedAt: "3" });
+    const told = t.observe(board([auto]));
+    expect(kinds(told)).toEqual(["goal-planned:g"]);
+    expect(told[0]!.reason).toBe("3 cards added to To do");
+    // The same plan again (a rebuilt board): not told twice.
+    expect(t.observe(board([auto]))).toEqual([]);
+    expect(boardNoticeText("goal-planned", { title: "Card g", reason: "3 cards added to To do", projectName: "p" }).title).toBe(
+      BOARD_NOTICE_TITLES["goal-planned"],
+    );
+  });
+});

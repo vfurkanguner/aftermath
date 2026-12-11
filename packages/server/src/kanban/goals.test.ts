@@ -280,7 +280,8 @@ const failureOf = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
 describe("BoardService: goals and their cards", () => {
   test("the migration is the last one and adds cards.parent_id", () => {
     const keys = Object.keys(migrations);
-    expect(keys.at(-1)).toBe("0055_goal_cards");
+    // Goals 3 appended 0056 after it.
+    expect(keys.indexOf("0055_goal_cards")).toBe(keys.length - 2);
   });
 
   test("a goal is kept in Backlog whatever column was asked; its card points at it", async () => {

@@ -1225,6 +1225,30 @@ const goalCardsMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS cards_parent ON cards (parent_id) WHERE parent_id IS NOT NULL`;
 });
 
+/**
+ * 0056 goal plans (Goals 3, owner decision 2026-12-11): one row per planned goal (`goal_id`): its
+ * plan's state (`planning`, `draft`, `applied`, `failed`), the plan (`plan_json`: cards, reasons,
+ * single), the planning chat and turn, the error, and who applied it. Goes with its goal.
+ */
+const goalPlansMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS goal_plans (
+    goal_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('planning', 'draft', 'applied', 'failed')),
+    replan INTEGER NOT NULL DEFAULT 0,
+    plan_json TEXT NOT NULL DEFAULT '{"cards":[],"reasons":"","single":false}',
+    thread_id TEXT,
+    turn_id TEXT,
+    error TEXT,
+    applied_by TEXT CHECK (applied_by IS NULL OR applied_by IN ('owner', 'auto')),
+    applied_at TEXT,
+    applied_card_ids TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS goal_plans_project ON goal_plans (project_id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1281,4 +1305,5 @@ export const migrations = {
   "0053_follow_up_kinds": followUpKindsMigration,
   "0054_auth_methods": authMethodsMigration,
   "0055_goal_cards": goalCardsMigration,
+  "0056_goal_plans": goalPlansMigration,
 };

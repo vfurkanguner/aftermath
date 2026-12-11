@@ -147,6 +147,9 @@ export const BOARD_TOOL_NAMES = [
   "board_set_progress",
   "board_stop_card",
   "board_resume_card",
+  // Goals 3: an owner chat starts a goal's planning run; the planning run hands in its plan.
+  "board_plan_goal",
+  "board_propose_plan",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -820,6 +823,89 @@ export const GoalChildCounts = Schema.Struct({
 });
 export type GoalChildCounts = typeof GoalChildCounts.Type;
 
+/*
+ * Goals 3 (owner decision 2026-12-11): the planning run. "Plan this goal" starts a read-only agent
+ * turn in the goal's own chat; it hands in a structured plan (`board_propose_plan`): 1 to
+ * `GOAL_PLAN_CARDS_MAX` child cards, each with a title, a description, its size and the siblings it
+ * waits on, and why the goal is split so (or, with one card, why it is not). The owner reviews it as
+ * an editable draft in the goal drawer; Approve makes the cards in To do with their dependencies.
+ * With "Approve goal plans automatically" (per project, default off) the plan is applied at once.
+ * A re-plan (the goal has cards) may only add cards or adjust ones that have not started.
+ */
+
+/** The most cards one plan proposes (the goal's own cap, `board.goalChildrenMax`, applies too). */
+export const GOAL_PLAN_CARDS_MAX = 7;
+/** A plan's "why this split" text, at most this long. */
+export const GOAL_PLAN_REASONS_MAX = 4_000;
+/** "Approve goal plans automatically": `goals.autoApprove.<projectId>` = "true" (default off). */
+export const GOAL_AUTO_APPROVE_KEY_PREFIX = "goals.autoApprove";
+export const GOAL_PLAN_SIZES = ["S", "M", "L"] as const;
+export const GoalPlanSize = Schema.Literals(GOAL_PLAN_SIZES);
+export type GoalPlanSize = typeof GoalPlanSize.Type;
+
+/**
+ * One proposed card. `key`: its handle within the plan (siblings' `dependsOn` name it). `cardId`:
+ * on a re-plan, the goal's existing card this entry adjusts (it must not have started); absent: a
+ * new card. `dependsOn`: keys of other entries, or ids of the goal's existing cards.
+ */
+export const GoalPlanCard = Schema.Struct({
+  key: Schema.String,
+  cardId: Schema.optionalKey(Schema.String),
+  title: Schema.String,
+  description: Schema.String,
+  size: GoalPlanSize,
+  dependsOn: Schema.Array(Schema.String),
+});
+export type GoalPlanCard = typeof GoalPlanCard.Type;
+
+/**
+ * `planning`: the planning run is at work; `draft`: its plan waits for the owner; `applied`: the
+ * cards were made (`appliedBy`: the owner's Approve, or `auto`); `failed`: the run ended without a
+ * plan, or applying it failed (`error`).
+ */
+export const GOAL_PLAN_STATES = ["planning", "draft", "applied", "failed"] as const;
+export const GoalPlanState = Schema.Literals(GOAL_PLAN_STATES);
+export type GoalPlanState = typeof GoalPlanState.Type;
+
+export const GoalPlan = Schema.Struct({
+  goalId: Schema.String,
+  state: GoalPlanState,
+  /** The goal had cards when it was planned: the plan may only add cards or adjust unstarted ones. */
+  replan: Schema.Boolean,
+  cards: Schema.Array(GoalPlanCard),
+  /** Why the goal is split so (or not split at all): the planning agent's text, shown as text only. */
+  reasons: Schema.String,
+  /** The planner kept the goal as one card (it said splitting was not warranted). */
+  single: Schema.Boolean,
+  /** The goal's planning chat (null until it was made). */
+  threadId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  appliedBy: Schema.NullOr(Schema.Literals(["owner", "auto"])),
+  appliedAt: Schema.NullOr(Schema.String),
+  /** The cards the applied plan made or adjusted. */
+  appliedCardIds: Schema.Array(Schema.String),
+  updatedAt: Schema.String,
+});
+export type GoalPlan = typeof GoalPlan.Type;
+
+/** On a goal's `BoardCard`: its plan's state, so the drawer re-reads the plan when it moves. */
+export const GoalPlanSummary = Schema.Struct({
+  state: GoalPlanState,
+  cards: NonNegativeInt,
+  appliedBy: Schema.NullOr(Schema.Literals(["owner", "auto"])),
+  updatedAt: Schema.String,
+});
+export type GoalPlanSummary = typeof GoalPlanSummary.Type;
+
+/** A plan action refused (`message`: the text to show), e.g. the goal is planning already. */
+export class GoalPlanRefused extends Schema.TaggedError<GoalPlanRefused>()("GoalPlanRefused", {
+  message: Schema.String,
+}) {}
+
+/** `GetGoalSettings` / `SetGoalSettings`: the project's "Approve goal plans automatically". */
+export const GoalSettings = Schema.Struct({ projectId: Schema.String, autoApprove: Schema.Boolean });
+export type GoalSettings = typeof GoalSettings.Type;
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -832,6 +918,8 @@ export const BoardCard = Schema.Struct({
   progress: Schema.optionalKey(GoalProgress),
   /** On a goal only: its children per column, and how many need the owner. */
   childCounts: Schema.optionalKey(GoalChildCounts),
+  /** On a goal only (Goals 3): its plan's state; absent: never planned. */
+  plan: Schema.optionalKey(GoalPlanSummary),
   /** A fractional-index key; cards sort by it within a column. */
   rank: Schema.String,
   title: Schema.String,
@@ -1685,5 +1773,51 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
     success: AgentEnvAllow,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * Goals 3 (the owner's only): "Plan this goal" / "Re-plan". Starts the goal's planning run (a
+   * read-only turn in the goal's own chat). Refused (`GoalPlanRefused`) while it is planning, for
+   * an archived goal, or a card that is no goal.
+   */
+  Rpc.make("PlanGoal", {
+    payload: { goalId: Schema.String },
+    success: GoalPlan,
+    error: Schema.Union([CardNotFound, GoalPlanRefused, DbError]),
+  }),
+  /** The goal's plan (null: never planned). */
+  Rpc.make("GetGoalPlan", {
+    payload: { goalId: Schema.String },
+    success: Schema.NullOr(GoalPlan),
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** The owner's edits of a draft (edit, delete, reorder, add): checked like the planner's, then stored. */
+  Rpc.make("SaveGoalPlan", {
+    payload: { goalId: Schema.String, cards: Schema.Array(GoalPlanCard) },
+    success: GoalPlan,
+    error: Schema.Union([CardNotFound, GoalPlanRefused, DbError]),
+  }),
+  /**
+   * Approve: the draft (with `cards`, the owner's last edits) is applied: its new cards made in To do
+   * with their dependencies, the adjusted ones edited. They count as the owner's.
+   */
+  Rpc.make("ApproveGoalPlan", {
+    payload: { goalId: Schema.String, cards: Schema.optionalKey(Schema.Array(GoalPlanCard)) },
+    success: GoalPlan,
+    error: Schema.Union([CardNotFound, GoalPlanRefused, DbError]),
+  }),
+  /** Drops a draft or a failed plan (a running planning run is stopped first). */
+  Rpc.make("DiscardGoalPlan", {
+    payload: { goalId: Schema.String },
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  Rpc.make("GetGoalSettings", {
+    payload: { projectId: Schema.String },
+    success: GoalSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  Rpc.make("SetGoalSettings", {
+    payload: { projectId: Schema.String, autoApprove: Schema.Boolean },
+    success: GoalSettings,
+    error: Schema.Union([NotFound, DbError]),
   }),
 );

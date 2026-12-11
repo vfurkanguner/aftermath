@@ -32,6 +32,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
+import { GoalPlanner } from "../kanban/goal-planner.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
@@ -53,6 +54,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const engine = yield* KanbanEngine;
     const reports = yield* TestReportCaps;
     const worktreeChats = yield* worktreeChatBoardHandlers;
+    const planner = yield* GoalPlanner;
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -405,6 +407,28 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      // Goals 3 (owner-only by access class): the planning run and its plan.
+      PlanGoal: ({ goalId }) =>
+        starter.pipe(
+          Effect.flatMap((s) => planner.start(goalId, { caller: s.caller, starterAccountId: s.accountId, fromThreadId: null, by: "by the owner" })),
+          dbBoundary("PlanGoal"),
+        ),
+      GetGoalPlan: ({ goalId }) => planner.get(goalId).pipe(dbBoundary("GetGoalPlan")),
+      SaveGoalPlan: ({ goalId, cards }) => planner.save(goalId, cards).pipe(dbBoundary("SaveGoalPlan")),
+      ApproveGoalPlan: ({ goalId, cards }) => planner.approve(goalId, cards).pipe(dbBoundary("ApproveGoalPlan")),
+      DiscardGoalPlan: ({ goalId }) => planner.discard(goalId).pipe(dbBoundary("DiscardGoalPlan")),
+      GetGoalSettings: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(planner.autoApprove(projectId)),
+          Effect.map((autoApprove) => ({ projectId, autoApprove })),
+          dbBoundary("GetGoalSettings"),
+        ),
+      SetGoalSettings: ({ projectId, autoApprove }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(planner.setAutoApprove(projectId, autoApprove)),
+          Effect.as({ projectId, autoApprove }),
+          dbBoundary("SetGoalSettings"),
         ),
     };
   }),

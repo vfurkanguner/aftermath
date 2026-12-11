@@ -75,6 +75,7 @@ import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
+import { goalPlannerLayer } from "./kanban/goal-planner.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
@@ -509,6 +510,8 @@ export const startServer = (
     const kanban = yield* Layer.buildWithScope(
       // The agent card tools (`aftermath-board`) register with the chat service over both.
       agentToolsLayer.pipe(
+        // Goals 3: the planning run (its tools register with the turns above).
+        Layer.provideMerge(goalPlannerLayer),
         Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
         Layer.provideMerge(kanbanEngineLayer({
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
