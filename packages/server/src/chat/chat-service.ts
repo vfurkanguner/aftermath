@@ -1129,6 +1129,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               dataDir: opts.dataDir,
               // C0 §2 "Reads": its shell snapshot and session env stay readable to Bash.
               turnConfigDir: account.value.configDir,
+              // Its own attachment folder only (bound into it after this, by `bindForTurn`).
+              threadId,
               // Review P9-I2: the project's Claude settings, in the root and in every worktree.
               projectRoots: [project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))],
             });

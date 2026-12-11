@@ -30,6 +30,8 @@ export const harnessCheckPolicy = (input: {
     accountConfigDirs: input.accountConfigDirs,
     dataDir: input.dataDir,
     turnConfigDir: null,
+    // No thread: no attachment is readable.
+    threadId: null,
     projectRoots: [input.projectRoot, ...input.heldPaths],
   });
   return policy.ok ? policy.policy : undefined;

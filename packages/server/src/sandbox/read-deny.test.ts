@@ -16,12 +16,13 @@ let policy = { denyRead: [] as string[], allowRead: [] as string[] };
 
 beforeAll(() => {
   R = physicalPath(mkdtempSync(join(tmpdir(), "read-deny-")));
-  for (const dir of ["home/.ssh", "data/attachments", "data/accounts/a/config/projects", "repo/src"]) mkdirSync(p(dir), { recursive: true });
+  for (const dir of ["home/.ssh", "data/attachments/thread-a", "data/attachments/thread-b", "data/accounts/a/config/projects", "repo/src"]) mkdirSync(p(dir), { recursive: true });
   writeFileSync(p("home/.ssh/id_rsa"), "x");
   symlinkSync(p("home/.ssh"), p("repo/ssh-link"));
   policy = {
     denyRead: [p("home/.ssh"), p("data")],
-    allowRead: [p("data/attachments"), p("data/accounts/a/config/projects")],
+    // A turn of thread A: only its own attachment folder.
+    allowRead: [p("data/attachments/thread-a"), p("data/accounts/a/config/projects")],
   };
 });
 
@@ -43,8 +44,18 @@ test("Read through a symlink, or a relative path, into a denied dir is refused",
 });
 
 test("allowRead re-opens its paths inside a denied dir", () => {
-  expect(denied("Read", { file_path: p("data/attachments/clip.mp4") })).toBe(false);
+  expect(denied("Read", { file_path: p("data/attachments/thread-a/clip.mp4") })).toBe(false);
   expect(denied("Grep", { pattern: "x", path: p("data/accounts/a/config/projects") })).toBe(false);
+});
+
+test("another thread's attachment folder, a pending upload and the attachments dir itself are refused", () => {
+  // Thread B may be another project's chat: an `.env` attached there is not thread A's to read.
+  expect(denied("Read", { file_path: p("data/attachments/thread-b/secret.env") })).toBe(true);
+  expect(denied("Read", { file_path: p("data/attachments/thread-a/../thread-b/secret.env") })).toBe(true);
+  expect(denied("Read", { file_path: p("data/attachments/pending.json") })).toBe(true);
+  expect(denied("Glob", { pattern: "**/*", path: p("data/attachments") })).toBe(true);
+  expect(denied("Grep", { pattern: "KEY", path: p("data/attachments") })).toBe(true);
+  expect(denied("Glob", { pattern: "*", path: p("data/attachments/thread-a") })).toBe(false);
 });
 
 test("project files stay readable and searchable", () => {
@@ -89,7 +100,9 @@ test("second review item 2: Glob checks an absolute or escaping pattern, not onl
   expect(denied("Glob", { pattern: "/**/id_rsa" })).toBe(true);
   // A pattern that stays in the project, or reaches a re-allowed dir, is fine.
   expect(denied("Glob", { pattern: "src/**/*.ts" })).toBe(false);
-  expect(denied("Glob", { pattern: `${p("data/attachments")}/*.mp4` })).toBe(false);
+  expect(denied("Glob", { pattern: `${p("data/attachments/thread-a")}/*.mp4` })).toBe(false);
+  // The attachments dir itself (pending uploads, every thread) is not re-allowed.
+  expect(denied("Glob", { pattern: `${p("data/attachments")}/*/*.env` })).toBe(true);
   // A Glob whose pattern is not a string is refused.
   expect(denied("Glob", { pattern: 7 })).toBe(true);
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, open, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdir, open, readFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   Actor,
@@ -24,6 +24,7 @@ import * as Projects from "../db/projects.js";
 import * as Moves from "../db/thread-moves.js";
 import { type Applied, applyBundle, MoveGitRefused, repoIdentity, rollbackApply } from "../git/move.js";
 import { rankAt } from "../kanban/ranks.js";
+import { boundFileName } from "../media/attachment-store.js";
 import { SNIFF_BYTES, sniffHead } from "../media/sniff.js";
 import { partPath, removeStaging, stagingDir } from "./staging.js";
 
@@ -236,13 +237,16 @@ export const importBundle = (
         const sniffed = yield* Effect.promise(() => sniffHead(head));
         if (sniffed === null) continue;
         const id = attachmentIds.get(a.id)!;
-        const fileName = `${id}.${MEDIA_TYPES[sniffed.mime]}`;
+        const threadId = a.threadId === null ? null : (threadIds.get(a.threadId) ?? null);
+        // A sent one goes into its thread's folder (the only part its sandboxed turns may read).
+        const flatName = `${id}.${MEDIA_TYPES[sniffed.mime]}`;
+        const fileName = threadId === null ? flatName : boundFileName(threadId, flatName);
         const to = join(deps.attachmentsDir, fileName);
-        yield* Effect.promise(() => copyFile(from, to));
+        yield* Effect.promise(() => mkdir(dirname(to), { recursive: true, mode: 0o700 }).then(() => copyFile(from, to)));
         attachmentFiles.push(to);
         attachmentRows.push({
           id,
-          threadId: a.threadId === null ? null : (threadIds.get(a.threadId) ?? null),
+          threadId,
           turnId: a.turnId,
           card: a.card,
           name: a.name,

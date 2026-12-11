@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
-import { appendFile, lstat, open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import {
   ATTACHMENT_DEFAULTS,
   ATTACHMENT_NAME_MAX,
@@ -34,6 +34,7 @@ import {
   PARTIAL_DIR,
   PENDING_TTL_MS,
   UPLOAD_IDLE_MS,
+  attachmentThreadFolder,
 } from "../config.js";
 import * as Attachments from "../db/attachments.js";
 import { findSecrets } from "../kanban/diff-gates.js";
@@ -231,6 +232,15 @@ export class AttachmentStore extends Context.Service<AttachmentStore, Attachment
   "aftermath/AttachmentStore",
 ) {}
 
+/**
+ * Where an attachment sent in `threadId` is stored, relative to the store dir: its thread's folder,
+ * `<threadFolder>/<id>.<ext>`. An id that is no safe folder name keeps the file where it is.
+ */
+export const boundFileName = (threadId: string, fileName: string): string => {
+  const folder = attachmentThreadFolder(threadId);
+  return folder === null ? fileName : `${folder}/${basename(fileName)}`;
+};
+
 const ensureDir = (path: string): string => {
   mkdirSync(path, { recursive: true, mode: DIR_MODE });
   chmodSync(path, DIR_MODE);
@@ -256,6 +266,18 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
       });
 
       const uploads = new Map<string, Upload>();
+
+      /** Moves a stored file between two names relative to `dir` (its folder made `0700`); false on failure. */
+      const moveFile = async (from: string, to: string): Promise<boolean> => {
+        try {
+          const target = join(dir, to);
+          await mkdir(dirname(target), { recursive: true, mode: DIR_MODE });
+          await rename(join(dir, from), target);
+          return true;
+        } catch {
+          return false;
+        }
+      };
 
       // A Begin loop past the limits must not flood stderr: one line per interval at most.
       let lastLimitLogAt = 0;
@@ -479,7 +501,7 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
           // the same rows between the check and the update.
           const { rows, priorDocuments } = yield* sql.withTransaction(
             Effect.gen(function* () {
-              const found: Array<Attachments.AttachmentRow> = [];
+              const found: Array<{ readonly row: Attachments.AttachmentRow; readonly from: string }> = [];
               // Read before the bind: this turn's own PDFs are not "earlier" ones.
               const priorDocuments = yield* Attachments.threadDocumentBytes(threadId, PDF_DOCUMENT_MAX_BYTES);
               for (const id of unique) {
@@ -488,19 +510,30 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
                 if (row.value.threadId !== null) {
                   return yield* Effect.fail(rejected("already-sent", row.value.kind, id));
                 }
-                found.push(row.value);
+                found.push({ row: { ...row.value, fileName: boundFileName(threadId, row.value.fileName) }, from: row.value.fileName });
               }
               yield* Attachments.bind(unique, threadId, turnId);
+              // The row names the thread folder first: a crash before the move below leaves the file
+              // where it was, and the boot sweep (`reconcileFolders`) moves it into place.
+              for (const { row, from } of found) {
+                if (row.fileName !== from) yield* Attachments.setFileName(row.id, row.fileName);
+              }
               return { rows: found, priorDocuments };
             }),
           ).pipe(
             Effect.catchTag("SqlError", (error) => Effect.die(error)),
             withDb,
           );
+          // Into the thread's own folder, the only part of the store its sandboxed turns may read.
+          for (const { row, from } of rows) {
+            if (row.fileName === from) continue;
+            const moved = yield* Effect.promise(() => moveFile(from, row.fileName));
+            if (!moved) yield* log(`attachment ${row.id} not moved into its thread folder`);
+          }
           const caps = prefs();
           // The thread's document budget: the CLI re-sends every earlier document with each request.
           let documentBytes = priorDocuments;
-          return yield* Effect.forEach(rows, (row) =>
+          return yield* Effect.forEach(rows, ({ row }) =>
             Effect.promise(async (): Promise<TurnAttachment> => {
               const path = join(dir, row.fileName);
               let inline = await inlineFor(row.kind, row.size, path, caps);
@@ -579,6 +612,35 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
           Effect.orDie,
         );
 
+      const isFileAt = (name: string): Promise<boolean> =>
+        lstat(join(dir, name)).then(
+          (s) => s.isFile(),
+          () => false,
+        );
+
+      /**
+       * Boot: every sent attachment into its thread's folder. A row bound while files sat flat (before
+       * per-thread folders) has its file moved and its name updated; a row that already names its
+       * folder while its file is still flat (the process died between the bind and its move) gets the
+       * file moved. Returns how many files moved.
+       */
+      const reconcileFolders: Effect.Effect<number> = Effect.gen(function* () {
+        let moved = 0;
+        for (const row of yield* Attachments.listPlacements().pipe(withDb)) {
+          const want = row.threadId === null ? row.fileName : boundFileName(row.threadId, row.fileName);
+          const from = want !== row.fileName ? row.fileName : basename(row.fileName);
+          if (from === want) continue;
+          if (!(yield* Effect.promise(() => isFileAt(want))) && (yield* Effect.promise(() => isFileAt(from)))) {
+            if (yield* Effect.promise(() => moveFile(from, want))) moved += 1;
+          }
+          // The name follows the file only once it is in place: a failed move keeps the row pointing at it.
+          if (want !== row.fileName && (yield* Effect.promise(() => isFileAt(want)))) {
+            yield* Attachments.setFileName(row.id, want).pipe(withDb);
+          }
+        }
+        return moved;
+      });
+
       const collectGarbage: Effect.Effect<number> = Effect.gen(function* () {
         let collected = 0;
         const count = (removed: boolean) => {
@@ -610,6 +672,9 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
           yield* log(`returned ${orphanedBinds.length} attachment(s) to pending`);
         }
 
+        const moved = yield* reconcileFolders;
+        if (moved > 0) yield* log(`moved ${moved} attachment(s) into their thread folder`);
+
         const cutoff = new Date(Date.now() - PENDING_TTL_MS).toISOString();
         const expired = yield* Attachments.pendingOlderThan(cutoff).pipe(withDb);
         for (const row of expired) {
@@ -620,13 +685,25 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
         }
 
         const known = new Set(yield* Attachments.listFileNames().pipe(withDb));
+        const isDirectory = (path: string) =>
+          Effect.promise(() => lstat(path).then((s) => s.isDirectory(), () => false));
         const entries = yield* Effect.promise(() => readdir(dir).catch(() => [] as string[]));
         for (const entry of entries) {
           if (entry === PARTIAL_DIR || known.has(entry)) continue;
           const path = join(dir, entry);
-          const isDir = yield* Effect.promise(() => lstat(path).then((s) => s.isDirectory(), () => false));
-          // Only files are ever written here; anything else is left alone.
-          if (isDir) continue;
+          if (yield* isDirectory(path)) {
+            // A thread's folder: its unknown files go, then the folder itself when left empty.
+            // Any other directory is left alone.
+            if (attachmentThreadFolder(entry) === null) continue;
+            const inner = yield* Effect.promise(() => readdir(path).catch(() => [] as string[]));
+            for (const name of inner) {
+              const innerPath = join(path, name);
+              if (known.has(`${entry}/${name}`) || (yield* isDirectory(innerPath))) continue;
+              count(yield* Effect.promise(() => removeQuietly(innerPath)));
+            }
+            yield* Effect.promise(() => rmdir(path).catch(() => undefined));
+            continue;
+          }
           count(yield* Effect.promise(() => removeQuietly(path)));
         }
 

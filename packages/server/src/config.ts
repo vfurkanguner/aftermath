@@ -647,10 +647,22 @@ const testRemoveTimeout = (env: NodeJS.ProcessEnv): number | undefined => {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
 
-/** Under the data dir: committed attachment files, `<id>.<ext>`. Created `0700`. */
+/**
+ * Under the data dir: committed attachment files. Created `0700`. A pending one sits flat,
+ * `<id>.<ext>`; one sent in a thread sits in that thread's folder, `<threadFolder>/<id>.<ext>`
+ * (`attachmentThreadFolder`), the only part a sandboxed turn of that thread may read.
+ */
 export const ATTACHMENTS_DIR = "attachments";
 /** Under `ATTACHMENTS_DIR`: in-progress uploads, `<id>`. Emptied at boot. */
 export const PARTIAL_DIR = ".partial";
+/** A thread id usable as one path segment: no separator, no dot (so never `.partial`, `.` or `..`). */
+const THREAD_FOLDER_SHAPE = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * A thread's folder under `ATTACHMENTS_DIR` (its id, which is a UUID), or null for an id that is
+ * not one safe path segment: such a thread's attachments stay flat and its turns read none.
+ */
+export const attachmentThreadFolder = (threadId: string): string | null =>
+  THREAD_FOLDER_SHAPE.test(threadId) ? threadId : null;
 /** A committed attachment never sent within this long is collected at the next boot (24 h). */
 export const PENDING_TTL_MS = 86_400_000;
 /**
