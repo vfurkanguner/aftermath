@@ -9,7 +9,8 @@
 // - a `path:line` in a chat message is plain text, or opens the file without going to the line;
 // - an external change to a clean open file is not picked up; a dirty one is silently replaced
 //   instead of showing the conflict bar;
-// - a write into a card's worktree goes through while that card's agent runs.
+// - a write into a card's worktree goes through while that card's agent runs;
+// - closing the Editor tab or trashing a folder drops unsaved buffers without the app's confirm.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
@@ -203,6 +204,54 @@ test("editor-open-path-line-from-chat", async () => {
   await expect(code(e.page)).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
   await expect(activeLine(e.page)).toHaveText("export const c = 3;", { timeout: UI_MS });
   await screenshot(e.page, "editor-open-path-line-from-chat", "opened");
+});
+
+// Follow-ups 5.1: unsaved buffers are never dropped without the app's own confirm. Closing the
+// Editor side tab asks in a ConfirmDialog (not the native window.confirm); trashing a folder says
+// how many unsaved open files go with it.
+test("editor-unsaved-guards-close-tab-and-trash", async () => {
+  test.setTimeout(90_000);
+  const e = await setupP10(tr);
+  seedFiles(e.repo);
+  await openEditor(e, "editor guard chat");
+  const page = e.page;
+  await openPath(page, "src/app.ts");
+  await typeAtEnd(page, "export const unsaved = 1;");
+  await expect(docTab(page, "src/app.ts")).toHaveAttribute("data-dirty", "true");
+
+  // Close the Editor side tab: the app's dialog asks; Cancel keeps the tab and the buffer.
+  const editorTab = page.locator('[data-testid="side-tab"][data-kind="editor"]');
+  const tabId = await editorTab.getAttribute("data-tab-id");
+  const closeButton = page.locator(`[data-testid="side-tab-close"][data-tab-id="${tabId}"]`);
+  await editorTab.hover();
+  await closeButton.click();
+  const closeAsk = page.getByTestId("editor-close-tab-confirm");
+  await expect(closeAsk).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("editor-close-tab-confirm-text")).toHaveText("Unsaved changes in 1 file are lost.");
+  await screenshot(page, "editor-unsaved-guards-close-tab-and-trash", "close-ask");
+  await page.getByTestId("editor-close-tab-confirm-cancel").click();
+  await expect(closeAsk).toHaveCount(0);
+  await expect(page.getByTestId("editor-tab")).toBeVisible();
+  await expect(docTab(page, "src/app.ts")).toHaveAttribute("data-dirty", "true");
+
+  // Trash the folder holding it: the confirm counts the unsaved file. Cancel leaves it all.
+  await treeRow(page, "src").click({ button: "right" });
+  await page.getByTestId("editor-tree-menu").getByText("Move to Trash").click();
+  await expect(page.getByTestId("editor-confirm")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("editor-confirm-text")).toContainText("unsaved changes in 1 file open here are lost");
+  await page.getByTestId("editor-confirm-cancel").click();
+  await expect(page.getByTestId("editor-confirm")).toHaveCount(0);
+  await expect(treeRow(page, "src/app.ts")).toBeVisible();
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe(APP_TS);
+
+  // Close again and Discard: the tab goes, and nothing was written.
+  await editorTab.hover();
+  await closeButton.click();
+  await expect(closeAsk).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("editor-close-tab-confirm-confirm").click();
+  await expect(editorTab).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("editor-tab")).toHaveCount(0);
+  expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe(APP_TS);
 });
 
 test("editor-refuses-write-in-running-card-worktree", async () => {
