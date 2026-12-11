@@ -17,6 +17,11 @@ describe("isTestPath", () => {
     "src/__tests__/a.ts",
     "tests/card.e2e.ts",
     "apps/web/tests/login.e2e.tsx",
+    // 2026-12-11: test folders at any depth (a Test-stage edit to a test helper is not product).
+    "apps/web/tests/helpers.ts",
+    "packages/server/test/helpers/db.ts",
+    "packages/x/src/__mocks__/fs.ts",
+    "packages/x/tests/fixtures/card.json",
   ])("%s is a test file", (p) => expect(isTestPath(p)).toBe(true));
   it.each([
     "src/a.ts",
@@ -29,6 +34,14 @@ describe("isTestPath", () => {
     // Only the repo-root e2e/ folder is a test folder: a deeper one may hold product code.
     "packages/x/src/e2e/runtime.ts",
     "apps/web/e2e/helpers/x.ts",
+    // A test folder's scripts, manifests and tool configs decide what runs: product.
+    "packages/x/test/run.sh",
+    "packages/x/tests/package.json",
+    "packages/x/test/vitest.config.ts",
+    "packages/x/test/.eslintrc.json",
+    // Only exact folder names.
+    "packages/x/src/testing/a.ts",
+    "packages/x/src/contest/a.ts",
   ])("%s is not a test file", (p) => expect(isTestPath(p)).toBe(false));
 
   it("a spec-named file in a deeper e2e/ folder is still a test (by its name)", () => {
@@ -58,7 +71,6 @@ describe("isTestPath", () => {
       "apps/ios/Sources/Tests.swift",
       "apps/ios/Sources/NoiseTests.swift.orig",
       "apps/ios/TestsSupport/a.swift",
-      "apps/web/tests/helpers.ts",
       // Xcode projects are product, even when they only add a test target or sit under Tests.
       "apps/ios/Aftermath.xcodeproj/project.pbxproj",
       "apps/ios/AftermathTests.xcodeproj/project.pbxproj",

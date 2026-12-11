@@ -85,6 +85,19 @@ export const CARD_METRICS_DDL: ReadonlyArray<string> = [
     WHEN NEW.auto_rounds = 0 AND OLD.auto_rounds > 0 BEGIN ${log("owner", "NULL")}; END`,
 ];
 
+/**
+ * 2026-12-11 (board steward): the merge transition value of a card held while main is red. No
+ * `merge_state` takes it (the card is `waiting`): it is written by `recordStewardStall` after the
+ * state's own row, and the next merge state the trigger logs (`merging`, `queued`) clears it.
+ */
+export const MAIN_RED_STALL = "main-red";
+
+/** A stall the steward's own state names (a red-main hold), logged as one more transition. */
+export const recordStewardStall = (cardId: string, field: "merge", value: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql.unsafe(`INSERT INTO card_transitions (card_id, at, field, value) VALUES (?, ${NOW}, ?, ?)`, [cardId, field, value]),
+  ).pipe(Effect.asVoid, Effect.orDie);
+
 /** Migration `0058_card_metrics`. Idempotent. */
 export const cardMetricsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

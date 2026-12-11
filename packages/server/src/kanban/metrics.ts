@@ -101,7 +101,12 @@ const IMPLEMENT_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resu
 const OWNER_RUN_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "reply", "setup"]);
 const NEEDS_OWNER: ReadonlySet<string> = new Set([...NEEDS_YOU_KINDS, "merge-conflict", "merge-failed"]);
 /** The merge states that stop a card for the owner, as stall reasons. */
-const MERGE_STALLS: Readonly<Record<string, string>> = { conflict: "merge-conflict", failed: "merge-failed" };
+const MERGE_STALLS: Readonly<Record<string, string>> = {
+  conflict: "merge-conflict",
+  failed: "merge-failed",
+  // 2026-12-11 (board steward): held while main is red (`recordStewardStall`); clears by itself.
+  "main-red": "main-red",
+};
 /** An owner action this close after a stall cleared still counts as what cleared it (the clear is written after the action). */
 const OWNER_SLACK_MS = 5_000;
 

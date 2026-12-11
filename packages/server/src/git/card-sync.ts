@@ -88,6 +88,8 @@ export interface CardSyncStep {
   readonly recordBase: boolean;
   readonly note: string | null;
   readonly wait: string | null;
+  /** 2026-12-11 (board steward): the conflict a Review or Test run stopped on (with `wait`), else null. */
+  readonly conflict: { readonly main: string; readonly mainSha: string } | null;
   readonly activity: string | null;
 }
 
@@ -98,6 +100,7 @@ export const cardSyncStep = (turn: CardSyncTurn, result: CardSyncResult): CardSy
     recordBase: result.kind === "base-moved",
     note: action.kind === "note" ? action.note : null,
     wait: action.kind === "wait" ? action.message : null,
+    conflict: action.kind === "wait" && result.kind === "conflict" ? { main: result.main, mainSha: result.mainSha } : null,
     activity: cardSyncActivity(result),
   };
 };
