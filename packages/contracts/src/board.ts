@@ -920,6 +920,40 @@ export class GoalPlanRefused extends Schema.TaggedError<GoalPlanRefused>()("Goal
 export const GoalSettings = Schema.Struct({ projectId: Schema.String, autoApprove: Schema.Boolean });
 export type GoalSettings = typeof GoalSettings.Type;
 
+/**
+ * Risk policy (2026-12-12): how much review and test effort a card's change gets. `light` (docs
+ * only, tests only, small copy/style): a review that reports only what blocks, no follow-up card,
+ * and no Test (e2e) step (the merge check still runs). `normal`: the full path. `strict` (auth,
+ * credentials, billing, user data, security, and what the project's policy names): the full path
+ * with the test-writing turn always on, and, when the policy asks, the owner's Merge before it
+ * joins the merge queue.
+ */
+export const RISK_LEVELS = ["light", "normal", "strict"] as const;
+export const RiskLevel = Schema.Literals(RISK_LEVELS);
+export type RiskLevel = typeof RiskLevel.Type;
+export const RISK_LEVEL_LABELS: Readonly<Record<RiskLevel, string>> = { light: "Light", normal: "Normal", strict: "Strict" };
+/** The stricter of two levels. */
+export const stricterRisk = (a: RiskLevel, b: RiskLevel): RiskLevel =>
+  RISK_LEVELS.indexOf(a) >= RISK_LEVELS.indexOf(b) ? a : b;
+/** The policy file's name: at a project's root or in any folder (it covers that folder's tree). */
+export const RISK_POLICY_FILE = ".aftermath-risk.json";
+
+/**
+ * A card's risk level: what its change got from the policy (`computed`, with its reasons, at most
+ * `RISK_REASONS_MAX`, read at its last review's start; null: not read yet), the owner's raise
+ * (`raised`), and `level`, the stricter of both (what the pipeline follows). `ownerApproval`: the
+ * policy holds this strict change in Merge for the owner's Merge.
+ */
+export const CardRisk = Schema.Struct({
+  level: RiskLevel,
+  computed: Schema.NullOr(RiskLevel),
+  reasons: Schema.Array(Schema.String),
+  raised: Schema.NullOr(RiskLevel),
+  ownerApproval: Schema.Boolean,
+});
+export type CardRisk = typeof CardRisk.Type;
+export const RISK_REASONS_MAX = 5;
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -1032,6 +1066,8 @@ export const BoardCard = Schema.Struct({
    * of its message, which `attentionNote` may cut off: its title, read from the whole message.
    */
   harnessCard: Schema.optionalKey(Schema.String),
+  /** Risk policy: the card's level and why. Absent: never read (no review started) and not raised. */
+  risk: Schema.optionalKey(CardRisk),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -1497,6 +1533,11 @@ export const CardMetrics = Schema.Struct({
    * Absent on a row recorded before Metrics 2.
    */
   rateLimit: Schema.optionalKey(CardRateLimit),
+  /**
+   * Risk policy: the card's risk level (`CardRisk.level`) when it was read; null: never read.
+   * Absent on a row recorded before the risk policy.
+   */
+  risk: Schema.optionalKey(Schema.NullOr(RiskLevel)),
   /** True: the card is gone; this is its last `card_metrics` row (appended when it was deleted). */
   recorded: Schema.Boolean,
 });
@@ -1518,6 +1559,20 @@ export const StallReasonCount = Schema.Struct({
   medianMs: Schema.NullOr(NonNegativeInt),
 });
 export type StallReasonCount = typeof StallReasonCount.Type;
+
+/** Risk policy: one risk level's share of the window (cards with no level read count as `normal`). */
+export const RiskLevelMetrics = Schema.Struct({
+  level: RiskLevel,
+  cards: NonNegativeInt,
+  merged: NonNegativeInt,
+  /** Merged with 0 fix rounds, of this level's merged cards, 0..100; null: none merged. */
+  firstPassYieldPct: Schema.NullOr(Schema.Number),
+  /** Σ known cost of this level's cards. */
+  costUsd: Schema.Number,
+  /** Mean known cost of this level's finished cards; null: none finished with a known cost. */
+  costPerFinishedCardUsd: Schema.NullOr(Schema.Number),
+});
+export type RiskLevelMetrics = typeof RiskLevelMetrics.Type;
 
 export const BoardMetricsAggregates = Schema.Struct({
   cards: NonNegativeInt,
@@ -1552,6 +1607,8 @@ export const BoardMetricsAggregates = Schema.Struct({
    * reason), newest first; a key with no card is absent.
    */
   behind: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  /** Risk policy: first-pass yield and cost split by risk level, light → strict (every level, even with no card). */
+  byRisk: Schema.Array(RiskLevelMetrics),
 });
 export type BoardMetricsAggregates = typeof BoardMetricsAggregates.Type;
 
@@ -1774,6 +1831,16 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String, archived: Schema.Boolean, withChildren: Schema.optionalKey(Schema.Boolean) },
     success: BoardCard,
     error: Schema.Union([CardNotFound, CardBusy, CardInvalid, DbError]),
+  }),
+  /**
+   * Risk policy (the owner's only): raises the card's risk level to `raised` (null: back to the
+   * policy's own level). A raise never lowers it: the card follows the stricter of the policy's
+   * level and the raise. Read by the pipeline at its next step.
+   */
+  Rpc.make("SetCardRisk", {
+    payload: { cardId: Schema.String, raised: Schema.NullOr(RiskLevel) },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
   }),
   Rpc.make("UndoStart", {
     payload: { cardId: Schema.String, runId: Schema.String },
