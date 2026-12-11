@@ -24,6 +24,7 @@ import {
   primaryAction,
   reviewCountTone,
   secondaryActions,
+  testsCount,
 } from "./card-drawer/drawer-status";
 import { cn } from "@/lib/utils";
 import { ActivitySection, ProgressSection, RunsSection } from "./card-drawer/history-sections";
@@ -138,7 +139,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const lastError = detail !== null ? runsError(detail) : null;
   const findings = detail?.review?.report?.findings.length ?? 0;
   const reviewTone = reviewCountTone(detail?.review?.report?.verdict);
-  const failed = detail?.testReport?.failed ?? 0;
+  const failed = testsCount(live?.badge, detail?.testReport);
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
 
@@ -290,7 +291,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
           </TabsContent>
 
           <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
-            {detail !== null && detail.review !== null && live !== undefined ? (
+            {/* Nothing until the detail is read: a reviewed card never flashes "No review yet". */}
+            {detail === null ? null : detail.review !== null && live !== undefined ? (
               <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} />
             ) : (
               <EmptyState icon="review" title={COPY.noReview} description={COPY.noReviewHint} />

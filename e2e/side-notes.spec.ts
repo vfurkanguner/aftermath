@@ -10,10 +10,14 @@
 // - Export writes the wrong name or the old text;
 // - `@` does not list notes, or the mention reaches the agent as something other than the note's
 //   text inlined (or not at all).
+// Follow-ups 5.2:
+// - the list is read once per window, so another window's edit never shows and a stale draft
+//   saved here writes over it;
+// - the server lets an archived note, or an edit based on an older version, be written.
 import { readdirSync } from "node:fs";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { sha12 } from "./helpers/media";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeTracker, newTracker, openColumn, openThreadPanel, p11, setupP10, setWindowSize, threadOf, UI_MS, WIDE_WINDOW, type P10Env } from "./helpers/phase11";
 
 const { screenshot, record, writeReport } = p11;
@@ -247,3 +251,83 @@ test("notes-mention-into-message", async () => {
   );
   await screenshot(page, "notes-mention-into-message", "sent");
 });
+
+/** Calls a note RPC, returning the failure's reason (or "ok"). */
+async function noteRpc(page: Page, tag: string, payload: unknown): Promise<string> {
+  const session = await rpcSession(page);
+  try {
+    const exit = await session.call(tag, payload);
+    return exit.ok ? "ok" : String(exit.error?.["reason"] ?? exit.tag);
+  } finally {
+    session.close();
+  }
+}
+
+test("notes-server-refuses-archived-and-stale-edits", async () => {
+  test.setTimeout(60_000);
+  const { e } = await setup("notes server chat");
+  const page = e.page;
+  const id = await makeNote(page, e.projectId, "Plan", "v1");
+  const base = (await listNotes(page, e.projectId)).find((n) => n.id === id) as StoredNote & { updatedMs: number };
+
+  // Another window saves from the version both loaded; a save still based on it is refused.
+  await new Promise((r) => setTimeout(r, 5));
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Plan", body: "v2 from A", baseUpdatedMs: base.updatedMs })).toBe("ok");
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Plan", body: "v1 plus B", baseUpdatedMs: base.updatedMs })).toBe("stale");
+  expect((await listNotes(page, e.projectId)).find((n) => n.id === id)?.body).toBe("v2 from A");
+
+  // An archived note is read-only for every client until restored.
+  expect((await rawRpc(page, "SetNoteArchived", { id, archived: true })).ok).toBe(true);
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Plan", body: "changed" })).toBe("archived");
+  expect((await listNotes(page, e.projectId)).find((n) => n.id === id)?.body).toBe("v2 from A");
+  expect((await rawRpc(page, "SetNoteArchived", { id, archived: false })).ok).toBe(true);
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Plan", body: "changed" })).toBe("ok");
+});
+
+test("notes-other-window-edit-reloads-and-never-overwritten", async () => {
+  test.setTimeout(90_000);
+  const { e } = await setup("notes two windows chat");
+  const page = e.page;
+  const id = await makeNote(page, e.projectId, "Shared plan", "first text");
+  await openNotes(page);
+  await expect(rows(page)).toHaveText(["Shared plan"], { timeout: UI_MS });
+
+  // Another window edits the note: showing the scope again reloads it (search finds the new body,
+  // and the note opens with it).
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Shared plan", body: "edited elsewhere" })).toBe("ok");
+  await page.getByTestId("notes-scope-global").click();
+  await page.getByTestId("notes-scope-project").click();
+  await page.getByTestId("notes-search").fill("elsewhere");
+  await expect(rows(page)).toHaveText(["Shared plan"], { timeout: UI_MS });
+  await page.getByTestId("notes-search").fill("");
+  await rowOf(page, id).locator("button").click();
+  await expect(body(page)).toHaveText("edited elsewhere", { timeout: UI_MS });
+
+  // While it is open here, the other window saves again; typing here is refused as stale (its
+  // text is kept), and Load latest shows the other window's version.
+  expect(await noteRpc(page, "UpdateNote", { id, title: "Shared plan", body: "second edit elsewhere" })).toBe("ok");
+  await body(page).click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.type(" mine");
+  const view = page.getByTestId("note-view");
+  await expect(view).toHaveAttribute("data-save", "failed", { timeout: UI_MS });
+  await expect(page.getByTestId("note-save-status")).toHaveText("Changed in another window: this edit isn't saved");
+  expect((await listNotes(page, e.projectId)).find((n) => n.id === id)?.body).toBe("second edit elsewhere");
+  await screenshot(page, "notes-other-window-edit-reloads-and-never-overwritten", "stale");
+
+  await page.getByTestId("note-load-latest").click();
+  await expect(body(page)).toHaveText("second edit elsewhere", { timeout: UI_MS });
+  await expect(page.getByTestId("note-load-latest")).toHaveCount(0);
+  await expect(view).toHaveAttribute("data-save", "saved");
+
+  // Edits from the latest version save.
+  await body(page).click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.type(" and mine");
+  await page.keyboard.press("Meta+s");
+  await expect
+    .poll(async () => (await listNotes(page, e.projectId)).find((n) => n.id === id)?.body, { timeout: UI_MS })
+    .toBe("second edit elsewhere and mine");
+  await expect(view).toHaveAttribute("data-save", "saved", { timeout: UI_MS });
+});
+

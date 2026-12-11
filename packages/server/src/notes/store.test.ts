@@ -93,16 +93,16 @@ test("create, read back, update; an unchanged save keeps updated_at", async () =
       expect(created.updatedMs).toBe(created.createdMs);
 
       yield* tick;
-      expect(yield* Notes.update(id, "Plan for today", "# Hello")).toBe(true);
+      expect(yield* Notes.update(id, "Plan for today", "# Hello")).toBe("ok");
       expect(must(yield* Notes.get(id)).updatedMs).toBe(created.updatedMs);
 
       yield* tick;
-      expect(yield* Notes.update(id, "Plan", "# Hello\n\nmore")).toBe(true);
+      expect(yield* Notes.update(id, "Plan", "# Hello\n\nmore")).toBe("ok");
       const edited = must(yield* Notes.get(id));
       expect(edited).toMatchObject({ title: "Plan", body: "# Hello\n\nmore", createdMs: created.createdMs });
       expect(edited.updatedMs).toBeGreaterThan(created.updatedMs);
 
-      expect(yield* Notes.update("nope", "x", "y")).toBe(false);
+      expect(yield* Notes.update("nope", "x", "y")).toBe("missing");
       expect(Option.isNone(yield* Notes.get("nope"))).toBe(true);
     }),
   );
@@ -163,6 +163,44 @@ test("archive keeps the note (listed, with its time) and restore brings it back"
       expect(yield* Notes.setArchived(id, false)).toBe(true);
       expect(must(yield* Notes.get(id))).toMatchObject({ archivedMs: null, body: "body" });
       expect(yield* Notes.setArchived("nope", true)).toBe(false);
+    }),
+  );
+});
+
+test("an archived note is not edited until restored", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const p = yield* project(dir);
+      const id = yield* Notes.create(p, "t", "body");
+      yield* Notes.setArchived(id, true);
+      expect(yield* Notes.update(id, "t", "changed")).toBe("archived");
+      expect(must(yield* Notes.get(id)).body).toBe("body");
+      yield* Notes.setArchived(id, false);
+      expect(yield* Notes.update(id, "t", "changed")).toBe("ok");
+      expect(must(yield* Notes.get(id)).body).toBe("changed");
+    }),
+  );
+});
+
+test("an edit based on an older version than the stored one is refused (stale)", async () => {
+  const dir = freshDir();
+  await boot(
+    dir,
+    Effect.gen(function* () {
+      const p = yield* project(dir);
+      const id = yield* Notes.create(p, "t", "v1");
+      const base = must(yield* Notes.get(id)).updatedMs;
+      yield* tick;
+      // Window A saves from the version it loaded.
+      expect(yield* Notes.update(id, "t", "v2 from A", base)).toBe("ok");
+      // Window B still holds v1: its save would drop A's edit.
+      expect(yield* Notes.update(id, "t", "v1 plus B", base)).toBe("stale");
+      expect(must(yield* Notes.get(id)).body).toBe("v2 from A");
+      // From the current version it saves.
+      const current = must(yield* Notes.get(id)).updatedMs;
+      expect(yield* Notes.update(id, "t", "v3", current)).toBe("ok");
     }),
   );
 });

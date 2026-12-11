@@ -7,6 +7,7 @@ import {
   openingTab,
   primaryAction,
   reviewCountTone,
+  testsCount,
   RUN_STATE_LABEL,
   secondaryActions,
   type DrawerActionSet,
@@ -115,6 +116,13 @@ describe("drawer-status: UI 5 follow-ups", () => {
     expect(reviewCountTone("approve")).toBe("neutral");
     expect(reviewCountTone(null)).toBe("neutral");
     expect(reviewCountTone(undefined)).toBe("neutral");
+  });
+
+  test("the Tests tab counts the failures it lists: none while the card is in test-error", () => {
+    const report = { failed: 3 } as Parameters<typeof testsCount>[1];
+    expect(testsCount(null, report)).toBe(3);
+    expect(testsCount("test-error", report)).toBe(0);
+    expect(testsCount(null, null)).toBe(0);
   });
 
   test("every run state reads in words, capitalised", () => {

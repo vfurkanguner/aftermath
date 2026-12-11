@@ -11,6 +11,7 @@ import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   createNote,
+  loadNotes,
   NOTE_FAILURE_COPY,
   noteFileName,
   noteMatches,
@@ -26,7 +27,7 @@ import { agoText } from "@/scm/scm-view";
 import { onTabClosed, type SideTab } from "../side-tabs-store";
 import type { SaveStatus } from "./autosave";
 import { NoteEditor } from "./note-editor";
-import { autosaveOf, noteTextNow, saveFailureOf } from "./note-drafts";
+import { adoptStored, autosaveOf, beginEdit, discardDraft, noteTextNow, saveFailureOf } from "./note-drafts";
 
 /*
  * The side panel's Notes tab (owner request 2026-12-10): the current project's markdown notes (or
@@ -139,7 +140,8 @@ function NoteList({
   onNew: () => void;
 }) {
   const [query, setQuery] = useState(mem.query);
-  const matching = notes.filter((n) => noteMatches(n, query));
+  // The text as the owner has it (an unsaved or failed draft included), as the open editor shows it.
+  const matching = notes.filter((n) => noteMatches(noteTextNow(n), query));
   const live = matching.filter((n) => n.archivedMs === null);
   const archived = matching.filter((n) => n.archivedMs !== null).sort((a, b) => (b.archivedMs ?? 0) - (a.archivedMs ?? 0));
   const now = Date.now();
@@ -239,6 +241,7 @@ function NoteView({
   focusTitle,
   onBack,
   onNotice,
+  onReload,
 }: {
   note: Note;
   mem: TabMemory;
@@ -246,14 +249,31 @@ function NoteView({
   focusTitle: boolean;
   onBack: () => void;
   onNotice: (text: string | null) => void;
+  /** Shows the note again as stored (after its draft was dropped). */
+  onReload: () => void;
 }) {
   const save = autosaveOf(note.id);
   const status = useSyncExternalStore(save.subscribe, save.status);
-  const [draft, setDraft] = useState(() => noteTextNow(note));
+  const [draft, setDraft] = useState(() => {
+    beginEdit(note);
+    return noteTextNow(note);
+  });
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const archived = note.archivedMs !== null;
   const titleInput = useRef<HTMLInputElement>(null);
+  /** Bumped when a newer stored version replaces the shown text (the editor takes it anew). */
+  const [adopted, setAdopted] = useState(0);
+
+  // A newer version arrived (the tab's reload, after another window's edit) while nothing here is
+  // unsaved: show it, and edit from it, instead of saving over it as `stale` on the next keystroke.
+  useEffect(() => {
+    if (!adoptStored(note)) return;
+    const d = { title: note.title, body: note.body };
+    draftRef.current = d;
+    setDraft(d);
+    setAdopted((n) => n + 1);
+  }, [note]);
 
   // Leaving the note (back, another tab, closing the column) saves what is unsaved at once.
   useEffect(() => () => void save.flush(), [save]);
@@ -267,7 +287,15 @@ function NoteView({
     setDraft(d);
     save.edit(d);
   };
-  const failure = status === "failed" ? NOTE_FAILURE_COPY[saveFailureOf(note.id) ?? "db"] : null;
+  const failureReason = status === "failed" ? (saveFailureOf(note.id) ?? "db") : null;
+  const failure = failureReason === null ? null : NOTE_FAILURE_COPY[failureReason];
+  /** Another window stored a newer version: drop this draft and show that one. */
+  const loadLatest = async () => {
+    discardDraft(note.id);
+    // Fresh: a load already running (the tab's own) may predate the version that refused the save.
+    await loadNotes(note.projectId, { fresh: true });
+    onReload();
+  };
 
   const act = async (what: "pin" | "archive" | "restore") => {
     onNotice(null);
@@ -322,6 +350,9 @@ function NoteView({
           >
             {failure ?? STATUS_TEXT[status === "failed" ? "dirty" : status]}
           </span>
+          {failureReason === "stale" ? (
+            <ToolAction label="Load the latest version (drops this edit)" icon="refresh" testId="note-load-latest" onClick={() => void loadLatest()} />
+          ) : null}
           <ToolAction
             label={mem.preview ? "Edit" : "Preview"}
             icon={mem.preview ? "edit" : "preview"}
@@ -358,7 +389,7 @@ function NoteView({
       {/* The editor stays mounted under the preview: its undo history and selection are kept. */}
       <div className="min-h-0 flex-1" hidden={mem.preview}>
         <NoteEditor
-          key={`${note.id}:${archived ? "ro" : "rw"}`}
+          key={`${note.id}:${archived ? "ro" : "rw"}:${adopted}`}
           initial={draft.body}
           label={`Edit note ${noteTitleOf(draft)}`}
           readOnly={archived}
@@ -384,7 +415,10 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const rerender = () => setNonce((n) => n + 1);
   const [notice, setNotice] = useState<string | null>(null);
   const [focusTitleOf, setFocusTitleOf] = useState<string | null>(null);
-  const projectId = mem.scope === "project" ? chat.projectId : null;
+  const [viewNonce, setViewNonce] = useState(0);
+  // A chat with no project (a draft before one is chosen) has Global notes only.
+  const scope: Scope = chat.projectId === null ? "global" : mem.scope;
+  const projectId = scope === "project" ? chat.projectId : null;
   const { notes, load } = useNotes(projectId);
   const projectName = useWorkspace()?.projects.find((p) => p.project.id === chat.projectId)?.project.name ?? "this project";
   const open = mem.openId === null ? undefined : notes.find((n) => n.id === mem.openId);
@@ -407,14 +441,14 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   };
 
   return (
-    <div data-testid="notes-tab" data-scope={mem.scope} data-load={load} data-chat={chat.key} className="flex h-full min-h-0 flex-col">
+    <div data-testid="notes-tab" data-scope={scope} data-load={load} data-chat={chat.key} className="flex h-full min-h-0 flex-col">
       {open === undefined ? (
         <Toolbar aria-label="Notes" className="border-b border-border">
           <ToolbarGroup>
             <SegmentedControl
               aria-label="Notes of"
               data-testid="notes-scope"
-              value={mem.scope}
+              value={scope}
               onValueChange={(v) => {
                 mem.scope = v === "global" ? "global" : "project";
                 mem.openId = null;
@@ -422,7 +456,12 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
               }}
               className="h-7 [&>button]:h-6 [&>button]:px-2 [&>button]:text-ui-sm"
             >
-              <SegmentedControlItem value="project" data-testid="notes-scope-project" title={`Notes of ${projectName}`}>
+              <SegmentedControlItem
+                value="project"
+                data-testid="notes-scope-project"
+                disabled={chat.projectId === null}
+                title={chat.projectId === null ? "Choose a project for this chat to see its notes" : `Notes of ${projectName}`}
+              >
                 Project
               </SegmentedControlItem>
               <SegmentedControlItem value="global" data-testid="notes-scope-global" title="Notes of no project, shown in every chat">
@@ -445,7 +484,7 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       ) : null}
       {open !== undefined ? (
         <NoteView
-          key={open.id}
+          key={`${open.id}:${viewNonce}`}
           note={open}
           mem={mem}
           rerender={rerender}
@@ -455,9 +494,10 @@ export function NotesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
             openNote(null);
           }}
           onNotice={setNotice}
+          onReload={() => setViewNonce((n) => n + 1)}
         />
       ) : (
-        <NoteList key={mem.scope} notes={notes} load={load} mem={mem} rerender={rerender} onOpen={openNote} onNew={() => void newNote()} />
+        <NoteList key={scope} notes={notes} load={load} mem={mem} rerender={rerender} onOpen={openNote} onNew={() => void newNote()} />
       )}
     </div>
   );

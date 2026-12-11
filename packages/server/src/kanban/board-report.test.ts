@@ -285,6 +285,10 @@ describe("board_reports", () => {
         yield* usage(3, T0 - 48 * HOUR, 9);
         const period = yield* periodNumbers(project.id, T0 - 24 * HOUR, T0);
         expect(period).toEqual({ rateLimit: { pauses: 2, pausedMs: 90 * 60_000 }, costUsd: 1.25 });
+        // A turn stamped exactly at a report's time belongs to the period it ends, not the next.
+        yield* usage(4, T0 - 24 * HOUR, 5);
+        expect((yield* periodNumbers(project.id, T0 - 24 * HOUR, T0)).costUsd).toBe(1.25);
+        expect((yield* periodNumbers(project.id, T0 - 48 * HOUR, T0 - 24 * HOUR)).costUsd).toBe(5);
 
         // The first report covers the day before; the next starts where it ended.
         const first = yield* makeReport({ projectId: project.id, runId: null, nowMs: T0, stuck: [] });

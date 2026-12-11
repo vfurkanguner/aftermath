@@ -4,9 +4,11 @@ import { call } from "./connection";
 
 /*
  * Notes in the renderer (the side panel's Notes tab, and the composer's `@` menu). One list per
- * scope (a project id, or Global), loaded on first use and kept up to date by this window's own
- * writes: notes are the owner's alone (owner-remote RPCs), so nothing else changes them while a
- * window shows them except another window, which the next load (a tab opening) picks up.
+ * scope (a project id, or Global), kept up to date by this window's own writes: notes are the
+ * owner's alone (owner-remote RPCs), so nothing else changes them while a window shows them except
+ * another window. A scope is (re)loaded each time a Notes tab shows it and each time the `@` menu
+ * opens, so a failed load is retried and another window's edits are picked up; a save made from
+ * an older version than the stored one is refused by the server (`stale`), never written over it.
  */
 
 /** The Global scope's key (a project id is never empty). */
@@ -44,32 +46,73 @@ const put = (scope: string, next: NotesState): void => {
   emit();
 };
 
+/** Counts this window's note writes; `writtenAt` holds each note's last one. */
+let writes = 0;
+const writtenAt = new Map<string, number>();
+
 /** A note the server returned replaces the one held (or joins its scope's list). */
 const upsert = (note: Note): void => {
+  writtenAt.set(note.id, ++writes);
   const scope = scopeKey(note.projectId);
   const cur = scopes.get(scope) ?? EMPTY;
   put(scope, { ...cur, notes: sortNotes([...cur.notes.filter((n) => n.id !== note.id), note]) });
 };
 
-/** (Re)loads a scope's notes from the server. */
-export const loadNotes = async (projectId: string | null): Promise<void> => {
+/**
+ * A finished load's list, merged with what is held: a note written in this window while the load
+ * ran (`fresh`) keeps the written version, and stays listed if the server read the list before it
+ * existed. Every other note is the server's.
+ */
+export const mergeLoaded = (held: readonly Note[], loaded: readonly Note[], fresh: (id: string) => boolean): Note[] => {
+  const kept = held.filter((n) => fresh(n.id));
+  const keptIds = new Set(kept.map((n) => n.id));
+  return sortNotes([...loaded.filter((n) => !keptIds.has(n.id)), ...kept]);
+};
+
+/** Each scope's load in flight. */
+const inflight = new Map<string, Promise<void>>();
+
+/** (Re)loads a scope's notes from the server (one load at a time per scope). */
+export const loadNotes = async (projectId: string | null, opts: { readonly fresh?: boolean } = {}): Promise<void> => {
   const scope = scopeKey(projectId);
+  const running = inflight.get(scope);
+  if (running !== undefined) {
+    // A load already runs: wait for it. `fresh` (the owner asked for the latest) then reads again,
+    // since that load may have started before what it is asked for was stored.
+    await running;
+    if (opts.fresh !== true) return;
+    return loadNotes(projectId, opts);
+  }
+  const load = runLoad(projectId, scope).finally(() => inflight.delete(scope));
+  inflight.set(scope, load);
+  return load;
+};
+
+const runLoad = async (projectId: string | null, scope: string): Promise<void> => {
   const cur = scopes.get(scope) ?? EMPTY;
-  if (cur.load === "loading") return;
+  const startedAt = writes;
   put(scope, { ...cur, load: "loading" });
   const r = await call((c) => c.ListNotes({ projectId }));
   const now = scopes.get(scope) ?? EMPTY;
-  put(scope, r.ok ? { notes: sortNotes(r.value), load: "done" } : { ...now, load: "failed" });
+  put(
+    scope,
+    r.ok
+      ? { notes: mergeLoaded(now.notes, r.value, (id) => (writtenAt.get(id) ?? 0) > startedAt), load: "done" }
+      : { ...now, load: "failed" },
+  );
 };
 
-/** A scope's notes; the first reader loads them. */
+/** A scope's notes as held now (outside React). */
+export const notesNow = (projectId: string | null): NotesState => scopes.get(scopeKey(projectId)) ?? EMPTY;
+
+/** A scope's notes; each reader that subscribes (a Notes tab showing the scope) reloads them. */
 export const useNotes = (projectId: string | null): NotesState => {
   const scope = scopeKey(projectId);
   const read = useCallback(() => scopes.get(scope) ?? EMPTY, [scope]);
   const sub = useCallback(
     (cb: () => void) => {
       const off = subscribe(cb);
-      if ((scopes.get(scope) ?? EMPTY).load === "idle") void loadNotes(projectId);
+      void loadNotes(projectId);
       return off;
     },
     [scope, projectId],
@@ -79,14 +122,14 @@ export const useNotes = (projectId: string | null): NotesState => {
 
 /**
  * A scope's notes without loading them until `active` (the composer's `@` menu opens): a chat that
- * never mentions a note never asks for them.
+ * never mentions a note never asks for them. Each opening reloads them (a failed load is retried).
  */
 export const useNotesWhen = (projectId: string | null, active: boolean): NotesState => {
   const scope = scopeKey(projectId);
   const read = useCallback(() => scopes.get(scope) ?? EMPTY, [scope]);
   const state = useSyncExternalStore(subscribe, read);
   useEffect(() => {
-    if (active && (scopes.get(scope) ?? EMPTY).load === "idle") void loadNotes(projectId);
+    if (active) void loadNotes(projectId);
   }, [active, scope, projectId]);
   return state;
 };
@@ -109,8 +152,9 @@ const settle = (r: { ok: true; value: Note } | { ok: false; error: unknown }): N
 export const createNote = async (projectId: string | null, title: string, body = ""): Promise<NoteResult> =>
   settle(await call((c) => c.CreateNote({ projectId, title, body })));
 
-export const updateNote = async (id: string, title: string, body: string): Promise<NoteResult> =>
-  settle(await call((c) => c.UpdateNote({ id, title, body })));
+/** `baseUpdatedMs`: the version the edit started from; the server refuses it once another was stored. */
+export const updateNote = async (id: string, title: string, body: string, baseUpdatedMs?: number): Promise<NoteResult> =>
+  settle(await call((c) => c.UpdateNote({ id, title, body, baseUpdatedMs })));
 
 export const setNotePinned = async (id: string, pinned: boolean): Promise<NoteResult> =>
   settle(await call((c) => c.SetNotePinned({ id, pinned })));
@@ -123,6 +167,8 @@ export const NOTE_FAILURE_COPY: Readonly<Record<NoteFailureReason | "offline", s
   db: "Couldn't save the note",
   "not-found": "This note no longer exists",
   "too-large": "This note is too large to save",
+  archived: "This note is archived: restore it to edit",
+  stale: "Changed in another window: this edit isn't saved",
   offline: "Not connected: the note isn't saved yet",
 };
 

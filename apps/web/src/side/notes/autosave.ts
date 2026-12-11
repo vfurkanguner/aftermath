@@ -20,6 +20,8 @@ export interface Autosave {
   readonly edit: (draft: NoteDraft) => void;
   /** Saves now whatever is unsaved; resolves once nothing is in flight. */
   readonly flush: () => Promise<void>;
+  /** Drops the unsaved text (a save in flight still ends); the status is `saved` again. */
+  readonly discard: () => void;
   readonly subscribe: (cb: () => void) => () => void;
 }
 
@@ -91,6 +93,12 @@ export const makeAutosave = (opts: AutosaveOptions): Autosave => {
       }, opts.delayMs);
     },
     flush,
+    discard: () => {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      pending = null;
+      if (inFlight === null) setStatus("saved");
+    },
     subscribe: (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);

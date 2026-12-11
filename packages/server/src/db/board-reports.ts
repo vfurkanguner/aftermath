@@ -63,6 +63,8 @@ export const insertReport = (report: BoardReport, runId: string | null) =>
 /**
  * The period's numbers the cards' metrics do not hold by time: the rate-limit requeues made in it
  * (and how long each waited, up to now) and $ of every turn of the project in it (chats included).
+ * The period is half-open, (since, now]: back-to-back reports (the next one's `since` is this
+ * one's time) never count a requeue or a turn stamped exactly at a report's time twice.
  */
 export const periodNumbers = (projectId: string, sinceMs: number, nowMs: number) =>
   Effect.gen(function* () {
@@ -72,9 +74,9 @@ export const periodNumbers = (projectId: string, sinceMs: number, nowMs: number)
     const runs = yield* sql<{ readonly requestedAt: string; readonly startedAt: string | null; readonly endedAt: string | null }>`
       SELECT r.requested_at AS requestedAt, r.started_at AS startedAt, r.ended_at AS endedAt
       FROM card_runs r JOIN cards c ON c.id = r.card_id
-      WHERE c.project_id = ${projectId} AND r.rate_limit_streak > 0 AND r.requested_at >= ${since} AND r.requested_at <= ${until}`;
+      WHERE c.project_id = ${projectId} AND r.rate_limit_streak > 0 AND r.requested_at > ${since} AND r.requested_at <= ${until}`;
     const cost = yield* sql<{ readonly usd: number | null }>`SELECT SUM(cost_usd) AS usd FROM usage_turns
-      WHERE project_id = ${projectId} AND at_ms >= ${sinceMs} AND at_ms <= ${nowMs}`;
+      WHERE project_id = ${projectId} AND at_ms > ${sinceMs} AND at_ms <= ${nowMs}`;
     return {
       rateLimit: { pauses: runs.length, pausedMs: runs.reduce((n, r) => n + pauseMs(r, nowMs), 0) },
       costUsd: cost[0]?.usd ?? 0,

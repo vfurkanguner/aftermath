@@ -6,6 +6,17 @@ vi.mock("../side-layout-store", () => ({ getSideLayout: () => ({ rightOpen: true
 vi.mock("../side-keys", () => ({ refocusColumn: () => undefined }));
 const settings = { browser: { claudeUsesBrowser: true, agentAllowlist: [], tabCap: 8 } };
 vi.mock("@/data/accounts", () => ({ appSettingsNow: () => settings, useAppSettings: () => settings }));
+/** The workspace's listeners (`onWorkspace`), fired by `workspaceOf`. */
+const workspaceListeners: ((w: { projects: { threads: { id: string }[] }[] }) => void)[] = [];
+vi.mock("@/data/store", () => ({
+  onWorkspace: (l: (w: { projects: { threads: { id: string }[] }[] }) => void) => {
+    workspaceListeners.push(l);
+    return () => void workspaceListeners.splice(workspaceListeners.indexOf(l), 1);
+  },
+}));
+const workspaceOf = (...threadIds: string[]): void => {
+  for (const l of [...workspaceListeners]) l({ projects: [{ threads: threadIds.map((id) => ({ id })) }] });
+};
 
 /*
  * The browser tabs' renderer store (several tabs per chat, 2026-12-10): every Browser side tab is
@@ -62,8 +73,16 @@ const state = (chatKey: string, tabId: string, url: string, title: string): Brow
 
 let storage = memoryStorage();
 
+/** The window's own listeners (`pagehide`, `beforeunload`). */
+let windowListeners = new Map<string, () => void>();
+
 const boot = async (b: ReturnType<typeof makeBridge>) => {
-  vi.stubGlobal("window", { aftermathShell: { browser: b.bridge }, localStorage: storage });
+  vi.stubGlobal("window", {
+    aftermathShell: { browser: b.bridge },
+    localStorage: storage,
+    addEventListener: (type: string, l: () => void) => void windowListeners.set(type, l),
+    removeEventListener: (type: string) => void windowListeners.delete(type),
+  });
   const tabs = await import("../side-tabs-store");
   const store = await import("./browser-store");
   const stop = store.installBrowserEvents();
@@ -74,6 +93,8 @@ beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   storage = memoryStorage();
+  windowListeners = new Map();
+  workspaceListeners.splice(0);
   settings.browser.tabCap = 8;
 });
 
@@ -205,4 +226,55 @@ test("the strip's title is the page's, else its host, else Browser", async () =>
   expect(store.browserTabTitle(undefined, "Browser")).toBe("Browser");
   expect(store.browserTabTitle(state("t", "x", "http://127.0.0.1:5173/p", ""), "Browser")).toBe("127.0.0.1:5173");
   expect(store.browserTabTitle(state("t", "x", "http://a.test/", " Docs "), "Browser")).toBe("Docs");
+});
+
+test("quitting saves at once what is waiting for the debounced save", async () => {
+  const b = makeBridge();
+  const { tabs } = await boot(b);
+  const a = tabs.openTabOfKind("t1", "browser");
+  b.fire({ type: "state", state: state("t1", a, "http://127.0.0.1:1/a", "A") });
+  expect(storage.data.get(STORE)).toBeUndefined();
+  windowListeners.get("pagehide")?.();
+  expect(Object.keys(JSON.parse(storage.data.get(STORE) ?? "{}"))).toEqual(["t1"]);
+});
+
+test("a deleted thread's browser tabs are dropped, restored or not; a brand-new thread's are kept", async () => {
+  storage.data.set(
+    STORE,
+    JSON.stringify({ gone: { tabs: [{ id: "st-g", url: "http://a.test/", title: "" }], selected: null }, kept: { tabs: [{ id: "st-k", url: "", title: "" }], selected: null } }),
+  );
+  const b = makeBridge();
+  const { tabs, stop } = await boot(b);
+  expect(tabs.sideTabsOf("gone")).toHaveLength(1);
+  workspaceOf("kept", "later");
+  expect(tabs.sideTabsOf("gone")).toHaveLength(0);
+  expect(b.bridge.close).toHaveBeenCalledWith("gone", "st-g");
+  expect(tabs.sideTabsOf("kept")).toHaveLength(1);
+  // A draft just became thread "new": the workspace has not listed it yet.
+  tabs.openTabOfKind("new", "browser");
+  tabs.openTabOfKind("later", "browser");
+  workspaceOf("kept", "later");
+  expect(tabs.sideTabsOf("new")).toHaveLength(1);
+  // "later" is deleted.
+  workspaceOf("kept", "new");
+  expect(tabs.sideTabsOf("later")).toHaveLength(0);
+  expect(tabs.sideTabsOf("new")).toHaveLength(1);
+  stop();
+});
+
+test("past the saved-chats cap, the chats changed longest ago are the ones dropped", async () => {
+  const keys = Array.from({ length: 41 }, (_, i) => `c${i}`);
+  const saved = Object.fromEntries(keys.map((k) => [k, { tabs: [{ id: `st-${k}`, url: "", title: "" }], selected: null }]));
+  storage.data.set(STORE, JSON.stringify(saved));
+  const b = makeBridge();
+  const { stop } = await boot(b);
+  // c0 is the oldest saved, but the owner uses it now.
+  b.fire({ type: "state", state: state("c0", "st-c0", "http://a.test/", "") });
+  vi.advanceTimersByTime(1000);
+  const out = Object.keys(JSON.parse(storage.data.get(STORE) ?? "{}"));
+  expect(out).toHaveLength(40);
+  expect(out).toContain("c0");
+  expect(out).not.toContain("c1");
+  expect(out.at(-1)).toBe("c0");
+  stop();
 });

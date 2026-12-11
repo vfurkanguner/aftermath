@@ -126,6 +126,8 @@ interface Tab {
    * every one's allowlist. Per op, so one op ending never lifts the guard of another still running.
    */
   readonly ops: Set<AgentOp>;
+  /** The saved page's load an unloaded tab started when its view was made (settles once it stops). */
+  pageLoad: Promise<void> | null;
 }
 
 interface Chat {
@@ -205,6 +207,7 @@ export class BrowserPanes {
       lastUsed: Date.now(),
       console: makeConsoleRing(),
       ops: new Set(),
+      pageLoad: null,
     };
     chat.tabs.push(tab);
     chat.selected ??= id;
@@ -241,10 +244,10 @@ export class BrowserPanes {
     const entries = saved.history?.entries.filter((e) => isWeb(e.url)) ?? [];
     if (saved.history !== null && entries.length === saved.history.entries.length && entries.length > 0) {
       const index = Math.min(Math.max(0, saved.history.index), entries.length - 1);
-      void wc.navigationHistory.restore({ entries, index }).catch(() => undefined);
+      tab.pageLoad = wc.navigationHistory.restore({ entries, index }).catch(() => undefined);
     } else if (isWeb(saved.url)) {
-      void wc.loadURL(saved.url).catch(() => undefined);
-    }
+      tab.pageLoad = wc.loadURL(saved.url).catch(() => undefined);
+    } else tab.pageLoad = null;
     this.throttle(tab);
     return view;
   }
@@ -350,8 +353,20 @@ export class BrowserPanes {
     // Next to its opener, as browsers do.
     chat.tabs.splice(chat.tabs.indexOf(tab), 1);
     chat.tabs.splice(chat.tabs.indexOf(opener) + 1, 0, tab);
-    this.ensureView(tab, opener.projectId);
+    // The opener's running ops guard the new tab too until its first load ends: a server redirect
+    // there off an op's allowlist is refused, as it would be in the opener.
+    const inherited = [...opener.ops];
+    for (const op of inherited) tab.ops.add(op);
+    const view = this.ensureView(tab, opener.projectId);
     for (const op of opener.ops) op.opened.push(tab.id);
+    if (inherited.length > 0) {
+      const release = (): void => {
+        for (const op of inherited) tab.ops.delete(op);
+        this.throttle(tab);
+      };
+      if (view === null) release();
+      else void this.within(tab.pageLoad ?? Promise.resolve()).then(release);
+    }
     if (foreground) chat.selected = tab.id;
     this.send({ type: "tab-opened", chatKey: tab.chatKey, tabId: tab.id, activate: foreground && opener.shown });
     if (foreground) this.send({ type: "selected", chatKey: tab.chatKey, tabId: tab.id });
@@ -709,8 +724,12 @@ export class BrowserPanes {
       return parts.filter((p) => p !== "").join(" ");
     };
     try {
-      // An unloaded tab loads its page again before anything reads it.
-      if (reloading) await this.stopped(wc);
+      // An unloaded tab loads its page again before anything reads it: the restore is awaited
+      // itself (it may not have started loading yet, so `isLoading` alone would not wait).
+      if (reloading) {
+        await this.within(tab.pageLoad ?? Promise.resolve());
+        await this.stopped(wc);
+      }
       if (command.op !== "open" && command.op !== "navigate" && offList()) {
         return answer(false, BROWSER_COPY.offList(wc.getURL()), { url: wc.getURL() });
       }
@@ -865,6 +884,19 @@ export class BrowserPanes {
     });
     try {
       return await Promise.race([dbg.sendCommand(method, params), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Waits for `work`, at most the load timeout. */
+  private async within(work: Promise<unknown>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, LOAD_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([work.then(() => undefined, () => undefined), timeout]);
     } finally {
       clearTimeout(timer);
     }
