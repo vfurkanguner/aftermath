@@ -34,12 +34,22 @@ import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardToolbar } from "./board-toolbar";
-import { clearBoardFilters, getBoardFilter, getGoalFilter, matchesGoal, revealPlan, useBoardView } from "./board-ui-store";
+import {
+  clearBoardFilters,
+  getBoardFilter,
+  getBoardView,
+  getGoalFilter,
+  matchesGoal,
+  revealPlan,
+  setBoardFilter,
+  useBoardView,
+} from "./board-ui-store";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
 import { droppableIdsAt, type MeasurableDroppable, refreshShapes } from "./drag-shapes";
-import { GoalLanes, laneCellColumn } from "./goal-lanes";
+import { crossesLane, GoalLanes, laneCellColumn } from "./goal-lanes";
+import { laneOf } from "./goal-view";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
 const DRAG_CLICK_GUARD_MS = 250;
@@ -244,6 +254,12 @@ const computeDrop = (
   const shown = getShownLists(projectId);
   const from = shownPosition(projectId, cardId);
   if (targetId === cardId) return from === null ? null : { cardId, column: from.column, index: from.index };
+  // Group by goal: a cell or card of another lane is refused (a drag never changes a card's goal).
+  if (getBoardView(projectId) === "goals") {
+    const dragged = getBoardCard(projectId, cardId);
+    const over = getBoardCard(projectId, targetId);
+    if (dragged !== undefined && crossesLane(targetId, laneOf(dragged), over === undefined ? null : laneOf(over))) return previous;
+  }
   // A column, or a swimlane's cell of one (Goals 2): the end of that column.
   const dropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);
   if (dropColumn !== null) {
@@ -496,8 +512,11 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       if (cardId === null) return;
       drag.current?.release();
       // Filter-hidden cards still hold their slots: a drop index (and a keyboard drag's arrows)
-      // would count cards the owner cannot see. A drag shows the whole board (the goal filter too).
-      clearBoardFilters(projectId);
+      // would count cards the owner cannot see. A drag shows the whole board (the goal filter too),
+      // except in Group by goal: there the goal filter only hides other lanes, which a drag never
+      // reaches, and bringing them back would move the lanes under the pointer.
+      if (getBoardView(projectId) === "goals") setBoardFilter(projectId, "");
+      else clearBoardFilters(projectId);
       const from = shownPosition(projectId, cardId);
       drag.current = { cardId, from, release: holdLists(projectId) };
       setDropIndicator(projectId, from === null ? null : { cardId, column: from.column, index: from.index });
