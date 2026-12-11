@@ -220,19 +220,28 @@ public struct NewChatDraft: Codable, Equatable, Sendable {
     public var canSend: Bool { projectId != nil && !isEmpty }
 }
 
-/// A picked photo, kept until it is sent: its file (in the app's drafts folder) and how it uploads.
+/// A picked photo or file, kept until it is sent: its file (in the app's drafts folder) and how it
+/// uploads. `size` is nil on a draft kept before files could be picked (then the file's size is read).
 public struct DraftAttachment: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let file: String
     public let name: String
     public let mime: String
+    public var size: Int?
 
-    public init(id: String = UUID().uuidString, file: String, name: String, mime: String) {
+    public init(id: String = UUID().uuidString, file: String, name: String, mime: String, size: Int? = nil) {
         self.id = id
         self.file = file
         self.name = name
         self.mime = mime
+        self.size = size
     }
+
+    /// The kind it is declared as (the host judges again by the bytes): what its chip draws.
+    public var kind: String { AttachmentKinds.declared(mime: mime, name: name) }
+
+    /// A photo shows as a thumbnail; anything else as a file chip.
+    public var isImage: Bool { kind == "image" }
 }
 
 /// `CreateCard`'s columns.
@@ -370,6 +379,9 @@ public struct NewChatResult: Equatable, Sendable {
 public enum NewChat {
     public static let promptTitleMax = 60
     public static let cardTitleMax = 120
+    /// `MAX_ATTACHMENTS_PER_MESSAGE`.
+    public static let maxAttachments = 10
+    public static let attachmentsFull = "Up to \(maxAttachments) attachments per message"
     static let fallbackTitle = "New chat"
     static let placeholder = try! NSRegularExpression(pattern: #"\[(?:Image|Pasted text|File|Video) #\d+[^\]]*\]"#, options: [.caseInsensitive])
 
@@ -459,11 +471,7 @@ public enum NewChat {
                 default: return "The Mac refused the card (\(reason))."
                 }
             case "AttachmentRejected":
-                switch reason {
-                case "too-large": return "A photo is too large."
-                case "unsupported-type", "type-mismatch": return "A photo's type isn't supported."
-                default: return "A photo couldn't be uploaded."
-                }
+                return AttachmentRejection(f)?.words ?? "Upload failed"
             default:
                 return f.message
             }
@@ -490,23 +498,50 @@ public enum AttachmentUpload {
         .object(["attachmentId": .string(attachmentId), "offset": .number(Double(offset)), "bytes": .string(bytes.base64EncodedString())])
     }
 
-    /// The attachment's id. A failure discards the half-made upload (best effort) and throws.
-    public static func upload(_ data: Data, name: String, mime: String, via client: RpcClient) async throws -> String {
-        guard let id = try await client.call(RpcTag.beginAttachment, beginPayload(name: name, mime: mime, size: data.count))?["attachmentId"]?.stringValue else {
+    /// Uploads bytes held in memory (a photo). A failure discards the half-made upload (best effort) and throws.
+    public static func upload(_ data: Data, name: String, mime: String, via client: RpcClient) async throws -> CommittedAttachment {
+        try await upload(size: data.count, name: name, mime: mime, via: client) { offset, count in
+            data.subdata(in: offset ..< offset + count)
+        }
+    }
+
+    /// Uploads a file on disk (any picked document), read one chunk at a time so a 100 MB file is
+    /// never held in memory whole.
+    public static func upload(file url: URL, name: String, mime: String, via client: RpcClient) async throws -> CommittedAttachment {
+        let size = try (FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try await upload(size: size, name: name, mime: mime, via: client) { offset, count in
+            try handle.seek(toOffset: UInt64(offset))
+            let chunk = try handle.read(upToCount: count) ?? Data()
+            guard chunk.count == count else { throw RpcFailure.badResponse("the file changed while uploading") }
+            return chunk
+        }
+    }
+
+    /// `BeginAttachment`, the chunks in order (`read(offset, count)`), `CommitAttachment`. A failure
+    /// discards the half-made upload (best effort) and throws.
+    public static func upload(size: Int, name: String, mime: String, via client: RpcClient, read: (Int, Int) throws -> Data) async throws -> CommittedAttachment {
+        guard let id = try await client.call(RpcTag.beginAttachment, beginPayload(name: name, mime: mime, size: size))?["attachmentId"]?.stringValue else {
             throw RpcFailure.badResponse("no attachment id")
         }
         do {
             var offset = 0
-            while offset < data.count {
-                let end = min(offset + chunkBytes, data.count)
-                _ = try await client.call(RpcTag.appendAttachmentChunk, chunkPayload(attachmentId: id, offset: offset, bytes: data.subdata(in: offset ..< end)))
-                offset = end
+            while offset < size {
+                let count = min(chunkBytes, size - offset)
+                _ = try await client.call(RpcTag.appendAttachmentChunk, chunkPayload(attachmentId: id, offset: offset, bytes: try read(offset, count)))
+                offset += count
             }
-            _ = try await client.call(RpcTag.commitAttachment, .object(["attachmentId": .string(id)]))
-            return id
+            let ref = try await client.call(RpcTag.commitAttachment, .object(["attachmentId": .string(id)]))
+            return CommittedAttachment(ref, fallbackId: id)
         } catch {
             _ = try? await client.call(RpcTag.discardAttachment, .object(["attachmentId": .string(id)]))
             throw error
         }
+    }
+
+    /// Removes a committed attachment that won't be sent (best effort; a sent or unknown id is a no-op).
+    public static func discard(_ attachmentId: String, via client: RpcClient) async {
+        _ = try? await client.call(RpcTag.discardAttachment, .object(["attachmentId": .string(attachmentId)]))
     }
 }

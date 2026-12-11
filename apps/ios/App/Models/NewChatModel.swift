@@ -57,6 +57,10 @@ final class NewChatModel {
         host = other
         draft = DraftStore.chat(other.id) ?? NewChatDraft()
         error = nil
+        uploaded = [:]
+        failures = [:]
+        secretsWarned = nil
+        secretNotice = nil
         loadOptions()
     }
 
@@ -78,7 +82,21 @@ final class NewChatModel {
 
     var canSend: Bool { draft.canSend && choice != nil && !sending && host.isConnected }
 
+    /// What each attachment uploaded to: kept between a Send that only warned and the next, so the
+    /// second Send doesn't upload again. Keyed by the draft attachment's id.
+    private var uploaded: [String: CommittedAttachment] = [:]
+    /// An attachment the host refused, by its id: its chip says why ("Too large — PDFs up to 25 MB").
+    private(set) var failures: [String: String] = [:]
+    /// The secret files the owner was warned of (their ids): Send again with the same set sends.
+    private var secretsWarned: String?
+    /// The warning shown before a text file with secrets is sent (the desktop's rule: the first
+    /// Send warns, the second sends).
+    private(set) var secretNotice: String?
+
+    var canAttachMore: Bool { draft.attachments.count < NewChat.maxAttachments }
+
     func addPhoto(_ data: Data, name: String, mime: String) {
+        guard canAttachMore else { error = NewChat.attachmentsFull; return }
         guard let kept = DraftStore.keep(data, name: name, mime: mime) else {
             error = "The photo couldn't be kept."
             return
@@ -86,15 +104,44 @@ final class NewChatModel {
         draft.attachments.append(kept)
     }
 
-    func removePhoto(_ a: DraftAttachment) {
+    /// Files from the document picker (any type), copied into the draft; the host judges each by its
+    /// bytes at Send.
+    func addFiles(_ urls: [URL]) {
+        for url in urls {
+            guard canAttachMore else { error = NewChat.attachmentsFull; return }
+            guard let kept = DraftStore.keep(fileAt: url) else {
+                error = "\(url.lastPathComponent) couldn't be read."
+                continue
+            }
+            draft.attachments.append(kept)
+        }
+    }
+
+    func remove(_ a: DraftAttachment) {
         draft.attachments.removeAll { $0.id == a.id }
         DraftStore.removeFile(a.file)
+        failures[a.id] = nil
+        if let ref = uploaded.removeValue(forKey: a.id) {
+            let conn = host.connection
+            Task { if let client = try? await conn.connectedClient() { await AttachmentUpload.discard(ref.id, via: client) } }
+        }
+        refreshSecretNotice()
     }
 
     func clearError() { error = nil }
 
-    /// Send: photos up, `CreateThread`, the first message. On success the draft is gone and the
-    /// result says which thread to open (and the words, when the first message didn't go).
+    /// The warning for the uploaded files with secrets, while the owner has been warned of exactly them.
+    private func refreshSecretNotice() {
+        let items = draft.attachments.compactMap { a in uploaded[a.id].flatMap { $0.secrets.isEmpty ? nil : (a, $0.secrets) } }
+        let key = items.map(\.0.id).joined(separator: " ")
+        guard !key.isEmpty, key == secretsWarned else { secretNotice = nil; return }
+        secretNotice = items.map { AttachmentKinds.secretWarning(name: $0.0.name, secrets: $0.1) }.joined(separator: "; ")
+            + ". Send again to send it anyway, or remove it."
+    }
+
+    /// Send: attachments up, `CreateThread`, the first message. On success the draft is gone and the
+    /// result says which thread to open (and the words, when the first message didn't go). A text
+    /// file the host found secrets in stops the first Send with a warning; the next one sends.
     func send() async -> (threadId: String, unsent: String?, unsentError: String?)? {
         guard canSend, let choice, let projectId = draft.projectId else { return nil }
         sending = true
@@ -104,22 +151,57 @@ final class NewChatModel {
         do {
             let client = try await host.connection.connectedClient()
             var ids: [String] = []
-            for (i, a) in draft.attachments.enumerated() {
-                status = "Uploading photo \(i + 1) of \(draft.attachments.count)…"
-                guard let data = DraftStore.data(a) else { throw RpcFailure.badResponse("photo missing") }
-                ids.append(try await AttachmentUpload.upload(data, name: a.name, mime: a.mime, via: client))
+            let all = draft.attachments
+            for (i, a) in all.enumerated() {
+                if let done = uploaded[a.id] { ids.append(done.id); continue }
+                status = "Uploading \(a.isImage ? "photo" : "file") \(i + 1) of \(all.count)…"
+                failures[a.id] = nil
+                do {
+                    let ref: CommittedAttachment
+                    if a.isImage {
+                        guard let data = DraftStore.data(a) else { throw RpcFailure.badResponse("photo missing") }
+                        ref = try await AttachmentUpload.upload(data, name: a.name, mime: a.mime, via: client)
+                    } else {
+                        ref = try await AttachmentUpload.upload(file: DraftStore.url(a), name: a.name, mime: a.mime, via: client)
+                    }
+                    uploaded[a.id] = ref
+                    ids.append(ref.id)
+                } catch {
+                    guard let refused = AttachmentRejection(error) else { throw error }
+                    failures[a.id] = refused.words
+                    throw AttachmentFailed(name: a.name, words: refused.words)
+                }
+            }
+            let secretIds = all.filter { !(uploaded[$0.id]?.secrets.isEmpty ?? true) }.map(\.id).joined(separator: " ")
+            if !secretIds.isEmpty, secretsWarned != secretIds {
+                secretsWarned = secretIds
+                refreshSecretNotice()
+                return nil
             }
             status = "Starting…"
             let result = try await NewChat.start(text: text, projectId: projectId, choice: choice, attachmentIds: ids, via: client)
-            // The photos went with it; the next chat keeps the project and the choices.
+            // The attachments went with it; the next chat keeps the project and the choices.
             DraftStore.clearChat(host.id)
             draft = NewChatDraft(projectId: projectId, choice: draft.choice)
+            uploaded = [:]
+            failures = [:]
+            secretsWarned = nil
+            secretNotice = nil
             return (result.threadId, result.sendError == nil ? nil : text, result.sendError.map { NewChat.words($0, hostName: host.name) })
+        } catch let failed as AttachmentFailed {
+            self.error = "\(failed.name): \(failed.words)"
+            return nil
         } catch {
             self.error = NewChat.words(error, hostName: host.name)
             return nil
         }
     }
+}
+
+/// An attachment the host refused at Send: the sheet names it.
+private struct AttachmentFailed: Error {
+    let name: String
+    let words: String
 }
 
 /// One new-card sheet: title, description, the column and the same options; Create makes the card,
