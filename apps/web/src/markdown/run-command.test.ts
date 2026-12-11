@@ -190,3 +190,20 @@ describe("commandsToLookUp", () => {
     }
   });
 });
+
+describe("commandLines: redirections in labeled shell fences", () => {
+  test("`2>&1`, `&>` and `>|` keep the block's lines and its open/complete result", () => {
+    for (const block of [
+      "make 2>&1 | tee log",
+      "make 2>&1 | while read l; do echo $l; done",
+      "make &>log\nif true; then echo ok; fi",
+      "echo hi >|out",
+      "cmd 2>&1 | grep x\nfor f in a; do echo $f; done",
+    ]) {
+      expect(commandLines(block), block).toEqual(block.split("\n"));
+    }
+    for (const block of ["make 2>&1 &&", "make 2>&1 | while read l; do", "cmd 2>&1 |"]) {
+      expect(commandLines(block), block).toBeNull();
+    }
+  });
+});

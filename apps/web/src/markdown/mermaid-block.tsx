@@ -415,7 +415,8 @@ function InlineCode(props: CodeProps) {
   const text = typeof props.children === "string" ? props.children : null;
   const ref = threadId === null || text === null || inLink ? null : parsePathLine(text);
   if (ref === null && scope !== null && text !== null && !inLink && chatPathCandidate(text) !== null) {
-    return <ChatPathCode scope={scope} editorThreadId={threadId} text={text} codeProps={props} />;
+    // The Editor opens on the chat's thread; in the card drawer, on the card's (as its review findings do).
+    return <ChatPathCode scope={scope} editorThreadId={threadId ?? scope.threadId} text={text} codeProps={props} />;
   }
   if (threadId === null || ref === null) return createElement(DefaultCode, props);
   return (

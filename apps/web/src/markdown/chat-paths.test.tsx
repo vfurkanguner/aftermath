@@ -66,12 +66,16 @@ describe("chatPathCandidate", () => {
   });
 });
 
-const inChat = (node: React.ReactNode, threadId: string | null = "th1") =>
+const inChat = (node: React.ReactNode) =>
   renderToStaticMarkup(
-    <CodeRunThreadContext.Provider value={threadId}>
-      <PathScopeContext.Provider value={{ projectId: null, threadId: threadId ?? "th1" }}>{node}</PathScopeContext.Provider>
+    <CodeRunThreadContext.Provider value="th1">
+      <PathScopeContext.Provider value={{ projectId: null, threadId: "th1" }}>{node}</PathScopeContext.Provider>
     </CodeRunThreadContext.Provider>,
   );
+
+/** The card drawer: no chat (no ▶), paths read from the card's thread if it has one, else the project. */
+const inDrawer = (node: React.ReactNode, cardThreadId: string | null) =>
+  renderToStaticMarkup(<PathScopeContext.Provider value={{ projectId: "p1", threadId: cardThreadId }}>{node}</PathScopeContext.Provider>);
 
 describe("inline code naming a path", () => {
   test("an existing file: Open, Show in Finder and (in the checkout) Open in Editor", () => {
@@ -97,11 +101,14 @@ describe("inline code naming a path", () => {
     expect(inChat(<MarkdownCode>~/never-asked.zip</MarkdownCode>)).not.toContain("<button");
   });
 
-  test("without a chat (the card drawer) there is no Editor action; without a scope, no lookup", () => {
+  test("in the card drawer the Editor opens on the card's thread (none without one); without a scope, no lookup", () => {
     answers.set("src/app.ts", { path: "src/app.ts", kind: "file", openable: true, editorPath: "src/app.ts" });
-    const drawer = inChat(<MarkdownCode>src/app.ts</MarkdownCode>, null);
-    expect(drawer).toContain('data-testid="chat-path-open"');
-    expect(drawer).not.toContain('data-testid="chat-path-editor"');
+    const withThread = inDrawer(<MarkdownCode>src/app.ts</MarkdownCode>, "card-thread");
+    expect(withThread).toContain('data-testid="chat-path-open"');
+    expect(withThread).toContain('data-testid="chat-path-editor"');
+    const noThread = inDrawer(<MarkdownCode>src/app.ts</MarkdownCode>, null);
+    expect(noThread).toContain('data-testid="chat-path-open"');
+    expect(noThread).not.toContain('data-testid="chat-path-editor"');
     expect(renderToStaticMarkup(<MarkdownCode>src/app.ts</MarkdownCode>)).not.toContain("<button");
   });
 });
