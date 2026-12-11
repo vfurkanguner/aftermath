@@ -5,25 +5,26 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import type { CaptureBrowser } from "./auth-browser";
 import { streamValues } from "./board";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeAccountName, type FakeIssuer } from "./fake-oidc";
+import { FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer } from "./fake-oidc";
 import { DATA_KEY_FILE, type Instance, KEYCHAIN_DIR, openStandIn, STAND_IN_KEY_FILE, UI_MS } from "./phase14";
 import { openSettings } from "./phase9";
 
 /*
  * Phase 14's real pairing, in one place (remote-access Tasks 5/6 built the flow; Task 11 review
- * M7): a Google sign-in through the fake issuer, remote access turned on, one pairing through the
- * UI (typed address, the client's Google round, both sides confirm, the owner ticks grants and
+ * M7): an Aftermath account sign-in through the fake auth Worker (spec 2026-12-11: the app is
+ * launched with `AFTERMATH_AUTH_URL` = `issuer.authUrl`), remote access turned on, one pairing through
+ * the UI (typed address, the client's account round, both sides confirm, the owner ticks grants and
  * approves), the client's own sealed device key opened, and a raw RPC socket through a client's
  * own `/remote/<hostId>/rpc` proxy. Specs that restate these steps should import them from here.
  */
 
 /** Copy the flow shows (spec, exact), restated from Tasks 5/6. */
 export const COPY_PAIR_A_DEVICE = "Pair a device";
-export const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+export const COPY_SIGN_IN_ACCOUNT = "Sign in";
 export const COPY_CONNECT = "Connect";
 export const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-/** Plan-chosen: the ceremony page after the pairing's Google round. */
-export const PAGE_PAIR_VERIFIED = "Google confirmed your account";
+/** Plan-chosen: the ceremony page after the pairing's account round. */
+export const PAGE_PAIR_VERIFIED = "Your Aftermath account confirmed you";
 /** The desktop main's capture of URLs it would open externally (`AFTERMATH_TEST_OPEN_EXTERNAL=capture`). */
 export const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const DB_FILE = "aftermath.db";
@@ -32,7 +33,7 @@ const PROXY_PREFIX = "/remote";
 const RPC_PATH = "/rpc";
 const RPC_TIMEOUT_MS = 10_000;
 
-/** The fake issuer and the capture browser a pairing's Google rounds go through. */
+/** The fake auth Worker and the capture browser a pairing's account rounds go through. */
 export type PairingAuth = { issuer: FakeIssuer; browser: CaptureBrowser };
 export type RemoteHostView = { on: boolean; hostId: string | null; hostPub: string | null; port: number | null; hostName: string; pairing: unknown };
 export type HostAddress = { hostId: string; port: number };
@@ -51,16 +52,16 @@ const query = (inst: Instance, sql: string, ...params: (string | number)[]): Rec
 export const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
-/** Settings → Sign-in, a fake client saved, then a full Google sign-in as `who`; Settings closed. */
-export async function signInGoogle(auth: PairingAuth, inst: Instance, who: FakeAccountName, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> {
+/** The env an instance needs for account sign-in: the fake Worker as its auth Worker, the browser captured. */
+export const accountEnv = (issuer: FakeIssuer): Record<string, string> => ({ AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" });
+
+/** Settings → Sign-in → Sign in: a full Aftermath account sign-in as `who` through the fake Worker; Settings closed. */
+export async function signInAccount(auth: PairingAuth, inst: Instance, who: FakeAccountName): Promise<void> {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(client.clientId);
-  await section.getByTestId("google-client-secret").fill(client.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
-  await section.getByTestId("sign-in-google").click();
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   auth.issuer.setNextLogin(who);
   const page = await auth.browser.follow((await capturedUrls(inst)).at(-1)!);
@@ -101,7 +102,7 @@ export async function turnOn(host: Instance): Promise<HostAddress> {
 
 /**
  * One real pairing: the host opens the window, the client types the host's address, does its
- * Google round as `who`, both sides confirm, the host ticks `grants` (a person's projects) and
+ * account round as `who`, both sides confirm, the host ticks `grants` (a person's projects) and
  * approves. Both end with Settings closed.
  */
 export async function pair(auth: PairingAuth, host: Instance, client: Instance, address: HostAddress, who: FakeAccountName, grants: string[]): Promise<void> {

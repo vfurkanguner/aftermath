@@ -1,0 +1,312 @@
+// Sign-in 3 (spec 2026-12-11, "Desktop" → Onboarding): the desktop's first-launch setup.
+//  - onboarding-first-launch: a first launch (no project, nothing stored) opens it at Welcome; this
+//    build has no auth Worker, so there is no Sign in step; the project step adds a repo through
+//    the folder picker; a relaunch mid-way reopens it at the same step; Finish closes it for good.
+//  - onboarding-skip-all: "Skip setup" closes it at once and a relaunch does not bring it back.
+//  - onboarding-existing-user-offer: an upgrade (projects already there, nothing stored) is only
+//    offered it, once: no dialog, a card; "Not now" and a relaunch show nothing.
+//  - onboarding-sign-in-fake-worker: with the fake OIDC Worker as `AFTERMATH_AUTH_URL`, Settings →
+//    "Run setup again" reopens it at Welcome with a Sign in step; signing in there goes through the
+//    Worker; the phone step then offers the same account, turns remote access on and shows the QR.
+//  - onboarding-every-theme: each step in all ten themes: title, description, the current step's
+//    label and the rows read (4.5:1), the frame's insets are equal; a PNG per theme and step.
+//
+// How this can fail (written before the code):
+// - existing specs find a modal over the window (the e2e default must keep it away);
+// - it opens for an existing user on upgrade, or the offer comes back after "Not now";
+// - Skip on a step, or Skip setup, is not stored, so a relaunch shows it again (or at Welcome);
+// - the Sign in step shows without a Worker, or Skip for now is missing on it;
+// - "Run setup again" does nothing, or opens it at the step it ended on.
+//
+// Safety: scratch homes only (launchApp), hidden windows, the fake Worker on loopback, no agent turn.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { streamValues } from "./helpers/board";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { disposeTracker, homeOf, launchTracked, newTracker, repoOf, type P10Home } from "./helpers/phase10";
+import { disposeInstances, type Instance, launchInstance } from "./helpers/phase14";
+import { accountEnv, capturedUrls, PAGE_SIGNED_IN } from "./helpers/phase14-pairing";
+import { addProjectRpc, openSettings } from "./helpers/phase9";
+import { stubFolderDialog } from "./helpers/project";
+import { target } from "./helpers/target";
+
+const UI_MS = 10_000;
+const SHOTS = join(import.meta.dirname, "artifacts", "sign-in-3-onboarding");
+/** Asks for onboarding as a real launch has it (every other spec's launch counts it as done). */
+const ONBOARDING_ON = { AFTERMATH_TEST_ONBOARDING: "" } as const;
+const STEPS_WITHOUT_WORKER = ["welcome", "agents", "project", "phone"];
+const STEPS_WITH_WORKER = ["welcome", "agents", "project", "sign-in", "phone"];
+
+const tr = newTracker();
+let live: Instance[] = [];
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+
+test.describe.configure({ mode: "serial" });
+test.afterEach(async () => {
+  await disposeTracker(tr);
+  await disposeInstances(live);
+  live = [];
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  issuer = undefined;
+});
+
+const shot = async (page: Page, name: string): Promise<void> => {
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+};
+
+const dialog = (page: Page): Locator => page.getByTestId("onboarding");
+
+/** The stepper's steps, in order. */
+const stepIds = (page: Page): Promise<string[]> =>
+  dialog(page).locator('[data-slot="stepper-step"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-step") ?? ""));
+
+/** The onboarding section of the server's settings, once `until` holds. */
+async function storedOnboarding(page: Page, until: (o: { status: string; step: string; finished: string[] }) => boolean) {
+  type O = { status: string; step: string; finished: string[] };
+  const values = (await streamValues(page, "WatchSettings", {}, { until: (v) => v.some((x) => until((x as { onboarding: O }).onboarding)), ms: UI_MS })) as { onboarding: O }[];
+  const hit = [...values].reverse().find((v) => until(v.onboarding));
+  if (hit === undefined) throw new Error(`onboarding never matched: ${JSON.stringify(values.at(-1)?.onboarding)}`);
+  return hit.onboarding;
+}
+
+const atStep = async (page: Page, step: string): Promise<void> => {
+  await expect(dialog(page)).toHaveAttribute("data-step", step, { timeout: UI_MS });
+};
+
+const launchFresh = (h: P10Home) => launchTracked(tr, h, ONBOARDING_ON);
+
+test("onboarding-first-launch", async () => {
+  test.setTimeout(180_000);
+  const h = homeOf(tr);
+  const first = await launchFresh(h);
+  const page = first.page;
+
+  // First launch: open at Welcome, no Sign in step (no Worker in this run), the stepper at 1.
+  await atStep(page, "welcome");
+  expect(await stepIds(page)).toEqual(STEPS_WITHOUT_WORKER);
+  await expect(dialog(page).locator('[aria-current="step"]')).toHaveAttribute("data-step", "welcome");
+  await expect(page.getByTestId("onboarding-skip-all")).toBeVisible();
+  await shot(page, "first-launch-welcome");
+  await storedOnboarding(page, (o) => o.status === "open");
+
+  // Agents: the accounts feature's state (the account CLI stand-in), and a skippable step.
+  await page.getByTestId("onboarding-continue").click();
+  await atStep(page, "agents");
+  await expect(page.getByTestId("onboarding-agents-status")).toBeVisible({ timeout: UI_MS });
+  await shot(page, "first-launch-agents");
+  await page.getByTestId("onboarding-skip").click();
+
+  // Project: added through the folder picker (stubbed), listed in the step and the sidebar.
+  await atStep(page, "project");
+  await expect(page.getByTestId("onboarding-project-none")).toBeVisible();
+  const repo = repoOf(tr);
+  await stubFolderDialog(first.app, repo);
+  await page.getByTestId("onboarding-project-add").click();
+  await expect(page.getByTestId("onboarding-project-row")).toHaveCount(1, { timeout: UI_MS });
+  await shot(page, "first-launch-project");
+  const stored = await storedOnboarding(page, (o) => o.step === "project");
+  expect(stored.finished).toEqual(["welcome"]);
+
+  // A relaunch mid-way reopens it at the same step, though a project is there now.
+  await first.app.close();
+  tr.apps.splice(tr.apps.indexOf(first), 1);
+  const again = await launchFresh(h);
+  await atStep(again.page, "project");
+  await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
+
+  // Phone: the download row; without a Worker, no "same account" row.
+  await again.page.getByTestId("onboarding-continue").click();
+  await atStep(again.page, "phone");
+  await expect(again.page.getByTestId("onboarding-phone-download")).toBeVisible();
+  await expect(again.page.getByTestId("onboarding-phone-qr-row")).toBeVisible();
+  await expect(again.page.getByTestId("onboarding-phone-account")).toHaveCount(0);
+  await expect(again.page.getByTestId("onboarding-continue")).toHaveText(/Finish/);
+  await shot(again.page, "first-launch-phone");
+
+  // Finish: gone, stored done with the steps gone through.
+  await again.page.getByTestId("onboarding-continue").click();
+  await expect(dialog(again.page)).toHaveCount(0, { timeout: UI_MS });
+  const done = await storedOnboarding(again.page, (o) => o.status === "done");
+  expect(done.finished).toEqual(["welcome", "project", "phone"]);
+
+  // Settings → General → Run setup again: back at Welcome.
+  const panel = await openSettings(again.page, "general");
+  await panel.getByTestId("settings-run-setup").click();
+  await expect(again.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
+  await atStep(again.page, "welcome");
+  await shot(again.page, "run-setup-again");
+});
+
+test("onboarding-skip-all", async () => {
+  test.setTimeout(120_000);
+  const h = homeOf(tr);
+  const first = await launchFresh(h);
+  await atStep(first.page, "welcome");
+  await first.page.getByTestId("onboarding-skip-all").click();
+  await expect(dialog(first.page)).toHaveCount(0, { timeout: UI_MS });
+  await storedOnboarding(first.page, (o) => o.status === "done");
+  await first.app.close();
+  tr.apps.splice(tr.apps.indexOf(first), 1);
+
+  const again = await launchFresh(h);
+  // The app is up and settled: the sidebar's Add project is there, and no setup over it.
+  await expect(again.page.getByTestId("add-project")).toBeVisible({ timeout: UI_MS });
+  await storedOnboarding(again.page, (o) => o.status === "done");
+  await expect(dialog(again.page)).toHaveCount(0);
+  await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
+});
+
+test("onboarding-existing-user-offer", async () => {
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  // An install from before onboarding: a project, nothing stored (the e2e default writes nothing).
+  const before = await launchTracked(tr, h);
+  await addProjectRpc(before.page, repoOf(tr));
+  await before.app.close();
+  tr.apps.splice(tr.apps.indexOf(before), 1);
+
+  const upgraded = await launchFresh(h);
+  const offer = upgraded.page.getByTestId("onboarding-offer");
+  await expect(offer).toBeVisible({ timeout: UI_MS });
+  await expect(dialog(upgraded.page)).toHaveCount(0);
+  await shot(upgraded.page, "existing-user-offer");
+  await upgraded.page.getByTestId("onboarding-offer-dismiss").click();
+  await expect(offer).toHaveCount(0, { timeout: UI_MS });
+  await storedOnboarding(upgraded.page, (o) => o.status === "done");
+  await upgraded.app.close();
+  tr.apps.splice(tr.apps.indexOf(upgraded), 1);
+
+  const later = await launchFresh(h);
+  await expect(later.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  await storedOnboarding(later.page, (o) => o.status === "done");
+  await expect(later.page.getByTestId("onboarding-offer")).toHaveCount(0);
+  await expect(dialog(later.page)).toHaveCount(0);
+});
+
+test("onboarding-sign-in-fake-worker", async () => {
+  test.skip(target() === "packaged", "the packaged app ignores test switches (the fake Worker's URL among them)");
+  test.setTimeout(180_000);
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  const a = await launchInstance("A", { env: { ...accountEnv(issuer), AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${Date.now().toString(16)}._tcp` } });
+  live.push(a);
+  const page = a.page;
+
+  // Settings → Run setup again: Welcome, now with the Sign in step.
+  const panel = await openSettings(page, "general");
+  await panel.getByTestId("settings-run-setup").click();
+  await atStep(page, "welcome");
+  expect(await stepIds(page)).toEqual(STEPS_WITH_WORKER);
+  for (const step of ["agents", "project", "sign-in"]) {
+    await page.getByTestId("onboarding-continue").click();
+    await atStep(page, step);
+  }
+
+  // Sign in: optional ("Skip for now"), and through the Worker in the browser.
+  await expect(page.getByTestId("onboarding-skip")).toHaveText("Skip for now");
+  await expect(page.getByTestId("onboarding-sign-in-state")).toHaveAttribute("data-signed-in", "false");
+  await shot(page, "sign-in-step");
+  const before = (await capturedUrls(a)).length;
+  await page.getByTestId("onboarding-sign-in").click();
+  await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
+  await expect(page.getByTestId("onboarding-sign-in-pending")).toBeVisible({ timeout: UI_MS });
+  issuer.setNextLogin("owner");
+  const authPage = await browser.follow((await capturedUrls(a)).at(-1)!);
+  await expect(authPage.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await authPage.close();
+  const owner = FAKE_ACCOUNTS.owner;
+  await expect(page.getByTestId("onboarding-sign-in-state")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-sign-in-state")).toHaveText(`${owner.name} · ${owner.email}`);
+  expect(issuer.requests().some((p) => p === "/auth" || p === "/authorize"), "the browser went to the Worker").toBe(true);
+  await shot(page, "sign-in-step-signed-in");
+
+  // Phone: the same account (remote access turned on from here), and the QR code.
+  await page.getByTestId("onboarding-continue").click();
+  await atStep(page, "phone");
+  const account = page.getByTestId("onboarding-phone-account");
+  await expect(account).toHaveAttribute("data-ready", "true", { timeout: UI_MS });
+  await page.getByTestId("onboarding-phone-remote-on").click();
+  await expect(account).toContainText(owner.email, { timeout: UI_MS });
+  await page.getByTestId("onboarding-phone-qr-show").click();
+  await expect(page.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
+  await shot(page, "phone-step-qr");
+  await page.getByTestId("onboarding-continue").click();
+  await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
+  const done = await storedOnboarding(page, (o) => o.status === "done");
+  expect(done.finished).toEqual(["welcome", "agents", "project", "sign-in", "phone"]);
+});
+
+/** The colour of `el`'s text and of the nearest ancestor with a fill, as RGB (a canvas resolves `color-mix`). */
+const textOnFill = (el: Locator) =>
+  el.evaluate((node) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    ctx.canvas.width = 1;
+    ctx.canvas.height = 1;
+    const rgb = (color: string): [number, number, number] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r!, g!, b!];
+    };
+    let fill: Element | null = node;
+    while (fill !== null && getComputedStyle(fill).backgroundColor.replace(/\s/g, "") === "rgba(0,0,0,0)") fill = fill.parentElement;
+    return { fg: rgb(getComputedStyle(node).color), bg: rgb(fill === null ? "white" : getComputedStyle(fill).backgroundColor) };
+  });
+
+const contrast = (a: readonly number[], b: readonly number[]): number => {
+  const lum = (c: readonly number[]) => {
+    const [r, g, b2] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b2!;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+
+test("onboarding-every-theme", async () => {
+  test.setTimeout(240_000);
+  const h = homeOf(tr);
+  const { page } = await launchFresh(h);
+  await atStep(page, "welcome");
+  const frame = dialog(page);
+  // The frame's three bands share one inset (header, body, footer), and the footer's buttons one gap.
+  const insets = await frame.evaluate((el) =>
+    [...el.children].map((band) => {
+      const s = getComputedStyle(band);
+      return { left: s.paddingLeft, right: s.paddingRight };
+    }),
+  );
+  expect(new Set(insets.map((i) => `${i.left}/${i.right}`)).size, `one inset: ${JSON.stringify(insets)}`).toBe(1);
+  const worst: Record<string, number> = {};
+  for (const step of STEPS_WITHOUT_WORKER) {
+    await atStep(page, step);
+    const texts = [
+      frame.getByRole("heading").first(),
+      frame.locator('[data-slot="dialog-description"]'),
+      frame.locator('[aria-current="step"] span').last(),
+      frame.locator('[data-slot="list-item"]').first(),
+    ];
+    for (const theme of DS_THEMES) {
+      await applyTheme(page, theme);
+      const ratios = await Promise.all(texts.map(async (el) => {
+        const { fg, bg } = await textOnFill(el);
+        return contrast(fg, bg);
+      }));
+      const min = Math.min(...ratios);
+      worst[`${step}/${theme.id}`] = min;
+      expect(min, `${step} in ${theme.id}: text on its surface`).toBeGreaterThanOrEqual(4.5);
+      await shot(page, `theme-${step}-${theme.id}`);
+    }
+    if (step !== "phone") await page.getByTestId(step === "welcome" ? "onboarding-continue" : "onboarding-skip").click();
+  }
+});

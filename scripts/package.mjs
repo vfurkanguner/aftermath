@@ -35,6 +35,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serverRuntimeChunks } from "./check-externals.mjs";
+import { codesignArg, LOCAL_IDENTITY_NAME, resolveSigningIdentity, SIGN_IDENTITY_ENV, signatureOf } from "./signing.mjs";
 
 export const STAGE_DIR = "apps/desktop/.stage";
 export const RELEASE_DIR = "apps/desktop/release";
@@ -362,7 +363,7 @@ const stagePayload = (stage) => {
  * entitlements (`DEVICE_HELPER_ENTITLEMENTS`: none). electron-builder copies it to
  * Contents/Resources without signing it again (`signIgnore`). Returns the staged binary's path.
  */
-const stageDeviceHelper = async () => {
+const stageDeviceHelper = async (signing) => {
   const { EXTRA_RESOURCES_DIR, DEVICE_HELPER_NAME } = await import(pathToFileURL(BUILDER_CONFIG).href);
   if (DEVICE_HELPER_NAME !== DEVICE_HELPER) fail(`electron-builder config ships ${DEVICE_HELPER_NAME}, expected ${DEVICE_HELPER}`);
   if (EXTRA_RESOURCES_DIR !== join(abs(STAGE_DIR), "extra-resources")) fail(`electron-builder config's extra resources are at ${EXTRA_RESOURCES_DIR}`);
@@ -374,7 +375,7 @@ const stageDeviceHelper = async () => {
   cpSync(from, to);
   chmodSync(to, EXEC_MODE);
   if (DEVICE_HELPER_ENTITLEMENTS.length > 0) fail("the helper's entitlements need a plist (none are expected)");
-  run("codesign", ["--force", "--sign", "-", "--options", "runtime", "--timestamp=none", to]);
+  run("codesign", ["--force", "--sign", codesignArg(signing), "--options", "runtime", "--timestamp=none", to]);
   ok("stage device helper", `${DEVICE_HELPER_BUILD} → ${relative(ROOT, to)} (0755, arm64), notices → app.asar${DEVICE_HELPER_NOTICES_ASAR}`);
   return to;
 };
@@ -486,11 +487,15 @@ const shimPackageManagers = () => {
   return { dir, trace };
 };
 
-const runBuilder = async () => {
+const runBuilder = async (signing) => {
   const builderPath = createRequire(DESKTOP_MANIFEST).resolve("electron-builder");
   const { build, Platform, Arch } = createRequire(DESKTOP_MANIFEST)(builderPath);
   const configModule = await import(pathToFileURL(BUILDER_CONFIG).href);
   const config = { ...configModule.default };
+  // The signing identity (`signing.mjs`): ad hoc keeps the config's `-`; a certificate replaces it.
+  if (signing.kind === "identity") {
+    config.mac = { ...config.mac, identity: signing.builderIdentity, ...(signing.timestamp === undefined ? {} : { timestamp: signing.timestamp }) };
+  }
   if (config.appId !== APP_ID || config.productName !== PRODUCT_NAME) {
     fail(`electron-builder config names ${config.appId}/${config.productName}, expected ${APP_ID}/${PRODUCT_NAME}`);
   }
@@ -543,18 +548,19 @@ export const postChecks = async (stamp, expectedFuses) => {
   const asarPath = join(resources, "app.asar");
   const unpacked = join(resources, "app.asar.unpacked");
 
-  // 1. Signature: ad hoc, hardened runtime, exactly the `ENTITLEMENTS` (V8's three and the microphone).
+  // 1. Signature: ad hoc or a certificate (`signing.mjs`), hardened runtime, exactly the `ENTITLEMENTS` (V8's three and the microphone).
   const verify = capture("codesign", ["--verify", "--deep", "--strict", appPath]);
   if (verify.status !== 0) fail(`codesign --verify --deep --strict: ${verify.stderr.trim()}`);
-  const details = capture("codesign", ["-dv", appPath]);
+  const details = capture("codesign", ["-dvv", appPath]);
   const detailText = `${details.stdout}${details.stderr}`;
   const flags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(detailText)?.[1]?.split(",") ?? [];
-  if (!detailText.includes("Signature=adhoc")) fail("codesign -dv: not Signature=adhoc");
+  const signature = signatureOf(detailText);
+  if (signature === undefined) fail("codesign -dv: neither Signature=adhoc nor an Authority");
   if (!flags.includes("runtime")) fail(`codesign -dv: no runtime flag (flags ${flags.join(",")})`);
   const ents = capture("codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   const entKeys = [...`${ents.stdout}`.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
   if (!isDeepStrictEqual(entKeys, [...ENTITLEMENTS].sort())) fail(`entitlements are ${entKeys.join(", ")}`);
-  ok("1 codesign", `--verify --deep --strict passes; Signature=adhoc; flags ${flags.join(",")}; entitlements ${entKeys.join(", ")}`);
+  ok("1 codesign", `--verify --deep --strict passes; signed ${signature === "adhoc" ? "ad hoc" : `by ${signature}`}; flags ${flags.join(",")}; entitlements ${entKeys.join(", ")}`);
 
   // 2. Fuses.
   const fuses = await import(pathToFileURL(createRequire(join(ROOT, "package.json")).resolve("@electron/fuses")).href);
@@ -634,10 +640,11 @@ export const postChecks = async (stamp, expectedFuses) => {
   if (!isArm64MachO(helper)) fail(`${DEVICE_HELPER} is not an arm64 Mach-O binary`);
   const helperVerify = capture("codesign", ["--verify", "--strict", helper]);
   if (helperVerify.status !== 0) fail(`codesign --verify --strict ${DEVICE_HELPER}: ${helperVerify.stderr.trim()}`);
-  const helperDetails = capture("codesign", ["-dv", helper]);
+  const helperDetails = capture("codesign", ["-dvv", helper]);
   const helperText = `${helperDetails.stdout}${helperDetails.stderr}`;
   const helperFlags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(helperText)?.[1]?.split(",") ?? [];
-  if (!helperText.includes("Signature=adhoc")) fail(`codesign -dv ${DEVICE_HELPER}: not Signature=adhoc`);
+  const helperSignature = signatureOf(helperText);
+  if (helperSignature !== signature) fail(`codesign -dv ${DEVICE_HELPER}: signed ${helperSignature ?? "by nothing known"}, the app ${signature}`);
   if (!helperFlags.includes("runtime")) fail(`codesign -dv ${DEVICE_HELPER}: no runtime flag (flags ${helperFlags.join(",")})`);
   if (helperFlags.includes("linker-signed")) fail(`${DEVICE_HELPER} still carries only the linker's signature (the staging step did not sign it)`);
   const helperEnts = capture("codesign", ["-d", "--entitlements", "-", "--xml", helper]);
@@ -702,9 +709,14 @@ const main = async () => {
   }
   checkDistFresh();
 
+  const signing = resolveSigningIdentity();
+  if (signing.kind === "identity") ok("signing", `${signing.name} (${signing.hash}, from ${signing.source}): macOS keeps privacy grants across updates`);
+  else if (signing.source === "env") ok("signing", `ad hoc (${SIGN_IDENTITY_ENV}=-)`);
+  else log(`WARN signing: ad hoc — no Developer ID or "${LOCAL_IDENTITY_NAME}" identity in the keychain, so macOS treats each build as a new app and privacy grants (Local Network) reset on update. See docs/notes/code-signing.md.`);
+
   const stage = abs(STAGE_DIR);
   const chunks = stagePayload(stage);
-  const helper = await stageDeviceHelper();
+  const helper = await stageDeviceHelper(signing);
   const stamp = writeStageManifest(stage, chunks, helper);
   deployExternals(stage);
   run(process.execPath, [join(ROOT, "scripts/node-pty-helper.mjs"), join(stage, "packages/server/node_modules")]);
@@ -716,7 +728,7 @@ const main = async () => {
   ]);
 
   rmSync(abs(RELEASE_DIR), { recursive: true, force: true });
-  const expectedFuses = await runBuilder();
+  const expectedFuses = await runBuilder(signing);
   await postChecks(stamp, expectedFuses);
 
   const du = capture("du", ["-sk", abs(APP_PATH)]);

@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { APPLE_DISCOVERY_URL, BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
+import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -34,7 +34,7 @@ import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import * as Cards from "./db/cards.js";
 import * as Events from "./db/events.js";
 import * as Projects from "./db/projects.js";
@@ -123,6 +123,8 @@ import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 const HTTP_UNAUTHORIZED = 401;
 /** E2E with the fake tailnet interface: the tailnet poll runs this often, so a test sees a change quickly. */
 const TEST_TAILNET_POLL_MS = 500;
+/** E2E (scripted agent): the `open` calls the Editor handlers would have made, one JSON array per line. */
+export const TEST_OPENS_FILE = "test-opens.log";
 
 export { ServerStartError };
 
@@ -160,6 +162,8 @@ export interface StartServerOptions {
   readonly testMergeQueue?: boolean | undefined;
   /** E2E only: the new-chat sandbox before the owner chooses (see `ServerConfig.testNewChatSandbox`). */
   readonly testNewChatSandbox?: "on" | undefined;
+  /** E2E only: onboarding counts as done until stored (see `ServerConfig.testOnboarding`). */
+  readonly testOnboarding?: "off" | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -176,10 +180,8 @@ export interface StartServerOptions {
   readonly testAdbSourceProperties?: string | undefined;
   /** E2E only: Aftermath's adb server scans for emulators (the scope gate's proof). */
   readonly testAdbEmuScan?: boolean | undefined;
-  /** E2E only: the fake issuer's discovery URL Google sign-in uses instead of Google's. */
-  readonly testOidcDiscovery?: string | undefined;
-  /** E2E only: the fake Cloudflare API base for magic links and test mails. */
-  readonly testEmailApi?: string | undefined;
+  /** Account sign-in: the auth Worker's URL (undefined: none). */
+  readonly authUrl?: string | undefined;
   /** E2E only: a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs?: number | undefined;
   /** E2E only: while this file exists, storing a passkey fails. */
@@ -416,11 +418,7 @@ export const startServer = (
       authServiceLayer({
         dataDir: opts.dataDir,
         secrets: opts.secrets,
-        discoveryUrl: opts.testOidcDiscovery ?? GOOGLE_DISCOVERY_URL,
-        // E2E: the fake issuer stands in for Apple too, reached directly (no relay, `query` mode).
-        appleDiscoveryUrl: opts.testOidcDiscovery ?? APPLE_DISCOVERY_URL,
-        appleDirect: opts.testOidcDiscovery !== undefined,
-        emailApiBase: opts.testEmailApi,
+        authUrl: opts.authUrl,
         attemptTtlMs: opts.testAuthAttemptTtlMs,
         failPasskeyInsertFile: opts.testFailPasskeyInsertFile,
       }),
@@ -441,7 +439,11 @@ export const startServer = (
         const service = yield* AccountService;
         return settingsServiceLayer(
           (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
-          { newChatSandboxDefault: opts.testNewChatSandbox, buildSha: opts.selfUpdate?.buildSha },
+          {
+            newChatSandboxDefault: opts.testNewChatSandbox,
+            buildSha: opts.selfUpdate?.buildSha,
+            onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
+          },
         );
       }),
     );
@@ -726,6 +728,7 @@ export const startServer = (
         // Task 10: a revoke ends registered streams too; the owner hears of each new connection.
         registry: Context.get(access, RemoteAccessRegistry),
         notifyConnected: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName),
+        notifyAdmitted: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName, true),
         testFailEndPairingsFile: opts.testFailEndPairingsFile,
         // Tailscale spec: the installed client's view; an E2E run (test bind) never uses the real one.
         tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
@@ -939,8 +942,13 @@ export const startServer = (
         // Part 2 §S6: the ✨ draft runs on the default account through the agent registry.
         Layer.provide(Layer.succeedContext(engine)),
       ),
-      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder.
-      makeEditorHandlers(process.env.AFTERMATH_TEST_SCRIPTED_AGENT ? { onOpen: () => undefined } : {}).pipe(
+      // The side panel's Editor (2026-12-10). A scripted-agent (e2e) server never starts Finder:
+      // each `open` it would run is logged to `test-opens.log` in the data dir, for the test.
+      makeEditorHandlers(
+        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
+          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
+          : {},
+      ).pipe(
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),

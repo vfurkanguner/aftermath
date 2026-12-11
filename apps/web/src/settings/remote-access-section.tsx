@@ -1,4 +1,4 @@
-import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, type LocalNetworkState, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -66,6 +66,15 @@ const timeLeft = (closesAt: number, now: number): string => {
 /** The pairing window (host): `Pair a device` while closed; the time left and Stop while open. */
 function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
   const [now, setNow] = useState(() => Date.now());
+  // The account hint only when this build signs in with an Aftermath account (spec 2026-12-11).
+  const [accountSignIn, setAccountSignIn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetSignInOptions({})).then((r) => live && r.ok && setAccountSignIn(r.value.account));
+    return () => {
+      live = false;
+    };
+  }, []);
   const open = host.pairing !== null;
   useEffect(() => {
     if (!open) return;
@@ -79,7 +88,7 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
     <>
       <SettingRow
         label={PAIRING_COPY.pairADevice}
-        hint={PAIRING_COPY.googleSameClient}
+        hint={accountSignIn ? PAIRING_COPY.accountSameAccount : undefined}
         aside={
           host.pairing === null ? (
             <>
@@ -177,6 +186,39 @@ function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
             </PathChip>
           ) : null}
         </span>
+      }
+    />
+  );
+}
+
+/**
+ * Local Network (2026-12-11): whether macOS lets Aftermath reach the Macs discovery sees on this
+ * network (`WatchLocalNetwork`: a probe that gets "No route to host" from a Mac answering mDNS). When
+ * denied, a button opens System Settings › Privacy & Security › Local Network.
+ */
+function LocalNetworkRow() {
+  const [state, setState] = useState<LocalNetworkState>("unknown");
+  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchLocalNetwork({}), (next) => Effect.sync(() => setState(next)))), []);
+  const canOpen = window.aftermathShell?.openLocalNetworkSettings !== undefined;
+  return (
+    <SettingRow
+      label={PAIRING_COPY.localNetworkTitle}
+      hint={
+        <span data-testid="remote-local-network" data-state={state} className={cn(state === "denied" && "text-status-danger")}>
+          {PAIRING_COPY.localNetwork[state]}
+        </span>
+      }
+      aside={
+        state === "denied" && canOpen ? (
+          <Button
+            data-testid="remote-open-local-network"
+            variant="secondary"
+            size="sm"
+            onClick={() => void window.aftermathShell?.openLocalNetworkSettings?.().catch(() => false)}
+          >
+            {PAIRING_COPY.openLocalNetwork}
+          </Button>
+        ) : undefined
       }
     />
   );
@@ -347,6 +389,7 @@ export function RemoteAccessSection() {
           />
         ) : null}
         {host !== null ? <ReachableOnRow host={host} /> : null}
+        <LocalNetworkRow />
         <SettingRow
           label={REMOTE_COPY.hostNameLabel}
           aside={

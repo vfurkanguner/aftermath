@@ -137,6 +137,29 @@ export class EditorRefused extends Schema.TaggedError<EditorRefused>()("EditorRe
 const Errors = Schema.Union([EditorRefused, NotFound, DbError]);
 const Base = { projectId: Schema.String, target: EditorTarget };
 
+/** Paths (or command names) one inspect call may ask about. */
+export const CHAT_PATHS_MAX = 64;
+
+/**
+ * Where a chat path is read from: the thread's checkout (its worktree, else its project's root);
+ * without a thread, the project's root.
+ */
+export const PathScope = Schema.Struct({ projectId: Schema.NullOr(Schema.String), threadId: Schema.NullOr(Schema.String) });
+export type PathScope = typeof PathScope.Type;
+
+/** One inspected chat path. */
+export const ChatPathInfo = Schema.Struct({
+  /** The text asked about, as sent. */
+  path: Schema.String,
+  /** null: nothing there (or not a path this app will act on). */
+  kind: Schema.NullOr(Schema.Literals(["file", "dir"])),
+  /** False for apps, scripts, installers and executables (and symlinks to them): Show in Finder only. */
+  openable: Schema.Boolean,
+  /** A text file inside the chat's checkout: its checkout-relative path, for the Editor. */
+  editorPath: Schema.NullOr(Schema.String),
+});
+export type ChatPathInfo = typeof ChatPathInfo.Type;
+
 export const EditorRpcs = RpcGroup.make(
   /** The checkouts the picker offers, and the one the chat (`threadId`) works in. */
   Rpc.make("EditorTargets", {
@@ -180,6 +203,30 @@ export const EditorRpcs = RpcGroup.make(
     success: Schema.Struct({ matches: Schema.Array(EditorMatch), truncated: Schema.Boolean }),
     error: Errors,
   }),
+  /**
+   * Chat paths: which of `paths` (inline code an agent wrote: absolute, `~/…`, or relative to the
+   * chat's checkout) exist, and what may be done with each. Agent text is untrusted: nothing is
+   * acted on here, and `EditorOpenPath` checks again.
+   */
+  Rpc.make("EditorInspectPaths", {
+    payload: { ...PathScope.fields, paths: Schema.Array(Schema.String).check(Schema.isMaxLength(CHAT_PATHS_MAX)) },
+    success: Schema.Array(ChatPathInfo),
+    error: Errors,
+  }),
+  /**
+   * Opens a chat path in its default app (a folder in Finder), or shows it in Finder, on the Mac
+   * the server runs on. Refused (`bad-path`) to open an app, script or installer, or a symlink to one.
+   */
+  Rpc.make("EditorOpenPath", {
+    payload: { ...PathScope.fields, path: Schema.String, how: Schema.Literals(["open", "reveal"]) },
+    error: Errors,
+  }),
+  /** Of `names` (command words), those that are an executable on the owner's login PATH (or an absolute / `~/` executable). */
+  Rpc.make("EditorKnownCommands", {
+    payload: { names: Schema.Array(Schema.String).check(Schema.isMaxLength(CHAT_PATHS_MAX)) },
+    success: Schema.Array(Schema.String),
+    error: Errors,
+  }),
   /** Emits whenever one of `paths` changes on disk (whoever wrote it). Re-subscribe to change the set. */
   Rpc.make("EditorWatch", {
     payload: { ...Base, paths: Schema.Array(Schema.String) },
@@ -214,4 +261,33 @@ export const parsePathLine = (text: string): { path: string; line: number; colum
   if (!Number.isSafeInteger(line) || line < 1) return null;
   const column = m[3] === undefined ? null : Number(m[3]);
   return { path, line, column: column !== null && column >= 1 ? column : null };
+};
+
+/** Longest text taken as a chat path. */
+const CHAT_PATH_MAX_CHARS = 1_024;
+/** Characters no chat path is matched with: shell syntax, globs, quotes, control characters. */
+const NOT_A_PATH = /[\x00-\x1f\x7f*?$`'"<>|;&{}[\]\\]/;
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+/** A relative path: a slash, or a `name.ext` with no spaces. */
+const RELATIVE = /^(?:\.{1,2}\/)?[\w.@+-]+(?:\/[\w.@+ -]+)*\/?$/;
+const NAME_DOT_EXT = /^[\w@+-][\w.@+-]*\.[A-Za-z0-9]+$/;
+
+/**
+ * Inline code that reads as a file or folder path, normalised for a lookup: absolute (`/…`),
+ * home (`~` or `~/…`), or relative (with a slash, or a `name.ext`). Never a URL, a glob, shell
+ * syntax or a `path:line` (that one opens the Editor at the line). Only a candidate: whether
+ * anything is there is asked of the server. Returns null when `text` is not one.
+ */
+export const chatPathCandidate = (text: string): string | null => {
+  const t = text.trim();
+  if (t === "" || t.length > CHAT_PATH_MAX_CHARS || NOT_A_PATH.test(t)) return null;
+  if (HAS_SCHEME.test(t) || t.startsWith("//")) return null;
+  if (t.startsWith("/")) return t;
+  if (t === "~" || t.startsWith("~/")) return t;
+  if (t.startsWith("~") || t.includes(":")) return null;
+  if (!RELATIVE.test(t)) return null;
+  if (!t.includes("/") && !NAME_DOT_EXT.test(t)) return null;
+  // `example.com`, `127.0.0.1`: hosts, not files.
+  if (!t.includes("/") && looksLikeHost(t)) return null;
+  return t;
 };

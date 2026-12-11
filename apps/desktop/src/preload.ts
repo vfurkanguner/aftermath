@@ -23,18 +23,13 @@ import {
   DICTATION_STOP_CHANNEL,
   type DictationEvent,
   type DictationReadiness,
-  APPLE_CLIENT_CONFIGURED_CHANNEL,
-  EMAIL_SENDER_CONFIGURED_CHANNEL,
-  GOOGLE_CLIENT_CONFIGURED_CHANNEL,
   MENU_COMMAND_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
+  OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RendererConfig,
-  SET_APPLE_CLIENT_CHANNEL,
-  SET_EMAIL_SENDER_CHANNEL,
-  SET_GOOGLE_CLIENT_CHANNEL,
   WINDOW_SHOWN_CHANNEL,
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
@@ -78,22 +73,14 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(PICK_FOLDER_CHANNEL),
   /** The theme's background, so the window (and the next one) opens in it. */
   setWindowBackground: (color: string): void => ipcRenderer.send(WINDOW_BACKGROUND_CHANNEL, color),
-  /** Settings → Sign-in: the main keeps the client in the Keychain; the renderer never reads it back. */
-  setGoogleClient: (v: { clientId: string; clientSecret: string } | null): Promise<void> =>
-    ipcRenderer.invoke(SET_GOOGLE_CLIENT_CHANNEL, v),
-  googleClientConfigured: (): Promise<boolean> => ipcRenderer.invoke(GOOGLE_CLIENT_CONFIGURED_CHANNEL),
-  /** Settings → Sign-in → Apple / Email: kept in the Keychain; the renderer never reads them back. */
-  setAppleClient: (v: { servicesId: string; teamId: string; keyId: string; privateKey: string; returnUrl: string } | null): Promise<void> =>
-    ipcRenderer.invoke(SET_APPLE_CLIENT_CHANNEL, v),
-  appleClientConfigured: (): Promise<boolean> => ipcRenderer.invoke(APPLE_CLIENT_CONFIGURED_CHANNEL),
-  setEmailSender: (v: { accountId: string; apiToken: string; from: string } | null): Promise<void> => ipcRenderer.invoke(SET_EMAIL_SENDER_CHANNEL, v),
-  emailSenderConfigured: (): Promise<boolean> => ipcRenderer.invoke(EMAIL_SENDER_CONFIGURED_CHANNEL),
   /** Sign-in: opens the server's own `/auth/…` URL in the system browser; `false` when refused. */
   openAuthUrl: (url: string): Promise<boolean> => ipcRenderer.invoke(OPEN_AUTH_URL_CHANNEL, url),
   /** Whether the window can be seen right now. */
   windowShown: (): boolean => windowShown,
   /** Settings → Other Macs → Connect: opens (or focuses) the paired host's window; `false` when refused. */
   openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
+  /** Opens System Settings › Privacy & Security › Local Network; `false` when refused. */
+  openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL),
   /** Calls `listener` with each app menu item that acts in the page (File › Reopen Closed Tab); returns its remover. */
   onMenuCommand: (listener: (command: string) => void): (() => void) => {
     const handler = (_event: unknown, command: unknown): void => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { commandLines, isShellLanguage, terminalInput } from "./run-command";
+import { commandLines, commandsToLookUp, isShellLanguage, shellBlock, terminalInput } from "./run-command";
 
 describe("isShellLanguage", () => {
   test("shell fences only", () => {
@@ -146,5 +146,64 @@ describe("commandLines: console transcripts", () => {
 describe("terminalInput", () => {
   test("each line ends with Enter", () => {
     expect(terminalInput(["a", "b"])).toBe("a\rb\r");
+  });
+});
+
+describe("shellBlock heads: each command's first word, for an unlabeled fence", () => {
+  const heads = (code: string) => shellBlock(code)?.heads ?? null;
+
+  test("pipes, lists, compound commands and substitutions each start a command", () => {
+    expect(heads("xattr -dr com.apple.quarantine /Applications/Aftermath.app")).toEqual(["xattr"]);
+    expect(heads("cd x && npm i | tee log; git status")).toEqual(["cd", "npm", "tee", "git"]);
+    expect(heads("if [ -f x ]; then\n  rm x\nfi")).toEqual(["if", "[", "then", "rm", "fi"]);
+    expect(heads("echo $(date)")).toEqual(["echo", "date"]);
+  });
+
+  test("assignments, redirections, arithmetic and heredoc bodies are not commands", () => {
+    expect(heads("FOO=1 BAR=2 make build")).toEqual(["make"]);
+    expect(heads("make 2>&1 | grep err")).toEqual(["make", "grep"]);
+    expect(heads("make &>log")).toEqual(["make"]);
+    expect(heads("echo $((1<<n))")).toEqual(["echo"]);
+    expect(heads("cat <<EOF\nnot a command\nEOF")).toEqual(["cat"]);
+  });
+
+  test("a console block's commands are its prompt lines'", () => {
+    expect(heads("$ ls -la\ntotal 0\n$ pwd")).toEqual(["ls", "pwd"]);
+  });
+
+  test("the waiting-shell refusals still hold", () => {
+    expect(shellBlock('echo "open')).toBeNull();
+    expect(shellBlock("# only a comment")).toBeNull();
+  });
+});
+
+describe("commandsToLookUp", () => {
+  test("shell words need no lookup; the rest are asked of the PATH", () => {
+    expect(commandsToLookUp(["cd", "if", "[", "then", "fi"])).toEqual([]);
+    expect(commandsToLookUp(["cd", "xattr", "git", "xattr"])).toEqual(["xattr", "git"]);
+    expect(commandsToLookUp(["/usr/bin/open", "~/bin/x"])).toEqual(["/usr/bin/open", "~/bin/x"]);
+  });
+
+  test("prose, quoted or expanded words and relative paths are never commands", () => {
+    for (const head of ['"$HOME/x"', "$EDITOR", "./run", "Hello,", "src/app.ts"]) {
+      expect(commandsToLookUp(["ls", head]), head).toBeNull();
+    }
+  });
+});
+
+describe("commandLines: redirections in labeled shell fences", () => {
+  test("`2>&1`, `&>` and `>|` keep the block's lines and its open/complete result", () => {
+    for (const block of [
+      "make 2>&1 | tee log",
+      "make 2>&1 | while read l; do echo $l; done",
+      "make &>log\nif true; then echo ok; fi",
+      "echo hi >|out",
+      "cmd 2>&1 | grep x\nfor f in a; do echo $f; done",
+    ]) {
+      expect(commandLines(block), block).toEqual(block.split("\n"));
+    }
+    for (const block of ["make 2>&1 &&", "make 2>&1 | while read l; do", "cmd 2>&1 |"]) {
+      expect(commandLines(block), block).toBeNull();
+    }
   });
 });

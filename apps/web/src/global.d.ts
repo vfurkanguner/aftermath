@@ -9,16 +9,6 @@ declare global {
       pickFolder: () => Promise<string | null>;
       /** The theme's background (`#rrggbb`): the window takes it, and the next one opens in it. */
       setWindowBackground?: (color: string) => void;
-      /** Settings → Sign-in: saves (Keychain) or, with `null`, clears the Google OAuth client. */
-      setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
-      /** Whether a Google OAuth client is saved; the client itself never comes back. */
-      googleClientConfigured: () => Promise<boolean>;
-      /** Settings → Sign-in → Apple (amendment 2026-12-10): saves (Keychain) or, with `null`, clears Sign in with Apple's client. */
-      setAppleClient?: (v: { servicesId: string; teamId: string; keyId: string; privateKey: string; returnUrl: string } | null) => Promise<void>;
-      appleClientConfigured?: () => Promise<boolean>;
-      /** Settings → Sign-in → Email: saves (Keychain) or, with `null`, clears the Cloudflare sender. */
-      setEmailSender?: (v: { accountId: string; apiToken: string; from: string } | null) => Promise<void>;
-      emailSenderConfigured?: () => Promise<boolean>;
       /** Sign-in: opens the server's own `http://localhost:<port>/auth/…` URL in the system browser; `false` when refused. */
       openAuthUrl?: (url: string) => Promise<boolean>;
       /** Whether the window can be seen, on every minimise/hide/restore/show; returns the remover. */
@@ -29,6 +19,8 @@ declare global {
       onMenuCommand?: (listener: (command: string) => void) => () => void;
       /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
+      /** Opens System Settings › Privacy & Security › Local Network (pairing could not reach a Mac). */
+      openLocalNetworkSettings?: () => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
       dictation?: DictationBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */

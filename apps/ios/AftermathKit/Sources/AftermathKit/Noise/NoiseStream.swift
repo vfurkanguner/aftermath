@@ -168,9 +168,16 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
     /// The phone's side: message 1, then message 2, over a freshly connected `inner`. Any failure
     /// closes `inner` and throws `NoiseRefused`.
     public static func initiate(_ inner: ByteStream, prologue: Data, s: Curve25519.KeyAgreement.PrivateKey, rs: Data, timeout: TimeInterval, rekey: RekeyPolicy = RekeyPolicy()) async throws -> NoiseStream {
+        try await initiate(inner, prologue: prologue, s: s, rs: rs, payload: Data(), timeout: timeout, rekey: rekey).stream
+    }
+
+    /// As `initiate`, with `payload` in message 1 (encrypted to the host's static, bound to ours:
+    /// an account admission) and message 2's payload returned (the host's answer, empty when it
+    /// already knew our static).
+    public static func initiate(_ inner: ByteStream, prologue: Data, s: Curve25519.KeyAgreement.PrivateKey, rs: Data, payload: Data, timeout: TimeInterval, rekey: RekeyPolicy = RekeyPolicy()) async throws -> (stream: NoiseStream, reply: Data) {
         do {
             var hs = try NoiseIKInitiator(prologue: prologue, s: s, rs: rs)
-            inner.send(frame(try hs.writeMessage1()))
+            inner.send(frame(try hs.writeMessage1(payload)))
             // The deadline closes the stream, which ends a pending read on any `ByteStream` (a
             // cancelled task alone would not wake one that ignores cancellation).
             let deadline = Task {
@@ -179,8 +186,8 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
             }
             defer { deadline.cancel() }
             let (m2, rest) = try await readFrame(inner, Data())
-            let (_, session) = try hs.readMessage2(m2)
-            return NoiseStream(inner: inner, session: session, leftover: rest, rekey: rekey)
+            let (reply, session) = try hs.readMessage2(m2)
+            return (NoiseStream(inner: inner, session: session, leftover: rest, rekey: rekey), reply)
         } catch {
             inner.close()
             if let refused = error as? NoiseRefused { throw refused }
@@ -199,6 +206,23 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
             let (m2, session) = try hs.writeMessage2()
             inner.send(frame(m2))
             return NoiseStream(inner: inner, session: session, leftover: rest, rekey: rekey)
+        } catch {
+            inner.close()
+            throw error
+        }
+    }
+
+    /// The tests' host side of an account admission: `admit` sees the phone's static and message
+    /// 1's payload and answers message 2's payload, or nil to drop the handshake.
+    static func respond(_ inner: ByteStream, prologue: Data, s: Curve25519.KeyAgreement.PrivateKey, admit: (Data, Data) -> Data?) async throws -> NoiseStream {
+        do {
+            let (m1, rest) = try await readFrame(inner, Data())
+            var hs = NoiseIKResponder(prologue: prologue, s: s)
+            let (payload, remote) = try hs.readMessage1(m1)
+            guard let answer = admit(remote, payload) else { throw NoiseRefused(why: "not admitted") }
+            let (m2, session) = try hs.writeMessage2(answer)
+            inner.send(frame(m2))
+            return NoiseStream(inner: inner, session: session, leftover: rest, rekey: RekeyPolicy())
         } catch {
             inner.close()
             throw error

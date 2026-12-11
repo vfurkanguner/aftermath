@@ -65,6 +65,7 @@ import { makeNonceCache } from "./nonce-cache.js";
 import { secureAcceptor } from "./noise-acceptor.js";
 import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
+import { makeAccountAdmission } from "./account-admission.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
@@ -123,6 +124,8 @@ export interface RemoteServiceConfig {
   readonly registry?: Pick<RemoteAccessRegistryShape, "revokeDevice" | "revokeAccount" | "allChanges"> | undefined;
   /** Task 10: the host tells its present owner `{deviceName} connected`. */
   readonly notifyConnected?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
+  /** Spec 2026-12-11: a phone admitted by its Aftermath account, `{deviceName} connected with your account`. */
+  readonly notifyAdmitted?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
   /** E2E (`AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE`): while this file exists, ending the pairings fails. */
   readonly testFailEndPairingsFile?: string | undefined;
   /** This Mac's Tailscale (the interfaces and the optional CLI); none found when absent. */
@@ -323,7 +326,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
-      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
+      // Every change of the state may change this Mac's directory row (on/off, routes, name): the
+      // auth service writes it again only when it did.
+      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot())).pipe(Effect.tap(() => Effect.sync(() => auth.directoryChanged?.())));
 
       /**
        * A step that must not stop what follows it (fix round 1, I2): a failure or a defect is logged
@@ -410,6 +415,21 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         ...(config.sealer === undefined ? {} : { sealPushKey: (key: Uint8Array) => config.sealer!.seal(key) }),
       });
       pairingHost = pairing;
+      // Spec 2026-12-11: phones signed in to this Mac's account are admitted over Noise.
+      const admission = makeAccountAdmission({
+        auth,
+        sql,
+        hostId: () => (running === null ? undefined : identity?.hostId),
+        sealPushKey: config.sealer === undefined ? undefined : (key: Uint8Array) => config.sealer!.seal(key),
+        notify: config.notifyAdmitted,
+        log,
+      });
+      // This Mac's row in the account's directory: while remote access is on (its routes, its Noise static).
+      auth.setDirectoryRow?.(() => {
+        const id = identity;
+        if (running === null || id === undefined) return undefined;
+        return { hostId: id.hostId, name: hostName, noisePub: id.noise.publicKey.toString("base64url"), routes: phoneRoutes() };
+      });
 
       // The advert carries the Computer Name: an On waits for it (≤ the `scutil` timeout).
       const nameReady = computerName().then((name) => {
@@ -576,6 +596,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             hostId: id.hostId,
             noise: id.noise,
             findDevice: (pub) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            admit: (pub, payload) => Effect.runPromise(admission.admit(pub, payload)),
             timeoutMs: LAN_HEADER_TIMEOUT_MS,
             maxPending: LAN_PREAUTH_CONNECTIONS_MAX,
             plainTap: config.lanTap === undefined ? undefined : `${config.lanTap}.plain`,

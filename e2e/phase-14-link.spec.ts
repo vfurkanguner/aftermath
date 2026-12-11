@@ -19,7 +19,7 @@
 // - with different app versions the window does not say `Update Aftermath on both Macs`, or any
 //   RPC other than the link's own `GetAppInfo` reaches the host.
 //
-// Rig: A (host) signed in through the fake issuer, remote access on (loopback bind, a per-test
+// Rig: A (host) signed in through the fake auth Worker, remote access on (loopback bind, a per-test
 // type, the LAN tap), projects alpha and beta. B (client) holds A's pin and a device key, written
 // as `paired_hosts` exactly as a pairing stores it (the key sealed with B's own data key) while A
 // holds the matching `paired_devices` row (Task 5's `pairing-seeded-equals-paired` proves seeded
@@ -41,7 +41,7 @@ import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
@@ -81,7 +81,7 @@ const PROXY_PREFIX = "/remote";
 const RPC_PATH = "/rpc";
 const DB_FILE = "aftermath.db";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 /** The client's own layout row for a host's window (`dock.ts` on the client). */
 const REMOTE_LAYOUT_PREFIX = "remote:";
@@ -154,11 +154,8 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -235,7 +232,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
-  const base = { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
+  const base = { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
   const a = await launchInstance("A", { env: { ...base, AFTERMATH_TEST_LAN_TAP: tap, ...(opts.aEnv ?? {}) } });
   live.push(a);
   await signInOwner(a);

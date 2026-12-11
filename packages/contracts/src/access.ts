@@ -374,8 +374,6 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SignOut: HOST_ONLY,
   ListPasskeys: HOST_ONLY,
   DeletePasskey: HOST_ONLY,
-  SetAllowSignUp: HOST_ONLY,
-  SendTestEmail: HOST_ONLY,
   // remote access management
   SetRemoteAccess: HOST_ONLY,
   WatchRemoteHost: HOST_ONLY,
@@ -386,6 +384,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ClosePairingWindow: HOST_ONLY,
   DecidePairing: HOST_ONLY,
   WatchDiscoveredHosts: HOST_ONLY,
+  WatchLocalNetwork: HOST_ONLY,
   StartPairing: HOST_ONLY,
   RejectCode: HOST_ONLY,
   ConfirmCode: HOST_ONLY,
@@ -449,6 +448,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorOpenExternal: OWNER_REMOTE,
   EditorSearch: OWNER_REMOTE,
   EditorWatch: OWNER_REMOTE,
+  EditorInspectPaths: OWNER_REMOTE,
+  EditorOpenPath: OWNER_REMOTE,
+  EditorKnownCommands: OWNER_REMOTE,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,

@@ -81,8 +81,16 @@ export function ConnectDialog({ open, onClose, onPaired }: { readonly open: bool
                         onClick={() => setTarget({ address: h.addresses[0]!, port: h.port, name: h.name })}
                         className="flex w-full items-center justify-between rounded-md bg-surface-2 px-3 py-2 text-left text-sm text-text outline-none hover:bg-border focus-visible:ring-[3px] focus-visible:ring-ring/50"
                       >
-                        <span data-testid="discovered-host-name" className="truncate">
-                          {h.name}
+                        <span className="flex min-w-0 flex-col">
+                          <span data-testid="discovered-host-name" className="truncate">
+                            {h.name}
+                          </span>
+                          {/* Two Macs with one name: what tells them apart. */}
+                          {h.hint !== undefined ? (
+                            <span data-testid="discovered-host-hint" className="truncate text-xs text-text-muted">
+                              {h.hint}
+                            </span>
+                          ) : null}
                         </span>
                         {h.paired ? <span className="text-xs text-text-muted">{PAIRING_COPY.paired}</span> : null}
                       </button>

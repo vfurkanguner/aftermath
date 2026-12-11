@@ -254,7 +254,6 @@ test.describe.serial("device packaged", () => {
       AFTERMATH_TEST_NO_ADB_FILE: trap("no-adb"),
       AFTERMATH_TEST_ADB_SOURCE_PROPERTIES: trap("source.properties"),
       AFTERMATH_TEST_ADB_EMU_SCAN: "1",
-      AFTERMATH_TEST_OIDC_DISCOVERY: `${trapApi.url}/.well-known/openid-configuration`,
       AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS: "1",
       AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE: trap("fail-passkey"),
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
