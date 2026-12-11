@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { BADGE_LAMP } from "./badge-view";
 import { useBoardActions } from "./board-context";
 import { Icon } from "@/components/ui/icon";
+import { goalOfText } from "./goal-view";
 
 /*
  * "Needs you (N)" (2026-12-07): every card of the board that waits for the owner, at the top of
@@ -43,6 +44,18 @@ const runAction = async (
       return;
   }
 };
+
+/** Goals 2: the goal a child card belongs to, under its title. */
+function NeedsYouGoal({ projectId, goalId }: { projectId: string; goalId: string }) {
+  const goal = useBoardCard(projectId, goalId);
+  if (goal === undefined) return null;
+  return (
+    <span data-testid="needs-you-goal" data-goal-id={goalId} title={goalOfText(goal.title)} className="flex min-w-0 items-center gap-1 text-ui-xs text-text-muted">
+      <Icon name="goal" size="auto" className="size-3 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 truncate">{goalOfText(goal.title)}</span>
+    </span>
+  );
+}
 
 const NeedsYouRow = memo(function NeedsYouRow({
   projectId,
@@ -93,6 +106,7 @@ const NeedsYouRow = memo(function NeedsYouRow({
         >
           {card.title}
         </button>
+        {card.parentId !== undefined ? <NeedsYouGoal projectId={projectId} goalId={card.parentId} /> : null}
         <span className="flex min-w-0 items-baseline gap-1.5 text-ui-xs">
           <span data-testid="needs-you-reason" className="shrink-0 text-text">
             {needs.reason}

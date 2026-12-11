@@ -97,6 +97,7 @@ import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
 import { LinkSimpleIcon } from "@phosphor-icons/react/LinkSimple";
 import { ListChecksIcon } from "@phosphor-icons/react/ListChecks";
+import { TargetIcon } from "@phosphor-icons/react/Target";
 import { ListNumbersIcon } from "@phosphor-icons/react/ListNumbers";
 import { ListPlusIcon } from "@phosphor-icons/react/ListPlus";
 import { LockIcon } from "@phosphor-icons/react/Lock";
@@ -199,6 +200,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   archive: ArchiveIcon,
   followUps: ListChecksIcon,
   tasks: ListChecksIcon,
+  goal: TargetIcon,
   history: ClockCounterClockwiseIcon,
   note: NotePencilIcon,
   plan: ClipboardTextIcon,

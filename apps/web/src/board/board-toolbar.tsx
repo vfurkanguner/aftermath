@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { Toolbar, ToolbarGroup, ToolbarOverflow } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -17,15 +18,17 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
 } from "./board-settings";
-import { requestNewCard, setBoardFilter, useBoardFilter } from "./board-ui-store";
+import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
+import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
 
 /*
  * UI 7: the board's one toolbar row. Left: the project, how many agents run, and the filter.
- * Right: New card, Auto-pull, the merge queue chip and `…` (the board's settings and the rarely
- * used actions). Under it, only when there is something to say: the stale-updates line and the
- * slim "Needs you" banner.
+ * (Narrow, under 48rem: icon-only buttons and tighter gaps, so the row fits a 760 px dock.)
+ * Right: the view (Flat or Group by goal), New card and New goal, Auto-pull, the merge queue chip
+ * and `…` (the board's settings and the rarely used actions). Under it, only when there is
+ * something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
@@ -38,6 +41,34 @@ const AUTO_PULL_HINT =
 export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
 const FILTER_LABEL = "Filter cards";
 const NEW_CARD = "New card";
+const NEW_GOAL = "New goal";
+const VIEW_LABEL = "Board view";
+const VIEWS: ReadonlyArray<{ readonly value: BoardView; readonly label: string; readonly icon: IconName }> = [
+  { value: "flat", label: "Flat", icon: "board" },
+  { value: "goals", label: "Group by goal", icon: "goal" },
+];
+
+/** Goals 2: Flat (the columns, the default) or Group by goal (a swimlane per goal); kept per project. */
+function ViewToggle({ projectId }: { projectId: string }) {
+  const view = useBoardView(projectId);
+  return (
+    <SegmentedControl
+      data-testid="board-view-toggle"
+      data-view={view}
+      aria-label={VIEW_LABEL}
+      value={view}
+      onValueChange={(v) => setBoardView(projectId, v === "goals" ? "goals" : "flat")}
+      className="h-7 shrink-0"
+    >
+      {VIEWS.map((v) => (
+        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-4xl:px-1.5">
+          <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" />
+          <span className="@max-4xl:sr-only">{v.label}</span>
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
+  );
+}
 
 /**
  * "Auto-pull from Todo" (C1 dispatcher): on, Todo cards start by themselves, in order, when a
@@ -271,7 +302,7 @@ export function BoardToolbar({
   return (
     <header data-testid="board-toolbar" className="@container shrink-0">
       <Toolbar aria-label="Board" className="h-12 gap-3 px-4">
-        <ToolbarGroup className="gap-3">
+        <ToolbarGroup className="gap-3 @max-3xl:gap-2">
           <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
             {project?.name ?? "Board"}
           </h2>
@@ -298,21 +329,34 @@ export function BoardToolbar({
         </ToolbarGroup>
         <ToolbarGroup align="end" className="gap-2">
           <ResumeAllPaused projectId={projectId} meta={meta} />
+          <ViewToggle projectId={projectId} />
           <Button
             type="button"
             size="xs"
             data-testid="board-new-card"
             onClick={() => requestNewCard(projectId, "backlog")}
-            className="h-7 px-2.5"
+            className="h-7 px-2.5 @max-3xl:px-1.5"
           >
             <Icon name="add" aria-hidden="true" />
             <span className="@max-3xl:sr-only">{NEW_CARD}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            data-testid="board-new-goal"
+            onClick={() => requestNewGoal(projectId)}
+            className="h-7 px-2.5 @max-3xl:px-1.5"
+          >
+            <Icon name="goal" aria-hidden="true" />
+            <span className="@max-3xl:sr-only">{NEW_GOAL}</span>
           </Button>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />
           <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} />
         </ToolbarGroup>
       </Toolbar>
+      <GoalsStrip projectId={projectId} />
       {meta.stale ? (
         <div
           data-testid="board-stale"

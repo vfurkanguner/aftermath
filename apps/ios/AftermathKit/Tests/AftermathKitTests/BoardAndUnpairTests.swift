@@ -41,6 +41,25 @@ final class BoardAndUnpairTests: XCTestCase {
         XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Code Review", "Test (e2e)", "Merge", "Done"])
     }
 
+    /// Goals 2: a goal is no card in a column; a child card finds its goal; an archived goal is no goal.
+    func testGoalsAreKeptOutOfTheColumnsAndNamedOnTheirCards() throws {
+        let json = #"""
+        {"projectId":"p1","cards":[
+          {"id":"g1","column":"in_progress","rank":"a0","title":"Ship it","kind":"goal","progress":{"done":1,"total":2},"updatedAt":"x"},
+          {"id":"g2","column":"backlog","rank":"a0","title":"Old goal","kind":"goal","badge":"cancelled","progress":{"done":0,"total":0},"updatedAt":"x"},
+          {"id":"c1","column":"in_progress","rank":"a1","title":"child","parentId":"g1","badge":"needs-approval","updatedAt":"x"},
+          {"id":"c2","column":"in_progress","rank":"a2","title":"loose","updatedAt":"x"}
+        ]}
+        """#
+        let board = try JSONDecoder().decode(BoardSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(board.cards(in: .inProgress).map(\.id), ["c1", "c2"])
+        XCTAssertEqual(board.attentionCount(in: .inProgress), 1)
+        XCTAssertEqual(board.goals.map(\.id), ["g1"])
+        XCTAssertEqual(board.goals.first?.progress?.text, "1/2")
+        XCTAssertEqual(board.goal(of: board.cards[2])?.title, "Ship it")
+        XCTAssertNil(board.goal(of: board.cards[3]))
+    }
+
     func testThePickerOpensWhereTheOwnerIsNeeded() {
         let none = BoardSnapshot(projectId: "p", cards: [BoardCard(id: "a", column: "todo", title: "a")])
         XCTAssertEqual(none.suggestedColumn, .inProgress)

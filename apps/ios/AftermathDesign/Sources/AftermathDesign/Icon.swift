@@ -9,7 +9,7 @@ public enum IconName: String, CaseIterable, Sendable {
     case approve, deny, branch, board, card, terminal, chat, settings
     case merge, review, test, backlog, todo, inProgress, done
     case warning, danger, info, success, running, failed, error
-    case agent, account, phone, remote, worktree, lock, trusted, ask, auto, approveFolder, plan
+    case agent, account, phone, remote, worktree, lock, trusted, ask, auto, approveFolder, plan, goal
     // Actions
     case add, close, check, edit, delete, copy, search, send, stop, refresh, discard
     case attach, addImage, more, compose, queue, ai, clock
@@ -75,6 +75,7 @@ public enum IconName: String, CaseIterable, Sendable {
         case .auto: return .lightning
         case .approveFolder: return .folderOpen
         case .plan: return .clipboardText
+        case .goal: return .target
         case .add: return .plus
         case .close: return .x
         case .check: return .check

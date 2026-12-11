@@ -12,7 +12,7 @@ import { useBoardFlakyTests, useBoardSelect, useColumnIds, useDropIndicator } fr
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
-import { columnCountText, shownCount, useBoardFilter } from "./board-ui-store";
+import { columnCountText, shownCount, useBoardFilter, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 
 /** UI 7: each column's icon in its header. */
@@ -107,7 +107,10 @@ export const BoardColumn = memo(function BoardColumn({
   // The filter hides cards (each card reads it itself); the column counts the ones that show, live:
   // a card renamed into or out of the filter counts at once.
   const query = useBoardFilter(projectId);
-  const shown = useBoardSelect(projectId, (lists, card) => shownCount(lists[column], (id) => card(id)?.title, query));
+  const goal = useGoalFilter(projectId);
+  const shown = useBoardSelect(projectId, (lists, card) =>
+    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId),
+  );
   const anyShown = shown > 0;
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
