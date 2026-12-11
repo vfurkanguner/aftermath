@@ -27,8 +27,9 @@ final class PhoneFlows: XCTestCase {
         rig = try Rig.fromEnvironment()
         app = XCUIApplication()
         // A software device key (no Secure Enclave on the simulator) and the stand-in APNs token
-        // (an unsigned simulator build gets none from Apple). Both are Debug-only switches.
-        app.launchArguments = ["-AftermathSoftKeys", "YES", "-AftermathTestPushToken", try Rig.env("AFTERMATH_E2E_PUSH_TOKEN")]
+        // (an unsigned simulator build gets none from Apple). Both are Debug-only switches. These
+        // flows start from the host list, past the first-launch onboarding.
+        app.launchArguments = ["-AftermathSoftKeys", "YES", "-AftermathTestPushToken", try Rig.env("AFTERMATH_E2E_PUSH_TOKEN"), "-AftermathOnboardingDone", "YES"]
     }
 
     // MARK: 1. pair

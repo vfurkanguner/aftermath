@@ -374,8 +374,6 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SignOut: HOST_ONLY,
   ListPasskeys: HOST_ONLY,
   DeletePasskey: HOST_ONLY,
-  SetAllowSignUp: HOST_ONLY,
-  SendTestEmail: HOST_ONLY,
   // remote access management
   SetRemoteAccess: HOST_ONLY,
   WatchRemoteHost: HOST_ONLY,

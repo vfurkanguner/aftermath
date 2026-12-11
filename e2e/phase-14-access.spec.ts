@@ -28,7 +28,7 @@
 //   dev-only hold `AFTERMATH_TEST_SCOPED_GROW_HOLD_MS` makes that order certain) pushes itself, ends
 //   the newer subscription and keeps serving the removed project.
 //
-// The rig: host A signed in as the owner (fake issuer), remote access on (loopback bind, a per-test
+// The rig: host A signed in as the owner (fake auth Worker), remote access on (loopback bind, a per-test
 // service type), projects alpha (A's fixture repo) and beta; devices are paired by writing the rows
 // pairing writes (Task 5 is not built yet): B is the owner's own Mac, C belongs to "Ayşe", granted
 // alpha only. B and C speak to A's LAN `/rpc` from this process with their device keys.
@@ -42,7 +42,7 @@ import { expect, type Page, test } from "@playwright/test";
 import WebSocket from "ws";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, makeTempHome, type Launched } from "./helpers/launch";
 import { media } from "./helpers/media";
 import { rawRpc, rpcSession } from "./helpers/observe";
@@ -173,21 +173,18 @@ test.afterEach(async () => {
 test.afterAll(() => writeReport());
 
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 
 const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
-/** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
+/** Settings → Sign-in, then a full Aftermath account sign-in as the owner. */
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   const url = (await capturedUrls(inst)).at(-1)!;
   issuer!.setNextLogin("owner");
@@ -227,7 +224,7 @@ const rig = async (extraEnv: Record<string, string> = {}): Promise<Rig> => {
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...extraEnv,
     },

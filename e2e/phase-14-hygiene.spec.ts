@@ -6,7 +6,7 @@
 // - a log line, an error message or a logged URL carries a secret the harness knows: the host's or
 //   a device's private key (any encoding: DER, PEM body, raw seed, as base64, base64url or hex), a
 //   Better Auth session token or attempt cookie, an ID token, an attempt id, a pairing nonce or a
-//   request nonce, the Google client secret, a window's loopback token;
+//   request nonce, an account refresh token, a window's loopback token;
 // - a quit leaves A's LAN listener bound, a `dns-sd` advert or its guard running, or a client's
 //   proxy socket to the host open (B's or C's server keeps an ESTABLISHED socket to A's LAN port);
 // - a quit leaves any process of an instance alive (a server, a PTY, a helper);
@@ -27,7 +27,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser } from "./helpers/auth-browser";
 import { dnsSdProcessesFor, guardPidsFor, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_CLIENT, startFakeIssuer } from "./helpers/fake-oidc";
+import { startFakeIssuer } from "./helpers/fake-oidc";
 import { tapConnections, tapPairMessages, tapRequestHeads, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, psAll } from "./helpers/packaged";
@@ -54,7 +54,7 @@ import {
   type PairingAuth,
   pair,
   proxySession,
-  signInGoogle,
+  signInAccount,
   turnOn,
 } from "./helpers/phase14-pairing";
 import { target } from "./helpers/target";
@@ -67,7 +67,7 @@ test.skip(target() === "packaged", "the packaged app ignores test switches: it w
 
 const DB_FILE = "aftermath.db";
 const AYSE_DEVICE = "Ayşe's MacBook Air";
-/** Three apps, three sign-ins, two Google pairing rounds, two approvals, two remote windows. */
+/** Three apps, three sign-ins, two account pairing rounds, two approvals, two remote windows. */
 const TEST_MS = 300_000;
 /** Spec: revoke reaches live sockets in ≤ 1 s; the scan waits a little past it. */
 const REVOKE_SETTLE_MS = 1_500;
@@ -142,7 +142,7 @@ const launch = (name: InstanceName, type: string, extra: Record<string, string> 
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: type,
-      AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: auth!.issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...extra,
     },
@@ -160,9 +160,9 @@ async function rig(): Promise<Rig> {
   const a = await launch("A", type, { AFTERMATH_TEST_LAN_TAP: tapFile });
   const b = await launch("B", type);
   const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
-  await signInGoogle(auth, a, "owner");
-  await signInGoogle(auth, b, "owner");
-  await signInGoogle(auth, c, "ayse");
+  await signInAccount(auth, a, "owner");
+  await signInAccount(auth, b, "owner");
+  await signInAccount(auth, c, "ayse");
   const host = await turnOn(a);
   const alpha = String(query(a, `SELECT id FROM projects ORDER BY rowid LIMIT 1`)[0]!.id);
   await pair(auth, a, b, host, "owner", []);
@@ -372,12 +372,12 @@ test("hygiene-secret-scan", async () => {
     attemptIds: attempts,
     pairingNonces: nonces.pairing,
     requestNonces: nonces.requests,
-    googleClientSecret: [FAKE_CLIENT.clientSecret],
+    refreshTokens: auth!.issuer.refreshTokens(),
     windowTokens,
   };
   // The scan is not vacuous: every group the cycle must have produced holds values.
   for (const [name, values] of Object.entries(groups)) expect(values.length, `the harness knows some ${name}`).toBeGreaterThan(0);
-  // Three Google sign-ins and two pairing rounds: five ID tokens; two pairings: a host and a client nonce each.
+  // Three account sign-ins and two pairing rounds: five ID tokens; two pairings: a host and a client nonce each.
   expect(idTokens.length).toBeGreaterThanOrEqual(5);
   expect(nonces.pairing.length).toBeGreaterThanOrEqual(4);
   // Positive controls: the scanner finds a value that IS in the output, and one that IS in each

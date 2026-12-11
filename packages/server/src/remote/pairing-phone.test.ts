@@ -26,7 +26,7 @@ const LOOPBACK = "127.0.0.1";
 const WAIT_MS = 5_000;
 const B64URL = "base64url";
 const SH_WORKS = spawnSync("/bin/sh", ["-c", "true"]).status === 0;
-const OWNER = { userId: "u1", name: "Owner Name", email: "owner@example.com", googleSub: "sub-owner" };
+const OWNER = { userId: "u1", name: "Owner Name", email: "owner@example.com", accountSub: "sub-owner" };
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -45,8 +45,8 @@ const owner = {
   state: Stream.never,
   owner: Effect.succeed(Option.some(OWNER)),
   account: Effect.succeed(undefined),
-  // No Google client here: nobody is Google-verified (a phone never is anyway).
-  googleVerification: Effect.succeed({ clientId: undefined, discoveryUrl: "" }),
+  // No auth Worker here: nobody is account-verified (a phone pairing by QR never is anyway).
+  accountVerification: Effect.succeed({ discoveryUrl: undefined }),
 } as unknown as AuthServiceShape;
 
 const sealer = makeSealer(randomBytes(32));
@@ -242,7 +242,7 @@ test.skipIf(!SH_WORKS)("a phone that scanned the QR pairs as the owner's, signs 
       const rows = yield* sql<{ keyAlg: string; kind: string; accountKind: string; googleSub: string | null }>`
         SELECT d.key_alg AS keyAlg, d.device_kind AS kind, a.kind AS accountKind, a.google_sub AS googleSub
         FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id WHERE d.id = ${deviceId}`;
-      expect(rows).toEqual([{ keyAlg: "p256", kind: "phone", accountKind: "owner", googleSub: OWNER.googleSub }]);
+      expect(rows).toEqual([{ keyAlg: "p256", kind: "phone", accountKind: "owner", googleSub: OWNER.accountSub }]);
 
       // The push key: the host's (sealed) equals the phone's own derivation.
       const sealed = yield* sql<{ key: string }>`SELECT key_sealed AS key FROM device_push_keys WHERE device_id = ${deviceId}`;

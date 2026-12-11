@@ -30,6 +30,8 @@ struct AftermathApp: App {
                 if new == .active, old != .active { model.reconnectAll() }
             }
             .task { model.watchNetwork() }
+            // Spec 2026-12-11: the account's tokens refresh on launch, then its Mac list.
+            .task { await model.launchAccount() }
         }
     }
 }
@@ -58,8 +60,12 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(item: $model.pairing) { flow in
+        // While the setup shows, it presents the QR pairing itself (over its own cover).
+        .sheet(item: Binding(get: { model.setupShowing ? nil : model.pairing }, set: { model.pairing = $0 })) { flow in
             PairView(flow: flow)
+        }
+        .fullScreenCover(item: $model.onboarding) { start in
+            OnboardingView(start: start)
         }
         // A tapped notification (or a failed Approve / Deny) opens its thread.
         .sheet(item: $model.openThread) { open in

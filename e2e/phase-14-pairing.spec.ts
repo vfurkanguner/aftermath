@@ -1,6 +1,6 @@
 // Phase 14 (remote access), Task 5: pairing the owner's own Mac. Discovery (or a typed address),
-// the 6-digit comparison code, a nonce-bound Google ID token, the owner classification, the host
-// prompt and Approve.
+// the 6-digit comparison code, a nonce-bound Aftermath account ID token (from the auth Worker, spec
+// 2026-12-11), the owner classification, the host prompt and Approve.
 //
 // How this can fail (written before the code):
 // - discovery is slow (> 3 s after the host is discoverable), lists a host twice, lists nothing on
@@ -10,8 +10,9 @@
 // - the two Macs show different codes (one side hashes other inputs), or a code that is not 6 digits;
 // - the client's ID token is not fresh (no browser round) or not bound to this pairing (the nonce
 //   is not `base64url(SHA-256("aftermath-pair-v1" ‖ devicePub ‖ hostNonce))`), so the host cannot
-//   tell the owner from a replay; or the host classes the owner without a verified `sub` match;
-// - the prompt does not say `You (another Mac) · verified by Google`, shows a project list for the
+//   tell the owner from a replay; or the host classes the owner without a verified `sub` match
+//   (the host owner's own Worker `sub`);
+// - the prompt does not say `You (another Mac) · verified by Aftermath account`, shows a project list for the
 //   owner's own Mac, or appears only in Settings rather than over any view;
 // - Approve stores nothing (no `paired_devices` on the host, no `paired_hosts` on the client), the
 //   client does not list the host as paired, or the window stays open after one approval;
@@ -22,12 +23,12 @@
 //
 //
 // Task 6: another person, and the refusals. How this can fail (written before the code):
-// - another person's prompt does not say `Ayşe · verified by Google · Ayşe's MacBook Air · Another
-//   person`, ticks a project by itself, or an approval grants more (or other) projects than ticked;
+// - another person's prompt does not say `Ayşe · verified by Aftermath account · Ayşe's MacBook Air ·
+//   Another person`, ticks a project by itself, or an approval grants more (or other) projects than ticked;
 // - a passkey-only account shows as verified, or as the owner; the "Same person as …" / "New account"
 //   choice is missing when no verified `sub` matched, or offered when one did (a verified match must
 //   land on its own account); "Same person as" puts the device on another account than chosen;
-// - a Google ID token sniffed off the LAN (another pairing's) is accepted in a new pairing: the
+// - an account ID token sniffed off the LAN (another pairing's) is accepted in a new pairing: the
 //   nonce binds it to that pairing's device key and host nonce, so it must fail;
 // - a Deny or a timeout leaves anything behind (a pin on the client, a device or account on the
 //   host), or the denied device's signed requests are answered;
@@ -38,7 +39,7 @@
 //   real Mac's name answers `paired` at once), or the host approves before the client confirmed.
 //
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
-// in through the fake issuer and a headless capture browser; hosts bind loopback and advertise a
+// in through the fake auth Worker and a headless capture browser; hosts bind loopback and advertise a
 // per-test `_aftermath-e2e-<id>._tcp` type.
 import { createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import type { AddressInfo } from "node:net";
@@ -47,11 +48,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, request, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, streamValues } from "./helpers/board";
 import { macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, FAKE_CLIENT_2, type FakeAccountName, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { DESKTOP_CLIENT_ID, FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer, IOS_CLIENT_ID, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapPairMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
@@ -92,15 +93,15 @@ const NAMES_SETTLE_MS = 5_000;
 
 /** Copy (spec, exact). */
 const COPY_PAIR_A_DEVICE = "Pair a device";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-/** Plan-chosen: the ceremony page after the pairing's Google round. */
-const PAGE_PAIR_VERIFIED = "Google confirmed your account";
+/** Plan-chosen: the ceremony page after the pairing's account round. */
+const PAGE_PAIR_VERIFIED = "Your Aftermath account confirmed you";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_DEVICE_CONNECTING = "A device is trying to pair…";
 const COPY_YOU = "You (another Mac)";
 const COPY_ANOTHER_PERSON = "Another person";
-const COPY_VERIFIED = "verified by Google";
+const COPY_VERIFIED = "verified by Aftermath account";
 const COPY_NOT_VERIFIED = "not verified";
 const COPY_NEW_ACCOUNT = "New account";
 const COPY_SAME_AS = (name: string): string => `Same person as ${name}`;
@@ -124,7 +125,7 @@ const RAW_APP_VERSION = "0.0.0-e2e";
 const AUDIT_DENY = "deny";
 /** A window's one summary row of peer-side failures (busy, a drop before the code, a wrong commitment). */
 const PEER_FAILURES = "peer-failures";
-/** Deny-and-timeout: long enough for a Google round, short enough to wait out. */
+/** Deny-and-timeout: long enough for an account round, short enough to wait out. */
 const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
 test.describe.configure({ mode: "serial" });
@@ -183,20 +184,24 @@ test.afterAll(async () => {
 
 const testType = (): string => `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
 
-/** The fake issuer and the capture browser, once per test. */
+/** The fake auth Worker and the capture browser, once per test. */
 const startAuth = async (): Promise<void> => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
 };
 
-/** An instance on loopback, browsing/advertising `type`, signing in through the fake issuer. */
-const launch = async (name: InstanceName, type: string, extra: Record<string, string> = {}): Promise<Instance> =>
+/**
+ * An instance on loopback, browsing/advertising `type`, signing in through the fake auth Worker
+ * (`AFTERMATH_AUTH_URL`). `worker: false` launches it with no Worker: the only setup where a Mac
+ * with no owner offers passkey-first sign-up.
+ */
+const launch = async (name: InstanceName, type: string, extra: Record<string, string> = {}, opts: { worker?: boolean } = {}): Promise<Instance> =>
   track(
     await launchInstance(name, {
       env: {
         AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
         AFTERMATH_TEST_BONJOUR_TYPE: type,
-        AFTERMATH_TEST_OIDC_DISCOVERY: issuer!.discoveryUrl,
+        ...(opts.worker === false ? {} : { AFTERMATH_AUTH_URL: issuer!.authUrl }),
         AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
         ...extra,
       },
@@ -206,19 +211,16 @@ const launch = async (name: InstanceName, type: string, extra: Record<string, st
 const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
-/** Settings → Sign-in, a fake client saved (the first by default), then a full Google sign-in as the owner. */
-const signInOwner = (inst: Instance, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => signInGoogle(inst, "owner", client);
+/** Settings → Sign-in → Sign in, a full Aftermath account sign-in as the owner. */
+const signInOwner = (inst: Instance): Promise<void> => signInAs(inst, "owner");
 
-/** Settings → Sign-in, a fake client saved, then a full Google sign-in as `who`. */
-const signInGoogle = async (inst: Instance, who: FakeAccountName, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => {
+/** Settings → Sign-in → Sign in, a full Aftermath account sign-in through the fake Worker as `who`. */
+const signInAs = async (inst: Instance, who: FakeAccountName): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(client.clientId);
-  await section.getByTestId("google-client-secret").fill(client.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
-  await section.getByTestId("sign-in-google").click();
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   issuer!.setNextLogin(who);
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -228,7 +230,7 @@ const signInGoogle = async (inst: Instance, who: FakeAccountName, client: { clie
   await expect(section.getByTestId("sign-in-account")).toHaveText(`${account.name} · ${account.email}`, { timeout: UI_MS });
 };
 
-/** `deniz` signs up passkey-first on `inst` (no Google client saved there): a passkey-only account. */
+/** `deniz` signs up passkey-first on `inst` (launched with no Worker): a passkey-only account. */
 const signUpDeniz = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
@@ -298,7 +300,7 @@ const connectDialog = async (inst: Instance): Promise<Locator> => {
 
 /**
  * The client's side up to the code: the Connect dialog, A picked (`pick`: the discovered row or the
- * typed address), the Google round when `login` names an account (none for a passkey-only client),
+ * typed address), the account round when `login` names an account (none for a passkey-only client),
  * then the code. Returns the screen and the code it shows.
  */
 const reachCode = async (
@@ -588,9 +590,10 @@ test("pairing-owner-mac", async () => {
   expect(JSON.parse(String(hosts[0]!.lastAddresses))).toContainEqual(expect.objectContaining({ address: "127.0.0.1" }));
   expect(audit.some((r) => r.event === "pair" && r.deviceId === devices[0]!.deviceId)).toBe(true);
 
-  // No ID token anywhere on either Mac.
+  // No Worker ID or refresh token anywhere on either Mac (the refresh tokens live sealed in the Keychain only).
   const idTokens = issuer!.lastIdTokens();
-  const hits = { A: scanForSecrets(a, idTokens), B: scanForSecrets(b, idTokens) };
+  const workerTokens = [...idTokens, ...issuer!.refreshTokens()];
+  const hits = { A: scanForSecrets(a, workerTokens), B: scanForSecrets(b, workerTokens) };
   evidence(t, {
     codes: { A: result.codeA, B: result.codeB, equal: result.codeA === result.codeB },
     prompt: { who: result.who, email: result.email, device: result.device, projects: result.projects },
@@ -702,49 +705,65 @@ test("pairing-window-expires", async () => {
 });
 
 test("pairing-other-client-not-owner", async () => {
-  // Review I1: Google's `sub` is the same for every OAuth client. B signs in as the owner through a
-  // second client at the same issuer, so its fresh, nonce-bound token carries the owner's `sub` with
-  // another `aud`. A (its own client: the first) must say "not verified" and never class it owner.
+  // Review I1: the Worker's `sub` is the same for every client. A requester holds a fresh token
+  // bound to this pairing, with the owner's `sub` but minted for the Worker's other client
+  // (`aftermath-ios`, another `aud`). A (it verifies `aftermath-desktop` only) must say "not
+  // verified" and never class it owner. (The desktop app always asks as `aftermath-desktop`, so
+  // the requester is a raw peer with a token the test minted at the fake Worker.)
   const t = "pairing-other-client-not-owner";
   await startAuth();
   const a = await launch("A", testType());
-  const b = await launch("B", testType());
   await signInOwner(a);
-  await signInOwner(b, FAKE_CLIENT_2);
   const host = await turnOn(a);
   await openWindow(a);
-  const dialog = await connectDialog(b);
-  const urlsBefore = (await capturedUrls(b)).length;
-  await dialog.getByTestId("connect-address").fill(`127.0.0.1:${host.port}`);
-  await dialog.getByTestId("connect-address-go").click();
-  await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
-  issuer!.setNextLogin("owner");
-  const round = await browser!.follow((await capturedUrls(b)).at(-1)!);
-  await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
-  await round.close();
-  const screen = b.page.getByTestId("pairing-screen");
-  await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
-  // The token B sent really carried the owner's `sub` and B's own (second) client as `aud`.
-  const token = issuer!.lastIdTokens().at(-1)!;
-  const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { sub: string; aud: string | string[] };
+  let token: string | undefined;
+  const raw = await rawToCode(host.port, {
+    deviceName: "C's iPhone",
+    name: FAKE_ACCOUNTS.owner.name,
+    email: FAKE_ACCOUNTS.owner.email,
+    mint: async (nonce) => (token = await mintIdToken(IOS_CLIENT_ID, IOS_REDIRECT, "owner", nonce)),
+  });
+  expect(raw.refused).toBeUndefined();
+  // The token really carried the owner's `sub`, this pairing's nonce and the other client as `aud`.
+  const claims = JSON.parse(Buffer.from(token!.split(".")[1]!, "base64url").toString("utf8")) as { sub: string; aud: string | string[]; nonce: string };
   expect(claims.sub).toBe(FAKE_ACCOUNTS.owner.sub);
-  expect(claims.aud).toBe(FAKE_CLIENT_2.clientId);
+  expect(claims.aud).toBe(IOS_CLIENT_ID);
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, macNames().computerName, COPY_ANOTHER_PERSON));
+  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, "C's iPhone", COPY_ANOTHER_PERSON));
   await expect(prompt.getByTestId("pairing-prompt-projects")).toBeVisible();
-  const pending = (await remoteHost(a.page, (h) => (h.pairing?.pending ?? null) !== null)).pairing!.pending as { kind: string; verification: string };
+  const pending = await pendingOf(a);
+  expect(pending.code).toBe(raw.code);
   await screenshot(a.page, t, "a-prompt-not-verified");
   await prompt.getByTestId("pairing-prompt-deny").click();
-  await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
-  await expect(b.page.getByTestId("pairing-result")).toHaveAttribute("data-reason", "denied");
-  await screenshot(b.page, t, "b-denied");
+  expect(await raw.peer.next()).toEqual({ refused: "denied" });
+  raw.peer.close();
+
+  // Control: the same raw round with a token for the desktop client is verified and classed owner
+  // (so the refusal above is the `aud`, not the minting).
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  const control = await rawToCode(host.port, {
+    deviceName: "C's MacBook",
+    name: FAKE_ACCOUNTS.owner.name,
+    email: FAKE_ACCOUNTS.owner.email,
+    mint: (nonce) => mintIdToken(DESKTOP_CLIENT_ID, DESKTOP_REDIRECT, "owner", nonce),
+  });
+  expect(control.refused).toBeUndefined();
+  const controlPending = await pendingOf(a, (p) => p.code === control.code);
+  await screenshot(a.page, t, "a-prompt-control-owner");
+  await a.page.getByTestId("pairing-prompt").getByTestId("pairing-prompt-deny").click();
+  await control.peer.next();
+  control.peer.close();
   const accounts = query(join(a.dataDir, DB_FILE), `SELECT kind FROM remote_accounts`);
-  const hosts = query(join(b.dataDir, DB_FILE), `SELECT host_id FROM paired_hosts`);
-  evidence(t, { tokenClaims: { sub: "<owner sub>", aud: claims.aud }, pending, accountsOnA: accounts, pairedHostsOnB: hosts.length });
+  evidence(t, {
+    tokenClaims: { sub: "<owner sub>", aud: claims.aud },
+    pending: { ...pending, code: "<code>" },
+    control: { aud: DESKTOP_CLIENT_ID, kind: controlPending.kind, verification: controlPending.verification },
+    accountsOnA: accounts,
+  });
   expect(pending).toMatchObject({ kind: "person", verification: "none" });
+  expect(controlPending).toMatchObject({ kind: "owner", verification: "account" });
   expect(accounts).toEqual([]);
-  expect(hosts).toEqual([]);
 });
 
 test("pairing-revoked-owner-stays-dead", async () => {
@@ -937,6 +956,55 @@ const codeOf = (hostPub: string, devicePub: string, hostNonce: string, clientNon
     .toString()
     .padStart(CODE_DIGITS, "0");
 
+/** The ID token's `nonce` for a pairing (server `sas.ts` `idTokenNonce`, restated). */
+const idTokenNonce = (devicePub: string, hostNonce: string): string => sha256([PAIR_CONTEXT, devicePub, hostNonce].join("\n")).toString("base64url");
+
+/** The Worker clients' own redirects (fake-oidc.ts): where a code is handed back, never followed here. */
+const DESKTOP_REDIRECT = "http://localhost/api/auth/oauth2/callback/aftermath";
+const IOS_REDIRECT = "aftermath://auth/callback";
+const MINT_MAX_HOPS = 10;
+
+/**
+ * A fresh ID token from the fake Worker as `who`, for `clientId` (with its own redirect), carrying
+ * `nonce`: what that client's app would get from its own sign-in round (no app involved).
+ */
+const mintIdToken = async (clientId: string, redirectUri: string, who: FakeAccountName, nonce: string): Promise<string> => {
+  const ctx = await request.newContext();
+  try {
+    const verifier = randomBytes(32).toString("base64url");
+    const authorize = new URL("/auth", issuer!.authUrl);
+    const params: Record<string, string> = {
+      client_id: clientId,
+      response_type: "code",
+      redirect_uri: redirectUri,
+      scope: "openid email profile",
+      code_challenge: sha256(verifier).toString("base64url"),
+      code_challenge_method: "S256",
+      nonce,
+      state: randomBytes(8).toString("hex"),
+    };
+    for (const [k, v] of Object.entries(params)) authorize.searchParams.set(k, v);
+    issuer!.setNextLogin(who);
+    let next = authorize.toString();
+    for (let hop = 0; hop < MINT_MAX_HOPS && !next.startsWith(redirectUri); hop++) {
+      const res = await ctx.get(next, { maxRedirects: 0 });
+      const location = res.headers()["location"];
+      if (location === undefined) throw new Error(`mint for ${clientId}: ${res.status()} at ${new URL(next).pathname}, no redirect`);
+      next = new URL(location, next).toString();
+    }
+    const code = next.startsWith(redirectUri) ? new URL(next).searchParams.get("code") : null;
+    if (code === null) throw new Error(`mint for ${clientId}: no code (last: ${next.split("?")[0]})`);
+    const res = await ctx.post(new URL("/token", issuer!.authUrl).toString(), {
+      form: { grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier },
+    });
+    const body = (await res.json()) as { id_token?: unknown };
+    if (typeof body.id_token !== "string") throw new Error(`mint for ${clientId}: token endpoint answered ${res.status()} without an ID token`);
+    return body.id_token;
+  } finally {
+    await ctx.dispose();
+  }
+};
+
 type RawMessage = Record<string, unknown>;
 type RawPeer = {
   send(message: unknown): void;
@@ -1000,7 +1068,7 @@ const rawPeer = async (port: number): Promise<RawPeer> => {
  */
 const rawToCode = async (
   port: number,
-  o: { deviceName: string; name: string; email?: string | null; token?: string; badCommit?: boolean },
+  o: { deviceName: string; name: string; email?: string | null; token?: string; mint?: (nonce: string) => Promise<string>; badCommit?: boolean },
 ): Promise<{ peer: RawPeer; refused?: unknown; code?: string; hostNonce?: string }> => {
   const peer = await rawPeer(port);
   const clientNonce = randomBytes(PAIR_NONCE_BYTES).toString("base64url");
@@ -1010,13 +1078,15 @@ const rawToCode = async (
     appVersion: RAW_APP_VERSION,
     account: { name: o.name, email: o.email ?? null, clientAccountId: `raw-${randomBytes(4).toString("hex")}` },
     devicePub: peer.devicePub,
-    ...(o.token === undefined ? {} : { googleIdToken: o.token }),
+    ...(o.token === undefined ? {} : { accountIdToken: o.token }),
     // `badCommit`: the reveal will not match (an active attacker's tell, never a user's choice).
     commit: sha256(o.badCommit === true ? `${clientNonce}x` : clientNonce).toString("base64url"),
   });
   const host = await peer.next();
   if (host === undefined || host.refused !== undefined) return { peer, refused: host?.refused ?? "closed" };
-  if (o.token !== undefined) peer.send({ googleIdToken: o.token });
+  // `mint`: a fresh token bound to this pairing (its nonce needs the host's), as step 3.
+  const token = o.mint === undefined ? o.token : await o.mint(idTokenNonce(peer.devicePub, String(host.hostNonce)));
+  if (token !== undefined) peer.send({ accountIdToken: token });
   peer.send({ clientNonce });
   return { peer, code: codeOf(String(host.hostPub), peer.devicePub, String(host.hostNonce), clientNonce), hostNonce: String(host.hostNonce) };
 };
@@ -1034,10 +1104,10 @@ test("pairing-person-ayse", async () => {
   const a = await launch("A", testType());
   const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
   await signInOwner(a);
-  await signInGoogle(c, "ayse");
+  await signInAs(c, "ayse");
   const host = await turnOn(a);
   const { alpha, beta } = await twoProjects(a);
-  // A person the host already knows (no Google `sub`): Ayşe is not them, so the choice is offered.
+  // A person the host already knows (no Worker `sub`): Ayşe is not them, so the choice is offered.
   const earlier = seedAccount(a, { name: DENIZ.name, email: DENIZ.email });
   await openWindow(a);
   const { screen, code } = await reachCode(t, c, host, "address", "ayse");
@@ -1045,10 +1115,10 @@ test("pairing-person-ayse", async () => {
   const pending = await pendingOf(a);
   expect(view.code).toBe(code);
   expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.ayse.name, COPY_VERIFIED, AYSE_DEVICE, COPY_ANOTHER_PERSON));
-  expect(view.who).toBe("Ayşe · verified by Google · Ayşe's MacBook Air · Another person");
+  expect(view.who).toBe("Ayşe · verified by Aftermath account · Ayşe's MacBook Air · Another person");
   expect(view.email).toBe(FAKE_ACCOUNTS.ayse.email);
   expect(view.device).toBe(AYSE_DEVICE);
-  expect(pending).toMatchObject({ kind: "person", verification: "google", matchedAccountId: null, clientConfirmed: false });
+  expect(pending).toMatchObject({ kind: "person", verification: "account", matchedAccountId: null, clientConfirmed: false });
   // The project checklist: every project, none ticked.
   expect(view.projects.map((p) => p.id).sort()).toEqual([alpha, beta].sort());
   expect(view.projects.every((p) => !p.checked && !p.disabled)).toBe(true);
@@ -1129,7 +1199,8 @@ test("pairing-deniz-not-verified", async () => {
   const t = "pairing-deniz-not-verified";
   await startAuth();
   const a = await launch("A", testType());
-  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: DENIZ_DEVICE });
+  // No Worker on C: passkey-first sign-up is offered only then.
+  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: DENIZ_DEVICE }, { worker: false });
   await signInOwner(a);
   await signUpDeniz(c);
   const host = await turnOn(a);
@@ -1139,7 +1210,7 @@ test("pairing-deniz-not-verified", async () => {
   await openWindow(a);
   const urlsBefore = (await capturedUrls(c)).length;
   const { screen, code } = await reachCode(t, c, host, "address", null);
-  // A passkey-only account has no Google round.
+  // A passkey-only account has no account round.
   expect((await capturedUrls(c)).length).toBe(urlsBefore);
   const { prompt, view } = await readPrompt(a);
   const pending = await pendingOf(a);
@@ -1154,11 +1225,11 @@ test("pairing-deniz-not-verified", async () => {
   const labels = (await choice.getByTestId("pairing-prompt-same-as-name").allTextContents()).sort();
   expect(labels).toEqual([COPY_SAME_AS(FAKE_ACCOUNTS.ayse.name), COPY_SAME_AS(DENIZ.name)].sort());
   await screenshot(a.page, t, "a-prompt-choice");
-  // Review M5: linking this self-asserted name to Google-verified Ayşe shows the warning.
+  // Review M5: linking this self-asserted name to account-verified Ayşe shows the warning.
   const warning = prompt.getByTestId("pairing-prompt-link-warning");
   await expect(warning).toHaveCount(0);
   await choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${ayse}"] input`).check();
-  await expect(warning).toHaveText(`Not verified: “${DENIZ.name}” is the name the other Mac gave, not one Google confirmed`);
+  await expect(warning).toHaveText(`Not verified: “${DENIZ.name}” is the name the other Mac gave, not one an Aftermath account confirmed`);
   await screenshot(a.page, t, "a-prompt-link-warning");
   // "Same person as Deniz Kaya": that account's grant (beta) shows ticked; the owner adds alpha.
   await choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${deniz}"] input`).check();
@@ -1204,11 +1275,11 @@ test("pairing-sniffed-token-replay", async () => {
   const sent = tapPairMessages(tap, PAIR_PATH)
     .flat()
     .map((m) => JSON.parse(m) as RawMessage);
-  const sniffed = sent.find((m) => typeof m.googleIdToken === "string")?.googleIdToken as string | undefined;
+  const sniffed = sent.find((m) => typeof m.accountIdToken === "string")?.accountIdToken as string | undefined;
   expect(sniffed, "B's ID token on the tap").toBeDefined();
   const claims = JSON.parse(Buffer.from(sniffed!.split(".")[1]!, "base64url").toString("utf8")) as { sub: string; aud: string };
   expect(claims.sub).toBe(FAKE_ACCOUNTS.owner.sub);
-  expect(claims.aud).toBe(FAKE_CLIENT.clientId);
+  expect(claims.aud).toBe(DESKTOP_CLIENT_ID);
 
   // C replays it in its own pairing (in hello and as its step 3), naming itself as the owner.
   await openWindow(a);
@@ -1240,7 +1311,7 @@ test("pairing-deny-and-timeout", async () => {
   const a = await launch("A", testType(), { AFTERMATH_TEST_PAIRING_WINDOW_MS: String(DENY_TIMEOUT_WINDOW_MS) });
   const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
   await signInOwner(a);
-  await signInGoogle(c, "ayse");
+  await signInAs(c, "ayse");
   const host = await turnOn(a);
 
   // Deny: C is told, and nothing stays on either side.
@@ -1290,7 +1361,7 @@ test("pairing-codes-dont-match", async () => {
   const a = await launch("A", testType());
   const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
   await signInOwner(a);
-  await signInGoogle(c, "ayse");
+  await signInAs(c, "ayse");
   const host = await turnOn(a);
   await openWindow(a);
   const { screen } = await reachCode(t, c, host, "address", "ayse");
@@ -1467,7 +1538,7 @@ test("pairing-rogue-host-unconfirmed", async () => {
     await dialog.getByTestId("connect-address").fill(`127.0.0.1:${roguePort}`);
     await dialog.getByTestId("connect-address-go").click();
     const screen = b.page.getByTestId("pairing-screen");
-    // B has Google, so its round runs (the rogue's nonce); then the reveal, then the rogue's `paired`.
+    // B has an Aftermath account, so its round runs (the rogue's nonce); then the reveal, then the rogue's `paired`.
     await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
     issuer!.setNextLogin("owner");
     const round = await browser!.follow((await capturedUrls(b)).at(-1)!);

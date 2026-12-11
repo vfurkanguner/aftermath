@@ -50,6 +50,7 @@
 		A1F000000000000000000031 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1F00000000000000000003B /* NotificationService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NotificationService-Info.plist"; sourceTree = "<group>"; };
 		A1F00000000000000000003C /* Aftermath.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Aftermath.entitlements; sourceTree = "<group>"; };
+		A1F00000000000000000005E /* Aftermath.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Aftermath.xcconfig; sourceTree = "<group>"; };
 		A1F00000000000000000003D /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
 		A1F000000000000000000051 /* AftermathUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AftermathUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -128,6 +129,7 @@
 				A1F00000000000000000003C /* Aftermath.entitlements */,
 				A1F00000000000000000003B /* NotificationService-Info.plist */,
 				A1F00000000000000000003D /* NotificationService.entitlements */,
+				A1F00000000000000000005E /* Aftermath.xcconfig */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -360,6 +362,7 @@
 		};
 		A1F000000000000000000024 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1F00000000000000000005E /* Aftermath.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/Aftermath.entitlements;
@@ -391,6 +394,7 @@
 		};
 		A1F000000000000000000025 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1F00000000000000000005E /* Aftermath.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/Aftermath.entitlements;

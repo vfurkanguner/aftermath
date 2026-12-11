@@ -57,12 +57,12 @@ export const PAIR_NONCE_BITS = 256;
 /** One `/pair` message, at most (an ID token is about 1–2 KB). */
 export const PAIR_MESSAGE_MAX_BYTES = 16 * 1024;
 /**
- * A `/pair` peer must send its `hello` and its `clientNonce` within this long (the Google step may
+ * A `/pair` peer must send its `hello` and its `clientNonce` within this long (the account step may
  * take until the window closes): an idle peer cannot hold the one pending slot.
  */
 export const PAIR_STEP_TIMEOUT_MS = 15 * 1000;
 /**
- * From `hello` to the reveal (`clientNonce`), the Google browser round included: a request that has
+ * From `hello` to the reveal (`clientNonce`), the account browser round included: a request that has
  * not shown its code by then is dropped, so a silent peer holds the one slot for this long at most.
  */
 export const PAIR_REVEAL_TIMEOUT_MS = 60 * 1000;
@@ -71,8 +71,6 @@ export const PAIR_REVEAL_TIMEOUT_MS = 60 * 1000;
  * for this pairing, minutes earlier at most).
  */
 export const PAIR_ID_TOKEN_MAX_AGE_S = PAIRING_WINDOW_MS / 1000;
-/** Google's `iss`, both spellings it documents; for Google's issuer exactly these two are accepted. */
-export const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"] as const;
 /** Names and emails a pairing carries, at most (characters). */
 export const PAIR_NAME_MAX = 100;
 export const PAIR_EMAIL_MAX = 254;
@@ -173,7 +171,7 @@ export const PAIRING_COPY = {
   codesDontMatch: "Codes don't match",
   youAnotherMac: "You (another Mac)",
   anotherPerson: "Another person",
-  verifiedByGoogle: "verified by Google",
+  verifiedByAccount: "verified by Aftermath account",
   notVerified: "not verified",
   sameAs: "Same person as {name}",
   newAccount: "New account",
@@ -216,13 +214,13 @@ export const PAIRING_COPY = {
   connectingDevice: "A device is trying to pair…",
   previouslyRevoked: "This account's access was revoked before",
   review: "Review",
-  googleSameClient: "To pair your own Macs as you, save the same Google client on each of them.",
+  accountSameAccount: "To pair your own Macs as you, sign in with the same Aftermath account on each of them.",
   codesMatch: "Codes match",
   waitingForHost: "Approve on {hostName} to finish",
   waitingForDevice: "Waiting for {deviceName} to confirm the code",
   accountChoice: "Account",
   alreadyGranted: "already granted",
-  linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one Google confirmed",
+  linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one an Aftermath account confirmed",
   // iPhone spec §5.1 (plan-chosen)
   pairAPhone: "Pair a phone",
   phoneTitle: "Pair an iPhone",
@@ -325,8 +323,8 @@ export const PairedAs = Schema.Literals(PAIRED_AS);
 export type PairedAs = typeof PairedAs.Type;
 
 /**
- * A pairing request waiting for the host owner: the account (Google's name and email when
- * verified, else as the client states them), whether Google verified it, the class (`owner` only
+ * A pairing request waiting for the host owner: the account (the Worker account's name and email
+ * when verified, else as the client states them), whether its account verified it, the class (`owner` only
  * when a verified, nonce-bound `sub` equals the host owner's), the existing account it matched by
  * verified `sub`, the device and the comparison code.
  */
@@ -338,7 +336,7 @@ export const PairingAccount = Schema.Struct({
   accountId: Schema.String,
   name: Schema.String,
   email: Schema.NullOr(Schema.String),
-  /** Google verified this account when it was paired. */
+  /** Its Aftermath account (the auth Worker) verified it when it was paired. */
   verified: Schema.Boolean,
   grants: Schema.Array(Schema.String),
 });
@@ -348,7 +346,7 @@ export const PairingRequest = Schema.Struct({
   requestId: Schema.String,
   account: Schema.Struct({ name: Schema.String, email: Schema.NullOr(Schema.String) }),
   /** `qr`: a phone that scanned this window's QR code (iPhone spec §5.2): the owner's device. */
-  verification: Schema.Literals(["google", "none", "qr"]),
+  verification: Schema.Literals(["account", "none", "qr"]),
   kind: PairedAs,
   /** A phone (pairing v2); absent for a Mac. */
   deviceKind: Schema.optionalKey(DeviceKind),
@@ -388,7 +386,7 @@ export const PairingRefusal = Schema.Literals(PAIRING_REFUSALS);
 export type PairingRefusal = typeof PairingRefusal.Type;
 
 /**
- * The client's pairing, step by step. `browser`: the fresh Google ID token round is waiting in the
+ * The client's pairing, step by step. `browser`: the fresh account ID token round is waiting in the
  * system browser (the renderer opens `url`, an `/auth/begin` URL of this Mac's own server).
  */
 export const PairingPhase = Schema.Union([
@@ -725,6 +723,8 @@ export const ACCOUNTS_COPY = {
   resetIdentity: "Reset identity",
   chip: "{n} connected: {names}",
   connected: "{deviceName} connected",
+  /** Spec 2026-12-11: a phone admitted by its Aftermath account (no QR, no approval click). */
+  connectedByAccount: "{deviceName} connected with your account",
   // plan-chosen
   you: "you",
   owner: "owner",

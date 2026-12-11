@@ -60,7 +60,7 @@ import {
 import { openColumn } from "./helpers/phase11";
 import { createAvdFixtures, createSimSet, destroyAvdFixtures, destroySimSet, auditFileOf, type AvdHome, type SimSet, simState, until as untilSim } from "./helpers/phase12-app";
 import { disposeInstances, type Instance, type InstanceName, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { deviceOf, type HostAddress, openRemoteWindow, type PairedDevice, type PairingAuth, pair, remoteHost, signInGoogle, turnOn } from "./helpers/phase14-pairing";
+import { deviceOf, type HostAddress, openRemoteWindow, type PairedDevice, type PairingAuth, pair, remoteHost, signInAccount, turnOn } from "./helpers/phase14-pairing";
 import { IDLE_ROUNDS, idleScenario } from "./helpers/idle-scenario";
 import { signedHeaders } from "./helpers/remote-signer";
 import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
@@ -359,7 +359,7 @@ async function rig(o: { c: boolean; aEnv?: Record<string, string> }): Promise<Ri
   const env = (extra: Record<string, string> = {}) => ({
     AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
     AFTERMATH_TEST_BONJOUR_TYPE: type,
-    AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+    AFTERMATH_AUTH_URL: auth!.issuer.authUrl,
     AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
     ...extra,
   });
@@ -371,9 +371,9 @@ async function rig(o: { c: boolean; aEnv?: Record<string, string> }): Promise<Ri
   const a = await launch("A", o.aEnv);
   const b = await launch("B");
   const c = o.c ? await launch("C", { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE }) : null;
-  await signInGoogle(auth, a, "owner");
-  await signInGoogle(auth, b, "owner");
-  if (c !== null) await signInGoogle(auth, c, "ayse");
+  await signInAccount(auth, a, "owner");
+  await signInAccount(auth, b, "owner");
+  if (c !== null) await signInAccount(auth, c, "ayse");
   const host = await turnOn(a);
   const alpha = String(query(a, `SELECT id FROM projects ORDER BY rowid LIMIT 1`)[0]!.id);
   await pair(auth, a, b, host, "owner", []);

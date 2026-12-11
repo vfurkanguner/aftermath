@@ -15,7 +15,7 @@
 // - the phone's P-256 signature is refused, or a tampered one is accepted.
 //
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
-// in through the fake issuer; the host binds loopback and advertises a per-test service type.
+// in to an Aftermath account through the fake auth Worker; the host binds loopback and advertises a per-test service type.
 import { createDecipheriv, createHash, createHmac, createECDH, type ECDH, generateKeyPairSync, hkdfSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -28,7 +28,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { rpcCard, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
 import { closeSettings, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
@@ -57,7 +57,7 @@ const TURN_TEXT = "hello from the phone test";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`). */
 const COPY_PAIR_A_PHONE = "Pair a phone";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_PHONE_WAITING = /^Waiting for your iPhone · closes in \d+:\d{2}$/;
@@ -106,7 +106,7 @@ test.afterAll(() => {
 
 // ---------------------------------------------------------------- the rig
 
-/** The host: loopback, its own Bonjour type, signed in as the owner through the fake issuer. */
+/** The host: loopback, its own Bonjour type, signed in as the owner through the fake auth Worker. */
 const launchHost = async (env: Record<string, string> = {}): Promise<Instance> => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
@@ -114,7 +114,7 @@ const launchHost = async (env: Record<string, string> = {}): Promise<Instance> =
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...env,
     },
@@ -129,12 +129,9 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
-  await section.getByTestId("sign-in-google").click();
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
