@@ -38,6 +38,7 @@ import { clearBoardFilters, getBoardFilter, getGoalFilter, matchesGoal, revealPl
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
+import { droppableIdsAt, type MeasurableDroppable, refreshShapes } from "./drag-shapes";
 import { GoalLanes, laneCellColumn } from "./goal-lanes";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
@@ -285,11 +286,65 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
   const manager = useDragDropManager();
   useEffect(() => {
     if (manager === null) return;
-    return manager.monitor.addEventListener("dragmove", (event: DragMoveEvent) => {
+    /**
+     * Card e695cef2 (see `drag-shapes.ts`): re-measures the card and column at `point`. Returns
+     * whether a shape changed.
+     */
+    const refreshAt = (point: { x: number; y: number }): boolean => {
+      const { source, status } = manager.dragOperation;
+      if (!status.dragging || source === null) return false;
+      const doc = source.element?.ownerDocument ?? document;
+      const ids = droppableIdsAt(doc.elementsFromPoint(point.x, point.y));
+      const droppable = (id: string) => manager.registry.droppables.get(id) as MeasurableDroppable | undefined;
+      return refreshShapes(ids, droppable, source);
+    };
+    // With a held pointer `@dnd-kit` does not recompute the collisions for a changed shape (its
+    // collision pass skips a position it has already seen): forced here.
+    const refreshUnderPointer = (): void => {
+      if (refreshAt(manager.dragOperation.position.current)) manager.collisionObserver.forceUpdate();
+    };
+    const isPointerDrag = (): boolean =>
+      dragging() !== null && !(manager.dragOperation.activatorEvent instanceof KeyboardEvent);
+
+    // A scroll moves what is under a held pointer. Measured after the scroll's frame and once
+    // more a frame later, when a card scrolled in has rendered past its placeholder size.
+    let frames: number[] = [];
+    const cancelFrames = (): void => {
+      for (const f of frames) cancelAnimationFrame(f);
+      frames = [];
+    };
+    const onScroll = (): void => {
+      if (!isPointerDrag() || frames.length > 0) return;
+      const first = requestAnimationFrame(() => {
+        refreshUnderPointer();
+        const second = requestAnimationFrame(() => {
+          frames = [];
+          if (isPointerDrag()) refreshUnderPointer();
+        });
+        frames = [second];
+      });
+      frames = [first];
+    };
+    const scrollOptions = { capture: true, passive: true } as const;
+    document.addEventListener("scroll", onScroll, scrollOptions);
+
+    const offMove = manager.monitor.addEventListener("dragmove", (event: DragMoveEvent) => {
       const cardId = dragging();
       if (cardId === null || event.operation.activatorEvent instanceof KeyboardEvent) return;
+      // `dragmove` comes before the position moves (a microtask later), and that move recomputes
+      // the collisions: measuring at the new point is enough.
+      const { to, by } = event;
+      const from = event.operation.position.current;
+      refreshAt(to ?? { x: from.x + (by?.x ?? 0), y: from.y + (by?.y ?? 0) });
       setDropIndicator(projectId, computeDrop(projectId, event, cardId, getDropIndicator(projectId)));
     });
+    const offEnd = manager.monitor.addEventListener("dragend", cancelFrames);
+    return () => {
+      offMove();
+      offEnd();
+      cancelFrames();
+      document.removeEventListener("scroll", onScroll, scrollOptions);
+    };
   }, [manager, projectId, dragging]);
   return null;
 }
