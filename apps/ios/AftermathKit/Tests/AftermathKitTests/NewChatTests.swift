@@ -276,8 +276,8 @@ final class NewChatTests: XCTestCase {
             tag == "BeginAttachment" ? FakeHost.success(id, .object(["attachmentId": .string("x1")])) : FakeHost.success(id, .object([:]))
         }
         let data = Data(repeating: 7, count: AttachmentUpload.chunkBytes * 2 + 10)
-        let id = try await AttachmentUpload.upload(data, name: "IMG.jpg", mime: "image/jpeg", via: c)
-        XCTAssertEqual(id, "x1")
+        let ref = try await AttachmentUpload.upload(data, name: "IMG.jpg", mime: "image/jpeg", via: c)
+        XCTAssertEqual(ref, CommittedAttachment(id: "x1"))
         XCTAssertEqual(socket.sentJSON.map { $0["tag"]?.stringValue ?? "" }, ["BeginAttachment", "AppendAttachmentChunk", "AppendAttachmentChunk", "AppendAttachmentChunk", "CommitAttachment"])
         XCTAssertEqual(socket.sentJSON.compactMap { $0["payload"]?["offset"]?.numberValue }, [0, Double(AttachmentUpload.chunkBytes), Double(AttachmentUpload.chunkBytes * 2)])
     }
@@ -294,7 +294,7 @@ final class NewChatTests: XCTestCase {
             _ = try await AttachmentUpload.upload(Data([1, 2, 3]), name: "a.heic", mime: "image/heic", via: c)
             XCTFail("should fail")
         } catch {
-            XCTAssertEqual(NewChat.words(error, hostName: "Mac"), "A photo's type isn't supported.")
+            XCTAssertEqual(NewChat.words(error, hostName: "Mac"), "This file's type isn't supported")
         }
         XCTAssertEqual(socket.sentJSON.last?["tag"], .string("DiscardAttachment"))
     }

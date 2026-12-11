@@ -133,16 +133,9 @@ struct UserBubble: View {
                     if a.kind == "image" {
                         AttachmentImage(attachment: a)
                     } else {
-                        // Any file attaches on the desktop since 2026-12-10 (kinds "video", "pdf",
-                        // "text", "file"): shown here as its name. Picking files in this composer
-                        // (document picker), kind icons and size are the board card "iPhone
-                        // composer: attach any file (document picker)".
-                        HStack(spacing: Theme.Space.s1) {
-                            Icon(.file, size: .sm)
-                            Text(a.name)
-                        }
-                        .font(Theme.Typeface.sm)
-                        .foregroundStyle(Theme.textMuted)
+                        // Any file attaches since 2026-12-10 (kinds "video", "pdf", "text", "file",
+                        // or one added later): its kind's icon, name and size.
+                        AttachmentFileRow(attachment: a)
                     }
                 }
                 if let actor = turn.userActor {

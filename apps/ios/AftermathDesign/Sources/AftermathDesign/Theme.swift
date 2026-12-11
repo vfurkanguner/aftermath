@@ -85,6 +85,8 @@ public enum Theme {
         public static let dot: CGFloat = 8
         /// A photo thumbnail in the new-chat strip.
         public static let thumb: CGFloat = 72
+        /// A picked file's chip in the new-chat strip (icon, name, size).
+        public static let fileChip: CGFloat = 200
         /// An inline image attachment, at most.
         public static let attachment: CGFloat = 240
         /// The attachment placeholder while it loads.

@@ -3,7 +3,8 @@ import Foundation
 
 /// Where the new-chat and new-card drafts live (spec §12: a draft survives the app going to the
 /// background, and a relaunch). The drafts are small JSON in the app's defaults: one chat draft per
-/// host, one card draft per host and project; a draft's photos are files in Application Support/Drafts.
+/// host, one card draft per host and project; a draft's photos and files are kept in Application
+/// Support/Drafts.
 @MainActor
 enum DraftStore {
     private static let defaults = UserDefaults.standard
@@ -77,11 +78,39 @@ enum DraftStore {
         } catch {
             return nil
         }
-        return DraftAttachment(id: id, file: file, name: name, mime: mime)
+        return DraftAttachment(id: id, file: file, name: name, mime: mime, size: data.count)
     }
 
+    /// Keeps a copy of a picked document (any type), so the draft survives the picker's URL going
+    /// away; nil when it can't be read or written. `url` may be security-scoped (Files, iCloud).
+    static func keep(fileAt url: URL) -> DraftAttachment? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let id = UUID().uuidString
+        let name = url.lastPathComponent
+        let ext = url.pathExtension
+        let file = ext.isEmpty ? id : "\(id).\(ext)"
+        let dest = folder.appendingPathComponent(file)
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            try? (dest as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return nil
+        }
+        let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return DraftAttachment(id: id, file: file, name: name, mime: AttachmentKinds.mime(forName: name), size: size)
+    }
+
+    static func url(_ a: DraftAttachment) -> URL { folder.appendingPathComponent(a.file) }
+
     static func data(_ a: DraftAttachment) -> Data? {
-        try? Data(contentsOf: folder.appendingPathComponent(a.file))
+        try? Data(contentsOf: url(a))
+    }
+
+    /// Its size: as kept, else (a draft from before sizes were kept) the file's.
+    static func size(_ a: DraftAttachment) -> Int? {
+        a.size ?? (try? url(a).resourceValues(forKeys: [.fileSizeKey]).fileSize)
     }
 
     static func removeFile(_ file: String) {
