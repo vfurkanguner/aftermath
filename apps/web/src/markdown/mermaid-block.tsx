@@ -10,6 +10,7 @@ import { HtmlRenderToggle } from "@/frames/html-render";
 import { Icon } from "@/components/ui/icon";
 import { parsePathLine } from "@aftermath/contracts";
 import { openInEditorLater } from "@/side/editor/open-later";
+import { InsideLinkContext } from "./footnotes";
 
 /*
  * ```mermaid fences, through Streamdown's `components.code` (spike S2: its DiagramPlugin path
@@ -383,12 +384,14 @@ const HTML_LANGUAGES = new Set(["html", "htm"]);
 
 /**
  * Inline code. In a chat, a `path:line` reference (`apps/web/src/x.tsx:120`) is a link that opens
- * the file in the chat's Editor tab at that line (side panel, 2026-12-10).
+ * the file in the chat's Editor tab at that line (side panel, 2026-12-10); not inside a link.
  */
 function InlineCode(props: CodeProps) {
   const threadId = useContext(CodeRunThreadContext);
+  // Inside a link's text the link wins: a button may not sit in an `<a>`.
+  const inLink = useContext(InsideLinkContext);
   const text = typeof props.children === "string" ? props.children : null;
-  const ref = threadId === null || text === null ? null : parsePathLine(text);
+  const ref = threadId === null || text === null || inLink ? null : parsePathLine(text);
   if (threadId === null || ref === null) return createElement(DefaultCode, props);
   return (
     <button

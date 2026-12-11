@@ -55,16 +55,24 @@ export const findRipgrep = (): RgCommand | null => {
   return null;
 };
 
+/**
+ * A regex's syntax is not checked here: ripgrep runs Rust regex (`(?i)` yes, look-behind no), so
+ * a JavaScript check would refuse good patterns and pass bad ones. rg's own error comes back
+ * (`rgErrorText`), and the scan without ripgrep takes no regex at all.
+ */
 export const checkQuery = (q: SearchQuery): void => {
   if (q.query.trim() === "") throw refused("bad-query", "Type something to search for");
   if (q.query.length > EDITOR_MAX_QUERY) throw refused("bad-query", "The search is too long");
-  if (q.regex) {
-    try {
-      new RegExp(q.query, "u");
-    } catch {
-      throw refused("bad-query", "That is not a valid regular expression");
-    }
+};
+
+/** rg's stderr as one short line: a regex parse error says what is wrong with the pattern. */
+export const rgErrorText = (stderr: string, root: string): string => {
+  const lines = stderr.split("\n").map((l) => l.trim());
+  if (lines[0]?.startsWith("regex parse error") === true) {
+    const why = lines.find((l) => l.startsWith("error:"))?.slice("error:".length).trim();
+    return why === undefined || why === "" ? "That is not a valid regular expression" : `Not a valid regular expression: ${why}`.slice(0, 200);
   }
+  return lines[0]?.replace(root, ".").slice(0, 200) || "Search failed";
 };
 
 const cut = (text: string): string => {
@@ -167,15 +175,20 @@ export const searchWithRipgrep = (co: Checkout, q: SearchQuery, rg: RgCommand): 
     child.on("close", (code) => {
       // 0: matches, 1: none; 2: an error (some files unreadable still gives results).
       if (code === 0 || code === 1 || matches.length > 0) finish(() => resolve({ matches, truncated }));
-      else finish(() => reject(refused("bad-query", stderr.split("\n")[0]?.replace(co.root, ".").slice(0, 200) || "Search failed")));
+      else finish(() => reject(refused("bad-query", rgErrorText(stderr, co.root))));
     });
   });
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Without ripgrep: each listed file (text, within the size cap) scanned line by line. */
+/**
+ * Without ripgrep: each listed file (text, within the size cap) scanned line by line, for the
+ * text as typed only. An owner's regex would run on the server's own thread, where one runaway
+ * pattern (`(a+)+$`) blocks every other request and no deadline can stop it.
+ */
 export const searchByScan = async (co: Checkout, q: SearchQuery, files: ReadonlyArray<string>): Promise<SearchResult> => {
-  const pattern = new RegExp(q.regex ? q.query : escapeRegExp(q.query), q.caseSensitive ? "u" : "iu");
+  if (q.regex) throw refused("bad-query", "Regular-expression search needs ripgrep (rg), which was not found");
+  const pattern = new RegExp(escapeRegExp(q.query), q.caseSensitive ? "u" : "iu");
   const matches: EditorMatch[] = [];
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   for (const path of files) {

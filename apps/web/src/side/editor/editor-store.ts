@@ -68,6 +68,10 @@ export interface EditorTabState {
   readonly threadId: string | null;
   readonly targets: readonly EditorTargetInfo[];
   readonly target: EditorTarget | null;
+  /** The chat's own checkout (its worktree, else the project root), as the server last said. */
+  readonly home: EditorTarget | null;
+  /** The owner closed this side tab with unsaved files: the side tab key the confirm closes it in. */
+  readonly closeAsk: string | null;
   readonly loadError: string | null;
   readonly docs: readonly EditorDoc[];
   readonly active: string | null;
@@ -91,7 +95,7 @@ const listeners = new Set<() => void>();
 /** Mounted CodeMirror views, by `tabId\0path`: a reload goes through the view so its history keeps it. */
 const views = new Map<string, EditorView>();
 /** Requests made before the tab knew its checkout (open from chat). */
-const pending = new Map<string, Array<{ path: string; line: number | null; column: number | null }>>();
+const pending = new Map<string, Array<{ path: string; line: number | null; column: number | null; onMissing: (() => void) | undefined }>>();
 const watches = new Map<string, { key: string; stop: () => void }>();
 let seq = 0;
 
@@ -119,8 +123,9 @@ const docOf = (tabId: string, path: string): EditorDoc | undefined => tabs.get(t
 
 export const useEditorTab = (tabId: string): EditorTabState | undefined => useSyncExternalStore(subscribe, () => tabs.get(tabId));
 
-/** Whether any editor tab holds unsaved changes (a window close asks first). */
-export const anyEditorDirty = (): boolean => [...tabs.values()].some((s) => s.docs.some((d) => d.dirty));
+/** The open files at `path` or under it (a folder) that hold unsaved changes. */
+export const dirtyUnder = (docs: readonly EditorDoc[], path: string): readonly EditorDoc[] =>
+  docs.filter((d) => d.dirty && (d.path === path || d.path.startsWith(`${path}/`)));
 
 export const errorText = (error: unknown): string => {
   if (typeof error === "object" && error !== null && "_tag" in error) {
@@ -155,6 +160,8 @@ export const ensureEditorTab = (tabId: string, projectId: string, threadId: stri
     threadId,
     targets: [],
     target: null,
+    home: null,
+    closeAsk: null,
     loadError: null,
     docs: [],
     active: null,
@@ -179,10 +186,46 @@ export const loadTargets = async (tabId: string, pickCurrent: boolean): Promise<
     patch(tabId, (t) => ({ ...t, loadError: errorText(r.error) }));
     return;
   }
-  const keep = !pickCurrent && s.target !== null && r.value.targets.some((t) => editorTargetKey(t.target) === editorTargetKey(s.target!));
-  const target = keep ? s.target! : r.value.current;
-  patch(tabId, (t) => ({ ...t, targets: r.value.targets, loadError: null }));
-  if (!keep || get(tabId)?.target === null) setTarget(tabId, target);
+  const now = get(tabId);
+  if (now === undefined) return;
+  const cur = now.target;
+  const listed = cur !== null && r.value.targets.some((t) => editorTargetKey(t.target) === editorTargetKey(cur));
+  const home = r.value.current;
+  if (cur === null || pickCurrent) {
+    patch(tabId, (t) => ({ ...t, targets: r.value.targets, home, loadError: null }));
+    setTarget(tabId, home);
+    return;
+  }
+  if (listed) {
+    patch(tabId, (t) => ({ ...t, targets: r.value.targets, home, loadError: null }));
+    return;
+  }
+  // The checkout is gone (a merged card's worktree was removed). Unsaved buffers stay open, so
+  // the owner can copy them out; the picker moves on (asking about them first).
+  if (now.docs.some((d) => d.dirty)) {
+    patch(tabId, (t) => ({ ...t, targets: r.value.targets, home, loadError: GONE_WITH_UNSAVED }));
+    return;
+  }
+  patch(tabId, (t) => ({ ...t, targets: r.value.targets, home, loadError: null }));
+  setTarget(tabId, home);
+};
+
+export const GONE_WITH_UNSAVED = "This checkout is gone. Copy out your unsaved changes, then pick another checkout.";
+
+/** Whether the tab shows the chat's own checkout (or does not know its checkout yet). */
+export const isAtHome = (s: EditorTabState): boolean =>
+  s.target === null || s.home === null || editorTargetKey(s.target) === editorTargetKey(s.home);
+
+/**
+ * A `path:line` from the chat goes to the chat's own checkout: a tab on another one switches back
+ * when nothing there is unsaved. Returns false when it cannot (unsaved files elsewhere).
+ */
+export const returnHome = (tabId: string): boolean => {
+  const s = get(tabId);
+  if (s === undefined || isAtHome(s)) return true;
+  if (s.docs.some((d) => d.dirty)) return false;
+  setTarget(tabId, s.home!);
+  return true;
 };
 
 /** Switches the checkout: open files close (the caller asked about unsaved ones first). */
@@ -191,6 +234,7 @@ export const setTarget = (tabId: string, target: EditorTarget): void => {
   patch(tabId, (s) => ({
     ...s,
     target,
+    loadError: null,
     docs: [],
     active: null,
     expanded: new Set([""]),
@@ -203,7 +247,7 @@ export const setTarget = (tabId: string, target: EditorTarget): void => {
   void refreshStatus(tabId);
   const queued = pending.get(tabId);
   pending.delete(tabId);
-  for (const q of queued ?? []) openFile(tabId, q.path, q.line, q.column);
+  for (const q of queued ?? []) openFile(tabId, q.path, q.line, q.column, q.onMissing);
 };
 
 /** The running card in the current checkout, if writes are refused there now. */
@@ -267,6 +311,7 @@ export const setShowTree = (tabId: string, showTree: boolean) => patch(tabId, (s
 export const setPane = (tabId: string, pane: "files" | "search") => patch(tabId, (s) => ({ ...s, pane, showTree: true }));
 export const setQuickOpen = (tabId: string, quickOpen: boolean) => patch(tabId, (s) => ({ ...s, quickOpen }));
 export const setEditing = (tabId: string, editing: EditorTabState["editing"]) => patch(tabId, (s) => ({ ...s, editing }));
+export const setCloseAsk = (tabId: string, closeAsk: string | null) => patch(tabId, (s) => ({ ...s, closeAsk }));
 
 // ---------------------------------------------------------------------------------------------
 // Files.
@@ -306,13 +351,14 @@ const loadingDoc = (path: string, goto: EditorDoc["goto"]): EditorDoc => ({
 
 /**
  * Opens `path` in the tab (or shows it if open), at `line` when given. Before the tab knows its
- * checkout the request waits for it.
+ * checkout the request waits for it. `onMissing`: the file is not there (a review finding on a
+ * file the change deleted); its tab closes and the caller shows something else.
  */
-export const openFile = (tabId: string, path: string, line: number | null = null, column: number | null = null): void => {
+export const openFile = (tabId: string, path: string, line: number | null = null, column: number | null = null, onMissing?: () => void): void => {
   const s = get(tabId);
   if (s === undefined) return;
   if (s.target === null) {
-    pending.set(tabId, [...(pending.get(tabId) ?? []), { path, line, column }]);
+    pending.set(tabId, [...(pending.get(tabId) ?? []), { path, line, column, onMissing }]);
     return;
   }
   const goto = line === null ? null : { line, column, seq: ++seq };
@@ -330,14 +376,19 @@ export const openFile = (tabId: string, path: string, line: number | null = null
     return;
   }
   put(tabId, { ...s, expanded, active: path, docs: [...s.docs, loadingDoc(path, goto)] });
-  void readInto(tabId, path);
+  void readInto(tabId, path, onMissing);
 };
 
-const readInto = async (tabId: string, path: string): Promise<void> => {
+const readInto = async (tabId: string, path: string, onMissing?: () => void): Promise<void> => {
   const b = base(tabId);
   if (b === null) return;
   const r = await call((c) => c.EditorReadFile({ ...b, path }));
   if (base(tabId)?.target !== b.target || docOf(tabId, path) === undefined) return;
+  if (!r.ok && onMissing !== undefined && reasonOf(r.error) === "not-found") {
+    closeFile(tabId, path);
+    onMissing();
+    return;
+  }
   if (!r.ok) {
     patchDoc(tabId, path, (d) => ({ ...d, kind: "error", error: errorText(r.error) }));
     return;
@@ -395,12 +446,21 @@ const replaceText = (tabId: string, path: string, content: string): EditorState 
   return d.state.update({ changes: change }).state;
 };
 
-/** Reads the file again and takes it as the buffer's text (Reload, or a clean file changed on disk). */
-export const reloadFile = async (tabId: string, path: string, notice: string | null = null): Promise<void> => {
+/**
+ * Reads the file again and takes it as the buffer's text (Reload, or a clean file changed on disk).
+ * `ifClean`: the owner may type while the read is on its way; a buffer dirty by then keeps its
+ * text and gets the conflict bar instead.
+ */
+export const reloadFile = async (tabId: string, path: string, notice: string | null = null, ifClean = false): Promise<void> => {
   const b = base(tabId);
   if (b === null) return;
   const r = await call((c) => c.EditorReadFile({ ...b, path }));
   if (base(tabId)?.target !== b.target || docOf(tabId, path) === undefined) return;
+  if (ifClean && docOf(tabId, path)?.dirty === true) {
+    const etag = r.ok && r.value.kind !== "too-large" ? r.value.etag : null;
+    patchDoc(tabId, path, (d) => ({ ...d, conflict: { etag } }));
+    return;
+  }
   if (!r.ok) {
     say(tabId, errorText(r.error), "danger");
     return;
@@ -470,7 +530,8 @@ export const diskText = async (tabId: string, path: string): Promise<{ ok: true;
 
 const onDiskChange = (tabId: string, change: EditorFileChange): void => {
   const d = docOf(tabId, change.path);
-  if (d === undefined || d.kind === "loading" || d.saving) return;
+  // A too-large file has no buffer, nor an etag to compare (the watch's is a size and time).
+  if (d === undefined || d.kind === "loading" || d.kind === "too-large" || d.saving) return;
   if (change.etag === d.etag) return;
   if (d.conflict !== null && d.conflict.etag === change.etag) return;
   if (d.dirty) {
@@ -481,7 +542,7 @@ const onDiskChange = (tabId: string, change: EditorFileChange): void => {
     patchDoc(tabId, change.path, (x) => ({ ...x, notice: "Deleted on disk", etag: null }));
     return;
   }
-  void reloadFile(tabId, change.path, "Reloaded: changed on disk");
+  void reloadFile(tabId, change.path, "Reloaded: changed on disk", true);
 };
 
 /** Keeps one `EditorWatch` per tab on its open files, re-subscribed when the set changes. */

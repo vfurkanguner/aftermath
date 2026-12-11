@@ -109,13 +109,16 @@ type AnchorProps = ComponentProps<"a"> & ExtraProps;
 
 const DefaultAnchor = defaultComponents.a as (props: AnchorProps) => ReturnType<typeof createElement> | null;
 
+/** True inside a link's text: inline code there stays plain (no button inside an `<a>`). */
+export const InsideLinkContext = createContext(false);
+
 /** Streamdown `components.a`: in-page footnote links stay in the message; every other link is Streamdown's. */
 export function MarkdownLink(props: AnchorProps) {
   const labelId = useContext(FootnoteLabelContext);
   const announce = useContext(ReaderJumpContext);
   // rehype-harden marks every link `target="_blank"`; an in-page jump must never open a window.
   const { href, node: _node, children, className: _className, target: _target, rel: _rel, ...rest } = props;
-  if (!isInPage(href)) return createElement(DefaultAnchor, props);
+  if (!isInPage(href)) return <InsideLinkContext.Provider value>{createElement(DefaultAnchor, props)}</InsideLinkContext.Provider>;
   // A ref points at `…-fn-<label>`; a backref at `…-fnref-<label>`.
   const isRef = "data-footnote-ref" in rest || href.includes(FN_TARGET_MARK);
   return (
@@ -129,7 +132,7 @@ export function MarkdownLink(props: AnchorProps) {
       className="font-medium text-link no-underline hover:underline"
       onClick={(event) => onInPageClick(event, announce)}
     >
-      {children}
+      <InsideLinkContext.Provider value>{children}</InsideLinkContext.Provider>
     </a>
   );
 }
