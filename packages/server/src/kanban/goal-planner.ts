@@ -105,9 +105,12 @@ export class GoalPlanner extends Context.Service<GoalPlanner, GoalPlannerShape>(
 
 /** A stored plan as the RPCs return it (no project or turn id). */
 const view = (row: GoalPlanRow): GoalPlan => {
-  const { projectId: _p, turnId: _t, ...plan } = row;
+  const { projectId: _p, turnId: _t, appliedReasons: _r, ...plan } = row;
   return plan;
 };
+
+/** Follow-ups 5.3: a second start, Approve or save while one is at work on the goal. */
+export const PLAN_BUSY = "The goal's plan is being changed already: wait a moment, then try again.";
 
 const asChild = (c: CardRow): PlanChild => ({
   id: c.id,
@@ -116,6 +119,7 @@ const asChild = (c: CardRow): PlanChild => ({
   attention: c.attention,
   threadId: c.threadId,
   dependsOn: c.dependsOn,
+  ...(c.kind === "follow-up" ? { harness: true } : {}),
 });
 
 /** A typed failure's text for the owner (its `message`, else its tag and reason). */
@@ -176,6 +180,20 @@ export const goalPlannerLayer = Layer.effect(
 
     const readPlan = (goalId: string) => GoalPlans.get(goalId).pipe(withDb);
 
+    /**
+     * Follow-ups 5.3: goals a start, an Approve, a save or an automatic apply is working
+     * on. Each checks the plan's state and then acts in separate steps (`apply` cannot run under the
+     * project lock: the board's own writes take it), so two at once (a double submit, two windows)
+     * would both act on one draft: every card made twice. The second is refused (`busy`) instead.
+     */
+    const claimedGoals = new Set<string>();
+    const claimed = <A, E, R, B, E2>(goalId: string, effect: Effect.Effect<A, E, R>, busy: Effect.Effect<B, E2>) =>
+      Effect.suspend((): Effect.Effect<A | B, E | E2, R> => {
+        if (claimedGoals.has(goalId)) return busy;
+        claimedGoals.add(goalId);
+        return effect.pipe(Effect.ensuring(Effect.sync(() => claimedGoals.delete(goalId))));
+      });
+
     const fail = (goal: CardRow, error: string, from: ReadonlyArray<GoalPlanRow["state"]>) =>
       Effect.gen(function* () {
         const changed = yield* GoalPlans.setFailed(goal.id, error, from).pipe(withDb);
@@ -205,6 +223,9 @@ export const goalPlannerLayer = Layer.effect(
               const now = yield* Cards.get(entry.cardId).pipe(withDb);
               if (Option.isNone(now) || now.value.parentId !== goal.id) return `“${entry.title}” is no longer a card of this goal`;
               if (hasStarted(now.value)) return `“${now.value.title}” has started meanwhile: a plan never edits a started card`;
+              // The goal's follow-up child is the harness's (its findings, its dependencies): a plan
+              // may name it (as a dependency of others) but never rewrites it.
+              if (now.value.kind === "follow-up") return null;
               yield* board.update({ cardId: entry.cardId, title: entry.title, description: entry.description });
               yield* board.setDependsOn(entry.cardId, deps);
               touched.push(entry.cardId);
@@ -246,6 +267,9 @@ export const goalPlannerLayer = Layer.effect(
       });
 
     const start = (goalId: string, starter: PlanStarter) =>
+      claimed(goalId, startClaimed(goalId, starter), refuse(PLAN_BUSY));
+
+    const startClaimed = (goalId: string, starter: PlanStarter) =>
       Effect.gen(function* () {
         const goal = yield* goalOf(goalId);
         if (!isGoal(goal)) return yield* refuse(PLAN_NOT_A_GOAL);
@@ -298,7 +322,14 @@ export const goalPlannerLayer = Layer.effect(
           ),
         );
         if (started !== null) {
-          yield* fail(goal, started, ["planning"]);
+          // Nothing was sent: the row this run replaced (a draft the owner edited, an applied
+          // record, a failure) comes back as it was. A goal never planned shows the failure.
+          if (Option.isSome(existing)) {
+            yield* GoalPlans.restore(existing.value).pipe(withDb);
+            yield* engine.changed(goal.projectId);
+          } else {
+            yield* fail(goal, started, ["planning"]);
+          }
           return yield* refuse(started);
         }
         yield* activity(goal.id, planStartedLine(starter.by));
@@ -326,6 +357,9 @@ export const goalPlannerLayer = Layer.effect(
       });
 
     const save = (goalId: string, cards: ReadonlyArray<GoalPlanCard>) =>
+      claimed(goalId, saveClaimed(goalId, cards), refuse(PLAN_BUSY));
+
+    const saveClaimed = (goalId: string, cards: ReadonlyArray<GoalPlanCard>) =>
       Effect.gen(function* () {
         const goal = yield* goalOf(goalId);
         const plan = yield* readPlan(goalId);
@@ -338,6 +372,9 @@ export const goalPlannerLayer = Layer.effect(
       });
 
     const approve = (goalId: string, cards?: ReadonlyArray<GoalPlanCard>) =>
+      claimed(goalId, approveClaimed(goalId, cards), refuse(PLAN_BUSY));
+
+    const approveClaimed = (goalId: string, cards?: ReadonlyArray<GoalPlanCard>) =>
       Effect.gen(function* () {
         const goal = yield* goalOf(goalId);
         const plan = yield* readPlan(goalId);
@@ -373,7 +410,17 @@ export const goalPlannerLayer = Layer.effect(
         const saved = yield* GoalPlans.setDraft(goalId, checked.plan, ["planning"]).pipe(withDb);
         if (!saved) return { refused: PLAN_NOT_PLANNING } as const;
         if (yield* autoApprove(goal.value.projectId)) {
-          const refusal = yield* apply(goal.value, checked.plan, "auto", agentLabel);
+          // Under the goal's claim, and only while the draft is still the one just stored: an
+          // Approve the owner sent meanwhile applies it instead, never both.
+          const refusal = yield* claimed(
+            goalId,
+            Effect.gen(function* () {
+              const now = yield* readPlan(goalId);
+              if (Option.isNone(now) || now.value.state !== "draft") return null;
+              return yield* apply(goal.value, checked.plan, "auto", agentLabel);
+            }),
+            Effect.succeed(null),
+          );
           if (refusal !== null) return { refused: refusal } as const;
         } else {
           yield* activity(goalId, planDraftLine(checked.plan.cards.length));

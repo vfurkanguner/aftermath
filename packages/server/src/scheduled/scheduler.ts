@@ -740,9 +740,12 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
     const start = Effect.gen(function* () {
       yield* recover;
       // Goals 4: open loose follow-up cards of a goal's cards move into that goal's follow-up child.
+      // A failure is logged: the loose follow-ups stay in Backlog (the weekly batch may collect them).
       const migrated = yield* migrateGoalFollowUpsAtBoot().pipe(
         withDb,
-        Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<string>)),
+        Effect.catchCause((cause) =>
+          deps.log(`goal follow-ups not migrated: ${Cause.pretty(cause)}`).pipe(Effect.as([] as ReadonlyArray<string>)),
+        ),
       );
       for (const projectId of migrated) yield* changed(projectId);
       // Follow-ups G: a project whose follow-up cards predate its weekly task gets one (once).

@@ -336,6 +336,20 @@ describe("BoardService: goals and their cards", () => {
     );
   });
 
+  test("the goal's follow-up child (the harness's) takes no place under the cap", async () => {
+    await withBoard((board, projectId) =>
+      Effect.gen(function* () {
+        yield* Settings.set("board.goalChildrenMax", "1");
+        const goal = yield* board.create({ projectId, column: "backlog", title: "G", kind: "goal" });
+        yield* Cards.insert({ id: "fu", projectId, column: "todo", rank: "a0", title: "Follow-ups: G", description: "", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default", kind: "follow-up", parentId: goal.id });
+        expect(yield* Cards.childCount(goal.id)).toBe(0);
+        yield* board.create({ projectId, column: "backlog", title: "D0", parentId: goal.id });
+        const second = yield* failureOf(board.create({ projectId, column: "backlog", title: "D1", parentId: goal.id }));
+        expect((second as CardInvalid).reason).toBe("goal-full");
+      }),
+    );
+  });
+
   test("the sibling rule holds on create and on edit", async () => {
     await withBoard((board, projectId) =>
       Effect.gen(function* () {

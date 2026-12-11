@@ -11,6 +11,7 @@ import { ChatService, type ThreadActivity, type TurnPromptProvider, type TurnToo
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
+import * as GoalPlans from "../db/goal-plans.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
@@ -26,13 +27,14 @@ import {
   goalContextSection,
   hasStarted,
   PLAN_ENDED_WITHOUT_PLAN,
+  PLAN_NO_DRAFT,
   PLAN_NOT_PLANNING,
   PLAN_OWNER_ONLY,
   PLAN_RUNNING,
   type PlanChild,
   planningPrompt,
 } from "./goal-plan.js";
-import { GoalPlanner, goalPlannerLayer, PLANNER_DISALLOWED_TOOLS } from "./goal-planner.js";
+import { GoalPlanner, goalPlannerLayer, PLAN_BUSY, PLANNER_DISALLOWED_TOOLS } from "./goal-planner.js";
 import { GOAL_OWNER_ONLY } from "./goals.js";
 
 /*
@@ -155,6 +157,8 @@ interface Harness {
   /** Turns sent to a chat: its thread, text and turn id. */
   readonly sent: Array<{ readonly threadId: string; readonly text: string; readonly turnId: string }>;
   readonly interrupted: string[];
+  /** Follow-ups 5.3: the next sends fail with these tags, one each (e.g. `ThreadBusy`). */
+  readonly failSends: string[];
   readonly emit: (a: ThreadActivity) => Effect.Effect<void>;
   readonly tools: (p: { threadId: string; turnId: string; cardTurn: boolean; origin?: "owner" | "board" }) => ReadonlyArray<TurnToolServer>;
   readonly prompts: TurnPromptProvider[];
@@ -174,6 +178,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
       const hub = yield* PubSub.unbounded<ThreadActivity>();
       const sent: Harness["sent"] = [];
       const interrupted: string[] = [];
+      const failSends: string[] = [];
       const toolProviders: TurnToolsProvider[] = [];
       const prompts: TurnPromptProvider[] = [];
       let threads = 0;
@@ -191,7 +196,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
             return { id };
           }).pipe(Effect.provideContext(db)),
         sendFromBoard: (threadId: string, text: string) =>
-          Effect.sync(() => {
+          failSends.length > 0 ? Effect.fail({ _tag: failSends.shift()! }) : Effect.sync(() => {
             turns += 1;
             const turnId = `turn-${turns}`;
             sent.push({ threadId, text, turnId });
@@ -200,7 +205,8 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
         interruptTurn: (threadId: string) => Effect.sync(() => interrupted.push(threadId)).pipe(Effect.as(true)),
       });
       const engine = stub<KanbanEngine["Service"]>({
-        withProject: (_: string, effect: Effect.Effect<unknown>) => effect,
+        // Yields first, as the real lock may: two requests at once interleave there.
+        withProject: (_: string, effect: Effect.Effect<unknown>) => Effect.yieldNow.pipe(Effect.andThen(effect)),
         liveRunOf: () => undefined,
         waitingForOf: () => undefined,
         todoWaitingOf: () => null,
@@ -257,6 +263,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
         ownerThread: "owner-chat",
         sent,
         interrupted,
+        failSends,
         emit: (a) => PubSub.publish(hub, a).pipe(Effect.andThen(Effect.sleep("20 millis")), Effect.asVoid),
         tools: ({ threadId, turnId, cardTurn, origin = "owner" }) =>
           toolProviders.flatMap((p) =>
@@ -563,5 +570,128 @@ describe("caps", () => {
   test("the migration follows 0055", () => {
     const keys = Object.keys(migrations);
     expect(keys[keys.indexOf("0055_goal_cards") + 1]).toBe("0056_goal_plans");
+  });
+});
+
+describe("Follow-ups 5.3: a re-plan never loses what was there; one Approve applies once", () => {
+  /** A goal with an applied plan of one card, then a re-plan whose draft is waiting. */
+  const appliedThenDraft = (h: Harness) =>
+    Effect.gen(function* () {
+      const goal = yield* makeGoal(h);
+      const first = yield* h.planner.start(goal.id, OWNER);
+      const tools = h.tools({ threadId: first.threadId!, turnId: "turn-1", cardTurn: true, origin: "board" });
+      yield* call(tools, "board_propose_plan", { cards: [card("1", "Model")], reasons: "First reasons." });
+      yield* h.planner.approve(goal.id);
+      return { goal, threadId: first.threadId! };
+    });
+
+  test("a re-plan the busy chat refused puts back the draft (or the applied record) it replaced", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const { goal, threadId } = yield* appliedThenDraft(h);
+        // The applied record survives a refused re-plan.
+        h.failSends.push("ThreadBusy");
+        const refused = yield* Effect.flip(h.planner.start(goal.id, OWNER));
+        expect(refused).toBeInstanceOf(GoalPlanRefused);
+        expect((refused as GoalPlanRefused).message).toContain("busy");
+        let plan = (yield* h.planner.get(goal.id))!;
+        expect([plan.state, plan.reasons, plan.appliedBy, plan.appliedCardIds.length]).toEqual(["applied", "First reasons.", "owner", 1]);
+        // A draft the owner edited survives one too.
+        yield* h.planner.start(goal.id, OWNER);
+        const tools = h.tools({ threadId, turnId: h.sent.at(-1)!.turnId, cardTurn: true, origin: "board" });
+        expect((yield* call(tools, "board_propose_plan", { cards: [card("1", "More")], reasons: "Second." })).isError).toBe(false);
+        yield* h.planner.save(goal.id, [card("1", "More, edited")]);
+        h.failSends.push("ThreadBusy");
+        yield* Effect.flip(h.planner.start(goal.id, OWNER));
+        plan = (yield* h.planner.get(goal.id))!;
+        expect([plan.state, plan.cards.map((c) => c.title)]).toEqual(["draft", ["More, edited"]]);
+      }),
+    );
+  });
+
+  test("the last applied plan's reasons are kept while a re-plan is pending or in review", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const { goal, threadId } = yield* appliedThenDraft(h);
+        expect(Option.getOrThrow(yield* GoalPlans.get(goal.id)).appliedReasons).toBe("First reasons.");
+        yield* h.planner.start(goal.id, OWNER);
+        expect(Option.getOrThrow(yield* GoalPlans.get(goal.id))).toMatchObject({ state: "planning", reasons: "", appliedReasons: "First reasons." });
+        const tools = h.tools({ threadId, turnId: h.sent.at(-1)!.turnId, cardTurn: true, origin: "board" });
+        yield* call(tools, "board_propose_plan", { cards: [card("1", "More")], reasons: "Second." });
+        expect(Option.getOrThrow(yield* GoalPlans.get(goal.id))).toMatchObject({ state: "draft", reasons: "Second.", appliedReasons: "First reasons." });
+        yield* h.planner.save(goal.id, [card("1", "More, edited")]);
+        expect(Option.getOrThrow(yield* GoalPlans.get(goal.id)).appliedReasons).toBe("First reasons.");
+        yield* h.planner.approve(goal.id);
+        expect(Option.getOrThrow(yield* GoalPlans.get(goal.id)).appliedReasons).toBe("Second.");
+        // Never shown to the client as part of the plan.
+        expect(Object.keys((yield* h.planner.get(goal.id))!)).not.toContain("appliedReasons");
+      }),
+    );
+  });
+
+  test("two Approves at once make the cards once", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const goal = yield* makeGoal(h);
+        const started = yield* h.planner.start(goal.id, OWNER);
+        const tools = h.tools({ threadId: started.threadId!, turnId: "turn-1", cardTurn: true, origin: "board" });
+        yield* call(tools, "board_propose_plan", { cards: [card("1", "A"), card("2", "B", ["1"])], reasons: "r" });
+        const outcome = (e: Effect.Effect<unknown, unknown>) =>
+          e.pipe(Effect.match({ onFailure: (err) => (err as GoalPlanRefused).message, onSuccess: () => "ok" }));
+        const both = yield* Effect.all([outcome(h.planner.approve(goal.id)), outcome(h.planner.approve(goal.id))], { concurrency: 2 });
+        expect(both.filter((r) => r === "ok")).toHaveLength(1);
+        expect([PLAN_BUSY, PLAN_NO_DRAFT]).toContain(both.find((r) => r !== "ok"));
+        expect((yield* childrenOf(h.projectId, goal.id)).map((c) => c.title).sort()).toEqual(["A", "B"]);
+      }),
+    );
+  });
+
+  test("a re-plan that names the goal's follow-up child leaves it as the harness wrote it", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const goal = yield* makeGoal(h);
+        const work = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Work", parentId: goal.id });
+        const followUp = yield* Cards.insert({
+          id: "follow-up-1",
+          projectId: h.projectId,
+          column: "todo",
+          rank: "a0",
+          title: "Follow-ups: Ship goals 3",
+          description: "## Findings",
+          agent: "claude",
+          model: DEFAULT_MODEL_ID,
+          permissionMode: "auto",
+          accountId: "claude-default",
+          kind: "follow-up",
+          parentId: goal.id,
+        });
+        yield* Cards.setDependsOn(followUp.id, [work.id]);
+        const started = yield* h.planner.start(goal.id, OWNER);
+        const tools = h.tools({ threadId: started.threadId!, turnId: "turn-1", cardTurn: true, origin: "board" });
+        const proposed = yield* call(tools, "board_propose_plan", {
+          cards: [card("1", "Rewritten", [], { cardId: followUp.id }), card("2", "Next", [followUp.id])],
+          reasons: "r",
+        });
+        expect(proposed.isError).toBe(false);
+        yield* h.planner.approve(goal.id);
+        const now = Option.getOrThrow(yield* Cards.get(followUp.id));
+        expect([now.title, now.description, now.dependsOn]).toEqual(["Follow-ups: Ship goals 3", "## Findings", [work.id]]);
+        const next = (yield* childrenOf(h.projectId, goal.id)).find((c) => c.title === "Next")!;
+        expect(next.dependsOn).toEqual([followUp.id]);
+      }),
+    );
+  });
+
+  test("an agent's card into a goal at its cap is not refused for the follow-up child", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        yield* Settings.set("board.goalChildrenMax", "1");
+        const goal = yield* makeGoal(h);
+        yield* Cards.insert({ id: "fu-2", projectId: h.projectId, column: "todo", rank: "a0", title: "Follow-ups", description: "", agent: "claude", model: DEFAULT_MODEL_ID, permissionMode: "auto", accountId: "claude-default", kind: "follow-up", parentId: goal.id });
+        const ownerTools = h.tools({ threadId: h.ownerThread, turnId: "owner-turn", cardTurn: false });
+        expect((yield* call(ownerTools, "board_create_card", { title: "One", column: "backlog", parentId: goal.id })).isError).toBe(false);
+        expect((yield* call(ownerTools, "board_create_card", { title: "Two", column: "backlog", parentId: goal.id })).isError).toBe(true);
+      }),
+    );
   });
 });

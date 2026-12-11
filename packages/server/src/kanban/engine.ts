@@ -2368,7 +2368,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const goal = yield* Cards.get(card.parentId).pipe(withDb);
         if (Option.isNone(goal) || !isGoal(goal.value)) return text;
         const plan = yield* GoalPlans.get(goal.value.id).pipe(withDb);
-        const reasons = Option.isSome(plan) && plan.value.state === "applied" ? plan.value.reasons : "";
+        // The plan last applied: a re-plan pending, in review or failed keeps its reasons apart.
+        const reasons = Option.isSome(plan) ? (plan.value.state === "applied" ? plan.value.reasons : plan.value.appliedReasons) : "";
         return `${text}\n\n${goalContextSection(goal.value.title, reasons)}`;
       }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(text))));
 

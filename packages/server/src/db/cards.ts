@@ -656,11 +656,12 @@ export const remove = (id: string) =>
   }).pipe(Effect.orDie);
 export { remove as delete };
 
-/** Goals: how many cards belong to the goal (any column, archived ones included). */
+/** Goals: how many cards belong to the goal (any column, archived ones included; not its follow-up child). */
 export const childCount = (goalId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM cards WHERE parent_id = ${goalId}`;
+    // Follow-ups 5.3: the goal's follow-up child (the harness's) never counts toward its cap.
+    const rows = yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM cards WHERE parent_id = ${goalId} AND (kind IS NULL OR kind != 'follow-up')`;
     return Number(rows[0]?.n ?? 0);
   }).pipe(Effect.orDie);
 
