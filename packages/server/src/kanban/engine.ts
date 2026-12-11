@@ -95,6 +95,7 @@ import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
+import * as GoalPlans from "../db/goal-plans.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
 import { cardSyncStep, cardSyncTurnFor, updateCardFromMain, withMainNote } from "../git/card-sync.js";
@@ -291,6 +292,7 @@ import {
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
+import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
 import {
@@ -301,7 +303,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard } from "./follow-ups.js";
+import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
 
 /*
@@ -2352,6 +2354,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    /**
+     * Goals 3: a goal's card is told, with its task, which goal it belongs to and the goal plan's
+     * reasons (the planning agent's text: fenced, as data). Best effort: a failed read sends the task alone.
+     */
+    const withGoalContext = (card: CardRow, text: string) =>
+      Effect.gen(function* () {
+        if (card.parentId === null) return text;
+        const goal = yield* Cards.get(card.parentId).pipe(withDb);
+        if (Option.isNone(goal) || !isGoal(goal.value)) return text;
+        const plan = yield* GoalPlans.get(goal.value.id).pipe(withDb);
+        const reasons = Option.isSome(plan) && plan.value.state === "applied" ? plan.value.reasons : "";
+        return `${text}\n\n${goalContextSection(goal.value.title, reasons)}`;
+      }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(text))));
+
     /** The send step, under the project lock. `requeue`: the thread is busy (an owner turn). */
     const send = (run: LiveRun, threadId: string) =>
       withProject(
@@ -2396,7 +2412,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : Option.isSome(failedReport)
                   ? testFailurePrompt(failedReport.value)
                   : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
-                    ? firstPrompt(card.value)
+                    ? yield* withGoalContext(card.value, firstPrompt(card.value))
                     : continuePrompt(card.value, lastStarted.value);
           // Review convergence: an implement-thread run after a `changes` verdict that is not the
           // automatic fix (a Resume, the owner's restart or move, a move from the owner's chat)
@@ -5500,6 +5516,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
             if (outcome === "column") return yield* Effect.fail(new CardInvalid({ reason: "column" }));
             if (outcome === "unchanged") return null;
+            // Goals 4: an archived (or restored) card of a goal no longer (or again) holds back its follow-up child.
+            if (Option.isSome(before) && before.value.parentId !== null) {
+              yield* syncGoalFollowUp(first.projectId, before.value.parentId).pipe(withDb);
+            }
             // Archive replaces the card's earlier flag: its activity keeps what it said.
             return { cleared: outcome === "archived" && Option.isSome(before) ? archiveClearedLine(before.value) : null };
           }),
@@ -6389,7 +6409,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A review turn's restrictions come before any read that can fail (fail closed): a
         // failed preset read still hands it its disallowed tools.
         if (run?.kind === "review") return yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb));
-        const cardThread = run !== undefined || Option.isSome(yield* Cards.byThread(threadId).pipe(withDb));
+        const threadCard = run !== undefined ? Option.none() : yield* Cards.byThread(threadId).pipe(withDb);
+        // Goals 3: a goal's chat is its planning run's: the planner's own prompt, never a column preset.
+        if (Option.isSome(threadCard) && isGoal(threadCard.value)) return {};
+        const cardThread = run !== undefined || Option.isSome(threadCard);
         const kind = presetKindFor(run?.kind ?? null, cardThread);
         if (kind === null) return {};
         return yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb));

@@ -30,6 +30,9 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_card_status`,
   // Goals: one goal's progress and children, read-only.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_goal_status`,
+  // Goals 3: the planning run's plan is only recorded (a draft, or applied as the owner's setting
+  // says); an unattended planning run never stops to ask.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_propose_plan`,
   // Kanban agent pipeline: a review run's verdict only records it; a review never stops to ask.
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
 ];

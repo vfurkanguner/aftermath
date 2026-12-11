@@ -215,6 +215,7 @@ export const BOARD_NOTICE_TITLES: Readonly<Record<BoardNoticeKind, string>> = {
   merged: "Card merged",
   "queue-paused": "Merge queue paused",
   "queue-failing": "Merge queue is stuck",
+  "goal-planned": "Goal plan applied",
 };
 
 /**

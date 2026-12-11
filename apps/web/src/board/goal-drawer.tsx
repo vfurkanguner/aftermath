@@ -17,13 +17,14 @@ import { COLUMN_ICON, DrawerHeader } from "./card-drawer/drawer-header";
 import { DrawerSection } from "./card-drawer/drawer-section";
 import { DRAWER_COPY, type useCardDrawer } from "./card-drawer/use-card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
+import { GoalPlanSection } from "./goal-plan-section";
 import { goalProgressOf, goalProgressText, goalProgressValueText, goalStatusView } from "./goal-view";
 
 /*
  * Goals 2 (2026-12-11): the card drawer of a goal (`kind: "goal"`). A goal holds no code, so it
  * has no runs, review or tests: its title, its brief (the description), its progress and derived
  * status, its cards (each with its column and state; the ones that need the owner stand out; a
- * click opens the card), "Add card to this goal", and the plan (Goals 3 writes it).
+ * click opens the card), "Add card to this goal", and the plan (Goals 3: `GoalPlanSection`).
  */
 
 const COPY = {
@@ -33,9 +34,6 @@ const COPY = {
   noCards: "No cards yet",
   noCardsHint: "Add the cards that make this goal: each runs on its own, in its column.",
   addCard: "Add card to this goal",
-  plan: "Plan",
-  noPlan: "Not planned yet",
-  noPlanHint: "The goal's plan shows here once it is planned and approved.",
   archive: "Archive goal",
   delete: "Delete goal",
   more: "More actions",
@@ -44,6 +42,8 @@ const COPY = {
     `The goal still has ${n} open card${n === 1 ? "" : "s"}. Archiving the goal archives ${n === 1 ? "it" : "them"} too; they can be restored from Backlog.`,
   archiveConfirm: "Archive goal and cards",
   deleteText: "The goal is removed for good. Its cards stay on the board, with no goal.",
+  /** Goals 4: the goal's follow-up child (it runs last, once the other cards are done). */
+  findings: (n: number) => `Follow-ups · ${n} finding${n === 1 ? "" : "s"} · runs last`,
 } as const;
 
 const ChildRow = memo(function ChildRow({
@@ -84,6 +84,12 @@ const ChildRow = memo(function ChildRow({
           <span data-testid="goal-child-title" className="min-w-0 truncate text-text">
             {card.title}
           </span>
+          {card.kind === "follow-up" ? (
+            <span data-testid="goal-child-findings" className="flex min-w-0 items-center gap-1 truncate text-ui-xs text-text-muted">
+              <Icon name="review" size="sm" aria-hidden="true" />
+              {COPY.findings(card.findingCount ?? 0)}
+            </span>
+          ) : null}
           {state !== null ? (
             <span data-testid="goal-child-state" className={cn("min-w-0 truncate text-ui-xs", needs !== null ? "text-status-warning" : "text-text-muted")}>
               {state}
@@ -163,7 +169,8 @@ export function GoalDrawer({
         onTitleChange={d.editTitle}
         onTitleBlur={d.flush}
         onClose={d.close}
-        onOpenThread={null}
+        // Goals 3: the goal's own chat (its planning run), once it was planned.
+        onOpenThread={goal.threadId !== null ? d.actions.openThread : null}
         menu={
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -257,9 +264,7 @@ export function GoalDrawer({
           )}
         </DrawerSection>
 
-        <DrawerSection icon="plan" title={COPY.plan} data-testid="goal-plan">
-          <EmptyState icon="plan" title={COPY.noPlan} description={COPY.noPlanHint} data-testid="goal-plan-empty" />
-        </DrawerSection>
+        <GoalPlanSection projectId={projectId} goal={goal} />
       </div>
 
       <ConfirmDialog

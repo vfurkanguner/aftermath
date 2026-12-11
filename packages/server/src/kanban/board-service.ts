@@ -19,6 +19,7 @@ import {
   BOARD_EMIT_COALESCE_MS,
   type Board,
   type BoardCard,
+  type GoalPlanSummary,
   type BoardColumn,
   type CardBadge,
   CARD_ACTIVITY_SHOWN,
@@ -91,6 +92,7 @@ import { makeTimingRing, ThreadHub } from "../chat/hub.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
+import * as GoalPlans from "../db/goal-plans.js";
 import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -106,6 +108,7 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
+import { syncGoalFollowUp } from "./follow-ups.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
 
 /*
@@ -481,6 +484,7 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
         ...(card.kind === null ? {} : { kind: card.kind }),
         ...(card.parentId === null ? {} : { parentId: card.parentId }),
+        ...(card.kind === "follow-up" ? { findingCount: card.followUpKeys.length } : {}),
         ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
           ? { sandboxSkipped: card.sandboxSkipCount }
           : {}),
@@ -514,7 +518,10 @@ export const boardServiceLayer = (
      * Backlog), and the board is put back in column order (a goal's place within its shown
      * column follows its rank's order among the board's cards).
      */
-    const withGoals = (cards: ReadonlyArray<BoardCard>): ReadonlyArray<BoardCard> => {
+    const withGoals = (
+      cards: ReadonlyArray<BoardCard>,
+      plans: ReadonlyMap<string, GoalPlanSummary> = new Map(),
+    ): ReadonlyArray<BoardCard> => {
       if (!cards.some((c) => c.kind === "goal")) return cards;
       const maxRounds = engine.agentSettings().autoRounds;
       const shown = cards.map((c) => {
@@ -531,10 +538,23 @@ export const boardServiceLayer = (
           column: isArchived(c) ? c.column : status.column,
           progress: status.progress,
           childCounts: status.childCounts,
+          ...(plans.has(c.id) ? { plan: plans.get(c.id)! } : {}),
         };
       });
       return BOARD_COLUMNS.flatMap((column) => shown.filter((c) => c.column === column));
     };
+
+    /** Goals 3: the project's goal plans as the board shows them. */
+    const goalPlanSummaries = (projectId: string) =>
+      GoalPlans.listByProject(projectId).pipe(
+        withDb,
+        Effect.map(
+          (rows) =>
+            new Map<string, GoalPlanSummary>(
+              rows.map((r) => [r.goalId, { state: r.state, cards: r.state === "applied" ? r.appliedCardIds.length : r.cards.length, appliedBy: r.appliedBy, updatedAt: r.updatedAt }]),
+            ),
+        ),
+      );
 
     /** 1-based positions of the queued cards of a project, in In Progress order, then Review's (queued reviews). */
     const queuePositions = (cards: ReadonlyArray<CardRow>) => {
@@ -604,6 +624,8 @@ export const boardServiceLayer = (
         if (git === undefined && askGit) yield* engine.refreshGit(projectId);
         // Owner 2026-12-09: the Test column's badge (distinct tests flaky in the window).
         const flakyTests = yield* flakyCount(projectId).pipe(withDb);
+        // Goals 3: each planned goal's plan state (the drawer re-reads the plan when it moves).
+        const plans = cards.some((c) => c.kind === "goal") ? yield* goalPlanSummaries(projectId) : new Map<string, GoalPlanSummary>();
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
@@ -627,7 +649,7 @@ export const boardServiceLayer = (
               mergePositions,
               git?.baseBehind,
             ),
-          )),
+          ), plans),
         };
         return board;
       });
@@ -953,6 +975,8 @@ export const boardServiceLayer = (
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
+                // Goals 4: the goal's follow-up child waits on its new card too (it runs last).
+                if (parentId !== null) yield* syncGoalFollowUp(p.projectId, parentId);
                 return inserted;
               }),
               ),

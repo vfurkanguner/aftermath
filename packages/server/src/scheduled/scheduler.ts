@@ -25,7 +25,7 @@ import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
-import { localTimeZone, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
+import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
 import type { MainRedInput } from "../kanban/main-red.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
 import type { MainE2eDeps, MainSuiteResult } from "./main-e2e.js";
@@ -688,6 +688,12 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
 
     const start = Effect.gen(function* () {
       yield* recover;
+      // Goals 4: open loose follow-up cards of a goal's cards move into that goal's follow-up child.
+      const migrated = yield* migrateGoalFollowUpsAtBoot().pipe(
+        withDb,
+        Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<string>)),
+      );
+      for (const projectId of migrated) yield* changed(projectId);
       // Follow-ups G: a project whose follow-up cards predate its weekly task gets one (once).
       const seeded = yield* seedFollowUpsTasksAtBoot(deps.now(), localTimeZone()).pipe(
         withDb,
