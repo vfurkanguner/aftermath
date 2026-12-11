@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_run_e2e",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Ran this card's affected e2e tests before review."
+    }
+  ]
+}
