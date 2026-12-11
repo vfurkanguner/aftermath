@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { authMethodsMigration, authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
+import { notesMigration } from "./notes-schema.js";
 import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -1306,4 +1307,5 @@ export const migrations = {
   "0054_auth_methods": authMethodsMigration,
   "0055_goal_cards": goalCardsMigration,
   "0056_goal_plans": goalPlansMigration,
+  "0057_notes": notesMigration,
 };

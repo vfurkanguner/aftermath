@@ -552,7 +552,8 @@ describe("caps", () => {
     );
   });
 
-  test("the migration is the newest", () => {
-    expect(Object.keys(migrations).at(-1)).toBe("0056_goal_plans");
+  test("the migration follows 0055", () => {
+    const keys = Object.keys(migrations);
+    expect(keys[keys.indexOf("0055_goal_cards") + 1]).toBe("0056_goal_plans");
   });
 });

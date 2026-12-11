@@ -6,6 +6,7 @@ import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, Account
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
+import { NoteRpcs } from "./notes.js";
 import { FrameRpcs } from "./browser.js";
 import { McpAppRpcs } from "./mcp-apps.js";
 import { McpServerRpcs } from "./mcp-servers.js";
@@ -304,6 +305,7 @@ export const AftermathRpcs = AppRpcs.merge(
   SettingsRpcs,
   SearchRpcs,
   BookmarkRpcs,
+  NoteRpcs,
   DeviceRpcs,
   SimulatorRpcs,
   AuthRpcs,

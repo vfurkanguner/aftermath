@@ -232,6 +232,59 @@ async function openDemoChanges(ctx: AuditContext): Promise<void> {
   await expect(page.getByTestId("changes-file")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
 }
 
+/** The Notes audit's chat and notes (made once, reused by every theme's screens). */
+const notesAudit: { threadId: string | null; noteId: string | null } = { threadId: null, noteId: null };
+
+/**
+ * Side panel Notes (2026-12-10): beacon-api's notes (a pinned one, two more, one archived) in a
+ * chat's Notes tab; `open` shows the first note in its editor (`preview`: rendered markdown).
+ */
+async function openDemoNotes(ctx: AuditContext, open: "list" | "editor" | "preview"): Promise<void> {
+  const { page, seed } = ctx;
+  const projectId = seed.projectIds.beacon!;
+  if (notesAudit.noteId === null) {
+    const make = async (title: string, body: string): Promise<string> => {
+      const r = await rawRpc(page, "CreateNote", { projectId, title, body });
+      expect(r.ok).toBe(true);
+      return (r as { ok: true; value: { id: string } }).value.id;
+    };
+    const plan = await make("Release plan", "# Release plan\n\n- [x] Cut the branch\n- [ ] Ship **1.4**\n\n> Keep the `port` at 8081.\n");
+    await make("API ideas", "Rate limits per key.");
+    await make("Meeting notes", "Talked about the beacon dashboard.");
+    const old = await make("Old draft", "Not needed any more.");
+    expect((await rawRpc(page, "SetNotePinned", { id: plan, pinned: true })).ok).toBe(true);
+    expect((await rawRpc(page, "SetNoteArchived", { id: old, archived: true })).ok).toBe(true);
+    notesAudit.noteId = plan;
+  }
+  const threadId = notesAudit.threadId ?? (await createThread(page, projectId, "Notes audit", { permissionMode: "auto" })).id;
+  notesAudit.threadId = threadId;
+  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await openThreadById(page, threadId);
+  if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
+  const notes = page.getByTestId("notes-tab");
+  if ((await notes.count()) === 0) {
+    const tab = page.locator('[data-testid="side-tab"][data-kind="notes"]');
+    if ((await tab.count()) > 0) await tab.first().click();
+    else await page.locator('[data-testid="side-kind-card"][data-kind="notes"]').click();
+  }
+  await expect(notes).toBeVisible({ timeout: UI_MS });
+  if ((await page.getByTestId("note-view").count()) > 0) await page.getByTestId("note-back").click();
+  await expect(page.getByTestId("note-row").first()).toBeVisible({ timeout: UI_MS });
+  if (open === "list") {
+    const toggle = page.getByTestId("notes-archived-toggle");
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    await expect(page.getByTestId("notes-archived")).toBeVisible();
+    return;
+  }
+  await page.locator(`[data-testid="note-row"][data-note-id="${notesAudit.noteId}"] button`).click();
+  await expect(page.getByTestId("note-view")).toBeVisible({ timeout: UI_MS });
+  const toggle = page.getByTestId("note-preview-toggle");
+  const previewing = (await toggle.getAttribute("aria-pressed")) === "true";
+  if (previewing !== (open === "preview")) await toggle.click();
+  if (open === "preview") await expect(page.getByTestId("note-preview")).toContainText("Release plan", { timeout: UI_MS });
+  else await expect(page.locator('[data-testid="note-editor"] .cm-content')).toContainText("Cut the branch", { timeout: UI_MS });
+}
+
 const streaming: { threadId: string | null } = { threadId: null };
 /** The theme a design-system screen replaced, restored by its `leave`. */
 const dsPrevious: { theme: { id: string; scheme: string } | null } = { theme: null };
@@ -774,6 +827,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
       },
     }),
+  ),
+  // The side panel's Notes tab in every theme: the list (pinned, archived group open), the open
+  // note's editor (its CodeMirror theme) and its rendered preview, at the default viewport.
+  ...DS_THEMES.flatMap((theme) =>
+    (["list", "editor", "preview"] as const).map(
+      (open): AuditScreen => ({
+        name: `notes-${open}-${theme.id}`,
+        viewports: ["default"],
+        reach: async (ctx) => {
+          dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(ctx.page, theme);
+          await openDemoNotes(ctx, open);
+        },
+        leave: async ({ page }) => {
+          await resetScreen(page);
+          if ((await page.getByTestId("side-panel").getAttribute("data-open")) === "true") await page.getByTestId("toggle-side-panel").click();
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
   ),
   // UI 4: every Settings tab on the primitives (General is `settings`, Accounts is
   // `settings-accounts-mcp`), at the default viewport; then General in every other theme.

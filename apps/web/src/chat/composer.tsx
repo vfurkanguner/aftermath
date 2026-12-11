@@ -1,5 +1,5 @@
 import "./composer.css";
-import { accountLabel, type Account, type AgentInfo, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
+import { accountLabel, type Account, type AgentInfo, type Note, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
 import {
   useEffect,
   useId,
@@ -45,6 +45,8 @@ import {
 } from "@/dock/dock-store";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
+import { noteTextNow } from "@/side/notes/note-drafts";
+import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
@@ -346,15 +348,21 @@ export interface ComposerFold {
 }
 
 const MENTION_MENU_LABEL = "Attachments";
+const MENTION_MENU_NOTES_LABEL = "Attachments and notes";
 /** The keyCode of a key an IME took (`KeyboardEvent.keyCode` is deprecated, but the only signal WebKit gives). */
 const IME_KEY_CODE = 229;
 /** Ids under the composer's own `useId`: several chat panels show at once. */
 const mentionOptionId = (menuId: string, i: number): string => `${menuId}-${i}`;
 
+/** A row of the `@` menu: an attachment in the tray, or a note of the chat's project (or Global). */
+type MentionItem = { readonly kind: "file"; readonly item: TrayItem } | { readonly kind: "note"; readonly note: Note };
+const mentionKey = (m: MentionItem): string => (m.kind === "file" ? m.item.localId : `note:${m.note.id}`);
+
 /**
- * The `@` menu: the tray's attachments, tag and name. The input keeps focus throughout (the
- * arrows, Enter and Escape are read there, `aria-activedescendant` names the active row), so a
- * row is chosen on mouse down before the input could blur.
+ * The `@` menu: the tray's attachments (tag and name), then the notes (attached as a text file
+ * when chosen). The input keeps focus throughout (the arrows, Enter and Escape are read there,
+ * `aria-activedescendant` names the active row), so a row is chosen on mouse down before the
+ * input could blur.
  */
 function MentionMenu({
   id,
@@ -364,10 +372,10 @@ function MentionMenu({
   onChoose,
 }: {
   id: string;
-  items: ReadonlyArray<TrayItem>;
+  items: ReadonlyArray<MentionItem>;
   active: number;
   onHover: (i: number) => void;
-  onChoose: (item: TrayItem) => void;
+  onChoose: (item: MentionItem) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   // The list scrolls past `max-h-60`; the arrows must never move the active row out of sight.
@@ -379,17 +387,19 @@ function MentionMenu({
       ref={list}
       id={id}
       role="listbox"
-      aria-label={MENTION_MENU_LABEL}
+      aria-label={items.some((m) => m.kind === "note") ? MENTION_MENU_NOTES_LABEL : MENTION_MENU_LABEL}
       data-testid="mention-menu"
       className="absolute bottom-full left-0 z-20 mb-2 flex max-h-60 w-72 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
     >
-      {items.map((item, i) => (
+      {items.map((m, i) => (
         <div
-          key={item.localId}
+          key={mentionKey(m)}
           id={mentionOptionId(id, i)}
           role="option"
           aria-selected={i === active}
           data-testid="mention-option"
+          data-kind={m.kind}
+          data-note-id={m.kind === "note" ? m.note.id : undefined}
           className={cn(
             "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px]",
             i === active ? "bg-surface-2 text-text" : "text-text-muted",
@@ -397,12 +407,22 @@ function MentionMenu({
           onMouseEnter={() => onHover(i)}
           onMouseDown={(e) => {
             e.preventDefault();
-            onChoose(item);
+            onChoose(m);
           }}
         >
-          <Icon name={fileIconOf(item.kind, item.name)} size="sm" className="shrink-0" aria-hidden="true" />
-          <AttachmentTag tag={item.tag} />
-          <span className="min-w-0 truncate">{item.name}</span>
+          {m.kind === "file" ? (
+            <>
+              <Icon name={fileIconOf(m.item.kind, m.item.name)} size="sm" className="shrink-0" aria-hidden="true" />
+              <AttachmentTag tag={m.item.tag} />
+              <span className="min-w-0 truncate">{m.item.name}</span>
+            </>
+          ) : (
+            <>
+              <Icon name={m.note.pinned ? "pin" : "note"} size="sm" className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{noteTitleOf(m.note)}</span>
+              <span className="shrink-0 text-ui-xs">{m.note.projectId === null ? "Global note" : "Note"}</span>
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -634,24 +654,47 @@ export function Composer({
   /** The input's CSS anchor, for the hide button pinned to its top right (unique per composer). */
   const inputAnchor = `--composer-input-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
-  const mentionMatches =
-    mention === null
-      ? []
-      : tray.items.filter((i) => {
-          const q = mention.query.toLowerCase();
-          return i.tag.toLowerCase().includes(q) || i.name.toLowerCase().includes(q);
-        });
+  /** The chat's project (a draft's chosen one), whose notes the `@` menu lists with the Global ones. */
+  const notesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
+  const projectNotes = useNotesWhen(notesProjectId, mention !== null);
+  const globalNotes = useNotesWhen(null, mention !== null);
+  const mentionMatches: MentionItem[] = (() => {
+    if (mention === null) return [];
+    const q = mention.query.toLowerCase();
+    const files: MentionItem[] = tray.items
+      .filter((i) => i.tag.toLowerCase().includes(q) || i.name.toLowerCase().includes(q))
+      .map((item) => ({ kind: "file", item }));
+    const scopes = notesProjectId === null ? [globalNotes] : [projectNotes, globalNotes];
+    const notes: MentionItem[] = scopes
+      .flatMap((s) => s.notes)
+      .filter((n) => n.archivedMs === null && noteTitleOf(n).toLowerCase().includes(q))
+      .map((note) => ({ kind: "note", note }));
+    return [...files, ...notes];
+  })();
   const mentionOpen = mentionMatches.length > 0;
   const activeMention = mentionOpen && mention !== null ? mention.active % mentionMatches.length : 0;
-  const chooseMention = (item: TrayItem): void => {
-    if (mention === null) return;
-    const { at, query } = mention;
-    setMention(null);
+  /** The `@query` typed becomes `piece`, the caret after it. */
+  const replaceMention = (at: number, query: string, piece: string): void => {
     setText((t) => {
-      const piece = `${item.tag} `;
       pendingCaret.current = at + piece.length;
       return t.slice(0, at) + piece + t.slice(at + 1 + query.length);
     });
+  };
+  const chooseMention = (m: MentionItem): void => {
+    if (mention === null) return;
+    const { at, query } = mention;
+    setMention(null);
+    if (m.kind === "file") {
+      replaceMention(at, query, `${m.item.tag} `);
+      return;
+    }
+    // A note goes as a markdown file of its text now (unsaved edits included): the agent gets it
+    // inlined and fenced as untrusted data, like any text attachment.
+    if (startingRef.current) return;
+    const now = noteTextNow(m.note);
+    const added = tray.add([new File([now.body], noteFileName(now), { type: "text/markdown" })]);
+    const tag = added[0]?.tag;
+    if (tag !== undefined) replaceMention(at, query, `${tag} `);
   };
   /** Follows the input after a change: opens, narrows or closes the menu. */
   const trackMention = (value: string, caretAt: number, typedOne: boolean): void => {
@@ -662,7 +705,8 @@ export function Composer({
       return;
     }
     const at = caretAt - 1;
-    if (!typedOne || tray.items.length === 0 || value[at] !== "@") return;
+    // The menu shows once it has rows: the tray's files, or the notes (loaded when it opens).
+    if (!typedOne || value[at] !== "@") return;
     // `a@b` is an address, not a mention.
     if (at > 0 && !/\s/.test(value[at - 1] ?? "")) return;
     setMention({ at, query: "", active: 0 });

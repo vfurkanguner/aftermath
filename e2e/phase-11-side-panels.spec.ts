@@ -1938,7 +1938,7 @@ const STREAM_RELEASE_DELAY_MS = 10_000;
 /** The Tasks tests that run several turns or wait out a stream release: past the default 30 s. */
 const TASKS_TEST_MS = 90_000;
 /** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
-const LAUNCHER_KINDS = ["terminal", "device", "tasks", "browser", "editor", "changes"];
+const LAUNCHER_KINDS = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes"];
 
 /** The Tasks view's rows as `status:text`, in order. */
 const taskRows = (page: Page): Promise<string[]> =>

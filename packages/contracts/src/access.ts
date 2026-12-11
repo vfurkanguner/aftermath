@@ -344,6 +344,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),
   SetBookmark: project("thread"),
+  // Notes (side panel): per project and Global, so not one project's; the owner's own Macs only.
+  ListNotes: OWNER_REMOTE,
+  CreateNote: OWNER_REMOTE,
+  UpdateNote: OWNER_REMOTE,
+  SetNotePinned: OWNER_REMOTE,
+  SetNoteArchived: OWNER_REMOTE,
   // device panel (Task 12): a session belongs to the chat that opened it, and so to its project
   ListDevices: filtered("devices"),
   OpenDevice: project("chat-key"),

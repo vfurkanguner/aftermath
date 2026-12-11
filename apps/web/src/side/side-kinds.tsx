@@ -14,7 +14,7 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes" | "notes";
 
 export const NEW_TAB_TITLE = "New tab";
 
@@ -24,6 +24,9 @@ const EditorTab = lazy(() => import("./editor/editor-tab").then((m) => ({ defaul
 /** Changes (the diff renderer) loads with its first tab, not with the app. */
 const CHANGES_KIND_TITLE = "Changes";
 const ChangesTab = lazy(() => import("./changes/changes-tab").then((m) => ({ default: m.ChangesTab })));
+/** Notes (the markdown editor and preview) load with their first tab, not with the app. */
+const NOTES_KIND_TITLE = "Notes";
+const NotesTab = lazy(() => import("./notes/notes-tab").then((m) => ({ default: m.NotesTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
@@ -100,6 +103,18 @@ export const SIDE_KINDS: readonly SideKind[] = [
       </Suspense>
     ),
     Badge: ChangesBadge,
+  },
+  {
+    id: "notes",
+    title: NOTES_KIND_TITLE,
+    icon: "note",
+    // Kept in Aftermath's database, per project: any chat, a draft too.
+    enabled: () => true,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <NotesTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
 ];
 
