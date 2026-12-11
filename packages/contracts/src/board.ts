@@ -920,6 +920,8 @@ export const BoardCard = Schema.Struct({
   childCounts: Schema.optionalKey(GoalChildCounts),
   /** On a goal only (Goals 3): its plan's state; absent: never planned. */
   plan: Schema.optionalKey(GoalPlanSummary),
+  /** On a follow-up card only (Goals 4): how many findings it holds (its dedupe keys). */
+  findingCount: Schema.optionalKey(NonNegativeInt),
   /** A fractional-index key; cards sort by it within a column. */
   rank: Schema.String,
   title: Schema.String,

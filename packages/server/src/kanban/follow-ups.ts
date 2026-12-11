@@ -13,6 +13,7 @@ import {
   type ReviewReport,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
+import { SqlClient } from "effect/sql";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
@@ -30,6 +31,8 @@ import {
   outOfScopeLine,
   polishSplit,
 } from "./pipeline.js";
+import { findCycle, sameIds } from "./dependencies.js";
+import { isResolved } from "./goals.js";
 import { followUpsSection } from "./prompt.js";
 import { rankAt } from "./ranks.js";
 
@@ -173,12 +176,21 @@ export const followUpsWrite = (
     }
     // Follow-ups G: a partial dedupe says so on the reviewed card too, beside its follow-up line.
     if (deduped > 0) yield* CardActivity.add(card.id, followUpsDedupedLine(deduped));
-    const title = followUpsTitle(card.title);
     const section = followUpsSection(card, fresh);
     // Re-read when a holder's description just changed: it may be this card's own follow-up card.
     const now = deduped > 0 ? yield* Cards.listByProject(card.projectId) : cards;
+    // Goals 4: a goal's card puts its findings on the goal's one follow-up child, never a loose card.
+    const goal = openGoalOf(card, now);
+    if (goal !== null) {
+      const id = yield* goalFollowUpAdd(goal, section, freshKeys, now, card);
+      if (id !== null) yield* CardActivity.add(card.id, followUpsLine(fresh.length));
+      return id;
+    }
+    const title = followUpsTitle(card.title);
     const existing = Option.fromNullishOr(
-      now.find((c) => c.title === title && c.kind === "follow-up" && c.attention !== "cancelled" && c.column !== "done"),
+      now.find(
+        (c) => c.title === title && c.kind === "follow-up" && c.parentId === null && c.attention !== "cancelled" && c.column !== "done",
+      ),
     );
     let id: string | null = null;
     if (Option.isSome(existing) && (existing.value.column === "backlog" || existing.value.column === "todo")) {
@@ -217,6 +229,181 @@ export const followUpsWrite = (
     }
     if (id !== null) yield* CardActivity.add(card.id, followUpsLine(fresh.length));
     return id;
+  });
+
+/*
+ * Goals 4 (owner decision 2026-12-11): follow-ups belong to their goal. The minor and nit findings
+ * of a goal's card go to the goal's one open follow-up child ("Follow-ups: <goal title>", `kind:
+ * "follow-up"`, To do), never to a loose Backlog card: it depends on the goal's other open
+ * children, so the dispatcher pulls it last, and the goal is Done only once it is Done (or
+ * archived) too (`goalStatusOf` counts it as any child). The weekly batch never collects it, and
+ * its own review opens no follow-up (`isFollowUpCard`). Cards with no goal keep the weekly batch.
+ */
+
+/** The card's goal when it has one that is not archived, else null (its findings go the usual way). */
+export const openGoalOf = (card: Pick<CardRow, "parentId">, cards: ReadonlyArray<CardRow>): CardRow | null => {
+  if (card.parentId === null) return null;
+  const goal = cards.find((c) => c.id === card.parentId);
+  return goal !== undefined && goal.kind === "goal" && goal.attention !== "cancelled" ? goal : null;
+};
+
+/** A goal's follow-up child (the goal's findings card), as opposed to a loose follow-up card. */
+export const isGoalFollowUp = (c: Pick<CardRow, "kind" | "parentId">): boolean => c.kind === "follow-up" && c.parentId !== null;
+
+/** The goal's follow-up child that still takes findings: not started (Backlog or To do), not archived. */
+export const goalFollowUpOf = <C extends Pick<CardRow, "kind" | "parentId" | "column" | "attention">>(
+  cards: ReadonlyArray<C>,
+  goalId: string,
+): C | undefined =>
+  cards.find(
+    (c) => c.parentId === goalId && c.kind === "follow-up" && (c.column === "backlog" || c.column === "todo") && c.attention !== "cancelled",
+  );
+
+/**
+ * What the goal's follow-up child waits on: its dependencies on cards outside the goal (kept as
+ * they are), then each of the goal's other open children (neither Done nor archived), leaving out
+ * any that would close a dependency loop (a sibling that waits on the follow-up child itself).
+ */
+export const goalFollowUpDependsOn = (
+  followUp: Pick<CardRow, "id" | "parentId" | "dependsOn">,
+  cards: ReadonlyArray<Pick<CardRow, "id" | "parentId" | "column" | "attention" | "dependsOn">>,
+): string[] => {
+  const byId = new Map(cards.map((c) => [c.id, c] as const));
+  const ids = followUp.dependsOn.filter((id) => {
+    const dep = byId.get(id);
+    return dep !== undefined && dep.parentId !== followUp.parentId;
+  });
+  const graph = new Map(cards.map((c) => [c.id, c.dependsOn] as const));
+  for (const c of cards) {
+    if (c.id === followUp.id || c.parentId !== followUp.parentId || isResolved(c)) continue;
+    if (findCycle(graph, followUp.id, [...ids, c.id]) === null) ids.push(c.id);
+  }
+  return ids;
+};
+
+/**
+ * Keeps the goal's follow-up child last: re-points its dependencies at the goal's other open
+ * children (`goalFollowUpDependsOn`) while it has not started. Called whenever the goal's children
+ * change: findings written, a child made or archived or restored. Whether anything changed.
+ */
+export const syncGoalFollowUp = (projectId: string, goalId: string) =>
+  Effect.gen(function* () {
+    const cards = yield* Cards.listByProject(projectId);
+    const followUp = goalFollowUpOf(cards, goalId);
+    if (followUp === undefined) return false;
+    const next = goalFollowUpDependsOn(followUp, cards);
+    if (sameIds(next, followUp.dependsOn)) return false;
+    yield* Cards.setDependsOn(followUp.id, next);
+    return true;
+  });
+
+/** The goal's follow-up child's own first activity line (exact copy). */
+export const GOAL_FOLLOW_UPS_OPENED_LINE =
+  "Opened by the harness: minor and nit findings of the goal's approved reviews; it runs once the goal's other cards are done";
+
+/**
+ * One section of findings (already deduped, `keys` theirs) onto the goal's follow-up child: a new
+ * section of the open one, or a new child in To do (its agent and model `from`'s). The goal's cap
+ * on cards does not apply to it (the harness makes it). Returns its id, or null when nothing was
+ * written (the board's card limit or the description's size limit).
+ */
+const goalFollowUpAdd = (
+  goal: CardRow,
+  section: string,
+  keys: ReadonlyArray<string>,
+  cards: ReadonlyArray<CardRow>,
+  from: Pick<CardRow, "agent" | "model" | "permissionMode" | "accountId">,
+) =>
+  Effect.gen(function* () {
+    const existing = goalFollowUpOf(cards, goal.id);
+    let id: string;
+    if (existing !== undefined) {
+      const description = `${existing.description}${SECTION_SEPARATOR}${section}`;
+      if (!fits(description)) return null;
+      yield* Cards.update(existing.id, { description });
+      yield* Cards.setFollowUpKeys(existing.id, [...new Set([...existing.followUpKeys, ...keys])]);
+      id = existing.id;
+    } else {
+      if (cards.length >= BOARD_CARDS_MAX || !fits(section)) return null;
+      const ranks = yield* Cards.neighbours(goal.projectId, "todo");
+      const opened = yield* Cards.insert({
+        id: randomUUID(),
+        projectId: goal.projectId,
+        column: "todo",
+        rank: rankAt(ranks, ranks.length),
+        title: followUpsTitle(goal.title),
+        description: section,
+        agent: from.agent,
+        model: from.model,
+        permissionMode: from.permissionMode,
+        accountId: from.accountId,
+        kind: "follow-up",
+        followUpKeys: [...new Set(keys)],
+        parentId: goal.id,
+      }).pipe(Effect.option);
+      if (Option.isNone(opened)) return null;
+      id = opened.value.id;
+      yield* CardActivity.add(id, GOAL_FOLLOW_UPS_OPENED_LINE);
+    }
+    yield* syncGoalFollowUp(goal.projectId, goal.id);
+    return id;
+  });
+
+/** A migrated loose follow-up card's activity line and archive message (exact copy). */
+export const movedToGoalLine = (title: string): string => `Moved into its goal's “${title}” and archived`;
+
+/**
+ * Goals 4 migration: every open loose follow-up card (Backlog or To do, not archived, not `busy`)
+ * whose source card (one it depends on) belongs to a goal goes, under its own heading
+ * (`batchSection`), into that goal's follow-up child, with its finding keys; it is then archived
+ * and linked to it, as the weekly batch does. Idempotent (an archived card is never taken again).
+ * Returns how many were moved.
+ */
+export const migrateGoalFollowUps = (projectId: string, busy: (cardId: string) => boolean = () => false) =>
+  Effect.gen(function* () {
+    const loose = (yield* Cards.listByProject(projectId)).filter(
+      (c) =>
+        c.kind === "follow-up" &&
+        c.parentId === null &&
+        (c.column === "backlog" || c.column === "todo") &&
+        c.attention !== "cancelled" &&
+        !busy(c.id),
+    );
+    let moved = 0;
+    for (const c of loose) {
+      const cards = yield* Cards.listByProject(projectId);
+      let goal: CardRow | null = null;
+      for (const depId of c.dependsOn) {
+        const source = cards.find((s) => s.id === depId);
+        goal = source === undefined ? null : openGoalOf(source, cards);
+        if (goal !== null) break;
+      }
+      if (goal === null) continue;
+      const id = yield* goalFollowUpAdd(goal, batchSection(c), c.followUpKeys, cards, c);
+      if (id === null) continue;
+      const line = movedToGoalLine(followUpsTitle(goal.title));
+      if (c.column !== "backlog") {
+        const ranks = yield* Cards.neighbours(projectId, "backlog");
+        yield* Cards.move(c.id, "backlog", rankAt(ranks, ranks.length)).pipe(Effect.orDie);
+      }
+      yield* Cards.archiveIntoBatch(c.id, id, line);
+      const cleared = archiveClearedLine(c);
+      if (cleared !== null) yield* CardActivity.add(c.id, cleared);
+      yield* CardActivity.add(c.id, line);
+      moved += 1;
+    }
+    return moved;
+  });
+
+/** Goals 4, at boot: `migrateGoalFollowUps` for every project, each in one transaction. The projects changed. */
+export const migrateGoalFollowUpsAtBoot = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const changed: string[] = [];
+    for (const projectId of yield* Cards.projectIdsWithCards()) {
+      if ((yield* sql.withTransaction(migrateGoalFollowUps(projectId))) > 0) changed.push(projectId);
+    }
+    return changed;
   });
 
 /** The server's own time zone (the seeded task's; the owner can change it in the panel). */
@@ -270,7 +457,8 @@ export const seedFollowUpsTasksAtBoot = (nowMs: number, timezone: string) =>
     for (const projectId of yield* Cards.projectIdsWithCards()) {
       const cards = yield* Cards.listByProject(projectId);
       const open = cards.find(
-        (c) => c.kind === "follow-up" && (c.column === "backlog" || c.column === "todo") && c.attention !== "cancelled",
+        (c) =>
+          c.kind === "follow-up" && c.parentId === null && (c.column === "backlog" || c.column === "todo") && c.attention !== "cancelled",
       );
       if (open === undefined) continue;
       if ((yield* seedFollowUpsTask(open, nowMs, timezone)) !== null) seeded.push(projectId);
@@ -354,6 +542,8 @@ export const followUpsBatchWrite = (p: {
     const open = cards.filter(
       (c) =>
         c.kind === "follow-up" &&
+        // Goals 4: a goal's follow-up child runs with its goal, never in the weekly card.
+        c.parentId === null &&
         (c.column === "backlog" || c.column === "todo") &&
         c.attention !== "cancelled" &&
         !(p.busy?.(c.id) ?? false),

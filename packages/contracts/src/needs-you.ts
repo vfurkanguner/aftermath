@@ -150,10 +150,11 @@ export const isArchived = (card: Pick<BoardCard, "column" | "badge">): boolean =
 
 /**
  * 2026-12-08: a Backlog follow-up card (`kind: "follow-up"`, not archived). It sits in the Backlog's
- * closed "Follow-ups (N)" group until the weekly batch collects it.
+ * closed "Follow-ups (N)" group until the weekly batch collects it. Goals 4: a goal's follow-up
+ * child is never in that group: it is one of its goal's cards.
  */
-export const isFollowUpInBacklog = (card: Pick<BoardCard, "column" | "badge" | "kind">): boolean =>
-  card.column === "backlog" && card.kind === "follow-up" && card.badge !== "cancelled";
+export const isFollowUpInBacklog = (card: Pick<BoardCard, "column" | "badge" | "kind"> & { readonly parentId?: string | undefined }): boolean =>
+  card.column === "backlog" && card.kind === "follow-up" && card.badge !== "cancelled" && card.parentId === undefined;
 
 /** The Backlog's follow-ups group heading: `Follow-ups (3)`. */
 export const FOLLOW_UPS_GROUP_TITLE = "Follow-ups";

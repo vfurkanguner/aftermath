@@ -108,6 +108,7 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
+import { syncGoalFollowUp } from "./follow-ups.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
 
 /*
@@ -483,6 +484,7 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
         ...(card.kind === null ? {} : { kind: card.kind }),
         ...(card.parentId === null ? {} : { parentId: card.parentId }),
+        ...(card.kind === "follow-up" ? { findingCount: card.followUpKeys.length } : {}),
         ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
           ? { sandboxSkipped: card.sandboxSkipCount }
           : {}),
@@ -973,6 +975,8 @@ export const boardServiceLayer = (
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
+                // Goals 4: the goal's follow-up child waits on its new card too (it runs last).
+                if (parentId !== null) yield* syncGoalFollowUp(p.projectId, parentId);
                 return inserted;
               }),
               ),

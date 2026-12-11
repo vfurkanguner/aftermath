@@ -42,6 +42,8 @@ const COPY = {
     `The goal still has ${n} open card${n === 1 ? "" : "s"}. Archiving the goal archives ${n === 1 ? "it" : "them"} too; they can be restored from Backlog.`,
   archiveConfirm: "Archive goal and cards",
   deleteText: "The goal is removed for good. Its cards stay on the board, with no goal.",
+  /** Goals 4: the goal's follow-up child (it runs last, once the other cards are done). */
+  findings: (n: number) => `Follow-ups · ${n} finding${n === 1 ? "" : "s"} · runs last`,
 } as const;
 
 const ChildRow = memo(function ChildRow({
@@ -82,6 +84,12 @@ const ChildRow = memo(function ChildRow({
           <span data-testid="goal-child-title" className="min-w-0 truncate text-text">
             {card.title}
           </span>
+          {card.kind === "follow-up" ? (
+            <span data-testid="goal-child-findings" className="flex min-w-0 items-center gap-1 truncate text-ui-xs text-text-muted">
+              <Icon name="review" size="sm" aria-hidden="true" />
+              {COPY.findings(card.findingCount ?? 0)}
+            </span>
+          ) : null}
           {state !== null ? (
             <span data-testid="goal-child-state" className={cn("min-w-0 truncate text-ui-xs", needs !== null ? "text-status-warning" : "text-text-muted")}>
               {state}
