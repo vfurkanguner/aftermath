@@ -379,9 +379,9 @@ describe("email magic links", () => {
     await Effect.runPromise(rig.auth.setAllowSignUp(true));
     const jar = new Jar();
     const sent = await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    // The attempt started a moment before the send: under 5 whole minutes are left.
-    expect(sent.html).toContain("expires in 4 minutes");
-    expect(rig.mails[0]!.text).toContain("expires in 4 minutes");
+    // The attempt started before the send: at most 5 whole minutes are left (4 once a millisecond passed).
+    expect(sent.html).toMatch(/expires in [45] minutes/);
+    expect(rig.mails[0]!.text).toMatch(/expires in [45] minutes/);
     expect(sent.html).not.toContain("Hide My Email");
     const elsewhere = await follow(rig, new Jar(), linkOf(rig.mails[0]!.text));
     expect(elsewhere.html).toContain("only in the browser where you started");

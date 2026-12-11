@@ -9,6 +9,7 @@ import {
   PEM_KEY_BEGIN,
   PEM_KEY_END,
 } from "@aftermath/contracts";
+import { Option, Stream } from "effect";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, SettingRow } from "@/components/ui/field";
@@ -220,11 +221,19 @@ export function EmailSection({ configured, onChange }: { readonly configured: bo
       .finally(() => setBusy(false));
   };
   // Clearing the sender may leave a magic-link owner no way in: ask first when nothing else is seen.
+  // The account's passkeys and linked providers are read for the signed-in account only, so the
+  // check runs only while signed in (signed out, they would read as none and warn wrongly).
   const clear = () => {
     setBusy(true);
-    void Promise.all([call((c) => c.GetSignInOptions({})), call((c) => c.ListPasskeys({}))])
-      .then(([options, passkeys]) => {
+    void Promise.all([
+      call((c) => c.GetSignInOptions({})),
+      call((c) => c.ListPasskeys({})),
+      call((c) => c.AuthState({}).pipe(Stream.runHead)),
+    ])
+      .then(([options, passkeys, state]) => {
+        const signedIn = state.ok && Option.isSome(state.value) && state.value.value.signedIn;
         const emailOnly =
+          signedIn &&
           options.ok &&
           options.value.ownerExists &&
           options.value.ownerEmailVerified &&
