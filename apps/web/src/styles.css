@@ -187,6 +187,8 @@
   /* Motion (phase 10, spec 11.6.7). Mirrors `motion/tokens.ts`. */
   --motion-fast: 120ms;
   --motion-base: 180ms;
+  /* The desktop launch screen's cross-fade into the app: a fade only, so Reduce Motion keeps it. */
+  --motion-launch-fade: 200ms;
   --motion-slow: 240ms;
   --motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --motion-enter-offset: 4px;
@@ -639,6 +641,29 @@
   .am-mark-animated .am-mark-ref-2 {
     animation-delay: 0.3s;
   }
+}
+
+/*
+ * The desktop launch screen (launch/launch-markup.ts, written into index.html): the theme's
+ * background and nothing but the loading mark (`am-mark-animated` above: the same keyframes and
+ * timing), small and centred in the muted foreground, until the app is ready and it fades out
+ * (launch/launch-screen.ts). Under reduced motion the mark is still and only the fade remains. It
+ * never takes a click: a ready app behind it is usable while it fades.
+ */
+#am-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text-muted);
+  pointer-events: none;
+  transition: opacity var(--motion-launch-fade) var(--motion-easing);
+}
+#am-launch[data-state="leaving"] {
+  opacity: 0;
 }
 @keyframes am-scale-in {
   from {

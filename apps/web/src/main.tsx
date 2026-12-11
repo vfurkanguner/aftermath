@@ -7,6 +7,7 @@ import { AppErrorPanel, ErrorBoundary, errorTag } from "./components/error-bound
 import { installDiagnostics } from "./diagnostics";
 import { initFonts } from "./settings/fonts";
 import { initTheme } from "./settings/theme";
+import { dismissLaunchScreen, installLaunchDiagnostics } from "./launch/launch-screen";
 import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
 import "@xterm/xterm/css/xterm.css";
@@ -15,6 +16,7 @@ import "./styles.css";
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
 installDiagnostics();
+installLaunchDiagnostics();
 initTheme();
 initFonts();
 // React's own reports print the error and its message, which can carry project data (a patch
@@ -26,7 +28,14 @@ createRoot(root, {
   onRecoverableError: logTag("recoverable render error"),
 }).render(
   <StrictMode>
-    <ErrorBoundary scope="app" fallback={(reset) => <AppErrorPanel reset={reset} />}>
+    <ErrorBoundary
+      scope="app"
+      fallback={(reset) => {
+        // The app never got ready: the launch screen must not hide the error panel.
+        dismissLaunchScreen();
+        return <AppErrorPanel reset={reset} />;
+      }}
+    >
       <App />
     </ErrorBoundary>
   </StrictMode>,
