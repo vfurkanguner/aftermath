@@ -203,9 +203,13 @@ test("computer-stop-halts", async () => {
   expect(await rawRpc(P(), "InterruptTurn", { threadId })).toMatchObject({ ok: true });
   await waitTurnEnd(launched!.dataDir, threadId, turnId, 15_000);
   expect(Date.now() - stoppedAt, "the turn ended at once").toBeLessThan(10_000);
+  // The interrupted call may end without a stored result (the turn ends first); none succeeded.
   const calls = outcomes(turnId);
-  expect(calls[0]?.isError).toBe(true);
+  expect(calls.filter((c) => !c.isError && c.output !== ""), "no call succeeded after Stop").toEqual([]);
+  // The never-ending helper was killed by Stop (the server audits it as refused: "stopped").
+  await expect
+    .poll(() => auditLines().some((l) => l["action"] === "screenshot" && l["ok"] === false && l["detail"] === "stopped"), { timeout: UI_MS })
+    .toBe(true);
   // The queued second screenshot did not reach the app.
-  expect(calls.slice(1).every((c) => c.isError)).toBe(true);
   expect(auditLines().filter((l) => l["action"] === "screenshot" && l["ok"] === true && String(l["at"]) > new Date(stoppedAt).toISOString())).toEqual([]);
 });
