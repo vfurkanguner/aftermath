@@ -6,6 +6,7 @@ import {
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
   SANDBOX_ENV_KEYS,
+  SANDBOXED_TESTS_NEED_CHROMIUM_OR_WEBKIT_COPY,
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
@@ -26,6 +27,7 @@ import {
   signalProcs,
   type SuiteProc,
 } from "./suite-pids.js";
+import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
 
 /*
  * The suite runner: Aftermath, not the agent, runs the project's e2e suite in the card's worktree
@@ -571,8 +573,6 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
 const DOCTOR_TIMEOUT_MS = 60_000;
 /** The most of `e2e doctor --json`'s output read. */
 const DOCTOR_OUTPUT_MAX_BYTES = 256 * 1024;
-/** The only browser that runs inside a seatbelt sandbox without turning its own sandbox off. */
-const SANDBOX_BROWSER = "webkit";
 export const DOCTOR_FAILED_COPY = "The e2e setup could not be checked inside the sandbox.";
 
 /**
@@ -593,20 +593,25 @@ export const doctorBrowsers = (stdout: string): ReadonlyArray<string> | null => 
 };
 
 /**
+ * The suite sandbox for `policy` on `platform` (Cloud 1): macOS's seatbelt profile, or on Linux
+ * the same policy as bubblewrap arguments (`sandbox/suite-sandbox.ts`).
+ */
+export const suiteSandboxFor = (policy: SandboxPolicy, platform: NodeJS.Platform = process.platform): SuiteSandbox =>
+  platform === "linux" ? { kind: "bwrap", args: bwrapArgs(policy) } : { kind: "seatbelt", profile: seatbeltProfile(policy) };
+
+/**
  * The one place a suite or app child starts: `/bin/sh -c '<command> "$@"' sh …args` in `cwd`, in
- * its own process group. With `sandboxProfile` (ruling K-R13: a card thread whose Bash sandbox is
- * on), the shell runs under `sandbox-exec -p <profile>`, and so does everything it starts.
+ * its own process group. With `sandbox` (ruling K-R13: a card thread whose Bash sandbox is on),
+ * the shell runs under `sandbox-exec -p <profile>` (macOS) or `bwrap` (Linux), and so does
+ * everything it starts.
  */
 export const spawnGroup = (
   command: string,
   args: ReadonlyArray<string>,
-  opts: { readonly cwd: string; readonly env: Record<string, string>; readonly sandboxProfile?: string },
+  opts: { readonly cwd: string; readonly env: Record<string, string>; readonly sandbox?: SuiteSandbox },
 ): ChildProcess => {
   const shellArgv = ["-c", `${command} "$@"`, "sh", ...args];
-  const [file, argv] =
-    opts.sandboxProfile === undefined
-      ? [SHELL, shellArgv]
-      : ["/usr/bin/sandbox-exec", ["-p", opts.sandboxProfile, SHELL, ...shellArgv]];
+  const [file, argv] = sandboxedArgv(opts.sandbox, SHELL, shellArgv);
   return spawn(file, argv, {
     cwd: opts.cwd,
     env: opts.env,
@@ -1018,8 +1023,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
-    const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
-    const spawnOpts = { cwd: spec.cwd, env, ...(sandboxProfile === undefined ? {} : { sandboxProfile }) };
+    const sandbox = spec.sandbox === null ? undefined : suiteSandboxFor(spec.sandbox.policy);
+    const spawnOpts = { cwd: spec.cwd, env, ...(sandbox === undefined ? {} : { sandbox }) };
     let appExited = false;
 
     /** The outcome of a suite that exited with `code`, read (and kept) while the trees still stand. */
@@ -1096,8 +1101,12 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (browsers === null) return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
         // Security review M3: no browser named at all fails closed too (the profile still refuses
         // every other browser; this keeps the copy honest).
-        if (browsers.length === 0 || browsers.some((b) => b !== SANDBOX_BROWSER)) {
-          return settle({ kind: "error", message: SANDBOXED_TESTS_NEED_WEBKIT_COPY });
+        const allowed = sandboxBrowsersFor(process.platform);
+        if (browsers.length === 0 || browsers.some((b) => !allowed.includes(b))) {
+          return settle({
+            kind: "error",
+            message: process.platform === "linux" ? SANDBOXED_TESTS_NEED_CHROMIUM_OR_WEBKIT_COPY : SANDBOXED_TESTS_NEED_WEBKIT_COPY,
+          });
         }
         next();
       });

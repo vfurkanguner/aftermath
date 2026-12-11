@@ -1,0 +1,136 @@
+# Cloud host: the Aftermath server, headless, on Linux
+
+Phase 1 of `docs/superpowers/specs/2026-12-11-aftermath-cloud-design.md`. One image holds the
+server (`packages/server/dist/headless.js`), git, the Claude Code CLI the agent SDK runs, bubblewrap,
+and Playwright's Chromium for e2e. No Electron, no screen. A public endpoint and admission come in
+Cloud 2; until then the server listens on the container's loopback only.
+
+## Build
+
+```sh
+docker build -f infra/cloud-host/Dockerfile -t aftermath-host .
+```
+
+Run that from the repository root. The image is Debian trixie with Node 24. It ships git 2.47,
+because worktrees need git 2.46 or later.
+
+## Run
+
+```sh
+docker volume create aftermath-home
+# Put the access token on the volume (0600): never on the command line or in `docker inspect`.
+docker run --rm -v aftermath-home:/home/aftermath --entrypoint sh aftermath-host -c \
+  'umask 077 && mkdir -p "$AFTERMATH_DATA_DIR/secrets" && node -e "process.stdout.write(require(\"crypto\").randomBytes(32).toString(\"hex\"))" > "$AFTERMATH_DATA_DIR/secrets/token"'
+docker run -d --name aftermath \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  -v aftermath-home:/home/aftermath aftermath-host
+```
+
+The volume is the `aftermath` user's home (`/home/aftermath`). It holds:
+
+| Path | What |
+| --- | --- |
+| `~/.aftermath/` | Aftermath's data dir (`AFTERMATH_DATA_DIR`): database, attachments, reports |
+| `~/.aftermath/secrets/` (0700) | the secrets the Mac keeps in its Keychain: `token`, `data-key`, `account-token`, `mcp-secrets.json` (each 0600) |
+| `~/.claude/` | the Claude Code CLI's config and its login |
+| anything else | your projects (clone them here) |
+
+### Settings (environment)
+
+| Variable | Default | |
+| --- | --- | --- |
+| `AFTERMATH_DATA_DIR` | `/home/aftermath/.aftermath` | required by the entry; absolute |
+| `AFTERMATH_SECRETS_DIR` | `<data dir>/secrets` | absolute |
+| `AFTERMATH_PORT` | `4780` | loopback port |
+| `AFTERMATH_TOKEN` | — | the access token; wins over `secrets/token`. Prefer the file: an env value can be seen in `docker inspect` |
+| `AFTERMATH_AUTH_URL` | — | the auth Worker, for account sign-in |
+
+The server will not start, exiting 1 with one `{"type":"failed",…}` line on stdout, when:
+
+- there is no data dir;
+- there is no access token, or the token is shorter than 32 characters;
+- the secrets folder or a secret file can be read by the group or others, is a symlink, or belongs
+  to another user.
+
+The data key is created on the first boot of a volume. Logs go to stderr and never contain a
+secret.
+
+### Health
+
+`GET http://127.0.0.1:4780/healthz` needs no token. It answers `200 {"status":"ready"}` once the
+boot is done and `503 {"status":"starting"}` before that. It says nothing else. The image's
+`HEALTHCHECK` uses it. Every other route still needs the token.
+
+### Reaching it (until Cloud 2)
+
+Use `docker exec -it aftermath bash`. Or run with `--network host` on the VM and tunnel the port
+over SSH: `ssh -L 4780:127.0.0.1:4780 <vm>`.
+
+## Agent credentials
+
+Aftermath never reads them. Sign the CLI in on the host, as the `aftermath` user:
+`docker exec -it aftermath claude`, then `/login`. The CLI keeps its login in
+`~/.claude/.credentials.json`.
+
+On Linux the sandbox denies every sandboxed agent command and test suite from reading that file,
+`~/.git-credentials` and `~/.config/git/credentials`. These are the files macOS keeps in the
+Keychain. The rest of the read-deny list (`~/.ssh`, `~/.aws`, account config dirs, the data dir
+and its secrets) is the same as on macOS. Whether a managed host may use a subscription login or
+needs an API key is an open decision of the spec (before phase 3).
+
+## Sandbox
+
+On macOS, sandboxed card runs use seatbelt. On Linux they use bubblewrap, with the same policy:
+
+- the worktree, the temp dir and the caches are writable;
+- the config dirs (`.claude`, rule files, account dirs, the data dir) are read-only;
+- the credential locations are unreadable;
+- `/run` is emptied;
+- the suite gets its own PID, IPC and UTS namespaces;
+- the network stays open.
+
+The agent's own Bash sandbox is Claude Code's, which also uses bubblewrap on Linux.
+
+bubblewrap needs unprivileged user namespaces. Docker's default seccomp profile refuses them, and
+so does AppArmor on Ubuntu 23.10 and later. That is why the run line uses
+`seccomp=unconfined` and `apparmor=unconfined`. On an Ubuntu VM, also set
+`sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
+
+The VM is the isolation boundary: one per user or team. The container is packaging, not a
+security wall. At boot the server logs `sandbox: bubblewrap ready`, or says why it cannot run.
+A sandboxed run on a host without bubblewrap fails; it never runs unsandboxed.
+
+Sandboxed e2e on Linux may use Chromium or WebKit. On macOS only WebKit is allowed (ruling
+K-R13).
+
+## Not on Linux
+
+- **Not present:** keep-awake (a server does not sleep), desktop notifications, the browser pane,
+  self-update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
+- **Not started:** Bonjour, until remote access is turned on (Cloud 2).
+
+There is no telemetry. The server sends nothing anywhere except what you configure: the auth
+Worker and your git remotes.
+
+## Smoke test
+
+```sh
+sh infra/cloud-host/smoke.sh
+```
+
+The script:
+
+1. Builds the image.
+2. Runs the Linux unit tests in the build stage, including the real-bubblewrap policy tests, which
+   skip on macOS.
+3. Boots the server on a fresh volume.
+4. Waits for `/healthz`, then checks that bubblewrap, `claude` and `git` work.
+
+### A card's Test stage on the host
+
+1. Clone a project under `/home/aftermath`.
+2. Add it in Aftermath.
+3. Give it an e2e target that uses Chromium.
+4. Move a card to Test.
+
+The suite runs under bubblewrap. Its report shows on the card like on the Mac.

@@ -239,6 +239,9 @@ export const ASK_OWNER_TO_START_MORE_COPY = "Ask the owner to start more cards";
  */
 export const SANDBOXED_TESTS_NEED_WEBKIT_COPY =
   "Sandboxed test runs use WebKit; set the e2e browser to webkit (or turn the sandbox off for this card)";
+/** Cloud 1: the same refusal on a Linux host, where bubblewrap lets Chromium run too. */
+export const SANDBOXED_TESTS_NEED_CHROMIUM_OR_WEBKIT_COPY =
+  "Sandboxed test runs use Chromium or WebKit; set the e2e browser to one of them (or turn the sandbox off for this card)";
 export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
 export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
 /** "Created by Claude": a card an agent made, with that agent's label. */

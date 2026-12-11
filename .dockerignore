@@ -1,0 +1,18 @@
+# infra/cloud-host/Dockerfile builds from the repository root: only sources go in.
+**/node_modules
+**/dist
+**/out
+.git
+.aftermath
+.superpowers
+.claude
+apps/desktop/.stage
+apps/desktop/release
+apps/ios
+e2e/.packaged
+e2e/.browsers
+e2e/.board-e2e*
+test-results
+playwright-report
+**/*.tsbuildinfo
+**/.DS_Store
