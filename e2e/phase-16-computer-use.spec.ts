@@ -47,7 +47,7 @@ let threadId = "";
 const P = (): Page => launched!.page;
 const tool = (name: string): string => `mcp__${SERVER}__${name}`;
 const auditLines = (): Array<Record<string, unknown>> => {
-  const file = join(launched!.dataDir, "computer-use", "audit.jsonl");
+  const file = join(launched!.dataDir, "computer-use", "audit.log");
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
 };
 
@@ -101,7 +101,7 @@ const setSwitch = (claudeUsesApps: boolean) => rpcValue(P(), "UpdateSettings", {
 /** Asks for `apps`, answers in the dialog (switching off `refuse`), and returns the tool's outcome. */
 const askFor = async (apps: string, refuse: ReadonlyArray<string> = []): Promise<Outcome[]> => {
   const turnId = await sendRpc(P(), threadId, `cask ${apps}`);
-  const card = P().locator('[data-testid="approval-card"][data-computer]');
+  const card = P().locator('[data-testid="approval-card"][data-computer="pending"]');
   await expect(card).toBeVisible({ timeout: UI_MS });
   for (const app of refuse) await card.locator(`[data-testid="computer-access-app"][data-app="${app}"]`).getByTestId("computer-access-toggle").click();
   await card.getByTestId("approval-approve").click();
@@ -128,7 +128,7 @@ test("computer-access-per-app", async () => {
   expect(before[0]!.output).toContain("is not granted to this chat");
 
   const turnId = await sendRpc(P(), threadId, `cask ${NOTES},${SAFARI}`);
-  const card = P().locator('[data-testid="approval-card"][data-computer]');
+  const card = P().locator('[data-testid="approval-card"][data-computer="pending"]');
   await expect(card).toBeVisible({ timeout: UI_MS });
   await expect(card.locator(`[data-testid="computer-access-app"][data-app="${NOTES}"]`)).toHaveAttribute("data-tier", "full");
   await expect(card.locator(`[data-testid="computer-access-app"][data-app="${SAFARI}"]`)).toHaveAttribute("data-tier", "read");

@@ -147,7 +147,7 @@ describe("grants end", () => {
 
 describe("screenshots and the audit", () => {
   test("a screenshot comes back as an image, and every action is audited without typed text", async () => {
-    const file = join(dir, "audit.jsonl");
+    const file = join(dir, "audit.log");
     setComputerAuditFile(file);
     grantComputerApps(TURN.threadId, ["com.linear"]);
     const { helper } = fakeHelper((req) =>

@@ -641,7 +641,7 @@ export const startServer = (
     // Computer use (card 2026-12-11): `aftermath-computer` on an owner chat's turn while "Let Claude
     // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
     // audited under the data dir.
-    setComputerAuditFile(join(opts.dataDir, "computer-use", "audit.jsonl"));
+    setComputerAuditFile(join(opts.dataDir, "computer-use", "audit.log"));
     // Review: the switch turned off ends every chat's grants (turning it on again never revives them).
     yield* Stream.runForEach(appSettings.changes, (s) => Effect.sync(() => setComputerEnabled(s.computer.claudeUsesApps))).pipe(
       Effect.forkIn(scope),

@@ -28,6 +28,7 @@ const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["sandbox", "Sandbox"],
   ["device", "Device"],
   ["browser", "Browser"],
+  ["computer", "Computer use"],
   ["mcp", "MCP servers"],
   ["accounts", "Accounts"],
   ["remote", "Remote access"],
@@ -135,7 +136,7 @@ test("ui4-settings-primitives", async () => {
     await page.screenshot({ path: join(SHOTS, `${id}.png`) });
   }
   // The tabs this run can fill have rows (the others need a host or a project).
-  for (const id of ["general", "voice", "sandbox", "device", "browser"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
+  for (const id of ["general", "voice", "sandbox", "device", "browser", "computer"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
   await closeSettings(page);
 });
 

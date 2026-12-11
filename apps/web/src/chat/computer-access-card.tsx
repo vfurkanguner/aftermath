@@ -31,7 +31,7 @@ export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: s
       decision === "deny" ? undefined : Object.fromEntries(apps.map((a) => [a, allowed.has(a) ? COMPUTER_ANSWER_ALLOW : "deny"])),
     );
   return (
-    <div data-testid="approval-card" data-computer="" className="flex shrink-0 flex-col gap-2.5 px-4 py-3 text-sm">
+    <div data-testid="approval-card" data-computer="pending" className="flex shrink-0 flex-col gap-2.5 px-4 py-3 text-sm">
       <div className="flex items-start gap-2.5">
         <Icon name="monitor" aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -95,7 +95,7 @@ export function ComputerAccessDecided({ part, decision }: { part: ApprovalPart; 
   const granted = decision === "approve" ? apps.filter((a) => (part.answers === null ? true : part.answers[a] === COMPUTER_ANSWER_ALLOW)) : [];
   const label = granted.length > 0 ? `Allowed ${granted.join(", ")}` : decision === "cancelled" ? "Cancelled" : "Denied";
   return (
-    <div data-testid="approval-card" data-computer="" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
+    <div data-testid="approval-card" data-computer="decided" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
       <Icon name={granted.length > 0 ? "approve" : decision === "cancelled" ? "cancelled" : "deny"} aria-hidden="true" className={cn("mt-0.5 shrink-0", granted.length > 0 ? "text-ok" : "text-text-muted")} />
       <span data-testid="approval-decision" className="min-w-0 break-all">
         {label}
