@@ -54,6 +54,8 @@ final class NewChatModel {
     /// Another host picked (the hosts screen with several Macs): its own draft and options.
     func switchHost(_ other: HostModel) {
         guard other.id != host.id else { return }
+        // What the old host holds for this draft (a Send that only warned) goes with it.
+        discardUploaded()
         host = other
         draft = DraftStore.chat(other.id) ?? NewChatDraft()
         error = nil
@@ -62,6 +64,22 @@ final class NewChatModel {
         secretsWarned = nil
         secretNotice = nil
         loadOptions()
+    }
+
+    /// The attachments already committed on the host for a Send that only warned are discarded
+    /// there (the sheet went, the host changed, the connection came back): a text file with
+    /// secrets never stays on the Mac unsent. The draft keeps its files; the next Send uploads again.
+    func discardUploaded() {
+        guard !sending, !uploaded.isEmpty else { return }
+        let ids = uploaded.values.map(\.id)
+        uploaded = [:]
+        secretsWarned = nil
+        secretNotice = nil
+        let conn = host.connection
+        Task {
+            guard let client = try? await conn.connectedClient() else { return }
+            for id in ids { await AttachmentUpload.discard(id, via: client) }
+        }
     }
 
     func loadOptions() {
@@ -157,13 +175,9 @@ final class NewChatModel {
                 status = "Uploading \(a.isImage ? "photo" : "file") \(i + 1) of \(all.count)…"
                 failures[a.id] = nil
                 do {
-                    let ref: CommittedAttachment
-                    if a.isImage {
-                        guard let data = DraftStore.data(a) else { throw RpcFailure.badResponse("photo missing") }
-                        ref = try await AttachmentUpload.upload(data, name: a.name, mime: a.mime, via: client)
-                    } else {
-                        ref = try await AttachmentUpload.upload(file: DraftStore.url(a), name: a.name, mime: a.mime, via: client)
-                    }
+                    // Photos and documents alike are kept as files: streamed a chunk at a time, so a
+                    // 40 MB PNG from Files is never read whole before the host judges its size.
+                    let ref = try await AttachmentUpload.upload(file: DraftStore.url(a), name: a.name, mime: a.mime, via: client)
                     uploaded[a.id] = ref
                     ids.append(ref.id)
                 } catch {

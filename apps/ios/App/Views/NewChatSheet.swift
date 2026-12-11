@@ -77,9 +77,18 @@ struct NewChatSheet: View {
             }
         }
         .onAppear { model.loadOptions() }
-        // Opened offline: the options are read once the host is back.
+        // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
+        // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
+        .onDisappear {
+            guard !showCamera, !showFiles else { return }
+            model.discardUploaded()
+        }
+        // Opened offline: the options are read once the host is back. Back after a drop (the Mac may
+        // have restarted): kept uploads are discarded, so the next Send never names ids it lost.
         .onChange(of: model.host.isConnected) { _, connected in
-            if connected, model.options.options == nil { model.loadOptions() }
+            guard connected else { return }
+            model.discardUploaded()
+            if model.options.options == nil { model.loadOptions() }
         }
         .onChange(of: picked) { _, items in Task { await take(items) } }
         .fullScreenCover(isPresented: $showCamera) {
@@ -401,7 +410,7 @@ struct DraftFileChip: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(error == nil ? Theme.border : Theme.status(.danger).border, lineWidth: Theme.hairline))
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("new-chat-file-\(attachment.name)")
+        .accessibilityIdentifier("new-chat-file-\(attachment.id)")
     }
 }
 

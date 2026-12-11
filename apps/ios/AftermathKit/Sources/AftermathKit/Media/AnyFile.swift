@@ -193,3 +193,41 @@ public struct AttachmentRejection: Equatable, Sendable {
 
     public var words: String { AttachmentKinds.rejectionWords(reason: reason, kind: kind, maxBytes: maxBytes) }
 }
+
+/// A picked document kept as the draft's own copy.
+public enum PickedFile {
+    /// Copies `source` to `dest` through `NSFileCoordinator`: a file provider's file not yet on the
+    /// phone (iCloud Drive) is downloaded first, never copied as its placeholder. Returns the copy's
+    /// size; nil when it can't be read or written, leaving no partial copy at `dest` (a file already
+    /// there is never removed).
+    public static func copy(_ source: URL, to dest: URL) -> Int? {
+        copy(source, to: dest, coordinate: coordinatedRead)
+    }
+
+    /// A coordinated read of `url`: `body` gets the readable URL; nil when coordination failed.
+    typealias Coordinate = (_ url: URL, _ body: (URL) -> Void) -> NSError?
+
+    static let coordinatedRead: Coordinate = { url, body in
+        var error: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error, byAccessor: body)
+        return error
+    }
+
+    /// `copy`, with the coordination given (tests pass a plain read where no coordinator runs).
+    static func copy(_ source: URL, to dest: URL, coordinate: Coordinate) -> Int? {
+        let existed = FileManager.default.fileExists(atPath: dest.path)
+        var copyError: Error?
+        let coordinationError = coordinate(source) { readable in
+            do {
+                try FileManager.default.copyItem(at: readable, to: dest)
+            } catch {
+                copyError = error
+            }
+        }
+        guard coordinationError == nil, copyError == nil else {
+            if !existed { try? FileManager.default.removeItem(at: dest) }
+            return nil
+        }
+        return (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
+}

@@ -189,7 +189,9 @@ struct RoundAction: View {
             ZStack {
                 Circle().fill(fill)
                 if busy {
-                    ProgressView().controlSize(.small).tint(Theme.onTint)
+                    // Disabled while busy (the composer's send): the grey fill needs the muted tint,
+                    // or Daylight shows a white spinner on light grey.
+                    ProgressView().controlSize(.small).tint(isEnabled ? Theme.onTint : Theme.textMuted)
                 } else {
                     Icon(icon, size: .md, weight: destructive ? .fill : .regular)
                         .foregroundStyle(isEnabled ? Theme.onTint : Theme.textMuted)

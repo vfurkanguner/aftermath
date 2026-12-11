@@ -28,7 +28,8 @@ let package = Package(
         ),
         .testTarget(
             name: "AftermathDesignTests",
-            dependencies: ["AftermathDesign"]
+            // The tests import PhosphorSwift themselves (its catalog), so they name it.
+            dependencies: ["AftermathDesign", .product(name: "PhosphorSwift", package: "swift")]
         ),
     ]
 )
