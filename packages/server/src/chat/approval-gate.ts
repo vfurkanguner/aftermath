@@ -1100,15 +1100,14 @@ export const approvalGateLayer = Layer.effect(
             }
             const question = request.toolName === QUESTION_TOOL;
             const answered = decision !== "deny" && question && answers !== undefined ? answers : undefined;
-            // Computer use: the apps the owner allowed (each one ticked in the dialog; a bare approve,
-            // from a notification, allows every app the request names). None allowed is a deny.
+            // Computer use: only the apps the owner switched on in the dialog, which shows each one's
+            // tier. A bare approve (a notification, voice, an older client) never saw the tiers or the
+            // per-app switches: it allows nothing. None allowed is a deny; the agent may ask again.
             const computerApps = request.computerApps;
             const computerAllowed =
-              computerApps === undefined || decision === "deny"
+              computerApps === undefined || decision === "deny" || answers === undefined
                 ? []
-                : answers === undefined
-                  ? computerApps
-                  : computerApps.filter((app) => answers[app] === COMPUTER_ANSWER_ALLOW);
+                : computerApps.filter((app) => answers[app] === COMPUTER_ANSWER_ALLOW);
             const computerAnswers =
               computerApps === undefined || decision === "deny"
                 ? undefined

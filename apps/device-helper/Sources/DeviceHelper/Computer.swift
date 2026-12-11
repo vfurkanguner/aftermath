@@ -13,7 +13,8 @@ import ScreenCaptureKit
 //
 // Requests (`op`): permissions | apps | windows | screenshot | click | scroll | type | key | menu.
 // Answers: {"ok":true,...} or {"ok":false,"error":<code>,"detail":...}; codes: screen-recording,
-// accessibility, not-running, no-window, link, no-menu, bad-request, failed.
+// accessibility, not-running, no-window, link, unchecked (Accessibility cannot tell what a click or
+// Return would hit: refused, never guessed), no-menu, bad-request, failed.
 
 /// The longest side of a window picture, in pixels (`COMPUTER_SCREENSHOT_MAX` in the contracts).
 private let pictureMax = 1568.0
@@ -161,17 +162,89 @@ private func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
 }
 
-/// A click there would follow a link: the element under the point, or one of its parents, is a link.
-private func isLink(pid: pid_t, at point: CGPoint) -> Bool {
-    let app = AXUIElementCreateApplication(pid)
-    var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, var element = hit else { return false }
-    for _ in 0..<8 {
-        if (attribute(element, kAXRoleAttribute) as? String) == "AXLink" { return true }
-        guard let parent = attribute(element, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
-        element = parent as! AXUIElement
+/// What a click (or Return on the focus) would act on, as far as Accessibility can tell.
+private enum LinkCheck {
+    /// Not a link.
+    case clear
+    /// A link, or inside one.
+    case link
+    /// The app does not say what is there (a web page whose tree is not built): never acted on.
+    case unchecked
+}
+
+private func asElement(_ object: AnyObject?) -> AXUIElement? {
+    guard let object, CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
+    return (object as! AXUIElement)
+}
+
+/// Electron (Linear, Slack, t3code, Orca…) builds its web pages' accessibility tree for a third-party
+/// client only once asked with `AXManualAccessibility`. True when the app took it (an Electron app).
+private func exposeWebTree(_ app: AXUIElement) -> Bool {
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success
+}
+
+/// A web area with nothing in it, at or below `element`: a page whose tree is not built (yet).
+private func hasEmptyWebArea(_ element: AXUIElement, depth: Int) -> Bool {
+    let kids = children(element)
+    if (attribute(element, kAXRoleAttribute) as? String) == "AXWebArea" && kids.isEmpty { return true }
+    guard depth > 0 else { return false }
+    return kids.prefix(50).contains { hasEmptyWebArea($0, depth: depth - 1) }
+}
+
+/// `element` or one of its parents is a link; `unchecked` when it sits on an empty web area.
+private func classify(_ start: AXUIElement) -> LinkCheck {
+    if hasEmptyWebArea(start, depth: 4) { return .unchecked }
+    var element = start
+    for _ in 0..<16 {
+        if (attribute(element, kAXRoleAttribute) as? String) == "AXLink" { return .link }
+        guard let parent = asElement(attribute(element, kAXParentAttribute)) else { return .clear }
+        element = parent
     }
-    return false
+    return .clear
+}
+
+/// Asks again while a just-asked Electron app builds its tree (it builds it asynchronously).
+private func checkWithRetry(_ check: () -> LinkCheck) -> LinkCheck {
+    var result = check()
+    for _ in 0..<6 where result == .unchecked {
+        usleep(150_000)
+        result = check()
+    }
+    return result
+}
+
+/// A click at `point` would follow a link, or cannot be checked (fail safe: both are refused).
+private func linkAt(pid: pid_t, point: CGPoint) -> LinkCheck {
+    let app = AXUIElementCreateApplication(pid)
+    _ = exposeWebTree(app)
+    return checkWithRetry {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let element = hit else {
+            return .unchecked
+        }
+        return classify(element)
+    }
+}
+
+/// Return (or text) would land on a focused link, or the focus cannot be checked in a web app.
+private func linkFocused(pid: pid_t) -> LinkCheck {
+    let app = AXUIElementCreateApplication(pid)
+    let electron = exposeWebTree(app)
+    return checkWithRetry {
+        if let focused = asElement(attribute(app, kAXFocusedUIElementAttribute)) { return classify(focused) }
+        // No focus reported: a native app with nothing focused is fine; a web app's is unknown.
+        if electron { return .unchecked }
+        if let window = asElement(attribute(app, kAXFocusedWindowAttribute)), hasEmptyWebArea(window, depth: 6) { return .unchecked }
+        return .clear
+    }
+}
+
+private func refuseLink(_ check: LinkCheck) throws {
+    switch check {
+    case .clear: return
+    case .link: throw ComputerFailure("link")
+    case .unchecked: throw ComputerFailure("unchecked")
+    }
 }
 
 private func click(_ request: [String: Any], pid: pid_t, at point: CGPoint) throws {
@@ -304,7 +377,8 @@ private func handle(_ request: [String: Any]) throws -> [String: Any] {
         let point = try screenPoint(request, in: target)
         if op == "click" {
             // Links open the owner's browser, signed in: never clicked (the agent uses Aftermath's browser).
-            if isLink(pid: pid, at: point) { throw ComputerFailure("link") }
+            // A link, or a spot Accessibility cannot describe (an Electron page not exposed yet), is refused.
+            try refuseLink(linkAt(pid: pid, point: point))
             try click(request, pid: pid, at: point)
         } else {
             try scroll(request, pid: pid, at: point)
@@ -313,10 +387,14 @@ private func handle(_ request: [String: Any]) throws -> [String: Any] {
     case "type":
         try requireAccessibility()
         guard let text = request["text"] as? String, !text.isEmpty else { throw ComputerFailure("bad-request", "text") }
+        // Text (a newline is Return) never goes to a focused link, or to a focus that cannot be checked.
+        try refuseLink(linkFocused(pid: pid))
         try typeText(text, pid: pid)
         return ["ok": true]
     case "key":
         try requireAccessibility()
+        // Return or Space on a focused link would follow it: refused, as is an unknown focus in a web app.
+        if ["return", "space"].contains(request["key"] as? String ?? "") { try refuseLink(linkFocused(pid: pid)) }
         try pressKey(request, pid: pid)
         return ["ok": true]
     case "menu":

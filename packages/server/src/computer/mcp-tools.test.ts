@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { COMPUTER_SERVER_NAME, type TurnToolServer } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vite-plus/test";
-import { auditComputer, computerState, grantComputerApps, revokeComputerApp, resetComputerUse, setComputerAuditFile } from "./grants.js";
+import { auditComputer, computerState, grantComputerApps, grantedTier, revokeComputerApp, revokeComputerChat, resetComputerUse, setComputerAuditFile, setComputerEnabled } from "./grants.js";
 import { type ComputerHelper, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer } from "./helper.js";
 import { COMPUTER_TOOL_COPY, type ComputerToolsTurn, computerToolsProvider } from "./mcp-tools.js";
 
@@ -96,6 +96,9 @@ describe("refusals", () => {
     grantComputerApps(TURN.threadId, ["com.linear"]);
     const link = fakeHelper(() => ({ ok: false, error: "link" }));
     expect((await call(toolsFor(link.helper), "computer_click", { app: "com.linear", window: 1, x: 5, y: 5 })).text).toBe(COMPUTER_TOOL_COPY.link);
+    // A spot (or focus) Accessibility cannot describe, e.g. an Electron page not exposed yet, is refused too.
+    const unchecked = fakeHelper(() => ({ ok: false, error: "unchecked" }));
+    expect((await call(toolsFor(unchecked.helper), "computer_key", { app: "com.linear", key: "return" })).text).toBe(COMPUTER_TOOL_COPY.unchecked);
     const screen = fakeHelper(() => ({ ok: false, error: "screen-recording" }));
     expect((await call(toolsFor(screen.helper), "computer_screenshot", { app: "com.linear" })).text).toContain("Screen & System Audio Recording");
     const ax = fakeHelper(() => ({ ok: false, error: "accessibility" }));
@@ -121,6 +124,24 @@ describe("refusals", () => {
     expect(some.isError).toBe(false);
     expect(some.text).toContain('com.linear: granted "full"');
     expect(some.text).toContain("com.apple.Safari: not granted");
+  });
+});
+
+describe("grants end", () => {
+  test("when the switch goes off (and none are made while off); turning it on again revives nothing", () => {
+    grantComputerApps("a", ["com.linear"]);
+    grantComputerApps("b", ["com.apple.Safari"]);
+    setComputerEnabled(false);
+    expect(computerState().grants).toEqual([]);
+    expect(grantComputerApps("a", ["com.linear"])).toEqual([]);
+    setComputerEnabled(true);
+    expect(grantedTier("a", "com.linear")).toBeUndefined();
+  });
+  test("when the chat is deleted, for that chat only", () => {
+    grantComputerApps("a", ["com.linear"]);
+    grantComputerApps("b", ["com.linear"]);
+    revokeComputerChat("a");
+    expect(computerState().grants.map((g) => g.threadId)).toEqual(["b"]);
   });
 });
 

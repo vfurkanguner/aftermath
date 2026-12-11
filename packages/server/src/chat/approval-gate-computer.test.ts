@@ -86,12 +86,10 @@ describe("the owner's answer", () => {
     expect(grantedTier(threadId, "com.apple.Safari")).toBeUndefined();
     expect(resolved).toMatchObject({ decision: "approve", answers: { "com.linear": "allow", "com.apple.Safari": "deny" } });
   });
-  test("a bare approve (a notification) grants every app the request names", async () => {
-    const { threadId } = await ask("ask", { decision: "approve" });
-    expect(grantsOf(threadId).map((g) => [g.bundleId, g.tier])).toEqual([
-      ["com.linear", "full"],
-      ["com.apple.Safari", "read"],
-    ]);
+  test("a bare approve (a notification: no tiers or per-app switches seen) grants nothing and denies", async () => {
+    const { result, threadId } = await ask("ask", { decision: "approve" });
+    expect(result).toBe("deny");
+    expect(grantsOf(threadId)).toEqual([]);
   });
   test("deny, or no app ticked, grants nothing and denies", async () => {
     const denied = await ask("ask", { decision: "deny" });

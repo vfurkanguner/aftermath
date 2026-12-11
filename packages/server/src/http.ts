@@ -59,7 +59,7 @@ import { browserToolsProvider } from "./browser/mcp-tools.js";
 import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
 import { computerToolsProvider } from "./computer/mcp-tools.js";
 import { makeComputerHelper } from "./computer/helper.js";
-import { setComputerAuditFile } from "./computer/grants.js";
+import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
 import { computerHandlersLayer } from "./handlers/computer.js";
 import { helperPath } from "./device/ios-session.js";
 import { deviceAuditPath } from "./device/audit.js";
@@ -648,6 +648,10 @@ export const startServer = (
     // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
     // audited under the data dir.
     setComputerAuditFile(join(opts.dataDir, "computer-use", "audit.jsonl"));
+    // Review: the switch turned off ends every chat's grants (turning it on again never revives them).
+    yield* Stream.runForEach(appSettings.changes, (s) => Effect.sync(() => setComputerEnabled(s.computer.claudeUsesApps))).pipe(
+      Effect.forkIn(scope),
+    );
     const computerHelper = makeComputerHelper(() => helperPath(opts.testComputerHelper));
     chatService.addTurnTools(computerToolsProvider({ helper: computerHelper, enabled: () => appSettings.get().computer.claudeUsesApps }));
 

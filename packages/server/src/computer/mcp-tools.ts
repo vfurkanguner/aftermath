@@ -44,7 +44,9 @@ export const COMPUTER_TOOL_COPY = {
     `${app} is granted "${tier}" (${COMPUTER_TIER_COPY[tier]}); ${action} needs "${COMPUTER_ACTION_TIER[action]}".${
       tier === "read" ? " For the web, use the browser tools (browser_open) in Aftermath's own browser." : ""
     }`,
-  link: "That spot is a link. Links in other apps are never clicked: open the address with browser_open in Aftermath's browser instead.",
+  link: "That is a link. Links in other apps are never clicked or opened (no Return on a focused link either): open the address with browser_open in Aftermath's browser instead.",
+  unchecked:
+    "Aftermath could not tell what is there (the app does not describe that spot or its focus to Accessibility), so it did not act: it might be a link. Try another spot, use computer_menu, or open web addresses with browser_open.",
   screenRecording:
     "Aftermath does not have Screen Recording permission, so it cannot see other apps' windows. Ask the owner to turn on Aftermath in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen Aftermath.",
   accessibility:
@@ -107,6 +109,8 @@ export const helperRefusal = (answer: Extract<HelperAnswer, { ok: false }>, app:
       return COMPUTER_TOOL_COPY.accessibility;
     case "link":
       return COMPUTER_TOOL_COPY.link;
+    case "unchecked":
+      return COMPUTER_TOOL_COPY.unchecked;
     case "not-running":
       return COMPUTER_TOOL_COPY.notRunning(app);
     case "no-window":

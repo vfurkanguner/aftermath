@@ -12,7 +12,7 @@ import { RowNote } from "./row-note";
 /** Card 2026-12-11 copy. */
 const LABEL = "Let Claude use other apps";
 const HINT =
-  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers stay read-only and terminals and IDEs click-only. Card runs and scheduled tasks never get this.";
+  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers stay read-only and terminals and IDEs click-only. Card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
 const WHY =
   "Turning this on asks macOS for Screen Recording (so Claude can take screenshots of the apps you approve) and Accessibility (so it can click, type and use menus in them). Only apps you approve in a chat are ever touched.";
 const MISSING_SCREEN = "Screen Recording is off for Aftermath: Claude cannot see other apps.";

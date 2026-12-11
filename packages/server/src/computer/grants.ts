@@ -28,6 +28,8 @@ const grants = new Map<string, Map<string, ComputerGrant>>();
 let recent: ComputerAuditEntry[] = [];
 let auditFile: string | undefined;
 const listeners = new Set<Listener>();
+/** The Settings switch as the server last saw it (`setComputerEnabled`); grants are made only while on. */
+let enabled = true;
 
 const key = (bundleId: string): string => bundleId.toLowerCase();
 
@@ -58,6 +60,8 @@ export const onComputerChange = (listener: Listener): (() => void) => {
  * already granted keeps its first grant time. Returns what was granted.
  */
 export const grantComputerApps = (threadId: string, bundleIds: ReadonlyArray<string>, now = new Date()): ReadonlyArray<ComputerGrant> => {
+  // An ask answered after the switch went off grants nothing.
+  if (!enabled) return [];
   const forChat = grants.get(threadId) ?? new Map<string, ComputerGrant>();
   const added: ComputerGrant[] = [];
   for (const bundleId of bundleIds) {
@@ -90,6 +94,17 @@ export const revokeComputerApp = (threadId: string, bundleId: string): void => {
 /** A deleted chat's grants end with it. */
 export const revokeComputerChat = (threadId: string): void => {
   if (grants.delete(threadId)) publish();
+};
+
+/**
+ * "Let Claude use other apps" turned off: every chat's grants end, so turning it back on never
+ * brings old grants back without new approvals.
+ */
+export const setComputerEnabled = (on: boolean): void => {
+  enabled = on;
+  if (on || grants.size === 0) return;
+  grants.clear();
+  publish();
 };
 
 /** Where the audit is appended (under the data dir); its newest lines are read back at start. */
@@ -144,4 +159,5 @@ export const resetComputerUse = (): void => {
   recent = [];
   auditFile = undefined;
   listeners.clear();
+  enabled = true;
 };
