@@ -185,12 +185,13 @@ const worker = (world: World) =>
     return new Response(null, { status: 599 });
   });
 
-const makeRig = async (options: { worker?: boolean; token?: string } = {}): Promise<Rig> => {
+const makeRig = async (options: { worker?: boolean; token?: string; seed?: (db: DatabaseSync) => void } = {}): Promise<Rig> => {
   const dataDir = mkdtempSync(join(tmpdir(), "aftermath-auth-flows-"));
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   for (const statement of [...AUTH_BETTER_AUTH_DDL, ...AUTH_AFTERMATH_DDL]) db.exec(statement);
   db.exec(`DROP TABLE auth_binding; CREATE TABLE auth_binding (session_id TEXT PRIMARY KEY REFERENCES auth_session(id) ON DELETE CASCADE,
     method TEXT NOT NULL CHECK (method IN ('account', 'passkey', 'google', 'apple', 'magic-link')), bound_at TEXT NOT NULL)`);
+  options.seed?.(db);
   db.close();
   const world = makeWorld();
   vi.stubGlobal("fetch", worker(world));
@@ -369,5 +370,44 @@ describe("sign-in through the auth Worker", () => {
     // Not signed in here: nothing is written, the token is not even used.
     await settle();
     expect(rig.world.forms).toEqual([]);
+  });
+});
+
+/** An owner made before 2026-12-11: a verified user whose only way in was Google (`passkey`: also a passkey). */
+const legacyOwner =
+  (opts: { passkey?: boolean } = {}) =>
+  (db: DatabaseSync): void => {
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-legacy', 'Owner', 'owner@example.com', 1, ?, ?)`).run(now, now);
+    db.prepare(`INSERT INTO auth_account (id, accountId, providerId, userId, createdAt, updatedAt) VALUES ('a-google', 'google-sub-owner', 'google', 'u-legacy', ?, ?)`).run(now, now);
+    if (opts.passkey === true) {
+      db.prepare(`INSERT INTO auth_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp, createdAt) VALUES ('pk1', 'x', 'u-legacy', 'cred1', 0, 'singleDevice', 0, ?)`).run(now);
+    }
+  };
+
+describe("an owner made before the auth Worker", () => {
+  it("whose only way in was Google is claimed by a Worker sign-in with the same verified email", async () => {
+    rig = await makeRig({ seed: legacyOwner() });
+    expect(await options(rig)).toMatchObject({ ownerExists: true, accountLinked: false });
+    const done = await follow(rig, new Jar(), await startUrl(rig, "account"));
+    expect(done.html).toContain("re signed in to Aftermath");
+    expect(await signedIn(rig)).toBe(true);
+    expect((await Effect.runPromise(rig.auth.owner)).pipe((o) => (o._tag === "Some" ? o.value : undefined))).toMatchObject({ userId: "u-legacy", accountSub: "acct-owner" });
+    expect(rig.tokens.get()).toMatch(/^rt-/);
+  });
+
+  it("whose email differs is refused (no second account), and so is any other email of a claimed owner", async () => {
+    rig = await makeRig({ seed: legacyOwner() });
+    rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
+    expect(await signedIn(rig)).toBe(false);
+    expect(rig.tokens.get()).toBeNull();
+  });
+
+  it("with a passkey is not claimed by email: it signs in with its passkey and connects the account itself", async () => {
+    rig = await makeRig({ seed: legacyOwner({ passkey: true }) });
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
+    expect(await signedIn(rig)).toBe(false);
+    expect(await options(rig)).toMatchObject({ accountLinked: false });
   });
 });

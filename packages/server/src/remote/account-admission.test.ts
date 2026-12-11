@@ -195,3 +195,38 @@ test("over Noise: message 1 carries the request, message 2 answers the device id
   expect(seen[0]?.equals(request)).toBe(true);
   expect(await handshake(Buffer.alloc(0))).toBeUndefined();
 });
+
+test("a phone the owner removed is never admitted again by its account (same Noise static or same signing key)", async () => {
+  const worker = await startWorker();
+  const token = jwt(claims(worker.issuer));
+  const noisePub = x25519Generate().publicKey.toString("base64url");
+  const devicePub = p256Point();
+  const request = (pub: string) => Buffer.from(JSON.stringify({ v: 1, idToken: token, deviceName: "Deniz's iPhone", devicePub: pub }));
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const admission = makeAccountAdmission({
+        auth: {
+          connectedAccount: Effect.succeed({ sub: SUB, userId: "u1", name: "Deniz", email: "deniz@example.com" }),
+          accountVerification: Effect.succeed({ discoveryUrl: worker.discoveryUrl }),
+        },
+        sql,
+        hostId: () => "host-0123456789",
+        log: () => undefined,
+      });
+      const first = yield* admission.admit(noisePub, request(devicePub));
+      // Remove (Settings → devices): the device row is revoked.
+      yield* sql`UPDATE paired_devices SET revoked_at = ${new Date().toISOString()} WHERE id = ${first!.deviceId}`;
+      const sameStatic = yield* admission.admit(noisePub, request(p256Point()));
+      const sameKey = yield* admission.admit(x25519Generate().publicKey.toString("base64url"), request(devicePub));
+      const live = yield* sql<{ n: number }>`SELECT count(*) AS n FROM paired_devices WHERE revoked_at IS NULL`;
+      const reasons = yield* sql<{ detail: string }>`SELECT detail FROM remote_audit WHERE event = 'deny' ORDER BY rowid`;
+      return { first, sameStatic, sameKey, live: live[0]!.n, reasons: reasons.map((r) => JSON.parse(r.detail).reason) };
+    }).pipe(Effect.provide(dbLayer(tempDir()))),
+  );
+  expect(result.first).toBeDefined();
+  expect(result.sameStatic).toBeUndefined();
+  expect(result.sameKey).toBeUndefined();
+  expect(result.live).toBe(0);
+  expect(result.reasons).toEqual(["account-removed", "account-removed"]);
+});

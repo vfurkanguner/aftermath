@@ -97,7 +97,7 @@ export interface Admitted {
 }
 
 /** Why a request was refused, for the audit row (never the token or its claims). */
-type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host";
+type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host" | "removed";
 
 export const makeAccountAdmission = (deps: AdmissionDeps) => {
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
@@ -118,6 +118,12 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const now = new Date().toISOString();
+        // The owner's Remove sticks (spec: "Remove on the Mac revokes the phone key"): a Noise static or
+        // a signing key of a device that was removed, or of an account that was revoked, is never
+        // admitted again by its account. Checked inside the transaction that would register it.
+        const removed = yield* sql<{ id: string }>`SELECT d.id FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+          WHERE (d.noise_pub = ${noisePub} OR d.device_pub = ${request.devicePub}) AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) LIMIT 1`;
+        if (removed.length > 0) return { refused: "removed" as const };
         // The owner's account holding this Worker `sub` (as a QR pairing of the owner finds it), else a new one.
         const live = yield* sql<{ id: string }>`SELECT id FROM remote_accounts
           WHERE google_sub = ${account.sub} AND kind = 'owner' AND revoked_at IS NULL LIMIT 1`;
@@ -145,7 +151,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
         }
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
           VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: "owner", verification: "account", account: live[0] === undefined ? "new" : "existing", grants: null, deviceKind: "phone" })})`;
-        return { deviceId, push };
+        return { refused: undefined, deviceId, push };
       }).pipe((effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect))),
     );
 
@@ -165,7 +171,9 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
       const hostId = deps.hostId();
       if (hostId === undefined) return yield* deny("no-host", request.deviceName);
-      const { deviceId, push } = yield* register(noisePub, request, account, hostId);
+      const registered = yield* register(noisePub, request, account, hostId);
+      if (registered.refused !== undefined) return yield* deny("removed", request.deviceName);
+      const { deviceId, push } = registered;
       if (deps.notify !== undefined) yield* deps.notify(request.deviceName, account.name).pipe(Effect.ignore);
       const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: "owner", ...(push ?? {}) }), "utf8");
       return { deviceId, reply };

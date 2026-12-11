@@ -417,6 +417,17 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return authUrl === undefined ? "register" : undefined;
       };
 
+      /**
+       * An owner made before 2026-12-11 whose only way in was a provider this app no longer offers
+       * (Google, Apple, an email link): no passkey and no Worker account. A Worker sign-in with the
+       * owner's own verified email claims it (Better Auth's implicit link by email, allowed by
+       * `validate` for this owner only), so signing out never locks such an owner out of the Mac.
+       */
+      const claimable = (owner: Owner): boolean =>
+        authUrl !== undefined &&
+        owner.accountSub === null &&
+        db.prepare(`SELECT 1 FROM ${AUTH_TABLES.passkey} WHERE userId = ? LIMIT 1`).get(owner.userId) === undefined;
+
       const accountSubOf = (userId: string): string | undefined =>
         (
           db.prepare(`SELECT accountId FROM ${AUTH_TABLES.account} WHERE userId = ? AND providerId = ? LIMIT 1`).get(userId, ACCOUNT_PROVIDER_ID) as
@@ -562,8 +573,13 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         validate: ({ action, providerId, sub, userId, proof }) => {
           const attempt = liveFor(proof);
           if (attempt === undefined) return ATTEMPT_DEAD;
-          // Review R2: a link happens only in the explicit link flow, for the signed-in owner.
+          // Review R2: a link happens only in the explicit link flow, for the signed-in owner, or as
+          // the claim of a legacy owner (below) by a sign-in.
           if (action === "link-account") {
+            if (attempt.purpose === "sign-in") {
+              const owner = readOwner();
+              return providerId === ACCOUNT_PROVIDER_ID && owner !== undefined && owner.userId === userId && claimable(owner) ? undefined : NOT_OWNER;
+            }
             const target = attempt.purpose === "link-account" ? linkTarget() : undefined;
             return providerId === ACCOUNT_PROVIDER_ID && target !== undefined && userId === target.userId ? undefined : NOT_OWNER;
           }

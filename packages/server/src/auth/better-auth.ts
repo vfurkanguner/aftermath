@@ -414,10 +414,21 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
     account: {
       modelName: AUTH_TABLES.account,
       // Pinned, not left to defaults (review M4): an email (a passkey-first owner's is self-asserted)
-      // never links a Worker account by itself. Linking happens only through the explicit,
-      // attempt-bound link-account flow, where the owner chose the account (so its email may
-      // differ from the self-asserted one).
-      accountLinking: { enabled: true, disableImplicitLinking: true, requireLocalEmailVerified: true, allowDifferentEmails: true },
+      // never links a Worker account by itself. Linking happens through the explicit, attempt-bound
+      // link-account flow, where the owner chose the account (so its email may differ from the
+      // self-asserted one).
+      // The one exception (review, 2026-12-11): an owner made before the Worker whose only way in was a
+      // provider this app no longer offers (no passkey, no Worker account) is claimed by a Worker
+      // sign-in with the same verified email. Better Auth's implicit link runs `validateUserInfo`
+      // (action `link-account`), and the hooks allow it only for that owner; every other implicit
+      // link (a passkey owner's self-asserted email, say) is refused there.
+      accountLinking: {
+        enabled: true,
+        disableImplicitLinking: false,
+        trustedProviders: [ACCOUNT_PROVIDER_ID],
+        requireLocalEmailVerified: true,
+        allowDifferentEmails: true,
+      },
     },
     verification: { modelName: AUTH_TABLES.verification },
     databaseHooks: {
