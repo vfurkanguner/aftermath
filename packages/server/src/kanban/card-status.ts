@@ -58,6 +58,8 @@ export interface CardStatus {
     readonly failures: ReadonlyArray<{ readonly name: string; readonly message: string }>;
   } | null;
   readonly sandboxSkipped: number;
+  /** Risk policy: the card's level and why (null: not read yet, nothing raised). */
+  readonly risk: { readonly level: string; readonly reasons: ReadonlyArray<string>; readonly raisedByOwner: boolean } | null;
   readonly merge: CardDetail["card"]["merge"];
   readonly progress: string | null;
   /** Newest last, at most `STATUS_ACTIVITY_MAX`. */
@@ -115,6 +117,10 @@ export const cardStatusOf = (
             failures: tests.failures.slice(0, STATUS_FAILURES_MAX).map((f) => ({ name: f.name, message: f.message })),
           },
     sandboxSkipped: detail.sandboxSkips?.count ?? 0,
+    risk:
+      card.risk === undefined
+        ? null
+        : { level: card.risk.level, reasons: card.risk.reasons, raisedByOwner: card.risk.raised !== null && card.risk.raised === card.risk.level && card.risk.computed !== card.risk.level },
     merge: card.merge,
     progress: detail.progress,
     recentActivity: detail.activity.slice(-STATUS_ACTIVITY_MAX).map((a) => ({ at: a.at, text: a.text })),

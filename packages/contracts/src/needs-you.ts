@@ -65,6 +65,9 @@ export const LET_THROUGH = "Let through & review";
 export const OPEN_HARNESS_CARD = "Open the harness card";
 export const MOVE_TO_IN_PROGRESS = "Move to In progress";
 export const MERGE_AGAIN = "Merge again";
+/** Risk policy: a strict change held in Merge for the owner. */
+export const STRICT_APPROVAL_REASON = "Strict change: needs your approval to merge";
+export const APPROVE_AND_MERGE = "Approve & merge";
 export const OPEN_CARD = "Open";
 
 /** `2/3`: the rounds a card used of the automatic rounds per card. */
@@ -136,6 +139,10 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
           ? "Not merged"
           : `Not merged: ${merge.reason}`;
     return { kind: "merge", reason, action: "merge", actionLabel: MERGE_AGAIN };
+  }
+  // Risk policy: a strict change the policy holds in Merge for the owner's approval.
+  if (card.column === "merge" && badge === null && merge === null && card.risk?.level === "strict" && card.risk.ownerApproval) {
+    return { kind: "merge", reason: STRICT_APPROVAL_REASON, action: "merge", actionLabel: APPROVE_AND_MERGE };
   }
   return null;
 };

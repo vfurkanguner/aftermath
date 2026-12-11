@@ -106,6 +106,7 @@ describe("board_card_status: one card's state for a chat", () => {
       },
       tests: { passed: 12, failed: 1, skipped: 3, durationMs: 4_000, failures: [{ name: "login works", message: "expected 200" }] },
       sandboxSkipped: 0,
+      risk: null,
       merge: null,
       progress: "Fixed the parser; the reviewer still wants tests.",
       recentActivity: Array.from({ length: STATUS_ACTIVITY_MAX }, (_, k) => {
@@ -132,6 +133,19 @@ describe("board_card_status: one card's state for a chat", () => {
       tests: null,
       recentActivity: [],
     });
+  });
+
+  test("risk policy: the card's level and why; a raise above the policy's says so", () => {
+    const risk = { level: "light" as const, computed: "light" as const, reasons: ["docs only: README.md"], raised: null, ownerApproval: false };
+    expect(cardStatusOf(detail({ card: card({ risk }) }), { attention: null, maxRounds: 3 }).risk).toEqual({
+      level: "light",
+      reasons: ["docs only: README.md"],
+      raisedByOwner: false,
+    });
+    expect(
+      cardStatusOf(detail({ card: card({ risk: { ...risk, level: "strict", raised: "strict" } }) }), { attention: null, maxRounds: 3 }).risk
+        ?.raisedByOwner,
+    ).toBe(true);
   });
 
   test("long finding lists are capped and counted", () => {

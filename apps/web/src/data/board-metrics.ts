@@ -5,6 +5,7 @@ import {
   durationText,
   type MetricsLinkKey,
   type MetricsSpread,
+  RISK_LEVEL_LABELS,
   stallLinkKey,
   usdText,
 } from "@aftermath/contracts";
@@ -101,6 +102,22 @@ export const stallRows = (m: BoardMetrics) =>
     median: r.medianMs === null ? null : durationText(r.medianMs),
     link: stallLinkKey(r.reason),
   }));
+
+/**
+ * Risk policy: first-pass yield and cost per risk level (light → strict), only the levels that
+ * have cards ("—": none merged, or no finished card with a known cost).
+ */
+export const riskRows = (m: BoardMetrics) =>
+  (m.aggregates.byRisk ?? [])
+    .filter((r) => r.cards > 0)
+    .map((r) => ({
+      level: r.level,
+      label: RISK_LEVEL_LABELS[r.level],
+      cards: r.cards,
+      firstPass: r.firstPassYieldPct === null ? "—" : `${Math.round(r.firstPassYieldPct)}%`,
+      perCard: r.costPerFinishedCardUsd === null ? "—" : usdText(r.costPerFinishedCardUsd),
+      spent: usdText(r.costUsd),
+    }));
 
 /** The cards behind a number (`behind[key]`), in that order; a deleted card's row is kept (not openable). */
 export const cardsBehind = (m: BoardMetrics, key: string): CardMetrics[] => {
