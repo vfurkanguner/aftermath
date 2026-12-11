@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, realpathSync, statSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
   FILE_CAP_PARAM,
   FILES_PATH,
@@ -269,9 +269,10 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
         if (dot <= 0) return false;
         const id = fileName.slice(0, dot);
         const row = yield* Attachments.get(id).pipe(withDb);
+        // The whole stored name (`<thread>/<id>.<ext>` once sent), so the file must sit where its row says.
         return (
           Option.isSome(row) &&
-          row.value.fileName === fileName &&
+          relative(store.dir, realPath).split(sep).join("/") === row.value.fileName &&
           row.value.threadId === owner.threadId
         );
       });

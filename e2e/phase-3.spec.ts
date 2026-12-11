@@ -1785,7 +1785,8 @@ test("attachment-multi-chunk", async () => {
   const id = await threadId(page);
   const [row] = attachmentRows(launched.dataDir);
   expect(row?.threadId).toBe(id);
-  const attachmentPath = join(launched.dataDir, "attachments", `${row!.id}.png`);
+  // Sent: in its thread's own folder.
+  const attachmentPath = join(launched.dataDir, "attachments", id, `${row!.id}.png`);
   const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
   const thread = (() => {
     try {
@@ -1857,7 +1858,7 @@ test("attachment-multi-chunk", async () => {
   await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
   await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toMatch(DISCARD_LOG);
   expect(attachmentRows(launched.dataDir)).toHaveLength(1);
-  expect(attachmentFiles(launched.dataDir)).toEqual([`${row!.id}.png`]);
+  expect(attachmentFiles(launched.dataDir)).toEqual([`${id}/${row!.id}.png`]);
   expect(launched.output()).not.toContain("committed: video");
   // The loop stopped: at most the one chunk already in flight at the click, never a commit.
   await page.waitForTimeout(CANCEL_SETTLE_MS);

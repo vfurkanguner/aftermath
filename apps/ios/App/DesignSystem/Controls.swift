@@ -160,35 +160,50 @@ struct Collapsible<Header: View, Accessory: View, Content: View>: View {
 }
 
 /// A short confirmation at the bottom of the screen ("Copied"). Set the message; it goes after
-/// `Theme.Motion.toast` seconds, and VoiceOver announces it.
+/// `Theme.Motion.toast` seconds, and VoiceOver announces it. The views inside post through
+/// `showToast`: each post counts, so a second "Copied" within the time restarts it and is announced.
 struct ToastModifier: ViewModifier {
     @Binding var message: String?
+    /// Posts through `showToast`: the same words posted again still restart the timer.
+    @State private var posts = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if let message {
-                HStack(spacing: Theme.Space.s2) {
-                    Icon(.check, size: .sm).foregroundStyle(Theme.status(.success).fg)
-                    Text(message).font(Theme.Typeface.md.weight(.medium)).foregroundStyle(Theme.text)
-                }
-                .padding(.horizontal, Theme.Space.s4)
-                .padding(.vertical, Theme.Space.s2)
-                .background(Capsule().fill(Theme.surface2))
-                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.hairline))
-                .shadow(color: Theme.shadow, radius: Theme.Space.s3, y: Theme.Space.s1)
-                .padding(.bottom, Theme.Space.s16)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                .task(id: message) {
-                    AccessibilityNotification.Announcement(message).post()
-                    try? await Task.sleep(for: .seconds(Theme.Motion.toast))
-                    withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { self.message = nil }
-                }
-                .accessibilityIdentifier("toast")
+        content
+            .environment(\.showToast) { words in
+                message = words
+                posts += 1
             }
-        }
-        .themeAnimation(Theme.Motion.spring, value: message)
+            .overlay(alignment: .bottom) {
+                if let message {
+                    HStack(spacing: Theme.Space.s2) {
+                        Icon(.check, size: .sm).foregroundStyle(Theme.status(.success).fg)
+                        Text(message).font(Theme.Typeface.md.weight(.medium)).foregroundStyle(Theme.text)
+                    }
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.vertical, Theme.Space.s2)
+                    .background(Capsule().fill(Theme.surface2))
+                    .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+                    .shadow(color: Theme.shadow, radius: Theme.Space.s3, y: Theme.Space.s1)
+                    .padding(.bottom, Theme.Space.s16)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .task(id: ToastPost(message: message, count: posts)) {
+                        AccessibilityNotification.Announcement(message).post()
+                        // Restarted by a newer post: that one's timer hides it, not this one.
+                        guard (try? await Task.sleep(for: .seconds(Theme.Motion.toast))) != nil else { return }
+                        withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { self.message = nil }
+                    }
+                    .accessibilityIdentifier("toast")
+                }
+            }
+            .themeAnimation(Theme.Motion.spring, value: message)
     }
+}
+
+/// One toast showing: its words and which post it was (the toast's timer restarts on either).
+private struct ToastPost: Equatable {
+    let message: String
+    let count: Int
 }
 
 extension View {
