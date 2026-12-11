@@ -9,6 +9,7 @@ import {
   needsYouOf,
   parseGoalChildrenMax,
   CARD_PROGRESS_MAX,
+  GOAL_PLAN_CARDS_MAX,
   PROGRESS_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
@@ -48,6 +49,8 @@ import {
   placementRefusal,
   shownColumnOf,
 } from "./goals.js";
+import { GoalPlanner } from "./goal-planner.js";
+import { PLAN_NOT_A_GOAL, PLAN_OWNER_ONLY } from "./goal-plan.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
@@ -77,6 +80,9 @@ const BODY_TOO_LARGE = "The body is too large.";
 const TOO_MANY_CARDS = "The board is full.";
 const KIND_INVALID = "kind must be goal (or left out for an ordinary card).";
 const NOT_A_GOAL = "That card is not a goal (kind goal): use board_card_status for it.";
+const PLAN_CARDS_JSON = "cards must be a JSON array of cards (see the tool's description).";
+/** Goals 3: what a goal's planning run may read besides handing in its plan. */
+const PLANNING_READ_TOOLS: ReadonlyArray<string> = ["board_list_cards", "board_card_status", "board_goal_status"];
 /** Review I3: a move of a card this turn has not seen (no list, no earlier result) and no `fromColumn`. */
 export const LIST_FIRST = "List the board first (board_list_cards): this turn has not seen that card yet.";
 /** Review M1: the result of a move of the turn's own card from inside its run. */
@@ -179,6 +185,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     const board = yield* BoardService;
     const chat = yield* ChatService;
     const registry = yield* AgentRegistry;
+    const planner = yield* GoalPlanner;
 
     const labelOf = (agent: string): string => {
       try {
@@ -898,6 +905,75 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * Goals 3 `board_plan_goal`: the owner's own chat starts a goal's planning run (a read-only turn
+     * in the goal's own chat, under this chat). It counts as one agent run: it takes one of the
+     * turn's start slots. A card's run, a scheduled run or a grantee is refused.
+     */
+    const planGoal = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        if (!(yield* isOwnerChat(turn, caller))) return refused(PLAN_OWNER_ONLY);
+        const goalId = stringArg(input, "goalId");
+        if (goalId === undefined) return refused(NO_CARD);
+        const goal = yield* Cards.get(goalId).pipe(withDb);
+        if (Option.isNone(goal) || goal.value.projectId !== caller.thread.projectId) return refused(NO_CARD);
+        if (!isGoal(goal.value)) return refused(PLAN_NOT_A_GOAL);
+        if (!reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
+        const started = yield* planner
+          .start(goalId, {
+            caller: turn.caller,
+            starterAccountId: turn.starterAccountId,
+            fromThreadId: turn.threadId,
+            by: byLine(caller, goal.value),
+          })
+          .pipe(
+            Effect.map((plan) => ({ plan }) as const),
+            Effect.catchTags({
+              GoalPlanRefused: (e) => Effect.succeed({ refused: e.message } as const),
+              CardNotFound: () => Effect.succeed({ refused: NO_CARD } as const),
+            }),
+          );
+        if ("refused" in started) return refused(started.refused);
+        keepStart(slot);
+        saw(turn, goal.value);
+        return ok({
+          goalId,
+          planning: true,
+          replan: started.plan.replan,
+          threadId: started.plan.threadId,
+          note: "The goal's planning run started in the goal's own chat. Its plan waits in the goal drawer for the owner's approval (or is applied at once when the project approves goal plans automatically).",
+        });
+      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
+
+    /** Goals 3 `board_propose_plan`: the planning run's plan (the goal's chat only, while it plans). */
+    const proposePlan = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        let cards: unknown = input.cards;
+        if (typeof cards === "string") {
+          try {
+            cards = JSON.parse(cards) as unknown;
+          } catch {
+            return refused(PLAN_CARDS_JSON);
+          }
+        }
+        const result = yield* planner.propose(turn.threadId, { cards, reasons: input.reasons }, caller.label);
+        if ("refused" in result) return refused(result.refused);
+        const plan = result.plan;
+        return ok({
+          state: plan.state,
+          cards: plan.cards.length,
+          single: plan.single,
+          note:
+            plan.state === "applied"
+              ? "The plan was applied: its cards are in To do and the dispatcher takes over. Your turn is done: end it now."
+              : "The plan waits for the owner's approval in the goal drawer. Your turn is done: end it now.",
+        });
+      });
+
+    /**
      * A handler that never fails: a defect before any change is a tool error, logged by tool name
      * only. The setting is checked on every call (review M3): turning it off reaches turns that
      * started before. `always`: the tool does not hang on the setting (`board_set_progress`).
@@ -943,7 +1019,7 @@ export const agentToolsLayer = Layer.effectDiscard(
       starterAccountId: string | undefined,
       origin: TurnOrigin,
       cardTurn: boolean,
-      has: { readonly manage: boolean; readonly progress: boolean },
+      has: { readonly manage: boolean; readonly progress: boolean; readonly planning?: boolean },
     ): TurnToolServer => {
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0 };
       const progressTools: TurnTool[] = [
@@ -1034,6 +1110,13 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_update_card", (input) => updateCard(turn, input)),
         },
         {
+          name: "board_plan_goal",
+          description:
+            "Only the owner's own chat, when the owner asks for it: starts a goal's planning run (\"Plan this goal\"; on a goal with cards, a re-plan). A read-only agent turn in the goal's own chat reads the goal's brief, the repo and the docs it names and proposes the goal's cards (1 to 7, with dependencies); the owner approves the plan in the goal drawer, unless the project approves goal plans automatically. It counts as one started run. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
+          params: [{ name: "goalId", description: "The goal's id (from board_list_cards: kind goal).", required: true }],
+          call: guarded("board_plan_goal", (input) => planGoal(turn, input)),
+        },
+        {
           name: "board_stop_card",
           description:
             "Only when the owner asks for it in this chat (never from a card's own run): stops a card's running or waiting run, as the owner's Stop does; it is not resumed after a restart. With column, the card then moves there. With cancel, the card is archived in backlog (marked cancelled): it is not started or merged until the owner restores it. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
@@ -1063,6 +1146,34 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_resume_card", (input) => resumeCard(turn, input)),
         },
       ];
+      // Goals 3: a goal's own chat plans: it reads the board and hands in its plan, nothing else
+      // (no card is made, moved or edited from there: only the plan's approval makes them).
+      if (has.planning) {
+        // The read tools as the planning run gets them: whatever "Let agents manage cards" says.
+        const reads: Readonly<Record<string, (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>>> = {
+          board_list_cards: (input) => listCards(turn, input),
+          board_card_status: (input) => cardStatus(turn, input),
+          board_goal_status: (input) => goalStatus(turn, input),
+        };
+        const readOnly = manageTools
+          .filter((t) => PLANNING_READ_TOOLS.includes(t.name))
+          .map((t) => ({ ...t, call: guarded(t.name as BoardToolName, (input) => reads[t.name]!(input), true) }));
+        const propose: TurnTool = {
+          name: "board_propose_plan",
+          description: `Hands in this goal's plan (once; the planning run only). The plan is 1 to ${GOAL_PLAN_CARDS_MAX} cards; with one card the goal is kept whole (say why in reasons). Steps too small to merge on their own belong in a card's description as a checklist, never as cards.`,
+          params: [
+            {
+              name: "cards",
+              description:
+                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's task written like the owner's cards: the context, what is wanted, the tests, ending with: Run only the affected tests.), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids of the goal's existing cards, it waits on), and on a re-plan only cardId (the id of an existing card that has not started, to adjust it).",
+              required: true,
+            },
+            { name: "reasons", description: "Why the goal is split so, or why it stays one card.", required: true },
+          ],
+          call: guarded("board_propose_plan", (input) => proposePlan(turn, input), true),
+        };
+        return { name: AGENT_BOARD_SERVER_NAME, tools: [...readOnly, propose] };
+      }
       const tools = [...(has.manage ? manageTools : []), ...(has.progress ? progressTools : [])];
       return { name: AGENT_BOARD_SERVER_NAME, tools };
     };
@@ -1074,6 +1185,10 @@ export const agentToolsLayer = Layer.effectDiscard(
     // Neither, and the turn gets no server at all.
     chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin }) => {
       if (!board.hasBoard(projectId) || engine.isReviewThread(threadId)) return [];
+      // Goals 3: a goal's chat (its planning run) gets the planning tools, whatever the setting.
+      if (planner.goalOfThread(threadId) !== undefined) {
+        return [serverFor(threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, planning: true })];
+      }
       const has = { manage: engine.agentSettings().agentsManageCards, progress: cardTurn };
       // Scheduled tasks §2: an unattended scheduled chat's moves are never the owner's either.
       const notOwner = cardTurn || unattended;

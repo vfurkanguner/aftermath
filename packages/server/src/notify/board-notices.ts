@@ -25,6 +25,8 @@ export interface BoardNotice {
 interface CardSeen {
   readonly needs: string | null;
   readonly merged: boolean;
+  /** Goals 3: a goal's plan auto-applied, as its `updatedAt` (null: not so). */
+  readonly autoPlanned: string | null;
 }
 
 interface ProjectSeen {
@@ -53,6 +55,7 @@ export class BoardNoticeTracker {
       const seen: CardSeen = {
         needs: needsYouKey(card, board.autoRounds),
         merged: card.merge?.state === "merged",
+        autoPlanned: card.plan?.state === "applied" && card.plan.appliedBy === "auto" ? card.plan.updatedAt : null,
       };
       cards.set(card.id, seen);
       const merge = card.merge;
@@ -74,6 +77,11 @@ export class BoardNoticeTracker {
       }
       if (seen.merged && was !== undefined && !was.merged) {
         notices.push({ ...base, kind: "merged", reason: null });
+      }
+      // Goals 3: an automatically applied plan is told once (the owner did not approve it).
+      if (seen.autoPlanned !== null && seen.autoPlanned !== (was?.autoPlanned ?? null)) {
+        const n = card.plan?.cards ?? 0;
+        notices.push({ ...base, kind: "goal-planned", reason: `${n} card${n === 1 ? "" : "s"} added to To do` });
       }
     }
     if (before !== undefined) {

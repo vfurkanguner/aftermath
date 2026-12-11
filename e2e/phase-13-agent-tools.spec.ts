@@ -56,8 +56,11 @@ const BOARD_SERVER = "aftermath-board";
 const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
-/** 2026-12-07: the owner's own chat's tools, listed after the card tools (refused elsewhere). */
-const OWNER_CHAT_TOOLS = ["board_stop_card", "board_resume_card"];
+/**
+ * 2026-12-07: the owner's own chat's tools, listed after the card tools (refused elsewhere). Goals 3
+ * adds `board_plan_goal` (a goal's planning run) before them.
+ */
+const OWNER_CHAT_TOOLS = ["board_plan_goal", "board_stop_card", "board_resume_card"];
 const toolName = (tool: string) => `mcp__${BOARD_SERVER}__${tool}`;
 /** Spec copy (plan Global Constraints). */
 const COPY_ASK_OWNER = "Ask the owner to continue";
@@ -876,8 +879,8 @@ test("agent-tools-off", async () => {
   // Default on: the options the real Claude adapter hands `query()` carry the in-process server.
   const on = await echoOf("echo-options tools on");
   // C1 §7: a card's turn also gets its progress note tool.
-  // 2026-12-07: the owner-chat tools (`board_stop_card`, `board_resume_card`) are listed too; they
-  // refuse in a card's turn.
+  // 2026-12-07: the owner-chat tools (`board_plan_goal`, `board_stop_card`, `board_resume_card`)
+  // are listed too; they refuse in a card's turn.
   expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME] });
   // A chat turn in the project gets it too.
   const chat = await createThread(e.page, e.projectId, "board chat");

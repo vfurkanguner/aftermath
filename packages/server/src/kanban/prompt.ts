@@ -53,7 +53,7 @@ const MIN_FENCE = 3;
 const FAILING_LABEL = "Failing test";
 const MESSAGE_LABEL = "Message:";
 /** `text` in a fenced block whose fence is longer than any backtick run inside it. */
-const fenced = (text: string): string => {
+export const fenced = (text: string): string => {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = "`".repeat(Math.max(MIN_FENCE, longest + 1));
   return `${fence}text\n${text}\n${fence}`;
