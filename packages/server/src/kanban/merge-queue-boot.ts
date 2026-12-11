@@ -17,8 +17,11 @@ import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrit
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
 import { openMainRedTitle } from "./main-red.js";
+import * as Outcomes from "../db/outcomes.js";
+import { culpritsOf } from "./outcomes.js";
 import {
   mainRedHoldLine,
+  NIGHTLY_WHY,
   makeMergeQueue,
   type MergeCard,
   type MergeQueue,
@@ -135,10 +138,27 @@ export const startMergeQueue = (
         }).pipe(withDb),
       // 2026-12-11 (board steward): a merge held while main is red.
       mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
-      held: (cardId, why) =>
+      held: (cardId, why, mainSha) =>
         Effect.gen(function* () {
           yield* CardActivity.add(cardId, mainRedHoldLine(why));
           yield* recordStewardStall(cardId, "merge", MAIN_RED_STALL);
+          // 2026-12-12 (outcome metrics): a merge check that fails on main alone found main red
+          // after a merge: traced to the card whose merge is main's commit, when one is.
+          if (!why.startsWith(NIGHTLY_WHY)) {
+            const card = yield* Cards.get(cardId);
+            if (Option.isSome(card)) {
+              const projectId = card.value.projectId;
+              yield* Outcomes.recordMainRed({
+                projectId,
+                source: "merge-check",
+                sha: mainSha,
+                mainRedCardId: null,
+                cardTitle: null,
+                opened: false,
+                culprits: culpritsOf([mainSha], yield* Outcomes.mergedCards(projectId)),
+              });
+            }
+          }
         }).pipe(withDb, orElse<void>(undefined)),
       checks: (projectId) =>
         Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),

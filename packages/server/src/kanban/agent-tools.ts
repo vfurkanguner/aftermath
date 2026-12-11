@@ -13,6 +13,7 @@ import {
   PRECHECK_RUNS_PER_ROUND,
   PRECHECK_TOOL_NAME,
   PROGRESS_TOOL_NAME,
+  FINDING_OUTCOME_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
   type TurnTool,
@@ -37,6 +38,8 @@ import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
 import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
+import * as Outcomes from "../db/outcomes.js";
+import { OUTCOME_REVIEW_REFUSED, OUTCOME_UNKNOWN, parseOutcomeInput } from "./outcomes.js";
 import * as Settings from "../db/settings.js";
 import {
   childrenOf,
@@ -927,6 +930,29 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * 2026-12-12 (review precision): `board_finding_outcome`, the turn's own card records what each
+     * review finding it holds came to (fixed, or skipped and why). A finding it holds: on it (its
+     * holder), or collected into it (the weekly card holds its cards' finding keys). A review turn
+     * never may.
+     */
+    const findingOutcome = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        if (engine.isReviewThread(turn.threadId)) return refused(OUTCOME_REVIEW_REFUSED);
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        if (own === null) return refused(PROGRESS_NO_CARD);
+        const parsed = parseOutcomeInput(input.findings);
+        if ("refused" in parsed) return refused(parsed.refused);
+        const held = yield* Outcomes.findingsById(own.projectId, parsed.entries.map((e) => e.id)).pipe(withDb);
+        const mine = new Set(held.filter((h) => h.holderCardId === own.id || own.followUpKeys.includes(h.key)).map((h) => h.id));
+        const unknown = parsed.entries.filter((e) => !mine.has(e.id)).map((e) => e.id);
+        if (unknown.length > 0) return refused(`${OUTCOME_UNKNOWN} ${unknown.join(", ")}`);
+        for (const e of parsed.entries) {
+          yield* Outcomes.setFindingOutcome({ id: e.id, outcome: e.outcome, reason: e.reason, cardId: own.id }).pipe(withDb);
+        }
+        return ok({ recorded: parsed.entries.length });
+      });
+
+    /**
      * Goals 3 `board_plan_goal`: the owner's own chat starts a goal's planning run (a read-only turn
      * in the goal's own chat, under this chat). It counts as one agent run: it takes one of the
      * turn's start slots. A card's run, a scheduled run or a grantee is refused.
@@ -1059,6 +1085,19 @@ export const agentToolsLayer = Layer.effectDiscard(
           description: `Replaces this card's progress note: what earlier runs decided, what is done and what comes next. Every later run of this card (after a retry, a restart, a review or a failed test) starts with it. Update it before you end your turn. At most ${CARD_PROGRESS_MAX} characters; an empty text clears it.`,
           params: [{ name: "text", description: "The whole note (it replaces the previous one).", required: true }],
           call: guarded(PROGRESS_TOOL_NAME, (input) => setProgress(turn, input), true),
+        },
+        {
+          name: FINDING_OUTCOME_TOOL_NAME,
+          description:
+            'Records what review findings held by this card came to, by their ids (a follow-up card lists each finding with "id f…"): fixed, or skipped with the reason (not worth doing, wrong, or no longer applies). Call it once you have worked them, before you end your turn. Metrics counts which findings led to a change.',
+          params: [
+            {
+              name: "findings",
+              description: 'A JSON array: [{"id":"f1a2b3c4d","outcome":"fixed"},{"id":"f5e6f7a8b","outcome":"skipped","reason":"why"}].',
+              required: true,
+            },
+          ],
+          call: guarded(FINDING_OUTCOME_TOOL_NAME, (input) => findingOutcome(turn, input), true),
         },
         {
           name: PRECHECK_TOOL_NAME,

@@ -1,6 +1,7 @@
 import {
   BOARD_COLUMNS,
   type BoardColumn,
+  type BoardOutcomes,
   type BoardMetricsAggregates,
   type CardMetrics,
   type CardRateLimit,
@@ -18,6 +19,7 @@ import {
   type StallReasonCount,
   usdText,
 } from "@aftermath/contracts";
+import { outcomeLines } from "./outcomes.js";
 
 /*
  * Metrics 1 (roadmap C4): a card's pipeline numbers, derived from what the board already stores.
@@ -329,8 +331,11 @@ export const spreadOf = (values: ReadonlyArray<number>): MetricsSpread => ({
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-/** The aggregates over `cards` (the window's rows). */
-export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetricsAggregates => {
+/**
+ * The aggregates over `cards` (the window's rows). `outcomes` (2026-12-12): the window's outcomes,
+ * when read; their broke-later cards are linked (`brokeLater`).
+ */
+export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>, outcomes?: BoardOutcomes): BoardMetricsAggregates => {
   const merged = cards.filter((c) => c.merged);
   const finished = cards.filter((c) => c.finishedAt !== null);
   const notNull = (values: ReadonlyArray<number | null>) => values.filter((v): v is number => v !== null);
@@ -382,6 +387,7 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     testAffected: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "affected"))),
     cost: ids(cards.filter((c) => (c.cost.costUsd ?? 0) > 0)),
     rateLimit: ids(cards.filter((c) => (c.rateLimit?.pauses ?? 0) > 0)),
+    brokeLater: (outcomes?.brokeLater ?? []).map((c) => c.cardId),
   };
   const behind: Record<string, ReadonlyArray<string>> = {};
   for (const [key, list] of Object.entries(links)) if (list.length > 0) behind[key] = list;
@@ -410,6 +416,7 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     rateLimit,
     behind,
     byRisk: riskSplit(cards),
+    ...(outcomes === undefined ? {} : { outcomes }),
   };
 };
 
@@ -535,6 +542,7 @@ export const metricsSummary = (m: {
   if (a.rateLimit.pauses > 0) {
     lines.push(`Rate-limit pauses: ${a.rateLimit.pauses} (${durationText(a.rateLimit.pausedMs)} lost).`);
   }
+  if (a.outcomes !== undefined) lines.push(...outcomeLines(a.outcomes));
   if (a.topStallReasons.length > 0) {
     lines.push(
       `Top stall reasons: ${a.topStallReasons.map((r) => `${r.reason} ×${r.count}${r.ownerActed > 0 ? ` (owner acted ${r.ownerActed})` : ""}`).join(", ")}.`,

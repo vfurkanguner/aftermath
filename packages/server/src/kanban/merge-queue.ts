@@ -411,7 +411,7 @@ export const mainRedHoldReason = (sha: string, why: string): string =>
 export const heldAtSha = (reason: string | null): string | null => (reason === null ? null : (MAIN_RED_HOLD.exec(reason)?.[1] ?? null));
 
 /** The `why` of a hold the nightly's open "main is red" card made (`mainRedWhy`). */
-const NIGHTLY_WHY = "the nightly: ";
+export const NIGHTLY_WHY = "the nightly: ";
 
 /** Whether a red-main hold came from the nightly (it lifts once the nightly's card closes). */
 export const heldByNightly = (reason: string | null): boolean => heldAtSha(reason) !== null && (reason?.includes(`(${NIGHTLY_WHY}`) ?? false);
@@ -562,7 +562,7 @@ export interface MergeDeps {
    * 2026-12-11 (board steward): a card now held while main is red (its `waiting` state written just
    * before): its activity and its Metrics stall. Called under `withProject`. Absent: nothing more.
    */
-  readonly held?: (cardId: string, why: string) => Effect.Effect<void>;
+  readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
 }
 
 export type MergeResult =
@@ -889,7 +889,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
                   return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
                 }
                 yield* deps.setMerge(cardId, { state: "waiting", reason });
-                if (deps.held !== undefined) yield* deps.held(cardId, why);
+                if (deps.held !== undefined) yield* deps.held(cardId, why, targetSha);
                 return { kind: "waiting", reason } as MergeResult;
               }),
             );

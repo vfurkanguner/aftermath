@@ -11,7 +11,9 @@ import {
   type MetricsRun,
   type MetricsTransition,
 } from "../kanban/metrics.js";
+import { outcomeMetrics } from "../kanban/outcomes.js";
 import { cardRiskOfRow } from "../kanban/risk-policy.js";
+import * as Outcomes from "./outcomes.js";
 
 /*
  * Metrics 1 (roadmap C4). Two tables:
@@ -292,6 +294,21 @@ export const recordBeforeDelete = (cardId: string, projectId: string, now = Date
   );
 
 /**
+ * 2026-12-12 (outcome metrics): the project's outcomes in (since, until] (epoch ms; since null: no
+ * window): its red events, its findings, and `cards`' reverts.
+ */
+export const projectOutcomes = (projectId: string, cards: ReadonlyArray<CardMetrics>, since: number | null, until: number) =>
+  Effect.gen(function* () {
+    return outcomeMetrics({
+      findings: yield* Outcomes.listFindings(projectId),
+      events: yield* Outcomes.listMainRed(projectId),
+      cards,
+      since,
+      until,
+    });
+  });
+
+/**
  * The project's metrics at `now`: live rows for its cards (recording the finished ones), plus the
  * newest recorded row of each card that is gone; `since` (epoch ms) keeps the window's rows.
  */
@@ -317,12 +334,14 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
       ...live.filter((m) => inWindow(m, since)),
       ...[...gone.values()].filter((g) => inWindow(g.m, since, g.at)).map((g) => g.m),
     ].sort(byNewest);
+    // 2026-12-12: the window's outcomes (every card's revert counts by its own time, so all rows).
+    const outcomes = yield* projectOutcomes(projectId, [...live, ...[...gone.values()].map((g) => g.m)], since, now);
     const result: BoardMetrics = {
       projectId,
       since: since === null ? null : new Date(since).toISOString(),
       at,
       cards,
-      aggregates: aggregateMetrics(cards),
+      aggregates: aggregateMetrics(cards, outcomes),
     };
     return result;
   }).pipe(Effect.orDie);

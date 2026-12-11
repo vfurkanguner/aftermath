@@ -90,8 +90,55 @@ export const panelNumbers = (m: BoardMetrics): PanelNumber[] => {
       hint: a.rateLimit.pauses === 0 ? null : `${durationText(a.rateLimit.pausedMs)} lost`,
       link: link("rateLimit"),
     },
+    ...outcomeNumbers(m),
   ];
 };
+
+/**
+ * 2026-12-12 (outcome metrics): what broke after a merge: main found red (the nightly, a merge
+ * check failing on main alone) and the merged cards that later needed a fix-forward or a revert.
+ * None when the numbers carry no outcomes (an older server).
+ */
+const outcomeNumbers = (m: BoardMetrics): PanelNumber[] => {
+  const o = m.aggregates.outcomes;
+  if (o === undefined) return [];
+  const red = o.mainRedNightly + o.mainRedMergeCheck;
+  return [
+    {
+      id: "mainRed",
+      label: "Main red after a merge",
+      value: String(red),
+      hint: red === 0 ? null : `nightly ${o.mainRedNightly} · merge check ${o.mainRedMergeCheck} · ${o.mainRedCards} “main is red” cards · ${o.traced} traced`,
+      link: link("brokeLater"),
+    },
+    {
+      id: "brokeLater",
+      label: "Broke later",
+      value: String(o.brokeLater.length),
+      hint:
+        o.brokeLater.length === 0
+          ? null
+          : `${o.brokeLater.filter((c) => c.why === "fix-forward").length} fix-forward · ${o.brokeLater.filter((c) => c.why === "reverted").length} reverted`,
+      link: link("brokeLater"),
+    },
+  ];
+};
+
+/**
+ * 2026-12-12 (review precision): per severity, the findings approves left open and the share of
+ * the follow-up ones that led to a change (fixed of fixed + skipped). Only severities that had any.
+ */
+export const findingRows = (m: BoardMetrics) =>
+  (m.aggregates.outcomes?.findings ?? [])
+    .filter((f) => f.raised > 0)
+    .map((f) => ({
+      severity: f.severity,
+      raised: f.raised,
+      followUp: f.followUp,
+      note: f.note,
+      worked: `${f.fixed} fixed · ${f.skipped} skipped`,
+      ledToChange: f.ledToChangePct === null ? "—" : `${Math.round(f.ledToChangePct)}%`,
+    }));
 
 /** The top stall reasons, each with its `behind` key. */
 export const stallRows = (m: BoardMetrics) =>

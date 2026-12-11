@@ -94,7 +94,7 @@ const lines = (id: string) => CardActivity.list(id, 50).pipe(Effect.map((rows) =
 const all = () => Cards.listByProject(projectId);
 
 const MINOR: ReviewFinding = { file: "src/a.ts", line: 3, severity: "minor", text: "MINOR-NEW: the label is cut" };
-const OLDER: ReviewFinding = { file: "src/old.ts", line: 9, severity: "nit", text: "NIT-OLD: an older typo", origin: "older" };
+const OLDER: ReviewFinding = { file: "src/old.ts", line: 9, severity: "minor", text: "MINOR-OLD: an older typo", origin: "older" };
 const approve = (findings: ReadonlyArray<ReviewFinding>): ReviewReport => ({ verdict: "approve", summary: "Fine.", findings });
 
 test("0053 is the next migration after 0052", () => {
@@ -168,7 +168,7 @@ test("its in-scope minor findings go to its own fix run; older ones are recorded
         summary: "s",
         findings: JSON.stringify([
           { file: "src/a.ts", line: 3, severity: "minor", text: "MINOR-NEW: the label is cut" },
-          { file: "src/old.ts", line: 9, severity: "nit", text: "NIT-OLD: an older typo", origin: "older" },
+          { file: "src/old.ts", line: 9, severity: "minor", text: "MINOR-OLD: an older typo", origin: "older" },
         ]),
       }) as ReviewReport;
       expect(parsed.findings.map((f) => f.origin ?? "introduced")).toEqual(["introduced", "older"]);
@@ -180,14 +180,14 @@ test("its in-scope minor findings go to its own fix run; older ones are recorded
       const outcome = yield* approveFindingsWrite(card, parsed, { blockedBy: null, autoRounds: 3 });
       expect(outcome).toEqual({ kind: "own-fix", report: { ...parsed, findings: [parsed.findings[0]] }, round: 1 });
       const text = yield* lines(card.id);
-      expect(text.some((l) => l.startsWith(OUT_OF_SCOPE_PREFIX) && l.includes("src/old.ts:9") && l.includes("NIT-OLD"))).toBe(true);
+      expect(text.some((l) => l.startsWith(OUT_OF_SCOPE_PREFIX) && l.includes("src/old.ts:9") && l.includes("MINOR-OLD"))).toBe(true);
       expect(text.some((l) => l.includes("MINOR-NEW"))).toBe(false);
       // The fix run is told these are its own findings, and the activity says so.
       if (outcome.kind !== "own-fix") throw new Error("own-fix expected");
       const prompt = reviewFixRunPrompt(outcome.report);
       expect(prompt.startsWith(POLISH_FIX_INTRO)).toBe(true);
       expect(prompt).toContain("MINOR-NEW");
-      expect(prompt).not.toContain("NIT-OLD");
+      expect(prompt).not.toContain("MINOR-OLD");
       expect(polishFixRunLine(1, 3)).toBe("Review approved with minor/nit findings in this change → fix run 1/3");
       // The engine's activity line for the step: the polish line for an approve, else the usual one.
       expect(reviewFixLine(outcome.report, 1, 3)).toBe(polishFixRunLine(1, 3));
@@ -202,21 +202,21 @@ test("its in-scope minor findings go to its own fix run; older ones are recorded
       expect(anchored).toContain("that review approved but left minor and nit findings in this change");
       expect(anchored).toContain("First check each previous finding");
       expect(anchored).toContain("MINOR-NEW");
-      expect(anchored).not.toContain("NIT-OLD");
+      expect(anchored).not.toContain("MINOR-OLD");
       // An ordinary card's approve never anchors (its findings went to a follow-up card).
       expect(reviewAnchorOf(last, false)).toBeNull();
       expect(reviewAnchorOf({ ...last, report: approve([OLDER]) }, true)).toBeNull();
       // Review finding 5: a follow-up card's reviewer is told where its findings go.
       expect(anchored).toContain(FOLLOW_UP_VERDICT_POLICY);
-      expect(anchored).not.toContain("the harness opens a follow-up card");
-      expect(reviewPrompt({ title: "Agent import", description: "" }, "c".repeat(40))).toContain("the harness opens a follow-up card");
+      expect(anchored).not.toContain("the harness puts the minor ones on a follow-up card");
+      expect(reviewPrompt({ title: "Agent import", description: "" }, "c".repeat(40))).toContain("the harness puts the minor ones on a follow-up card");
 
       // The round limit still applies: no round left, the card approves and records the rest.
       const spent = yield* makeCard({ title: "Follow-ups: Other", kind: "follow-up", autoRounds: 3 });
       expect(yield* approveFindingsWrite(spent, parsed, { blockedBy: null, autoRounds: 3 })).toEqual({ kind: "recorded" });
       const spentLines = yield* lines(spent.id);
       expect(spentLines.some((l) => l.startsWith(NOT_FIXED_PREFIX) && l.includes("MINOR-NEW"))).toBe(true);
-      expect(spentLines.some((l) => l.startsWith(OUT_OF_SCOPE_PREFIX) && l.includes("NIT-OLD"))).toBe(true);
+      expect(spentLines.some((l) => l.startsWith(OUT_OF_SCOPE_PREFIX) && l.includes("MINOR-OLD"))).toBe(true);
       // Pipeline off (or a background retry): nothing starts, the findings are recorded.
       const off = yield* makeCard({ title: "Follow-ups: Third", kind: "follow-up" });
       expect(yield* approveFindingsWrite(off, approve([MINOR]), { blockedBy: "pipeline-off", autoRounds: 3 })).toEqual({ kind: "recorded" });

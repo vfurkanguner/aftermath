@@ -48,7 +48,7 @@ export const VERDICT_APPROVE_WITH_BLOCKERS =
  * alone never send a card back: the review approves, and the harness opens a follow-up card.
  */
 export const VERDICT_CHANGES_WITHOUT_BLOCKERS =
-  "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness opens a follow-up card listing them.";
+  "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness puts the minor ones on a follow-up card and keeps the nits in the card's progress note.";
 /** C0 §4 (the engine's check, `approveRefusal`): there is no change to approve. */
 export const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
 /** The severities that block a merge: an approve cannot leave them open; changes needs one. */

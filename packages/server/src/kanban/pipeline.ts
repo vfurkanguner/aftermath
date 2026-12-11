@@ -174,11 +174,44 @@ export const followUpsLine = (count: number): string =>
 export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit findings of an approved review";
 
 /**
- * The findings an approve leaves for a follow-up card: all of them (the review tool lets an
+ * The findings an approve leaves for a follow-up card: its minor ones (the review tool lets an
  * approve carry only minor and nit ones; anything heavier is never passed on as a follow-up).
+ * 2026-12-12 (review precision): nits no longer open or join a follow-up card (`noteFindings`).
  */
 export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
-  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor");
+
+/**
+ * 2026-12-12 (review precision): an approve's nits. In 3 days reviews left ~120 minor/nit findings
+ * and 62 follow-up cards, 46 of them archived unworked: a nit stays in the reviewed card's progress
+ * note (the next run of that card sees it), never on a follow-up card or a fix round.
+ */
+export const noteFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "nit");
+
+/** The progress note's heading over an approve's nits. */
+export const NITS_NOTE_HEADING = "Review nits (kept here, no follow-up card):";
+/** Card activity when an approve's nits go to the progress note (exact copy). */
+export const nitsNotedLine = (count: number): string =>
+  `Review approved with ${count} nit${count === 1 ? "" : "s"} → kept in the progress note`;
+
+/**
+ * The progress note with `nits` added under `NITS_NOTE_HEADING` (one line each, `findingLabel`),
+ * a line the note already has left out, as many as fit `max` characters. Null: nothing added.
+ */
+export const noteWithNits = (note: string | null, nits: ReadonlyArray<ReviewFinding>, max: number): string | null => {
+  let out = (note ?? "").trimEnd();
+  let added = false;
+  for (const f of nits) {
+    const line = `- ${findingLabel(f)}`;
+    if (out.includes(line)) continue;
+    const next = out.includes(NITS_NOTE_HEADING) ? `${out}\n${line}` : `${out === "" ? "" : `${out}\n\n`}${NITS_NOTE_HEADING}\n${line}`;
+    if (Array.from(next).length > max) continue;
+    out = next;
+    added = true;
+  }
+  return added ? out : null;
+};
 
 /*
  * No follow-ups of follow-ups (owner decision 2026-12-08): a follow-up card's approve that left
