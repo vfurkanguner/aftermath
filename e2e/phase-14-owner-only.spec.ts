@@ -52,13 +52,13 @@ import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
 import { startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { writeSharedMcp } from "./helpers/mcp-share";
 import { rawRpc } from "./helpers/observe";
 import { avdName, createAvdFixtures, destroyAvdFixtures, DeviceRpc, procsWith, simState } from "./helpers/phase12-app";
 import { avdEnv } from "./helpers/avd-fixtures.mjs";
 import { openThreadPanel } from "./helpers/phase10";
-import { openRemoteWindow, pair, signInGoogle } from "./helpers/phase14-pairing";
+import { openRemoteWindow, pair, signInAccount } from "./helpers/phase14-pairing";
 import { redactHostPaths } from "../packages/server/src/device/redact";
 import { assertNoManagedSettings, assertSafeToSpawn, createProbeAccount, DUMMY_API_KEY, isolationEnv, type ProbeAccount } from "./helpers/phase12-packaged";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
@@ -89,7 +89,7 @@ const POLL_MS = 200;
 const MCP_STUB_SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/mcp/stub-server.mjs");
 const stubServer = (tool: string) => ({ type: "stdio", command: process.execPath, args: [MCP_STUB_SERVER, tool] });
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const TERMINALS = ["turn-completed", "turn-failed", "turn-interrupted"];
 /** The CLI tier's ready line (the real CLI only ever talks to the stand-in). */
@@ -141,11 +141,8 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   const url = (await capturedUrls(inst)).at(-1)!;
   issuer!.setNextLogin("owner");
@@ -171,7 +168,7 @@ const rig = async (env: Record<string, string> = {}): Promise<Rig> => {
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       AFTERMATH_TEST_SCRIPTED_AGENT: INSTALL_FIXTURES_DIR,
       ...env,
@@ -1184,13 +1181,13 @@ test("owner-only-owner-turn-approvals", async () => {
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer!.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer!.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
     },
   });
   live.push(cApp);
   const auth = { issuer: issuer!, browser: browser! };
-  await signInGoogle(auth, cApp, "ayse");
+  await signInAccount(auth, cApp, "ayse");
   await pair(auth, r.a, cApp, { hostId: r.hostId, port: r.port }, "ayse", [r.alpha]);
   const remote = await openRemoteWindow(cApp, r.hostId);
   const panel = await openThreadPanel(remote, { id: thread.id, title: "Owner turn approvals" });

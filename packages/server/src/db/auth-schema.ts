@@ -58,3 +58,20 @@ export const authMethodsMigration = Effect.gen(function* () {
   yield* sql.unsafe(`DROP TABLE auth_binding`);
   yield* sql.unsafe(`ALTER TABLE auth_binding_next RENAME TO auth_binding`);
 });
+
+/**
+ * `0060_auth_account` (spec 2026-12-11): a binding may come from the Aftermath account (the auth
+ * Worker). The old methods stay allowed, so a Mac signed in before keeps its binding (it reads as
+ * `account`); `auth_binding` is rebuilt the same way as in `0054`, its rows copied as they are.
+ */
+export const authAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(`CREATE TABLE auth_binding_next (
+    session_id TEXT PRIMARY KEY REFERENCES auth_session(id) ON DELETE CASCADE,
+    method TEXT NOT NULL CHECK (method IN ('account', 'passkey', 'google', 'apple', 'magic-link')),
+    bound_at TEXT NOT NULL
+  )`);
+  yield* sql.unsafe(`INSERT INTO auth_binding_next (session_id, method, bound_at) SELECT session_id, method, bound_at FROM auth_binding`);
+  yield* sql.unsafe(`DROP TABLE auth_binding`);
+  yield* sql.unsafe(`ALTER TABLE auth_binding_next RENAME TO auth_binding`);
+});

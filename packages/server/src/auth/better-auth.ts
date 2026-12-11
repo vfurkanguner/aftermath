@@ -3,12 +3,11 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  APPLE_PROVIDER_ID,
+  ACCOUNT_DESKTOP_CLIENT,
+  ACCOUNT_PROVIDER_ID,
+  ACCOUNT_SCOPES,
   AUTH_DONE_PATH,
   BETTER_AUTH_BASE_PATH,
-  GOOGLE_PROVIDER_ID,
-  type GoogleClient,
-  MAGIC_LINK_TTL_S,
   PASSKEY_EMAIL_MAX,
   PASSKEY_NAME_MAX,
   PASSKEY_RP_ID,
@@ -24,7 +23,6 @@ import { type BetterAuthOptions, betterAuth } from "better-auth";
 import type { DBAdapter, DBTransactionAdapter } from "better-auth/adapters";
 import { Kysely } from "kysely";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
-import { magicLink } from "better-auth/plugins/magic-link";
 
 /*
  * Better Auth on the loopback listener (remote-access spec, "Sign-in (each Mac)"):
@@ -32,12 +30,14 @@ import { magicLink } from "better-auth/plugins/magic-link";
  *   has bound;
  * - its tables are the `auth_*` tables of `aftermath.db` (migration `0016_auth`), reached through
  *   their own `node:sqlite` connection;
- * - Google through `genericOAuth` with OIDC discovery (PKCE, issuer and ID-token verification), at
- *   the spec's redirect `/api/auth/oauth2/callback/google` (Better Auth 1.7 serves it at
- *   `/api/auth/callback/google`; `auth-route.ts` maps the one onto the other);
+ * - the Aftermath account (spec 2026-12-11) through one `genericOAuth` provider, `aftermath`: the
+ *   auth Worker's OIDC discovery, a public client (`aftermath-desktop`, no secret), PKCE, issuer and
+ *   ID-token verification, at the loopback redirect `/api/auth/oauth2/callback/aftermath` (Better
+ *   Auth 1.7 serves it at `/api/auth/callback/aftermath`; `handleApi` maps the one onto the other);
  * - nothing it keeps on disk is a usable credential: OAuth tokens are dropped before they are
- *   written, and a session row holds its token's SHA-256 hash, never the token (the adapter hashes
- *   it on the way in and on every lookup);
+ *   written (the Worker refresh token is handed to `AuthHooks.workerToken`, which keeps it in the
+ *   Keychain through the desktop main), and a session row holds its token's SHA-256 hash, never the
+ *   token (the adapter hashes it on the way in and on every lookup);
  * - passkeys through the passkey plugin (Task 3): `rpID` `localhost`, the expected origin exactly
  *   this server's (`origin`, never the request's), a resident key and user verification required.
  *   Registration has no Better Auth session to lean on (the browser never keeps one): who a passkey
@@ -55,15 +55,9 @@ export const AUTH_TABLES = {
   passkey: "auth_passkey",
 } as const;
 
-/** The callback Better Auth 1.7 serves, and the one the spec names (the redirect URI Google sees). */
-export const CORE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/callback/${GOOGLE_PROVIDER_ID}`;
-export const GOOGLE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/oauth2/callback/${GOOGLE_PROVIDER_ID}`;
-const GOOGLE_SCOPES = ["openid", "email", "profile"];
-/** Sign in with Apple (amendment 2026-12-10): the callback the relay forwards to, and Better Auth's own. */
-export const APPLE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/oauth2/callback/${APPLE_PROVIDER_ID}`;
-export const APPLE_CORE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/callback/${APPLE_PROVIDER_ID}`;
-/** Apple's scopes; the fake issuer in E2E knows `name` too. */
-const APPLE_SCOPES = ["openid", "email", "name"];
+/** The callback Better Auth 1.7 serves, and the loopback redirect the Worker sees. */
+export const CORE_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/callback/${ACCOUNT_PROVIDER_ID}`;
+export const ACCOUNT_CALLBACK_PATH = `${BETTER_AUTH_BASE_PATH}/oauth2/callback/${ACCOUNT_PROVIDER_ID}`;
 /** A Better Auth log line keeps at most this much of its message. */
 const LOG_MESSAGE_MAX = 200;
 
@@ -100,7 +94,7 @@ export type PasskeyTarget = { readonly kind: "existing"; readonly userId: string
 export const FLOW_HEADER = "x-aftermath-auth-flow";
 
 export interface AuthHooks {
-  /** A provider account was linked (an explicit link-google / link-apple flow): its attempt binds. */
+  /** A Worker account was linked (the explicit link-account flow): its attempt binds. */
   readonly accountLinked: (account: { userId: string; providerId: string }, proof: FlowProof) => void;
   /** The account a passkey registration is for, from the request's attempt cookie. */
   readonly passkeyTarget: (cookie: string | null) => PasskeyTarget | undefined;
@@ -110,32 +104,19 @@ export interface AuthHooks {
   readonly mayCreateSession: (proof: FlowProof) => boolean;
   /** A session was made: bind it to the request's attempt. */
   readonly sessionCreated: (session: { id: string; userId: string }, proof: FlowProof) => void;
-}
-
-/** Sign in with Apple, as this instance runs it (null: not set up, the provider is not built at all). */
-export interface AppleProviderConfig {
-  readonly servicesId: string;
-  /** The minted ES256 client-secret JWT (`apple-secret.ts`). */
-  readonly clientSecret: string;
-  readonly discoveryUrl: string;
-  /** The relay's return URL (or, in E2E, this server's own callback). */
-  readonly redirectURI: string;
-  readonly responseMode: "form_post" | "query";
-}
-
-/** Magic links (null: not set up, the plugin is not built at all). `send` delivers; it never logs the link. */
-export interface MagicLinkConfig {
-  readonly send: (data: { email: string; url: string; token: string }) => Promise<void>;
+  /**
+   * The Worker answered a code exchange with a refresh token (sign-in or link): handed over before
+   * the account row is written without it. The hooks keep it only if the request's attempt binds.
+   */
+  readonly workerToken: (refreshToken: string, proof: FlowProof) => void;
 }
 
 export interface BetterAuthConfig {
   readonly origin: string;
   readonly secret: string;
   readonly db: DatabaseSync;
-  readonly googleClient: GoogleClient | null;
-  readonly discoveryUrl: string;
-  readonly apple?: AppleProviderConfig | null | undefined;
-  readonly magicLink?: MagicLinkConfig | null | undefined;
+  /** The auth Worker's discovery document (null: no account sign-in, the provider is not built at all). */
+  readonly accountDiscoveryUrl: string | null;
   readonly hooks: AuthHooks;
   /** E2E only: while this file exists, storing a passkey fails (the passkey-first atomicity test). */
   readonly failPasskeyInsertFile?: string | undefined;
@@ -251,15 +232,14 @@ const hashingAdapter = (base: DBAdapter, failFile: string | undefined): DBAdapte
 });
 
 /**
- * The explicit link flow (spec: "Google stays available as recovery when configured"): an
- * in-process-only endpoint (`SERVER_ONLY`, and not in `handleApi`'s allowlist) that starts a Google
- * authorization whose state carries `link: { userId, email }`, the way Better Auth's own
- * `link-social` does from a session. The caller (`/auth/begin` for a live link-google attempt of
- * the signed-in owner) is the guard; the callback then links through Better Auth's
- * `linkOAuthAccount`, which runs `validateUserInfo` (action `link-account`) again.
+ * The explicit link flow: an in-process-only endpoint (`SERVER_ONLY`, and not in `handleApi`'s
+ * allowlist) that starts a Worker authorization whose state carries `link: { userId, email }`, the
+ * way Better Auth's own `link-social` does from a session. The caller (`/auth/begin` for a live
+ * link-account attempt of the signed-in owner) is the guard; the callback then links through Better
+ * Auth's `linkOAuthAccount`, which runs `validateUserInfo` (action `link-account`) again.
  */
 const LINK_ENDPOINT_PATH = "/aftermath/link-provider";
-/** `redirectURIs`: each linkable provider's redirect URI (Google, and Apple when set up). */
+/** `redirectURIs`: each linkable provider's redirect URI (the Worker account's). */
 const linkPlugin = (redirectURIs: Readonly<Record<string, string>>) => ({
   id: "aftermath-link-provider",
   endpoints: {
@@ -348,68 +328,51 @@ const passkeyPlugin = (config: BetterAuthConfig) => {
   });
 };
 
-/** Apple's ID token may carry `email_verified` as a string, and no name: the name falls back to the address's local part. */
-const appleUser = (profile: Record<string, unknown>) => {
+/** The Worker's ID token has an email and no name: the name falls back to the address's local part. */
+const accountUser = (profile: Record<string, unknown>) => {
   const email = typeof profile.email === "string" ? profile.email : "";
   const verified = profile.email_verified === true || profile.email_verified === "true";
-  const name = typeof profile.name === "string" && profile.name.trim() !== "" ? profile.name.trim() : email.split("@")[0] || "Apple ID";
+  const name = typeof profile.name === "string" && profile.name.trim() !== "" ? profile.name.trim() : email.split("@")[0] || "Aftermath account";
   return { name, emailVerified: verified };
 };
 
 export const makeBetterAuth = (config: BetterAuthConfig) => {
   const { hooks, db } = config;
-  const apple = config.apple ?? null;
-  const oauthConfigs = [
-    ...(config.googleClient === null
+  const accountRedirect = `${config.origin}${ACCOUNT_CALLBACK_PATH}`;
+  const oauthConfigs =
+    config.accountDiscoveryUrl === null
       ? []
       : [
           {
-            providerId: GOOGLE_PROVIDER_ID,
-            clientId: config.googleClient.clientId,
-            clientSecret: config.googleClient.clientSecret,
-            discoveryUrl: config.discoveryUrl,
+            providerId: ACCOUNT_PROVIDER_ID,
+            clientId: ACCOUNT_DESKTOP_CLIENT,
+            // A public client (RFC 8252): no secret anywhere in the app; PKCE carries the proof.
+            tokenEndpointAuth: { method: "none" as const },
+            discoveryUrl: config.accountDiscoveryUrl,
             requireIdTokenVerification: true,
             pkce: true,
-            scopes: GOOGLE_SCOPES,
-            redirectURI: `${config.origin}${GOOGLE_CALLBACK_PATH}`,
+            scopes: [...ACCOUNT_SCOPES],
+            redirectURI: accountRedirect,
+            mapProfileToUser: (profile: Record<string, unknown>) => accountUser(profile),
           },
-        ]),
-    ...(apple === null
-      ? []
-      : [
-          {
-            providerId: APPLE_PROVIDER_ID,
-            clientId: apple.servicesId,
-            clientSecret: apple.clientSecret,
-            discoveryUrl: apple.discoveryUrl,
-            requireIdTokenVerification: true,
-            // Apple's web flow documents no PKCE; the code is useless without the minted secret.
-            pkce: false,
-            scopes: APPLE_SCOPES,
-            responseMode: apple.responseMode,
-            redirectURI: apple.redirectURI,
-            mapProfileToUser: (profile: Record<string, unknown>) => appleUser(profile),
-          },
-        ]),
-  ];
-  const linkRedirects: Record<string, string> = {
-    ...(config.googleClient === null ? {} : { [GOOGLE_PROVIDER_ID]: `${config.origin}${GOOGLE_CALLBACK_PATH}` }),
-    ...(apple === null ? {} : { [APPLE_PROVIDER_ID]: apple.redirectURI }),
-  };
+        ];
   const plugins = [
     passkeyPlugin(config),
-    ...(oauthConfigs.length === 0 ? [] : [genericOAuth({ config: oauthConfigs as Parameters<typeof genericOAuth>[0]["config"] }), linkPlugin(linkRedirects)]),
-    ...(config.magicLink === null || config.magicLink === undefined
+    ...(oauthConfigs.length === 0
       ? []
-      : [
-          magicLink({
-            expiresIn: MAGIC_LINK_TTL_S,
-            // Single-use (consumed atomically) and stored as a hash only.
-            storeToken: "hashed",
-            sendMagicLink: async ({ email, url, token }) => config.magicLink!.send({ email, url, token }),
-          }),
-        ]),
+      : [genericOAuth({ config: oauthConfigs as unknown as Parameters<typeof genericOAuth>[0]["config"] }), linkPlugin({ [ACCOUNT_PROVIDER_ID]: accountRedirect })]),
   ];
+  /**
+   * The Worker's refresh token, handed to the hooks before the row is written without tokens. A
+   * sign-in's update carries only the fresh tokens (no `providerId`); the Worker is the only OAuth
+   * provider, so a token without one is the Worker's too.
+   */
+  const takeTokens = (account: Record<string, unknown>, context: unknown): void => {
+    const provider = account.providerId;
+    if ((provider === undefined || provider === ACCOUNT_PROVIDER_ID) && typeof account.refreshToken === "string" && account.refreshToken !== "") {
+      hooks.workerToken(account.refreshToken, proofOf(context));
+    }
+  };
   return betterAuth({
     appName: "Aftermath",
     baseURL: config.origin,
@@ -451,8 +414,8 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
     account: {
       modelName: AUTH_TABLES.account,
       // Pinned, not left to defaults (review M4): an email (a passkey-first owner's is self-asserted)
-      // never links a Google account by itself. Linking happens only through the explicit,
-      // attempt-bound link-google flow, where the owner chose the Google account (so its email may
+      // never links a Worker account by itself. Linking happens only through the explicit,
+      // attempt-bound link-account flow, where the owner chose the account (so its email may
       // differ from the self-asserted one).
       accountLinking: { enabled: true, disableImplicitLinking: true, requireLocalEmailVerified: true, allowDifferentEmails: true },
     },
@@ -467,15 +430,21 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
         },
       },
       account: {
-        // Aftermath never calls Google with these: they are not written at all.
+        // None of these is written: the Worker refresh token goes to the hooks (the Keychain), the rest is dropped.
         create: {
-          before: async (account) => ({ data: { ...account, accessToken: null, refreshToken: null, idToken: null } }),
+          before: async (account, context) => {
+            takeTokens(account as Record<string, unknown>, context);
+            return { data: { ...account, accessToken: null, refreshToken: null, idToken: null } };
+          },
           after: async (account, context) => {
             hooks.accountLinked({ userId: account.userId, providerId: account.providerId }, proofOf(context));
           },
         },
         update: {
-          before: async (account) => ({ data: { ...account, accessToken: null, refreshToken: null, idToken: null } }),
+          before: async (account, context) => {
+            takeTokens(account as Record<string, unknown>, context);
+            return { data: { ...account, accessToken: null, refreshToken: null, idToken: null } };
+          },
         },
       },
     },
