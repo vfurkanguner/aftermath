@@ -86,10 +86,21 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
     /// still speaks signed plaintext (the host's "iPhone transition" rule); once set, every
     /// connection to this host is Noise.
     public var hostNoisePub: String?
+    /// The Aftermath account (`sub`) that admitted this iPhone (account sign-in, spec 2026-12-11);
+    /// nil for a QR pairing. Such a host was found in the account's directory with its Noise static
+    /// only: `hostPub` is empty and the host is proven by the pinned Noise handshake alone, so it is
+    /// never dialed in plaintext.
+    public var account: String?
 
     public var id: String { hostId }
 
-    public init(hostId: String, hostPub: String, hostName: String, deviceId: String, routes: [String], lastGoodRoute: String? = nil, owner: Bool, pairedAt: Date = Date()) {
+    /// Whether the account admitted this host (no signing key known: Noise only).
+    public var viaAccount: Bool { account != nil }
+
+    /// The key `/hello`'s proof is checked against; nil for an account host (Noise proves it).
+    public var helloPub: String? { viaAccount ? nil : hostPub }
+
+    public init(hostId: String, hostPub: String, hostName: String, deviceId: String, routes: [String], lastGoodRoute: String? = nil, owner: Bool, pairedAt: Date = Date(), hostNoisePub: String? = nil, account: String? = nil) {
         self.hostId = hostId
         self.hostPub = hostPub
         self.hostName = hostName
@@ -98,6 +109,8 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
         self.lastGoodRoute = lastGoodRoute
         self.owner = owner
         self.pairedAt = pairedAt
+        self.hostNoisePub = hostNoisePub
+        self.account = account
     }
 
     /// Routes to dial, in order: last good, then the rest as stored (LAN before tailnet).
@@ -109,7 +122,12 @@ public struct PairedHost: Codable, Equatable, Sendable, Identifiable {
 
     /// Adds tailnet routes the host handed over (`GetHostRoutes`), after the ones already known.
     public mutating func learn(_ more: [HostRoute]) {
-        for r in more.map(\.text) where !routes.contains(r) { routes.append(r) }
+        learn(routes: more.map(\.text))
+    }
+
+    /// Adds routes (`address:port`) not known yet, after the ones already known.
+    public mutating func learn(routes more: [String]) {
+        for r in more where !routes.contains(r) { routes.append(r) }
     }
 }
 
