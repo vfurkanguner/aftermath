@@ -71,12 +71,15 @@ public enum Hello {
         URL(string: "http://\(route)\(Wire.helloPath)?c=\(challenge)")
     }
 
-    /// Reads an answer: the proof must verify against the pinned key for the pinned id.
-    public static func read(_ data: Data, date: String?, hostId: String, hostPub: String, challenge: String, now: Date = Date()) throws -> HelloResult {
+    /// Reads an answer: the proof must verify against the pinned key for the pinned id. A nil
+    /// `hostPub` (a host the account admitted, whose signing key is not known) skips the proof:
+    /// only ever over a Noise session pinned to the host's static, which already proved the host.
+    public static func read(_ data: Data, date: String?, hostId: String, hostPub: String?, challenge: String, now: Date = Date()) throws -> HelloResult {
         guard let v = try? JSONDecoder().decode(JSONValue.self, from: data),
               let id = v["hostId"]?.stringValue, let sig = v["sig"]?.stringValue
         else { throw HostError.badAnswer }
-        guard id == hostId, HostProof.verify(hostPub: hostPub, hostId: hostId, challenge: challenge, sig: sig) else { throw HostError.notThisHost }
+        guard id == hostId else { throw HostError.notThisHost }
+        if let hostPub, !HostProof.verify(hostPub: hostPub, hostId: hostId, challenge: challenge, sig: sig) { throw HostError.notThisHost }
         var offset: Int64 = 0
         if let date, let hostDate = httpDate(date) {
             offset = Int64(((hostDate.timeIntervalSince1970 - now.timeIntervalSince1970) * 1000).rounded())
@@ -84,7 +87,7 @@ public enum Hello {
         return HelloResult(contract: v["contract"]?.stringValue, clockOffsetMs: offset)
     }
 
-    public static func check(route: String, hostId: String, hostPub: String, transport: HostTransport, timeout: TimeInterval = 4) async throws -> HelloResult {
+    public static func check(route: String, hostId: String, hostPub: String?, transport: HostTransport, timeout: TimeInterval = 4) async throws -> HelloResult {
         let challenge = Base64URL.encode(Random.bytes(16))
         guard let url = url(route: route, challenge: challenge) else { throw HostError.unreachable("Bad address \(route)") }
         let (data, response): (Data, HTTPURLResponse)
@@ -338,6 +341,7 @@ public actor HostConnection {
     }
 
     func dial(_ route: String) async throws -> RpcClient {
+        if host.viaAccount { return try await dialAccountHost(route) }
         guard let noise else { return try await dial(route, over: transport) }
         let fresh = host.hostNoisePub == nil
         if fresh { try await register(route, noise) }
@@ -351,6 +355,19 @@ public actor HostConnection {
                 do { return try await dial(route, over: try secureTransport(noise)) } catch is NoiseRefused {}
             }
             throw HostError.unreachable("\(route) refused the encrypted connection")
+        }
+    }
+
+    /// A host the account admitted: Noise with the static it admitted, or nothing. There is no
+    /// signing key to register a new static with, and plaintext would be a downgrade.
+    func dialAccountHost(_ route: String) async throws -> RpcClient {
+        guard let noise, let secure = noise.transport(for: host) else {
+            throw HostError.unreachable("This iPhone's key for \(host.hostName) is gone. Connect to it again from your account's Macs.")
+        }
+        do {
+            return try await dial(route, over: secure)
+        } catch is NoiseRefused {
+            throw HostError.unreachable("\(host.hostName) didn't accept this iPhone. Check it is signed in with your account, or connect again from your account's Macs.")
         }
     }
 
@@ -414,7 +431,7 @@ public actor HostConnection {
     }
 
     func dial(_ route: String, over transport: HostTransport) async throws -> RpcClient {
-        let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport)
+        let hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.helloPub, transport: transport)
         noteContract(hello.contract)
         let hint = ContractCheck(contract: hello.contract)
         if hint != .ok { throw HostError.contract(hint) }
@@ -495,9 +512,13 @@ public extension HostConnection {
                     signer = live.signer
                     transport = live.transport
                 } else {
+                    // An account host is reached over Noise or not at all.
+                    if host.viaAccount, noise?.transport(for: host) == nil {
+                        throw HostError.unreachable("This iPhone's key for \(host.hostName) is gone")
+                    }
                     transport = sessionTransport()
                     let hello: HelloResult
-                    do { hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.hostPub, transport: transport) } catch is NoiseRefused {
+                    do { hello = try await Hello.check(route: route, hostId: host.hostId, hostPub: host.helloPub, transport: transport) } catch is NoiseRefused {
                         throw HostError.unreachable("\(route) refused the encrypted connection")
                     }
                     signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key, clockOffsetMs: hello.clockOffsetMs)
