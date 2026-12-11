@@ -600,6 +600,70 @@ test("outside-cwd-dotdot-after-missing", async () => {
   });
 });
 
+/**
+ * Owner request 2026-12-11: a Claude Code worktree (`<repo>/.claude/worktrees/<name>`, made by
+ * `git worktree add`) asks once, offering "Always allow this folder" (the worktree) and "Always allow
+ * all worktrees of this repo" (`.claude/worktrees`). After "All worktrees", writes there and in a
+ * worktree made later go through unasked (Auto); the repo's `.claude/settings.json` still asks, with
+ * no folder to remember.
+ */
+test("claude-worktree-allow-all", async () => {
+  const { page, repo: path } = await chatWithProject();
+  const root = realPath(path);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Aftermath E2E", "-c", "user.email=e2e@aftermath.invalid", ...args], { cwd: path, stdio: "ignore" });
+  git("worktree", "add", "-q", "-b", "wt1", ".claude/worktrees/wt1");
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+
+  // 1. A write in the worktree asks, with both choices.
+  await send(page, "write-rel .claude/worktrees/wt1/src/a.txt");
+  const pending = page.getByTestId("approval-card").last();
+  await expect(pending.getByTestId("approval-allow-worktrees")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(pending.getByTestId("approval-reason")).toHaveText(`${OUTSIDE_PREFIX}${join(root, ".claude/worktrees/wt1/src/a.txt")}`);
+  await expect(pending.getByTestId("approval-allow-folder")).toHaveAttribute("title", join(root, ".claude/worktrees/wt1"));
+  await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAttribute("title", join(root, ".claude/worktrees"));
+  await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAccessibleName("Always allow all worktrees of this repo");
+  await expect(pending.getByTestId("approval-worktrees")).toHaveText(
+    `All worktrees remembers ${join(root, ".claude/worktrees")}, new ones included.`,
+  );
+  await screenshot(page, "claude-worktree-allow-all", "asks");
+
+  // 2. "All worktrees" remembers `.claude/worktrees`.
+  await pending.getByTestId("approval-allow-worktrees").click();
+  await expect(page.getByTestId("approval-decision").last()).toHaveText("Approved for this folder", { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+
+  // 3. The same worktree again, and one made after the answer: no new ask.
+  git("worktree", "add", "-q", "-b", "wt2", ".claude/worktrees/wt2");
+  await send(page, "write-rel .claude/worktrees/wt1/src/b.txt");
+  await expect(turns(page)).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await send(page, "write-rel .claude/worktrees/wt2/c.txt");
+  await expect(turns(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(page.getByTestId("approval-card")).toHaveCount(1);
+  await screenshot(page, "claude-worktree-allow-all", "remembered");
+
+  // 4. The repo's Claude config still asks, with nothing to remember.
+  await send(page, "write-rel .claude/settings.json");
+  const config = page.getByTestId("approval-card").last();
+  await expect(page.getByTestId("approval-card")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await expect(config.getByTestId("approval-deny")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(config.getByTestId("approval-allow-folder")).toHaveCount(0);
+  await expect(config.getByTestId("approval-allow-worktrees")).toHaveCount(0);
+  await screenshot(page, "claude-worktree-allow-all", "config-asks");
+  await config.getByTestId("approval-deny").click();
+  await expect(page.getByTestId("approval-decision").last()).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  evidence("claude-worktree-allow-all", {
+    firstAsk: { folderOffered: true, worktreesOffered: true },
+    remembered: join(root, ".claude/worktrees"),
+    laterWritesAsked: false,
+    newWorktreeAsked: false,
+    claudeSettingsAsk: { folderOffered: false, worktreesOffered: false, decision: "deny" },
+  });
+});
+
 test("inside-symlink-no-prompt", async () => {
   const { page, repo: path } = await chatWithProject();
   // Control: a link that stays inside the repo must not prompt in Auto.

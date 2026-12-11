@@ -32,6 +32,8 @@ export type PartView =
       allowAlways: boolean | "folder";
       /** The folder "Always allow this folder" would remember; null when none is offered. */
       folder: string | null;
+      /** "Always allow all worktrees of this repo" (`<repo>/.claude/worktrees`); null when none is offered. */
+      worktreesFolder: string | null;
       decision: Decision | null;
       /** The remote account that answered (remote-access Task 11); null for this Mac. */
       decidedBy: Actor | null;
@@ -296,6 +298,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           path: body.path,
           allowAlways: body.allowAlways,
           folder: body.folder ?? null,
+          worktreesFolder: body.worktreesFolder ?? null,
           decision: null,
           decidedBy: null,
           answers: null,
