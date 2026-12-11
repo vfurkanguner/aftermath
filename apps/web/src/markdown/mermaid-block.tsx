@@ -5,10 +5,11 @@ import { CodeBlock, CodeBlockCopyButton, defaultComponents, StreamdownContext, u
 import type { ExtraProps, StreamdownContextType } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
 import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
-import { commandLines, isShellLanguage, terminalInput } from "./run-command";
+import { commandsToLookUp, isShellLanguage, shellBlock, terminalInput } from "./run-command";
 import { HtmlRenderToggle } from "@/frames/html-render";
 import { Icon } from "@/components/ui/icon";
-import { parsePathLine } from "@aftermath/contracts";
+import { chatPathCandidate, parsePathLine, type ChatPathInfo, type PathScope } from "@aftermath/contracts";
+import { openChatPath, PathScopeContext, useChatPath, useCommandsKnown } from "./local-lookups";
 import { openInEditorLater } from "@/side/editor/open-later";
 import { InsideLinkContext } from "./footnotes";
 
@@ -232,6 +233,20 @@ function LiveRunButton({ threadId, lines }: { threadId: string; lines: readonly 
   );
 }
 
+/**
+ * ▶ on an unlabeled fence: drawn once the fence has finished streaming and every command word in
+ * it is a shell word or an executable on the owner's PATH (asked of the server). Until then, and
+ * for prose or code in no shell, nothing is drawn.
+ */
+function UnlabeledRunButton({ threadId, lines, heads }: { threadId: string; lines: readonly string[]; heads: readonly string[] }) {
+  const live = useContext(LiveStreamdownContext);
+  const incomplete = useIsCodeFenceIncomplete();
+  const settled = live?.isAnimating !== true && !incomplete;
+  const names = useMemo(() => (settled ? commandsToLookUp(heads) : null), [settled, heads]);
+  const known = useCommandsKnown(names);
+  return names !== null && known === true ? <LiveRunButton threadId={threadId} lines={lines} /> : null;
+}
+
 /** Streamdown's `<code>` metastring switches (its own `startLine=` and `noLineNumbers`). */
 const START_LINE = /startLine=(\d+)/;
 const NO_LINE_NUMBERS = /\bnoLineNumbers\b/;
@@ -341,9 +356,11 @@ function StableCodeBlock(props: CodeProps) {
   const copy =
     codeControls !== false && (typeof codeControls !== "object" || codeControls === null || codeControls.copy !== false);
   const runThreadId = useContext(CodeRunThreadContext);
-  const runLines = useMemo(
-    () => (runThreadId !== null && isShellLanguage(language) ? commandLines(code) : null),
-    [runThreadId, language, code],
+  // Shell fences, and unlabeled ones (checked further by UnlabeledRunButton); never another language.
+  const unlabeled = language === "";
+  const runBlock = useMemo(
+    () => (runThreadId !== null && (unlabeled || isShellLanguage(language)) ? shellBlock(code) : null),
+    [runThreadId, unlabeled, language, code],
   );
   // Streamdown hands a fresh attribute object every render: the memo keys on its serialised value.
   const restKey = JSON.stringify(rest);
@@ -358,11 +375,15 @@ function StableCodeBlock(props: CodeProps) {
         startLine={startLine}
         {...rest}
       >
-        {runThreadId !== null && runLines !== null ? <LiveRunButton threadId={runThreadId} lines={runLines} /> : null}
+        {runThreadId === null || runBlock === null ? null : unlabeled ? (
+          <UnlabeledRunButton threadId={runThreadId} lines={runBlock.lines} heads={runBlock.heads} />
+        ) : (
+          <LiveRunButton threadId={runThreadId} lines={runBlock.lines} />
+        )}
         {copy ? <LiveCopyButton /> : null}
       </CodeBlock>
     ),
-    [className, code, incomplete, language, lineNumbers, startLine, copy, restKey, runThreadId, runLines],
+    [className, code, incomplete, language, lineNumbers, startLine, copy, restKey, runThreadId, runBlock, unlabeled],
   );
   // HTML render: an ```html fence in a chat gets Preview once it has finished streaming.
   const htmlPreview =
@@ -388,10 +409,14 @@ const HTML_LANGUAGES = new Set(["html", "htm"]);
  */
 function InlineCode(props: CodeProps) {
   const threadId = useContext(CodeRunThreadContext);
+  const scope = useContext(PathScopeContext);
   // Inside a link's text the link wins: a button may not sit in an `<a>`.
   const inLink = useContext(InsideLinkContext);
   const text = typeof props.children === "string" ? props.children : null;
   const ref = threadId === null || text === null || inLink ? null : parsePathLine(text);
+  if (ref === null && scope !== null && text !== null && !inLink && chatPathCandidate(text) !== null) {
+    return <ChatPathCode scope={scope} editorThreadId={threadId} text={text} codeProps={props} />;
+  }
   if (threadId === null || ref === null) return createElement(DefaultCode, props);
   return (
     <button
@@ -405,6 +430,111 @@ function InlineCode(props: CodeProps) {
     >
       {createElement(DefaultCode, props)}
     </button>
+  );
+}
+
+type PathActionState = "idle" | "busy" | "failed";
+
+/** One path action: an icon button, a spinner while it is on its way, the server's refusal as its title. */
+function PathAction({
+  testId,
+  label,
+  icon,
+  onRun,
+}: {
+  testId: string;
+  label: string;
+  icon: "external" | "folderOpen" | "fileCode";
+  onRun: () => Promise<string | null>;
+}) {
+  const [state, setState] = useState<PathActionState>("idle");
+  const [why, setWhy] = useState<string | null>(null);
+  useEffect(() => {
+    if (state !== "failed") return;
+    const timer = window.setTimeout(() => setState("idle"), RUN_RESULT_RESET_MS);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+  const title = state === "failed" && why !== null ? `${label}: ${why}` : label;
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      data-state={state}
+      aria-label={title}
+      title={title}
+      disabled={state === "busy"}
+      className="inline-flex cursor-pointer items-center self-center rounded-sm p-0.5 text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-wait data-[state=failed]:text-danger"
+      onClick={() => {
+        setState("busy");
+        void onRun().then(
+          (error) => {
+            setWhy(error);
+            setState(error === null ? "idle" : "failed");
+          },
+          () => setState("failed"),
+        );
+      }}
+    >
+      <Icon
+        name={state === "busy" ? "spinner" : state === "failed" ? "error" : icon}
+        aria-hidden="true"
+        size="sm"
+        className={state === "busy" ? "animate-spin" : undefined}
+      />
+    </button>
+  );
+}
+
+const refusalText = (error: unknown): string => {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" && message !== "" ? message : "Could not reach the app";
+};
+
+/**
+ * Inline code naming a file or folder that exists (absolute, `~/…`, or in the chat's checkout):
+ * Open (its default app; a folder in Finder), Show in Finder, and for a text file in the checkout
+ * Open in Editor. An app, script or installer gets Show in Finder only. Looked up once the message
+ * has finished streaming; until the server answers, or when nothing is there, it is plain code.
+ */
+function ChatPathCode({
+  scope,
+  editorThreadId,
+  text,
+  codeProps,
+}: {
+  scope: PathScope;
+  editorThreadId: string | null;
+  text: string;
+  codeProps: CodeProps;
+}) {
+  const live = useContext(StreamdownContext);
+  const info: ChatPathInfo | undefined = useChatPath(live.isAnimating === true ? null : scope, text);
+  const code = createElement(DefaultCode, codeProps);
+  if (info === undefined || info.kind === null) return code;
+  const act = (how: "open" | "reveal") => async () => {
+    const r = await openChatPath(scope, text, how);
+    return r.ok ? null : refusalText(r.error);
+  };
+  const editorPath = info.editorPath;
+  return (
+    <span data-testid="chat-path" data-path={text} data-kind={info.kind} data-openable={info.openable} className="inline-flex items-baseline gap-0.5">
+      {code}
+      {info.openable ? (
+        <PathAction testId="chat-path-open" label={info.kind === "dir" ? "Open in Finder" : "Open"} icon="external" onRun={act("open")} />
+      ) : null}
+      <PathAction testId="chat-path-reveal" label="Show in Finder" icon="folderOpen" onRun={act("reveal")} />
+      {editorPath !== null && editorThreadId !== null ? (
+        <PathAction
+          testId="chat-path-editor"
+          label="Open in Editor"
+          icon="fileCode"
+          onRun={async () => {
+            openInEditorLater({ threadId: editorThreadId, path: editorPath, line: null });
+            return null;
+          }}
+        />
+      ) : null}
+    </span>
   );
 }
 

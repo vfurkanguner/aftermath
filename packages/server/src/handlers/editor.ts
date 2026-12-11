@@ -18,6 +18,7 @@ import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { createEntry, deleteEntry, filterListed, listDir, readEditorFile, refused, renameEntry, walkFiles, writeEditorFile } from "../editor/files.js";
 import { type Checkout, resolveIn } from "../editor/paths.js";
+import { infoOf, inspectChatPath, knownCommands, openArgsFor, type PathScopeDirs } from "../editor/chat-paths.js";
 import { findRipgrep, searchByScan, searchWithRipgrep, checkQuery } from "../editor/search.js";
 import { watchFiles } from "../editor/watch.js";
 import { gitBaseEnv } from "../git/env.js";
@@ -27,6 +28,7 @@ import * as Scm from "../git/scm/scm-service.js";
 import { KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 import { AGENT_RUNNING, reviewAgainAfterOwnerEdit } from "./scm.js";
+import { workdirFor } from "../workdir.js";
 
 /*
  * The side panel's Editor (2026-12-10): files of one checkout (the project root or an active
@@ -218,6 +220,21 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
       yield* attempt(reveal ? "Revealing in Finder" : "Opening", () => openOnHost(args));
     });
 
+  /** A chat path's folders: the thread's checkout (its worktree, else the project root), or the project root. */
+  const scopeDirs = (projectId: string | null, threadId: string | null): Effect.Effect<PathScopeDirs, NotFound> =>
+    Effect.gen(function* () {
+      let project = projectId;
+      if (threadId !== null) {
+        const thread = yield* Threads.get(threadId).pipe(withSql);
+        if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        project = thread.value.projectId;
+      }
+      if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: "" }));
+      const workdir = yield* workdirFor(project, threadId ?? undefined).pipe(withSql);
+      const root = yield* Effect.promise(() => realpath(workdir.path).catch(() => null));
+      return { cwd: workdir.path, checkout: root === null ? null : { root, excludeAftermath: workdir.kind === "root" } };
+    });
+
   return EditorRpcs.of({
     EditorTargets: ({ projectId, threadId }) =>
       Effect.gen(function* () {
@@ -289,6 +306,26 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
 
     EditorOpenExternal: ({ projectId, target, path }) =>
       openExternally(projectId, target, path, false).pipe(dbBoundary("EditorOpenExternal")),
+
+    EditorInspectPaths: ({ projectId, threadId, paths }) =>
+      Effect.gen(function* () {
+        const dirs = yield* scopeDirs(projectId, threadId);
+        return yield* Effect.promise(() => Promise.all(paths.map(async (path) => infoOf(path, await inspectChatPath(path, dirs)))));
+      }).pipe(dbBoundary("EditorInspectPaths")),
+
+    // Checked again on the click: the path may have changed since it was inspected.
+    EditorOpenPath: ({ projectId, threadId, path, how }) =>
+      Effect.gen(function* () {
+        const dirs = yield* scopeDirs(projectId, threadId);
+        const facts = yield* Effect.promise(() => inspectChatPath(path, dirs));
+        if (facts === null) return yield* Effect.fail(refused("not-found", "Nothing is there any more"));
+        const args = openArgsFor(facts, how);
+        if (args === null) return yield* Effect.fail(refused("bad-path", "Apps, scripts and installers are shown in Finder, never opened"));
+        if (opts.onOpen !== undefined) return opts.onOpen(args);
+        yield* attempt(how === "reveal" ? "Revealing in Finder" : "Opening", () => openOnHost(args));
+      }).pipe(dbBoundary("EditorOpenPath")),
+
+    EditorKnownCommands: ({ names }) => Effect.promise(() => knownCommands(names)).pipe(dbBoundary("EditorKnownCommands")),
 
     EditorSearch: ({ projectId, target, query, regex, caseSensitive }) =>
       Effect.gen(function* () {

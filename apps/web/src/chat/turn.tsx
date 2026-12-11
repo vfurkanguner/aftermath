@@ -22,6 +22,7 @@ import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ReaderJumpContext } from "@/markdown/footnotes";
 import { CodeRunThreadContext } from "@/markdown/mermaid-block";
+import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
 import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
@@ -289,12 +290,16 @@ const Part = memo(function Part({
   // Diagrams wait for the whole turn; partial-syntax handling and disabled copy buttons apply only
   // to the part receiving deltas, so a finished part's code and tables stay copyable meanwhile.
   const turnOpen = turnState === "running";
+  // Paths in the text are read from this chat's checkout. One object per thread: a new one every
+  // render would re-render every consumer below on each streamed delta.
+  const pathScope = useMemo(() => ({ projectId: null, threadId }), [threadId]);
   switch (part.kind) {
     case "text":
       return (
         // Not resolved while its own text still streams, so a half-typed path is never requested.
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
           <CodeRunThreadContext.Provider value={threadId}>
+          <PathScopeContext.Provider value={pathScope}>
           <RichMarkdown
             text={part.text}
             scopeId={`${turnId}-${part.partId}`}
@@ -304,6 +309,7 @@ const Part = memo(function Part({
             components={agentImages}
             remarkPlugins={agentTextRemarkPlugins}
           />
+          </PathScopeContext.Provider>
           </CodeRunThreadContext.Provider>
           <AgentMediaStrip text={part.text} />
         </AgentMediaProvider>

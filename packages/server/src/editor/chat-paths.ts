@@ -1,0 +1,168 @@
+import { access, constants, lstat, open, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { chatPathCandidate, type ChatPathInfo, EDITOR_MAX_FILE_BYTES } from "@aftermath/contracts";
+import { childPath } from "../login-path.js";
+import { type Checkout, resolveIn } from "./paths.js";
+
+/*
+ * Paths an agent names in a chat (inline code), for the message's Open / Show in Finder / Open in
+ * Editor actions. Agent text is untrusted, so everything is decided here, on the Mac, from what is
+ * on disk, and decided again when the owner clicks:
+ *  - a path is absolute, `~/…` or relative to the chat's checkout; it must exist;
+ *  - opening is never a way to run something: an app, script, installer or executable (by its
+ *    name or its execute bit), or a symlink whose name or target is one, is only shown in Finder;
+ *  - the Editor is offered for a text file whose real path is inside the chat's checkout (the
+ *    Editor's own `resolveIn` rules: no `.git`, no card worktrees from the project root).
+ */
+
+/**
+ * Names `open` would run, install or hand to an interpreter (or that open a URL or file that could
+ * be one): bundles, scripts, installers, automation, plug-ins, location files.
+ */
+const RUNS: ReadonlySet<string> = new Set([
+  "app", "command", "tool", "sh", "bash", "zsh", "csh", "tcsh", "ksh", "fish",
+  "pkg", "mpkg", "terminal", "workflow", "action", "scpt", "scptd", "applescript", "osax",
+  "jar", "py", "pyw", "rb", "pl", "php",
+  "prefpane", "saver", "kext", "plugin", "bundle", "appex", "xpc", "qlgenerator", "mdimporter", "service",
+  "widget", "wdgt", "shortcut", "mobileconfig", "configprofile",
+  "fileloc", "inetloc", "webloc", "url",
+]);
+
+const ANY_EXECUTE = 0o111;
+/** Bytes read to tell a text file from a binary one (a NUL in them: binary). */
+const SNIFF_BYTES = 8_192;
+
+const extOf = (path: string): string => {
+  const name = basename(path);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+};
+
+/** Whether opening `path` (as named, or its target) could run something. */
+export const runsByName = (path: string): boolean => RUNS.has(extOf(path.replace(/\/+$/, "")));
+
+export interface PathScopeDirs {
+  /** The chat's checkout (a worktree, or the project root): relative paths are read from it. */
+  readonly cwd: string;
+  /** The checkout's real root, and whether `.aftermath/` is out of bounds (the project root). */
+  readonly checkout: Checkout | null;
+  /** The owner's home, for `~`. */
+  readonly home?: string;
+}
+
+/** What a chat path is, on disk. */
+export interface PathFacts {
+  readonly kind: "file" | "dir";
+  /** The path as asked, made absolute (`~` and the checkout applied, not symlinks). */
+  readonly abs: string;
+  /** Its real path (symlinks followed). */
+  readonly real: string;
+  readonly openable: boolean;
+  readonly editorPath: string | null;
+}
+
+/** `text` made absolute, or null when it is not a chat path. */
+export const absoluteOf = (text: string, dirs: PathScopeDirs): string | null => {
+  const candidate = chatPathCandidate(text);
+  if (candidate === null) return null;
+  const home = dirs.home ?? homedir();
+  if (candidate === "~") return home;
+  if (candidate.startsWith("~/")) return resolve(home, candidate.slice(2));
+  return isAbsolute(candidate) ? resolve(candidate) : resolve(dirs.cwd, candidate);
+};
+
+const isText = async (path: string): Promise<boolean> => {
+  const handle = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(SNIFF_BYTES);
+    const { bytesRead } = await handle.read(buf, 0, SNIFF_BYTES, 0);
+    return !buf.subarray(0, bytesRead).includes(0);
+  } finally {
+    await handle.close();
+  }
+};
+
+/** The checkout-relative path the Editor may open `real` at, or null. */
+const editorPathOf = async (real: string, size: number, checkout: Checkout | null): Promise<string | null> => {
+  if (checkout === null || size > EDITOR_MAX_FILE_BYTES) return null;
+  const rel = relative(checkout.root, real);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const r = resolveIn(checkout, rel.split(sep).join("/"));
+  if (!r.ok || r.abs !== real) return null;
+  return (await isText(real).catch(() => false)) ? r.rel : null;
+};
+
+/** What `text` names on disk, or null when it names nothing this app acts on. */
+export const inspectChatPath = async (text: string, dirs: PathScopeDirs): Promise<PathFacts | null> => {
+  const abs = absoluteOf(text, dirs);
+  if (abs === null) return null;
+  try {
+    const link = await lstat(abs);
+    const real = await realpath(abs);
+    const st = await stat(real);
+    if (!st.isFile() && !st.isDirectory()) return null;
+    const kind = st.isDirectory() ? "dir" : "file";
+    const executable = kind === "file" && ((st.mode & ANY_EXECUTE) !== 0 || (link.isFile() && (link.mode & ANY_EXECUTE) !== 0));
+    const openable = !executable && !runsByName(abs) && !runsByName(real);
+    const editorPath = kind === "file" ? await editorPathOf(real, st.size, dirs.checkout) : null;
+    return { kind, abs, real, openable, editorPath };
+  } catch {
+    return null;
+  }
+};
+
+export const infoOf = (path: string, facts: PathFacts | null): ChatPathInfo =>
+  facts === null
+    ? { path, kind: null, openable: false, editorPath: null }
+    : { path, kind: facts.kind, openable: facts.openable, editorPath: facts.editorPath };
+
+/**
+ * `open`'s arguments for a click, or null when the path is gone or (for `open`) would run
+ * something. Opening uses the real path checked, so a symlink swapped since names nothing new.
+ */
+export const openArgsFor = (facts: PathFacts | null, how: "open" | "reveal"): string[] | null => {
+  if (facts === null) return null;
+  if (how === "reveal") return ["-R", facts.abs];
+  return facts.openable ? [facts.real] : null;
+};
+
+/** A bare command word: no slash, nothing a shell would expand. */
+const COMMAND_NAME = /^[\w.+-]+$/;
+
+/**
+ * Of `names`, those that are an executable file on `pathDirs` (the owner's login PATH), or an
+ * absolute / `~/` path to one.
+ */
+export const knownCommands = async (
+  names: ReadonlyArray<string>,
+  pathDirs: ReadonlyArray<string> = childPath().split(delimiter).filter((d) => isAbsolute(d)),
+  home: string = homedir(),
+): Promise<string[]> => {
+  const executable = async (path: string): Promise<boolean> => {
+    try {
+      const st = await stat(path);
+      if (!st.isFile()) return false;
+      await access(path, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const known: string[] = [];
+  for (const name of new Set(names)) {
+    if (name.startsWith("/") || name.startsWith("~/")) {
+      const abs = name.startsWith("~/") ? resolve(home, name.slice(2)) : resolve(name);
+      if (await executable(abs)) known.push(name);
+      continue;
+    }
+    if (!COMMAND_NAME.test(name) || name === "." || name === "..") continue;
+    for (const dir of pathDirs) {
+      if (await executable(join(dir, name))) {
+        known.push(name);
+        break;
+      }
+    }
+  }
+  return known;
+};

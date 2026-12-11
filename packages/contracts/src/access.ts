@@ -449,6 +449,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorOpenExternal: OWNER_REMOTE,
   EditorSearch: OWNER_REMOTE,
   EditorWatch: OWNER_REMOTE,
+  EditorInspectPaths: OWNER_REMOTE,
+  EditorOpenPath: OWNER_REMOTE,
+  EditorKnownCommands: OWNER_REMOTE,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,
