@@ -216,6 +216,31 @@ test("project search (scan fallback) finds matches with line and column; Reveal 
   );
 });
 
+test("chat paths: inspected from the project root, opened or revealed through the host's open; a script is only revealed", async () => {
+  const opened: string[][] = [];
+  await run(
+    "review",
+    (f, h) =>
+      Effect.gen(function* () {
+        writeFileSync(join(f.repo, "run.sh"), "echo hi\n");
+        const scope = { projectId: f.projectId, threadId: null };
+        const infos = yield* h.EditorInspectPaths({ ...scope, paths: ["src/a.ts", join(f.repo, "src"), "src/none.ts", "run.sh"] });
+        expect(infos).toEqual([
+          { path: "src/a.ts", kind: "file", openable: true, editorPath: "src/a.ts" },
+          { path: join(f.repo, "src"), kind: "dir", openable: true, editorPath: null },
+          { path: "src/none.ts", kind: null, openable: false, editorPath: null },
+          { path: "run.sh", kind: "file", openable: false, editorPath: "run.sh" },
+        ]);
+        yield* h.EditorOpenPath({ ...scope, path: "src/a.ts", how: "open" });
+        yield* h.EditorOpenPath({ ...scope, path: "./src", how: "reveal" });
+        expect(failure(yield* Effect.exit(h.EditorOpenPath({ ...scope, path: "run.sh", how: "open" })))).toContain("bad-path");
+        expect(failure(yield* Effect.exit(h.EditorOpenPath({ ...scope, path: "src/none.ts", how: "reveal" })))).toContain("not-found");
+        expect(opened).toEqual([[join(f.repo, "src", "a.ts")], ["-R", join(f.repo, "src")]]);
+      }),
+    { onOpen: (args) => void opened.push([...args]) },
+  );
+});
+
 test("a removed worktree, another project's worktree, an unknown project", async () => {
   await run("review", (f, h) =>
     Effect.gen(function* () {

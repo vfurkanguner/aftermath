@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { PathScopeContext } from "@/markdown/local-lookups";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Meter } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
@@ -142,6 +143,9 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const failed = testsCount(live?.badge, detail?.testReport);
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
+  // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
+  const cardThreadId = live?.threadId ?? null;
+  const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
 
   // Goals 2: a goal has no runs, review or tests: its own drawer (progress, cards, plan).
   if (live?.kind === "goal") return <GoalDrawer projectId={projectId} goal={live} d={d} />;
@@ -216,6 +220,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
           <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+            <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}
               description={d.description}
@@ -227,6 +232,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
               fieldError={d.fieldError}
               editedNote={detail?.editedSinceLastRun === true ? DRAWER_COPY.edited : null}
             />
+            </PathScopeContext.Provider>
 
             <ImagesSection
               images={d.images}
