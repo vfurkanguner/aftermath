@@ -152,6 +152,8 @@ export const BOARD_TOOL_NAMES = [
   "board_propose_plan",
   // Metrics 1: the board's own numbers, read-only, for the owner's own chats.
   "board_metrics",
+  // 2026-12-11: a card's implement or fix turn runs the e2e tests its change affects before review.
+  "board_run_e2e",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -163,6 +165,16 @@ export const PROGRESS_TOOL_NAME = "board_set_progress";
 export const PROGRESS_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROGRESS_TOOL_NAME}`;
 /** The note's longest length, in characters (migration 0031 `cards.progress`). */
 export const CARD_PROGRESS_MAX = 4000;
+/**
+ * 2026-12-11: a card's implement or fix turn asks the harness to run the e2e tests its current
+ * changes affect (the Test stage's own selection), outside the sandbox, in the shared test slots,
+ * before the card goes to review. Offered, never required; the Test stage still runs.
+ */
+export const PRECHECK_TOOL_NAME = "board_run_e2e";
+/** At most this many pre-review e2e runs per card round (one implement or fix run). */
+export const PRECHECK_RUNS_PER_ROUND = 2;
+/** Its full tool name, as the approval gate sees it. */
+export const PRECHECK_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PRECHECK_TOOL_NAME}`;
 /** Spec copy: the heading the note goes under at the start of every run's prompt. */
 export const PROGRESS_HEADING = "Progress so far (written by earlier runs):";
 /** How the prompt's previous-run failure line starts (after the note, or first when there is none). */
@@ -1418,6 +1430,8 @@ export const CardTestRunMetrics = Schema.Struct({
   durationMs: Schema.NullOr(NonNegativeInt),
   scope: Schema.NullOr(Schema.Literals(["whole", "affected"])),
   passed: Schema.NullOr(Schema.Boolean),
+  /** 2026-12-11: a pre-review run the card's own agent asked for (`board_run_e2e`), not a Test stage run. */
+  precheck: Schema.optionalKey(Schema.Literal(true)),
 });
 export type CardTestRunMetrics = typeof CardTestRunMetrics.Type;
 

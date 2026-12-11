@@ -1,0 +1,111 @@
+// 2026-12-11: card agents run their affected e2e tests before review (`board_run_e2e`). A card's
+// implement turn (the scripted agent's `precheck` fixture) asks the harness to run the project's
+// E2E command in the card's worktree, outside the sandbox, on the shared test slots, and gets the
+// result back as the tool's answer: pass or fail, the failing tests, and where the report is.
+//
+// How this can fail (written before the code):
+// - the tool is not offered to a card turn, or is offered and hangs (the turn never ends);
+// - it runs while the owner keeps the suite in the sandbox (Electron cannot start there);
+// - the result does not say pass or fail, or the report is somewhere the agent cannot read;
+// - the run is not counted in the card's test time, or it moves the card (the Test stage must still run).
+//
+// Each test runs the app on a fresh scratch home and data dir, the window hidden; the suite is the
+// real `e2e` CLI on the fixture web project (a Vite page, locator assertions only).
+import { expect, test } from "@playwright/test";
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { rawRpc } from "./helpers/observe";
+import { rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { detailOf, disposeP13, newP13Tracker, p13, setupP13E2e, TEST_RUN_MS, type P13Env } from "./helpers/phase13";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+const POLL = { intervals: [250] };
+const TOOL = "mcp__aftermath-board__board_run_e2e";
+/** `kanban/precheck.ts` copy. */
+const COPY_SANDBOXED =
+  "Pre-review e2e runs need “Run the test suite outside the sandbox” on for this project (Board → Tests): the owner's choice. The Test stage runs the tests after review.";
+const ACTIVITY_PREFIX = "Ran its affected e2e tests before review (asked by Claude): ";
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Promise<void> => {
+  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, ...payload });
+  expect(exit.ok, `SetTestSettings ${JSON.stringify(exit)}`).toBe(true);
+};
+
+/** Starts the card's implement run and waits for its turn (and so its `board_run_e2e` call) to end; the call's result. */
+async function runCard(e: P13Env, title: string): Promise<{ cardId: string; output: string; isError: boolean }> {
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  let threadId: string | null = null;
+  await expect
+    .poll(
+      async () => {
+        threadId = (await detailOf(e, c.id)).card.threadId;
+        return threadId !== null;
+      },
+      { timeout: TEST_RUN_MS, ...POLL },
+    )
+    .toBe(true);
+  await waitTurnEnd(e.dataDir, threadId!, undefined, TEST_RUN_MS);
+  const events = storedEvents(e.dataDir, threadId!);
+  const call = events.find((ev) => ev.type === "tool-call" && ev.body.name === TOOL);
+  expect(call, "the card's turn called board_run_e2e").toBeDefined();
+  const result = events.find((ev) => ev.type === "tool-result" && ev.body.toolCallId === call!.body.toolCallId);
+  expect(result, "board_run_e2e answered").toBeDefined();
+  return { cardId: c.id, output: String(result!.body.output), isError: result!.body.isError === true };
+}
+
+test("precheck-card-run-gets-result", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr);
+
+  // The owner keeps the suite in the sandbox (the default): refused with why, nothing runs.
+  const sandboxed = await runCard(e, "precheck while sandboxed");
+  expect([sandboxed.isError, sandboxed.output]).toEqual([true, COPY_SANDBOXED]);
+
+  // Outside the sandbox: the card's affected tests run and the turn gets the result.
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const ran = await runCard(e, "precheck the affected tests");
+  expect(ran.isError, ran.output).toBe(false);
+  const result = JSON.parse(ran.output) as {
+    result: string;
+    passed: number;
+    failed: number;
+    reportPath?: string;
+    runsLeftThisRound: number;
+    note: string;
+  };
+  expect(result).toMatchObject({ result: "passed", failed: 0, runsLeftThisRound: 1 });
+  expect(result.passed).toBeGreaterThan(0);
+  expect(result.note).toContain("Test stage still runs");
+  // The report sits in the card's own worktree, where its agent can read it.
+  const d = await detailOf(e, ran.cardId);
+  expect(result.reportPath).toBeDefined();
+  expect(existsSync(result.reportPath!)).toBe(true);
+  expect(realpathSync(result.reportPath!).startsWith(`${realpathSync(d.worktree!.path)}/.aftermath/e2e-precheck/`)).toBe(true);
+  // It never moved the card into Test, and the card says what ran.
+  expect(d.card.column).not.toBe("test");
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  const activity = (db.prepare("SELECT text FROM card_activity WHERE card_id = ? ORDER BY at").all(ran.cardId) as { text: string }[]).map((a) => a.text);
+  db.close();
+  expect(activity.some((t) => t.startsWith(`${ACTIVITY_PREFIX}Passed:`)), activity.join("\n")).toBe(true);
+
+  // It counts toward the card's test time in Metrics, marked as a pre-review run.
+  const metrics = await rpcDetailed(e.page, "BoardMetrics", { projectId: e.projectId });
+  expect(metrics.ok).toBe(true);
+  const cards = (metrics.ok ? (metrics.value as { cards: { cardId: string; testRuns: { precheck?: boolean; passed: boolean | null }[] }[] }).cards : []);
+  const testRuns = cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? [];
+  expect(testRuns).toEqual([expect.objectContaining({ precheck: true, passed: true })]);
+  evidence("precheck-card-run-gets-result", { sandboxedRefused: true, result: result.result, reportInWorktree: true, counted: true });
+});

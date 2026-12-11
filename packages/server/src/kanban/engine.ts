@@ -10,6 +10,7 @@ import {
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
+  PRECHECK_RUNS_PER_ROUND,
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
   AUTO_PIPELINE_DEFAULT,
@@ -94,6 +95,7 @@ import { ChatService, type TurnCaller, type TurnOrigin, WORKTREE_MISSING_MESSAGE
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardPrechecks from "../db/card-prechecks.js";
 import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
@@ -246,6 +248,17 @@ import {
   movesResetRounds,
 } from "./pipeline.js";
 import {
+  PRECHECK_BUSY,
+  PRECHECK_NO_WORKTREE,
+  PRECHECK_NOT_A_CARD_RUN,
+  precheckActivityLine,
+  precheckGateRefusal,
+  precheckRefusal,
+  type PrecheckResult,
+  precheckResultOf,
+  precheckRowOf,
+} from "./precheck.js";
+import {
   continuePrompt,
   firstPrompt,
   reviewFixPrompt,
@@ -267,6 +280,7 @@ import {
   type SuiteGrant,
   type SuiteOutcome,
   type SuitePlan,
+  type SuiteSpec,
 } from "./test-run.js";
 import {
   appKeyOf,
@@ -429,6 +443,9 @@ const NEVER_SENT_REV = -1;
  * the project root). Under `.aftermath/`, which the app's own exclude line keeps out of git.
  */
 const SUITE_OUTPUT_DIR = ".aftermath/e2e";
+/** 2026-12-11: a pre-review e2e run's id prefix, and where its newest report is kept in the card's worktree (out of git). */
+const PRECHECK_ID_PREFIX = "precheck-";
+export const PRECHECK_REPORT_DIR = ".aftermath/e2e-precheck";
 /** Without a data dir (never in the app): kept reports stay under the output dir. */
 const KEPT_FALLBACK_DIR = "kept";
 /** 2026-12-10: the nightly's kept reports (`<dataDir>/test-reports/main-nightly-<runId>`), newest few kept. */
@@ -573,9 +590,13 @@ export interface SuiteHolder {
   wholeWait?: () => void;
 }
 
-/** 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`). */
+/**
+ * 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`);
+ * 2026-12-11: also a card's pre-review e2e run (`runPrecheck`, kind `precheck`): the same slots,
+ * the same line for a test slot.
+ */
 interface MainSuiteHolder extends SuiteHolder {
-  readonly kind: "main";
+  readonly kind: "main" | "precheck";
   readonly appKey: string | null;
   /** Set while it waits for a test slot: called once one is taken for it (`grantMainWaiting`). */
   slotGo?: () => void;
@@ -973,6 +994,32 @@ export interface KanbanEngineShape {
    * test slots, App URL key and whole-suite slot as a card's run. `onWaiting(true)` while it waits
    * for a test slot, `(false)` once it has one. Interrupting it kills the suite's process tree.
    */
+  /**
+   * 2026-12-11 (`board_run_e2e`): the card run whose turn `threadId`/`turnId` is running asks for
+   * the e2e tests its change affects, before review. The project's E2E command runs in the card's
+   * worktree outside the sandbox (only with "Run the test suite outside the sandbox" on, and a
+   * change the diff gates pass), on the shared test slots, App URL key and whole-suite slot, at
+   * most `PRECHECK_RUNS_PER_ROUND` per run, one at a time per card. Ends with the suite: its
+   * tree is dead. Stopped (every process closed) when the card's run ends first. Never moves the
+   * card; the Test stage still runs after review.
+   */
+  readonly runPrecheck: (p: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly agentLabel: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
+  /**
+   * `runPrecheck` for a card run the caller already knows (the engine tests' entry; the tool always
+   * resolves the run from its own turn). A run of that id live in this engine must be `cardId`'s,
+   * and ending it stops the suite; the kind decides as for `runPrecheck` (the phase is `running`).
+   */
+  readonly runPrecheckFor: (p: {
+    readonly runId: string;
+    readonly cardId: string;
+    readonly projectId: string;
+    readonly kind: CardRunKind;
+    readonly agentLabel: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -1615,6 +1662,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * slot, first come first served, granted before any queued card run is claimed.
      */
     const mainSuites = new Map<string, MainSuiteHolder>();
+    /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
+    const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
     const mainWaiting: MainSuiteHolder[] = [];
     const takeMainSlot = (h: MainSuiteHolder): boolean => {
       if (h.appKey !== null && testKeys.heldByOther(h.appKey, h)) return false;
@@ -1660,6 +1709,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const dataDir = opts.dataDir;
       yield* Effect.promise(() => openSuitePids(dataDir));
     }
+    // 2026-12-11: pre-review e2e runs a stopped server left open never ended (their trees are the
+    // boot sweep's): closed as stopped.
+    yield* CardPrechecks.closeLeftovers(new Date().toISOString()).pipe(withDb, Effect.catchCause(() => Effect.void));
     // Hotfix 2026-12-09: the server's orphan sweep (`orphan-suites.ts`) kills an orphaned process
     // in an existing card worktree only when it is one of THIS server's card worktrees (review
     // round 3: another Aftermath, an e2e instance or a second dev server, knows nothing of the
@@ -1873,6 +1925,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.threadId !== null && reviewThreads.get(run.threadId) === run.id) reviewThreads.delete(run.threadId);
         if (run.phase !== "suite") releaseTest(run);
+        // 2026-12-11: a pre-review e2e run its turn asked for ends with the run (its tree killed).
+        const pre = prechecks.get(run.cardId);
+        if (pre !== undefined && pre.runId === run.id && pre.fiber !== undefined) Effect.runFork(Fiber.interrupt(pre.fiber));
         // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
         if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
@@ -5614,57 +5669,191 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
         const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
         const holder: MainSuiteHolder = { kind: "main", id: p.id, projectId: p.projectId, appKey: appKeyOf(app) };
-        mainSuites.set(p.id, holder);
-        return yield* Effect.gen(function* () {
-          // A test slot like any card's run (and its App URL's key), or wait in line for one.
-          if (dispatchHeld || !takeMainSlot(holder)) {
-            yield* p.onWaiting(true);
-            yield* changed(ALL_PROJECTS);
-            yield* Effect.callback<void>((resume) => {
-              holder.slotGo = () => {
-                holder.slotGo = undefined;
-                resume(Effect.void);
-              };
-              mainWaiting.push(holder);
-              return Effect.sync(() => {
-                const at = mainWaiting.indexOf(holder);
-                if (at !== -1) mainWaiting.splice(at, 1);
-              });
-            });
-            yield* p.onWaiting(false);
-          }
+        if (reportsRoot !== null) {
+          const root = reportsRoot;
+          yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
+        }
+        return yield* runHeldSuite(holder, {
+          dir,
+          command,
+          app,
+          baseMs,
+          outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
+          reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
+          extraEnv: { [E2E_NIGHTLY_ENV]: "1" },
+          // The whole suite: its plan takes the one whole-suite slot (or waits for it).
+          onWaiting: p.onWaiting,
+        }).pipe(Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)));
+      });
+
+    /**
+     * A suite outside the card's Test stage (the nightly on main, a card's pre-review run): a test
+     * slot like any card's run (and its App URL's key), or wait in line for one; then the suite,
+     * its plan asking for the whole-suite slot when it needs it. Every slot and key it held is given
+     * back once its tree is dead.
+     */
+    const runHeldSuite = (
+      holder: MainSuiteHolder,
+      p: {
+        readonly dir: string;
+        readonly command: string;
+        readonly app: SuiteSpec["app"];
+        readonly baseMs: number;
+        readonly outputRel: string;
+        readonly reportDir: string;
+        readonly extraEnv: Readonly<Record<string, string>>;
+        readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+      },
+    ): Effect.Effect<SuiteOutcome> =>
+      Effect.gen(function* () {
+        mainSuites.set(holder.id, holder);
+        if (dispatchHeld || !takeMainSlot(holder)) {
+          yield* p.onWaiting(true);
           yield* changed(ALL_PROJECTS);
-          yield* log(`nightly suite ${p.id} runs on main (project ${p.projectId})`);
-          if (reportsRoot !== null) {
-            const root = reportsRoot;
-            yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
-          }
-          let parallelSuites = 1;
-          parallelSuites += suitesSharing(
-            [...runs.values()].filter((r) => r.kind === "test" && r.phase === "suite"),
-            (r) => wholeSuite.waiting(r),
-          );
-          for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
-          holder.workers = suiteWorkersFor(parallelSuites);
-          return yield* runSuite({
-            cwd: dir,
-            command,
-            outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
-            reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
-            timeoutMs: suiteTimeoutOf(baseMs, parallelSuites, true),
-            app,
-            sandbox: null,
-            extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), [E2E_NIGHTLY_ENV]: "1" },
-            workers: holder.workers,
-            // The whole suite: its plan takes the one whole-suite slot (or waits for it).
-            plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, baseMs),
+          yield* Effect.callback<void>((resume) => {
+            holder.slotGo = () => {
+              holder.slotGo = undefined;
+              resume(Effect.void);
+            };
+            mainWaiting.push(holder);
+            return Effect.sync(() => {
+              const at = mainWaiting.indexOf(holder);
+              if (at !== -1) mainWaiting.splice(at, 1);
+            });
           });
+          yield* p.onWaiting(false);
+        }
+        yield* changed(ALL_PROJECTS);
+        let parallelSuites = 1;
+        parallelSuites += suitesSharing(
+          [...runs.values()].filter((r) => r.kind === "test" && r.phase === "suite"),
+          (r) => wholeSuite.waiting(r),
+        );
+        for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
+        holder.workers = suiteWorkersFor(parallelSuites);
+        return yield* runSuite({
+          cwd: p.dir,
+          command: p.command,
+          outputRel: p.outputRel,
+          reportDir: p.reportDir,
+          timeoutMs: suiteTimeoutOf(p.baseMs, parallelSuites, true),
+          app: p.app,
+          sandbox: null,
+          extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
+          workers: holder.workers,
+          plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, p.baseMs),
+        });
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => releaseMain(holder)).pipe(
+            Effect.andThen(changed(ALL_PROJECTS)),
+            Effect.andThen(Effect.forkIn(promote, scope)),
+          ),
+        ),
+      );
+
+    /** The live card run whose running turn is `turnId` on `threadId`. */
+    const runOfTurn = (threadId: string, turnId: string): LiveRun | null => {
+      for (const r of runs.values()) if (r.threadId === threadId && r.turnId === turnId) return r;
+      return null;
+    };
+
+    const runPrecheck: KanbanEngineShape["runPrecheck"] = (p) =>
+      Effect.suspend(() => {
+        const live = runOfTurn(p.threadId, p.turnId);
+        if (live === null) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
+        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel);
+      });
+
+    const runPrecheckFor: KanbanEngineShape["runPrecheckFor"] = (p) =>
+      Effect.suspend(() => {
+        const live = runs.get(p.runId);
+        if (live !== undefined && live.cardId !== p.cardId) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
+        return precheckFor(
+          { id: p.runId, cardId: p.cardId, projectId: p.projectId, kind: p.kind, phase: "running" },
+          () => live === undefined || runs.get(p.runId) === live,
+          p.agentLabel,
+        );
+      });
+
+    /**
+     * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
+     * project's settings, the worktree and the diff gates, then the suite on the shared slots.
+     * `alive`: the card run is still live (else the suite is stopped before it runs).
+     */
+    const precheckFor = (
+      run: Pick<LiveRun, "id" | "cardId" | "projectId" | "kind" | "phase">,
+      alive: () => boolean,
+      agentLabel: string,
+    ): Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }> =>
+      Effect.gen(function* () {
+        const used = yield* CardPrechecks.countForRun(run.id).pipe(withDb);
+        const settings = yield* readTestSettings(run.projectId).pipe(withDb);
+        const refusal = precheckRefusal({ run, busy: prechecks.has(run.cardId), used, unsandboxed: settings.suiteUnsandboxed });
+        if (refusal !== null) return { refused: refusal };
+        // Taken with no yield since the check above: a second call of the same card is refused.
+        if (prechecks.has(run.cardId)) return { refused: PRECHECK_BUSY };
+        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> } = { runId: run.id };
+        prechecks.set(run.cardId, entry);
+        return yield* Effect.gen(function* () {
+          const w = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+          if (w === null) return { refused: PRECHECK_NO_WORKTREE };
+          // The Test stage's own folder, config and command: the suite selects the same tests.
+          const folder = safeProjectFolder(settings.projectFolder);
+          if (folder === null) return { refused: E2E_FOLDER_OUTSIDE_COPY };
+          const dir = folder === "" ? w.path : join(w.path, folder);
+          if (!(yield* Effect.promise(() => staysInside(w.path, dir)))) return { refused: E2E_FOLDER_OUTSIDE_COPY };
+          const configFile = yield* detectConfig(dir);
+          if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
+          // The card's code runs outside the sandbox only when its change passes the diff gates.
+          const gates = yield* cardGates(run.cardId, { path: w.path, baseSha: w.baseSha });
+          const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
+          if (gateRefusal !== null) return { refused: gateRefusal };
+          yield* Effect.promise(loginPathReady);
+          const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+          const app =
+            settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
+          const id = `${PRECHECK_ID_PREFIX}${randomUUID()}`;
+          // The newest report only, in the card's own worktree (under `.aftermath/`, out of git):
+          // the agent reads it and its screenshots there.
+          const reportDir = join(w.path, PRECHECK_REPORT_DIR);
+          yield* Effect.promise(() => rm(reportDir, { recursive: true, force: true }).catch(() => undefined));
+          yield* CardPrechecks.start({ id, cardId: run.cardId, projectId: run.projectId, runId: run.id, at: now() }).pipe(withDb);
+          yield* log(`card run ${run.id} pre-review e2e run ${id} starts`);
+          const holder: MainSuiteHolder = { kind: "precheck", id, projectId: run.projectId, appKey: appKeyOf(app) };
+          const fiber = yield* FiberSet.run(
+            starts,
+            runHeldSuite(holder, {
+              dir,
+              command,
+              app,
+              baseMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
+              outputRel: `${SUITE_OUTPUT_DIR}/${id}`,
+              reportDir,
+              extraEnv: {},
+              onWaiting: () => Effect.void,
+            }),
+          );
+          entry.fiber = fiber;
+          // The card's run ended while the suite was being set up: it never runs.
+          if (!alive()) yield* Fiber.interrupt(fiber);
+          const exit = yield* Fiber.await(fiber);
+          const outcome = Exit.isSuccess(exit) ? exit.value : null;
+          yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
+          const result = precheckResultOf(outcome, PRECHECK_RUNS_PER_ROUND - (used + 1));
+          yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
+          yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
+            withDb,
+            Effect.catchCause(() => Effect.void),
+          );
+          yield* changed(run.projectId);
+          return { result };
         }).pipe(
+          // The card may ask again once this run (and its suite's tree) is over.
           Effect.ensuring(
-            Effect.sync(() => releaseMain(holder)).pipe(
-              Effect.andThen(changed(ALL_PROJECTS)),
-              Effect.andThen(Effect.forkIn(promote, scope)),
-            ),
+            Effect.sync(() => {
+              if (prechecks.get(run.cardId) === entry) prechecks.delete(run.cardId);
+            }),
           ),
         );
       });
@@ -6711,6 +6900,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       batchFollowUps,
       reportMainRed,
       runMainSuite,
+      runPrecheck,
+      runPrecheckFor,
       stopForOwner,
       resumeNow,
       resumeAllPaused,
