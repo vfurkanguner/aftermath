@@ -15,7 +15,8 @@
     "package": "node scripts/package.mjs",
     "e2e:dev": "vp run build && AFTERMATH_E2E_TARGET=dev node e2e/run.mjs",
     "e2e:board": "node scripts/board-e2e.mjs",
-    "test:board-e2e": "node --test scripts/board-e2e/"
+    "test:board-e2e": "node --test scripts/board-e2e/",
+    "test:signing": "node --test scripts/signing.test.mjs"
   },
   "devDependencies": {
     "@electron/asar": "4.3.4",

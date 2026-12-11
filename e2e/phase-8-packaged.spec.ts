@@ -27,6 +27,7 @@ import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
+import { signatureOf } from "../scripts/signing.mjs";
 import { SETUP_HEAD_ENV } from "./helpers/global-setup";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { E2E_HIDDEN_ENV, isolatedHomeEnv, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
@@ -583,10 +584,12 @@ test("codesign-and-fuses", async () => {
   const t = "codesign-and-fuses";
   const verify = capture(CODESIGN, ["--verify", "--deep", "--strict", APP_PATH]);
   expect(verify.status, verify.stderr).toBe(0);
-  const details = capture(CODESIGN, ["-dv", APP_PATH]);
+  const details = capture(CODESIGN, ["-dvv", APP_PATH]);
   const detailText = `${details.stdout}${details.stderr}`;
   const flags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(detailText)?.[1]?.split(",") ?? [];
-  expect(detailText).toContain("Signature=adhoc");
+  // Ad hoc, or a stable certificate (scripts/signing.mjs) so macOS keeps privacy grants across updates.
+  const signature = signatureOf(detailText);
+  expect(signature, "signed ad hoc or by a certificate").toBeDefined();
   expect(flags).toContain("runtime");
   const ents = capture(CODESIGN, ["-d", "--entitlements", "-", "--xml", APP_PATH]);
   const entKeys = [...ents.stdout.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]!).sort();
@@ -642,7 +645,7 @@ test("codesign-and-fuses", async () => {
 
   evidence(t, {
     codesignVerifyDeepStrict: verify.status === 0,
-    signatureAdhoc: detailText.includes("Signature=adhoc"),
+    signature,
     flags,
     entitlements: entKeys,
     fuses: shippedWire,
