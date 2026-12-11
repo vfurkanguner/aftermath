@@ -12,7 +12,8 @@ import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
 import { OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { initKeychain, installSecretsIpc, launchSecrets, writeMcpSecrets } from "./keychain.js";
+import { resolveAuthUrl } from "./auth-url.js";
+import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installPowerEvents } from "./power-events.js";
 import { installBrowserIpc } from "./browser/install.js";
@@ -177,6 +178,11 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
     server?.post({ type: "mcp-secrets-kept", kept: writeMcpSecrets(m.values) });
     return;
   }
+  // Account sign-in (spec 2026-12-11): the Worker refresh token, kept in the Keychain (never logged).
+  if (m.type === "account-token") {
+    writeAccountToken(m.refreshToken);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
@@ -192,7 +198,6 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
 /** Everything this Mac's own window gets once it is open (the first one and every reopen). */
 const installWindow = (opened: BrowserWindow): void => {
   window = opened;
-  installSecretsIpc(opened, (m) => server?.post(m));
   installAuthUrlIpc(opened);
   installRemoteWindowIpc(opened);
   installLocalNetworkSettingsIpc(opened);
@@ -256,7 +261,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
-      server = await superviseServer(APP_VERSION, { ...profile, secrets: launchSecrets }, onServerStopped, {
+      server = await superviseServer(APP_VERSION, { ...profile, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
         onShellMessage,
         onReady: () => queueMicrotask(sendWindowState),
       });

@@ -44,7 +44,7 @@ import {
   type PairingAuth,
   pair,
   proxySession,
-  signInGoogle,
+  signInAccount,
   turnOn,
 } from "./helpers/phase14-pairing";
 import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
@@ -99,7 +99,7 @@ const AYSE_DEVICE = "Ayşe's MacBook Air";
 const RENAMED = "Ayşe Yılmaz";
 /** A forged actor a payload names (attribution-chat-and-approvals): the host must ignore it. */
 const FORGED_NAME = "Mallory";
-/** The rig can take a while: three apps, three sign-ins, two Google rounds, two approvals. */
+/** The rig can take a while: three apps, three sign-ins, two account rounds, two approvals. */
 const RIG_MS = 240_000;
 const TEST_MS = 120_000;
 /** A card titled `hang …` runs the scripted `hang` fixture: its turn stays running until stopped. */
@@ -147,7 +147,7 @@ const launch = (name: InstanceName, type: string, extra: Record<string, string> 
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: type,
-      AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: auth!.issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...extra,
     },
@@ -167,9 +167,9 @@ const rig = async (): Promise<Rig> => {
   const b = await launch("B", type);
   const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
   try {
-    await signInGoogle(auth, a, "owner");
-    await signInGoogle(auth, b, "owner");
-    await signInGoogle(auth, c, "ayse");
+    await signInAccount(auth, a, "owner");
+    await signInAccount(auth, b, "owner");
+    await signInAccount(auth, c, "ayse");
     const host = await turnOn(a);
     // alpha: A's fixture repo, its first project.
     const alpha = String(query(a, `SELECT id FROM projects ORDER BY rowid LIMIT 1`)[0]!.id);

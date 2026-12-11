@@ -213,15 +213,12 @@ export interface ServerConfig {
   /** E2E only (`AFTERMATH_TEST_ADB_EMU_SCAN=1`): Aftermath's adb server scans for emulators, to prove its scope gate. */
   readonly testAdbEmuScan: boolean | undefined;
   /**
-   * E2E only (`AFTERMATH_TEST_OIDC_DISCOVERY`, a loopback `http://127.0.0.1:<port>/…` or
-   * `http://localhost:<port>/…` URL): the fake issuer's discovery document Google sign-in uses.
+   * Account sign-in (spec 2026-12-11): the auth Worker's URL, from the desktop main (the build's
+   * `AFTERMATH_AUTH_URL`, the runtime env winning) or, for the standalone server, this process's
+   * `AFTERMATH_AUTH_URL`. An `https://` origin, or a loopback `http://` one (development, the E2E
+   * fake Worker). Undefined: no account sign-in anywhere.
    */
-  readonly testOidcDiscovery: string | undefined;
-  /**
-   * E2E only (`AFTERMATH_TEST_EMAIL_API`, a loopback URL like the discovery one): the fake
-   * Cloudflare API base magic links and test mails go to instead of Cloudflare's.
-   */
-  readonly testEmailApi: string | undefined;
+  readonly authUrl: string | undefined;
   /** E2E only (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`, 1..`AUTH_ATTEMPT_TTL_MS`): a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE`): while this file exists, storing a passkey fails. */
@@ -300,6 +297,8 @@ export interface Launch {
   readonly dataDir?: string;
   /** Unset (a parent that said nothing) is treated as `packaged`: every test switch inert. */
   readonly profile?: Profile;
+  /** The auth Worker's URL the desktop main resolved (build-time, runtime env winning). */
+  readonly authUrl?: string;
 }
 
 /**
@@ -309,7 +308,7 @@ export interface Launch {
  */
 export const readConfig = (
   env: NodeJS.ProcessEnv,
-  launch: Pick<Launch, "dataDir" | "profile"> = {},
+  launch: Pick<Launch, "dataDir" | "profile" | "authUrl"> = {},
 ): ServerConfig => {
   const profile: Profile = launch.profile ?? "packaged";
   const version = env.AFTERMATH_VERSION || "0.0.0";
@@ -345,8 +344,7 @@ export const readConfig = (
       testNoAdbFile: undefined,
       testAdbSourceProperties: undefined,
       testAdbEmuScan: undefined,
-      testOidcDiscovery: undefined,
-      testEmailApi: undefined,
+      authUrl: authUrlOf(launch.authUrl ?? env.AFTERMATH_AUTH_URL),
       testAuthAttemptTtlMs: undefined,
       testFailPasskeyInsertFile: undefined,
       testRemoteBind: undefined,
@@ -400,8 +398,7 @@ export const readConfig = (
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
     testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),
     testAdbEmuScan: env.AFTERMATH_TEST_ADB_EMU_SCAN === "1" ? true : undefined,
-    testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
-    testEmailApi: testDiscoveryUrl(env.AFTERMATH_TEST_EMAIL_API)?.replace(/\/+$/, ""),
+    authUrl: authUrlOf(launch.authUrl ?? env.AFTERMATH_AUTH_URL),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
     testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,
@@ -485,11 +482,20 @@ const testDeviceName = (raw: string | undefined): string | undefined =>
 const TEST_BONJOUR_TYPE = /^_aftermath-e2e-[a-z0-9-]{1,40}\._tcp$/;
 
 /** A loopback http URL with a port and a path (the fake issuer's discovery document); else `undefined`. */
-const DISCOVERY_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\/[A-Za-z0-9._~\/-]*$/;
-const testDiscoveryUrl = (raw: string | undefined): string | undefined => {
-  const match = DISCOVERY_URL.exec(raw ?? "");
-  if (match === null || Number(match[1]) > PORT_MAX) return undefined;
-  return raw;
+const LOOPBACK_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})$/;
+const HTTPS_HOST = /^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?$/;
+
+/**
+ * The auth Worker's URL as an origin with no trailing slash: `https://host[:port]`, or a loopback
+ * `http://127.0.0.1:<port>` / `http://localhost:<port>` (development and the E2E fake Worker).
+ * Anything else (a path, credentials, plain http elsewhere) is ignored: no account sign-in.
+ */
+export const authUrlOf = (raw: string | undefined): string | undefined => {
+  const value = (raw ?? "").trim().replace(/\/+$/, "");
+  if (value === "") return undefined;
+  const loopback = LOOPBACK_ORIGIN.exec(value);
+  if (loopback !== null) return Number(loopback[1]) > PORT_MAX ? undefined : value;
+  return HTTPS_HOST.test(value) ? value.toLowerCase() : undefined;
 };
 
 /** An integer 1..`AUTH_ATTEMPT_TTL_MS`; anything else is ignored. */

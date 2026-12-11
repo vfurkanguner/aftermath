@@ -14,7 +14,9 @@ const entry = process.env.AFTERMATH_DESKTOP_ENTRY === "preload" ? "preload" : "m
 export default defineConfig({
   // `electron dist/main.js` has no package.json at the app path, so app.getVersion() would
   // report Electron's version. The desktop version is baked in at build time instead.
-  define: { __AFTERMATH_VERSION__: JSON.stringify(version) },
+  // Account sign-in (spec 2026-12-11): the auth Worker's public URL is baked in from the build's
+  // `AFTERMATH_AUTH_URL` (empty: none); the runtime env wins (`src/auth-url.ts`). Never a secret.
+  define: { __AFTERMATH_VERSION__: JSON.stringify(version), __AFTERMATH_AUTH_URL__: JSON.stringify(process.env.AFTERMATH_AUTH_URL ?? "") },
   build: {
     ssr: true,
     target: "node22",

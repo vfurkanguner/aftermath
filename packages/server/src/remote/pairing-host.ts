@@ -1,5 +1,6 @@
 import { randomBytes, type ECDH } from "node:crypto";
 import {
+  ACCOUNT_DESKTOP_CLIENT,
   DEVICE_ID_BITS,
   P256_POINT_BYTES,
   PAIR_PROTOCOL_VERSION_V2,
@@ -27,7 +28,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
-import { verifyGoogleIdToken, type VerifiedGoogle } from "./google-verify.js";
+import { verifyAccountIdToken, type VerifiedAccount } from "./account-verify.js";
 import type { HostIdentity } from "./identity.js";
 import { commit, derivePushKey, idTokenNonce, makePushKex, qrMac, qrMacMatches, sas, sasV2 } from "./sas.js";
 
@@ -38,8 +39,9 @@ import { commit, derivePushKey, idTokenNonce, makePushKex, qrMac, qrMacMatches, 
  * 1. C → H `{ v: 1, deviceName, appVersion, account: { name, email, clientAccountId }, devicePub,
  *    commit }` (`commit` = SHA-256(clientNonce));
  * 2. H → C `{ hostId, hostPub, hostNonce, hostName }`;
- * 3. C → H `{ googleIdToken }`, only when the client's account has Google: a fresh token whose
- *    `nonce` is `base64url(SHA-256("aftermath-pair-v1" ‖ devicePub ‖ hostNonce))`;
+ * 3. C → H `{ accountIdToken }`, only when the client's account has its Aftermath account: a fresh
+ *    Worker ID token (`aud` `aftermath-desktop`) whose `nonce` is
+ *    `base64url(SHA-256("aftermath-pair-v1" ‖ devicePub ‖ hostNonce))`;
  * 4. C → H `{ clientNonce }`, checked against the commitment; both sides now show the code;
  * 5. C → H `{ confirm: "match" }` when C's user says "Codes match" (or `{ reject: "mismatch" }`,
  *    "Codes don't match"); the owner's Approve is accepted only after C's confirmation, a Deny any time;
@@ -48,13 +50,13 @@ import { commit, derivePushKey, idTokenNonce, makePushKex, qrMac, qrMacMatches, 
  * The window: `windowMs` (2 min), one request at a time (a second requester is told `busy`), closed
  * by one approval, three refusals (a Deny, a "Codes don't match"), Close, Off or a sign-out.
  * Nothing persists unless approved; every refusal appends a `deny` audit row with its reason. Owner
- * class only when a verified, nonce-bound Google `sub` equals the host owner's. Another person is
+ * class only when a verified, nonce-bound Worker `sub` equals the host owner's. Another person is
  * matched to its account by verified `sub`; otherwise the owner links it to a known person ("Same
  * person as …") or makes a new account. Nonces and the ID token are never logged or stored.
  *
  * Pairing v2 (iPhone spec §5.2), `hello.v = 2`, a phone: `{ v: 2, deviceName, appVersion,
  * deviceKind: "phone", devicePubAlg: "p256", devicePub, pushKexPub, commit, qrMac? }`; step 2 adds
- * `hostPushKexPub`; no Google round; the code is `sasV2`. A `qrMac` keyed with the token of a window
+ * `hostPushKexPub`; no account round; the code is `sasV2`. A `qrMac` keyed with the token of a window
  * opened by "Pair a phone" makes the request the owner's (`verification: "qr"`); without one (or a
  * wrong one) it is another person's, as an unverified Mac. An approval stores the key algorithm, the
  * device kind and the push key derived from both key-agreement keys (sealed). The QR token is never
@@ -370,7 +372,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
             if (taken.length > 0) sub = null;
           }
           yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at)
-            VALUES (${accountId}, ${request.kind}, ${a.name}, ${a.email}, ${sub}, ${request.verification === "google" ? 1 : 0}, ${now})`;
+            VALUES (${accountId}, ${request.kind}, ${a.name}, ${a.email}, ${sub}, ${request.verification === "account" ? 1 : 0}, ${now})`;
         }
         // Review I1: the ticked projects are added in this transaction, for a new or an existing
         // account alike: atomic with the device, add-only (never a read-then-replace that could undo
@@ -544,8 +546,8 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const left = () => Math.max(0, revealBy - Date.now());
       let reply = yield* next(left());
       let idToken: string | undefined;
-      if (hello.phone === undefined && reply.kind === "msg" && typeof reply.value?.googleIdToken === "string") {
-        idToken = reply.value.googleIdToken;
+      if (hello.phone === undefined && reply.kind === "msg" && typeof reply.value?.accountIdToken === "string") {
+        idToken = reply.value.accountIdToken;
         reply = yield* next(Math.min(PAIR_STEP_TIMEOUT_MS, left()));
       }
       if (reply.kind === "end") return reply.end;
@@ -556,19 +558,20 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       // A wrong commitment is the peer's own failure: refused, never counted (review M3b).
       if (commit(clientNonce) !== hello.commit) return yield* refused(session, "mismatch", false, "commitment").pipe(Effect.as<End>({ kind: "refused", reason: "mismatch" }));
 
-      // Review I1: the token's `aud` must be this host's own Google client id, nothing else. A host
-      // with no Google client verifies nobody ("not verified"), so it never classes an owner.
-      let verified: VerifiedGoogle | undefined;
-      const google = yield* deps.auth.googleVerification;
-      if (idToken !== undefined && google.clientId !== undefined) {
-        verified = yield* verifyGoogleIdToken(idToken, {
-          discoveryUrl: google.discoveryUrl,
-          clientId: google.clientId,
+      // Review I1: the token's `aud` must be the desktop client (`aftermath-desktop`) of this host's own
+      // auth Worker, nothing else. A host with no auth Worker verifies nobody ("not verified"), so it
+      // never classes an owner.
+      let verified: VerifiedAccount | undefined;
+      const verification = yield* deps.auth.accountVerification;
+      if (idToken !== undefined && verification.discoveryUrl !== undefined) {
+        verified = yield* verifyAccountIdToken(idToken, {
+          discoveryUrl: verification.discoveryUrl,
+          clientId: ACCOUNT_DESKTOP_CLIENT,
           expectedNonce: idTokenNonce(hello.devicePub, hostNonce),
         }).pipe(Effect.option, Effect.map((o) => (o._tag === "Some" ? o.value : undefined)));
       }
       const owner = yield* deps.auth.owner;
-      const ownerSub = owner._tag === "Some" ? owner.value.googleSub : null;
+      const ownerSub = owner._tag === "Some" ? owner.value.accountSub : null;
       // A phone that scanned this window's QR code is the owner's device (iPhone spec §5.2): the token
       // travelled optically from the owner's unlocked screen. A wrong MAC goes on as another person.
       const qrToken = current.qrToken;
@@ -581,7 +584,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         qrMacMatches(qrMac(qrToken, { hostId: identity.hostId, alg: phone.alg, devicePub: hello.devicePub, pushKexPub: phone.pushKexPub }), phone.qrMac);
       if (phone !== undefined && phone.qrMac !== undefined && !qrOwner) current.peerFailures.qr += 1;
       const kind: PairedAs = qrOwner || (verified !== undefined && ownerSub !== null && verified.sub === ownerSub) ? "owner" : "person";
-      // The QR owner lands on the owner's account, found by the owner's own `sub` (when Google is set up).
+      // The QR owner lands on the owner's account, found by the owner's own `sub` (when it has one).
       const matchSub = qrOwner ? ownerSub : (verified?.sub ?? null);
       const holders =
         matchSub === null
@@ -616,7 +619,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       session.request = {
         requestId: randomId(ACCOUNT_ID_BYTES),
         account: { name, email },
-        verification: qrOwner ? "qr" : verified === undefined ? "none" : "google",
+        verification: qrOwner ? "qr" : verified === undefined ? "none" : "account",
         kind,
         ...(phone === undefined ? {} : { deviceKind: "phone" as const }),
         matchedAccountId: matchedId,

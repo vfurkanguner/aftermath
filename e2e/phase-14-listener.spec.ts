@@ -27,7 +27,8 @@
 //   `dns-sd` of ours may be left.
 //
 // Each test runs its instance on a fresh scratch HOME, data dir and Keychain stand-in, window hidden,
-// signed in (when it needs to be) through the fake issuer and a headless capture browser.
+// signed in (when it needs to be) to an Aftermath account through the fake auth Worker and a
+// headless capture browser.
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -39,7 +40,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapConnectionFor, tapLines } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
@@ -90,7 +91,7 @@ const ABSENT_WAIT_MS = 3_000;
 
 const SECTION_TITLE = "Remote access";
 const COPY_SIGN_IN_FIRST = "Sign in to turn on remote access";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 
@@ -186,11 +187,11 @@ const listenersOf = (pid: number): string[] => {
 const portOf = (listener: string): number => Number(listener.slice(listener.lastIndexOf(":") + 1));
 
 const authEnv = (): Record<string, string> => {
-  if (issuer === undefined) throw new Error("no fake issuer");
-  return { AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
+  if (issuer === undefined) throw new Error("no fake auth Worker");
+  return { AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
 };
 
-/** A remote-ready instance: loopback bind, its own service type, a LAN tap, the fake issuer. */
+/** A remote-ready instance: loopback bind, its own service type, a LAN tap, the fake auth Worker. */
 const launchHost = async (opts: { auth?: boolean; env?: Record<string, string> } = {}) => {
   const type = testType();
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-lan-"));
@@ -219,15 +220,12 @@ const remoteSection = async (page: Page): Promise<Locator> => {
   return section;
 };
 
-/** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
+/** Settings → Sign-in, then a full Aftermath account sign-in as the owner. */
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   const url = (await capturedUrls(inst)).at(-1)!;
   issuer!.setNextLogin("owner");

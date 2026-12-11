@@ -17,7 +17,7 @@ import { type Browser, type BrowserContext, type CDPSession, chromium, type Page
  *
  * It also records every `Set-Cookie` value the app's server sends under Better Auth's session
  * cookie (`sessionTokens`, for the secret scans), the OAuth `state` of every redirect to the issuer
- * and every Google callback URL (`states`, `callbackUrls`, for the forged and replayed callback
+ * and every account callback URL (`states`, `callbackUrls`, for the forged and replayed callback
  * tests). Those last two are test data only: never written to evidence.
  */
 
@@ -32,8 +32,8 @@ export const CAPTURE_BROWSER_INSTALL = `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers p
 const SESSION_COOKIE = /(?:^|\s|,)(?:__Secure-)?better-auth\.session_token=([^;,\s]*)/g;
 /** The attempt cookies `/auth/begin` sets (`aftermath_auth_*`; their value is a per-ceremony secret, for the scans). */
 const ATTEMPT_COOKIE = /(?:^|\s|,)aftermath_auth_[a-z]+=([^;,\s]+)/g;
-/** The spec's Google redirect (`/api/auth/oauth2/callback/google`). */
-const CALLBACK_PATH = "/api/auth/oauth2/callback/google";
+/** The account sign-in redirect (`/api/auth/oauth2/callback/aftermath`). */
+const CALLBACK_PATH = "/api/auth/oauth2/callback/aftermath";
 const NAVIGATION_MS = 15_000;
 
 /** The headless shell this Playwright launches, inside `CAPTURE_BROWSERS_DIR`. */
@@ -83,7 +83,7 @@ export type CaptureBrowser = {
   attemptCookies(): string[];
   /** The `state` of every redirect the app sent to the issuer, oldest first (test data only). */
   states(): string[];
-  /** Every Google callback URL the browser requested, query included (test data only). */
+  /** Every account callback URL the browser requested, query included (test data only). */
   callbackUrls(): string[];
   /**
    * Every response the browser got, as `<status> <origin><path>` plus its `error` query value if

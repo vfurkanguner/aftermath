@@ -255,12 +255,21 @@ export const initiate = async (socket: Duplex, o: InitiateOptions): Promise<Encr
   }
 };
 
+/** What `authorize` admits: a device id, or a device id and message 2's payload (an account admission's answer). */
+export type Authorized = string | { readonly deviceId: string; readonly reply: Buffer };
+
+/** The most message 1's payload may carry (an account admission: a Worker ID token and the phone's keys). */
+export const MESSAGE1_PAYLOAD_MAX = 8 * 1024;
+
 export interface RespondOptions {
   readonly prologue: Buffer;
   readonly s: X25519KeyPair;
   readonly timeoutMs: number;
-  /** The paired, live device holding this static; undefined refuses (nothing is sent). */
-  readonly authorize: (remoteStatic: Buffer) => Promise<string | undefined>;
+  /**
+   * The paired, live device holding this static, given message 1's payload (empty for every paired
+   * device; an account admission's request otherwise); undefined refuses (nothing is sent).
+   */
+  readonly authorize: (remoteStatic: Buffer, payload: Buffer) => Promise<Authorized | undefined>;
   readonly rekey?: RekeyPolicy;
   /** E2E only: the decrypted bytes each way (set before any byte is delivered). */
   readonly observe?: ((dir: "in" | "out", chunk: Buffer) => void) | undefined;
@@ -270,12 +279,13 @@ export interface RespondOptions {
 export const respond = async (socket: Duplex, o: RespondOptions): Promise<NoiseDuplex> => {
   try {
     const { frame: m1, rest } = await readFrame(socket, EMPTY, o.timeoutMs);
-    if (m1.length !== IK_MESSAGE1_BYTES) throw new NoiseRefused("bad message 1");
+    if (m1.length < IK_MESSAGE1_BYTES || m1.length > IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX) throw new NoiseRefused("bad message 1");
     const hs = new IkResponder({ prologue: o.prologue, s: o.s });
-    const { remoteStatic } = hs.readMessage1(m1);
-    const deviceId = await o.authorize(remoteStatic);
-    if (deviceId === undefined || socket.destroyed) throw new NoiseRefused("unknown static");
-    const { message, session } = hs.writeMessage2();
+    const { remoteStatic, payload } = hs.readMessage1(m1);
+    const authorized = await o.authorize(remoteStatic, payload);
+    if (authorized === undefined || socket.destroyed) throw new NoiseRefused("unknown static");
+    const deviceId = typeof authorized === "string" ? authorized : authorized.deviceId;
+    const { message, session } = hs.writeMessage2(typeof authorized === "string" ? undefined : authorized.reply);
     socket.write(frame(message));
     const duplex = new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY);
     duplex.observe = o.observe;

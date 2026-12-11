@@ -1,7 +1,7 @@
 import { REVIEW_THREAD_TITLE_PREFIX, TITLE_MAX } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { authMethodsMigration, authMigration } from "./auth-schema.js";
+import { authAccountMigration, authMethodsMigration, authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { boardReportsMigration } from "./board-reports.js";
@@ -1314,4 +1314,5 @@ export const migrations = {
   "0058_card_metrics": cardMetricsMigration,
   "0059_board_reports": boardReportsMigration,
   "0060_card_prechecks": cardPrechecksMigration,
+  "0061_auth_account": authAccountMigration,
 };

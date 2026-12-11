@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { APPLE_DISCOVERY_URL, BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
+import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -176,10 +176,8 @@ export interface StartServerOptions {
   readonly testAdbSourceProperties?: string | undefined;
   /** E2E only: Aftermath's adb server scans for emulators (the scope gate's proof). */
   readonly testAdbEmuScan?: boolean | undefined;
-  /** E2E only: the fake issuer's discovery URL Google sign-in uses instead of Google's. */
-  readonly testOidcDiscovery?: string | undefined;
-  /** E2E only: the fake Cloudflare API base for magic links and test mails. */
-  readonly testEmailApi?: string | undefined;
+  /** Account sign-in: the auth Worker's URL (undefined: none). */
+  readonly authUrl?: string | undefined;
   /** E2E only: a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs?: number | undefined;
   /** E2E only: while this file exists, storing a passkey fails. */
@@ -416,11 +414,7 @@ export const startServer = (
       authServiceLayer({
         dataDir: opts.dataDir,
         secrets: opts.secrets,
-        discoveryUrl: opts.testOidcDiscovery ?? GOOGLE_DISCOVERY_URL,
-        // E2E: the fake issuer stands in for Apple too, reached directly (no relay, `query` mode).
-        appleDiscoveryUrl: opts.testOidcDiscovery ?? APPLE_DISCOVERY_URL,
-        appleDirect: opts.testOidcDiscovery !== undefined,
-        emailApiBase: opts.testEmailApi,
+        authUrl: opts.authUrl,
         attemptTtlMs: opts.testAuthAttemptTtlMs,
         failPasskeyInsertFile: opts.testFailPasskeyInsertFile,
       }),
@@ -726,6 +720,7 @@ export const startServer = (
         // Task 10: a revoke ends registered streams too; the owner hears of each new connection.
         registry: Context.get(access, RemoteAccessRegistry),
         notifyConnected: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName),
+        notifyAdmitted: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName, true),
         testFailEndPairingsFile: opts.testFailEndPairingsFile,
         // Tailscale spec: the installed client's view; an E2E run (test bind) never uses the real one.
         tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
