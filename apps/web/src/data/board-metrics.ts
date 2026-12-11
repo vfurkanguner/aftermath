@@ -1,4 +1,13 @@
-import { type BoardMetrics, type BoardReports, type CardMetrics, type MetricsLinkKey, type MetricsSpread, stallLinkKey } from "@aftermath/contracts";
+import {
+  type BoardMetrics,
+  type BoardReports,
+  type CardMetrics,
+  durationText,
+  type MetricsLinkKey,
+  type MetricsSpread,
+  stallLinkKey,
+  usdText,
+} from "@aftermath/contracts";
 import { call } from "./connection";
 
 /*
@@ -24,19 +33,8 @@ export const sinceOf = (range: MetricsRange, nowMs: number): string => {
   return new Date(nowMs - (range === "7d" ? 7 : 30) * DAY_MS).toISOString();
 };
 
-/** "45 s", "12 min", "3 h 5 min", "2 d 4 h" (the server's summary says it the same way). */
-export const durationText = (ms: number): string => {
-  const s = Math.round(Math.max(0, ms) / 1000);
-  if (s < 60) return `${s} s`;
-  const min = Math.round(s / 60);
-  if (min < 60) return `${min} min`;
-  const h = Math.floor(min / 60);
-  if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
-  const d = Math.floor(h / 24);
-  return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
-};
-
-export const usdText = (usd: number): string => (usd > 0 && usd < 0.005 ? "<$0.01" : `$${usd.toFixed(2)}`);
+// The same words as the server's summary and reports (one copy, in contracts).
+export { durationText, usdText };
 
 const NONE = "–";
 

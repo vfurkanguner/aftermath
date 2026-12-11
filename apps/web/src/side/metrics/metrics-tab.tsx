@@ -1,5 +1,6 @@
 import type { BoardMetrics, BoardReport, BoardReports, CardMetrics } from "@aftermath/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { pushNoticeToast } from "@/board/toast-store";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -189,10 +190,20 @@ export function MetricsTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const [reports, setReports] = useState<State<BoardReports>>({ load: "loading" });
   const [tick, setTick] = useState(0);
   const projectId = chat.projectId;
+  /** The project the held numbers and reports are of. */
+  const shownFor = useRef(projectId);
 
   useEffect(() => {
     let live = true;
-    setMetrics((s) => (s.load === "done" ? s : { load: "loading" }));
+    // Another project: nothing of the last one stays on screen (its numbers, its report and its
+    // switch, which would turn off that project's task) while this one's load runs or fails.
+    const switched = shownFor.current !== projectId;
+    shownFor.current = projectId;
+    if (switched) {
+      setReports({ load: "loading" });
+      setOpen(null);
+    }
+    setMetrics((s) => (!switched && s.load === "done" ? s : { load: "loading" }));
     void loadMetrics(projectId, range).then((r) => {
       if (live) setMetrics(r.ok ? { load: "done", value: r.value } : { load: "failed" });
     });
@@ -218,7 +229,10 @@ export function MetricsTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const toggleReports = useCallback(
     (enabled: boolean) => {
       if (reports.load !== "done" || reports.value.task === null) return;
-      void setReportTaskEnabled(reports.value.task.id, enabled).then(() => setTick((n) => n + 1));
+      void setReportTaskEnabled(reports.value.task.id, enabled).then((ok) => {
+        if (!ok) pushNoticeToast(enabled ? "Couldn't turn the daily report on" : "Couldn't turn the daily report off");
+        setTick((n) => n + 1);
+      });
     },
     [reports],
   );
