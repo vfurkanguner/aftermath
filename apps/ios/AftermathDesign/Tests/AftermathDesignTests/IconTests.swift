@@ -6,7 +6,7 @@ import XCTest
 /// Every semantic icon draws, in every weight the app uses, and the names shared with the desktop
 /// draw the same glyph there (`apps/web/src/components/ui/icon.tsx`).
 final class IconTests: XCTestCase {
-    /// The repo's root, from this file's path (`apps/ios/AftermathKit/Tests/AftermathDesignTests`).
+    /// The repo's root, from this file's path (`apps/ios/AftermathDesign/Tests/AftermathDesignTests`).
     static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
