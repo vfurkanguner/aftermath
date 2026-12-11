@@ -28,7 +28,7 @@
 // issuer, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -98,6 +98,9 @@ const TOOLS_TEXT = "tools please";
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
+const ATTACH_TEXT = "echo a pdf from the simulator";
+/** The rig's PDF: 2048 bytes, so the phone's chip reads "2 KB". */
+const PHONE_PDF_BYTES = 2048;
 const PUSH_TITLE = "Phone sim secret push";
 const PUSH_BODY = "Needs approval: Bash `pnpm test`";
 
@@ -492,6 +495,44 @@ test("ios-sim-new-chat", async () => {
   expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
+  await screenshot(a.page, t, "a-after");
+});
+
+// Any file from the phone (card "iPhone composer: attach any file"): Attach files adds a PDF to the
+// new chat as a chip with its name and size; Send uploads it through Begin/Append/CommitAttachment
+// and the host judges it `pdf` by its bytes; the first message carries it and the phone's thread
+// shows it as a file row. The system document picker runs out of process, so the rig's PDF stands
+// in for the pick (`-AftermathTestPickFile`, a Debug-only switch); the upload and send are real.
+// How this can fail: no Attach files button; the chip without the name or size; the upload sent
+// with a wrong mime or refused; the message without the attachment, or it judged other than `pdf`.
+test("ios-sim-attach-pdf", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-attach-pdf";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-phone-pdf-"));
+  const pdfName = "Phone spec.pdf";
+  const head = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+  writeFileSync(join(dir, pdfName), Buffer.concat([head, Buffer.alloc(PHONE_PDF_BYTES - head.length, 0x20)]));
+  const { phone, simShot } = startFlow(t, "testAttachFile", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_PDF_PATH: join(dir, pdfName),
+    AFTERMATH_E2E_PDF_SIZE: "2 KB",
+    AFTERMATH_E2E_ATTACH_TEXT: ATTACH_TEXT,
+  });
+  await phone.says("sent");
+  simShot("attach-file-thread");
+  await phone.passed();
+
+  type MadeThread = { id: string; title: string };
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === ATTACH_TEXT);
+  expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
+  const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
+  expect(userMessages).toHaveLength(1);
+  expect(userMessages[0]!.body.attachments).toEqual([
+    expect.objectContaining({ name: pdfName, kind: "pdf", mime: "application/pdf", size: PHONE_PDF_BYTES }),
+  ]);
+  rmSync(dir, { recursive: true, force: true });
   await screenshot(a.page, t, "a-after");
 });
 

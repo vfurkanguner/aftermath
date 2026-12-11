@@ -2,6 +2,7 @@ import AftermathDesign
 import AftermathKit
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A thread to open after a new chat was started (and the words, when its first message didn't go).
 struct OpenedThread: Hashable, Identifiable {
@@ -26,7 +27,8 @@ struct NewChatButton: View {
     }
 }
 
-/// The new-chat sheet (spec §12): the message first, focused with the keyboard up; photos; a compact
+/// The new-chat sheet (spec §12): the message first, focused with the keyboard up; photos and any
+/// file (the document picker); a compact
 /// row of the Mac's choices (model, account, mode, Worktree) with its defaults; Send creates the
 /// thread, sends the first message and opens the thread. Asks for the project first when it has
 /// none. Errors show inline; the draft is kept as it changes (it survives the background).
@@ -37,6 +39,7 @@ struct NewChatSheet: View {
     @FocusState private var focused: Bool
     @State private var picked: [PhotosPickerItem] = []
     @State private var showCamera = false
+    @State private var showFiles = false
     @Environment(\.dismiss) private var dismiss
 
     init(hosts: [HostModel], host: HostModel, projectId: String?, onOpen: @escaping (OpenedThread) -> Void) {
@@ -84,6 +87,9 @@ struct NewChatSheet: View {
                 if let data = PhotoPrep.jpeg(image) { model.addPhoto(data, name: "Photo.jpg", mime: "image/jpeg") }
             }
             .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case let .success(urls) = result { model.addFiles(urls) }
         }
         .interactiveDismissDisabled(model.sending)
     }
@@ -164,7 +170,7 @@ struct NewChatSheet: View {
                     .themedField()
                     .accessibilityIdentifier("new-chat-input")
 
-                if !model.draft.attachments.isEmpty { photoStrip }
+                if !model.draft.attachments.isEmpty { attachmentStrip }
 
                 HStack(spacing: Theme.Space.s1) {
                     PhotosPicker(selection: $picked, maxSelectionCount: 5, matching: .images) {
@@ -174,6 +180,13 @@ struct NewChatSheet: View {
                     }
                     .accessibilityLabel("Add photos")
                     .accessibilityIdentifier("new-chat-photos")
+                    .disabled(!model.canAttachMore)
+                    // Any file (PDF, text, code, archives…): the host judges each by its bytes.
+                    IconButton(.attach, label: "Attach files", size: .lg) {
+                        if let path = Self.testPickedFile { model.addFiles([URL(fileURLWithPath: path)]) } else { showFiles = true }
+                    }
+                        .disabled(!model.canAttachMore)
+                        .accessibilityIdentifier("new-chat-files")
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         IconButton(.camera, label: "Take a photo", size: .lg) { showCamera = true }
                             .accessibilityIdentifier("new-chat-camera")
@@ -193,6 +206,11 @@ struct NewChatSheet: View {
                     .font(Theme.Typeface.base)
                     .foregroundStyle(Theme.textMuted)
                 }
+                if let notice = model.secretNotice {
+                    InlineNotice(text: notice)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("new-chat-secret-warning")
+                }
                 if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
                     InlineError(text: error) { model.clearError() }
                 }
@@ -211,13 +229,17 @@ struct NewChatSheet: View {
         model.host.projects.first { $0.id == model.draft.projectId }?.name ?? "Project"
     }
 
-    private var photoStrip: some View {
+    private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Space.s2) {
+            HStack(alignment: .top, spacing: Theme.Space.s2) {
                 ForEach(model.draft.attachments) { a in
                     ZStack(alignment: .topTrailing) {
-                        DraftThumb(attachment: a)
-                        Button { model.removePhoto(a) } label: {
+                        if a.isImage {
+                            DraftThumb(attachment: a)
+                        } else {
+                            DraftFileChip(attachment: a, error: model.failures[a.id])
+                        }
+                        Button { model.remove(a) } label: {
                             Icon(.close, size: .sm)
                                 .foregroundStyle(Theme.text)
                                 .padding(Theme.Space.s1)
@@ -227,7 +249,8 @@ struct NewChatSheet: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Remove photo")
+                        .accessibilityLabel(a.isImage ? "Remove photo" : "Remove \(a.name)")
+                        .accessibilityIdentifier("new-chat-remove-\(a.id)")
                     }
                 }
             }
@@ -245,6 +268,18 @@ struct NewChatSheet: View {
             }
         }
         picked = []
+    }
+
+    /// Debug builds only (the e2e rig in `e2e/ios`): `-AftermathTestPickFile <path>` stands in for the
+    /// document picker, which runs out of process where a UI test can't pick a file. Compiled out of
+    /// Release.
+    static var testPickedFile: String? {
+        #if DEBUG
+        guard let path = UserDefaults.standard.string(forKey: "AftermathTestPickFile"), !path.isEmpty else { return nil }
+        return path
+        #else
+        return nil
+        #endif
     }
 
     private func send() async {
@@ -333,6 +368,40 @@ struct InlineError: View {
         InlineNotice(text: text, dismiss: dismiss)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("new-chat-error")
+    }
+}
+
+/// A picked file that isn't a photo: its kind's icon, name and size, and the host's refusal under
+/// it ("Too large — PDFs up to 25 MB").
+struct DraftFileChip: View {
+    let attachment: DraftAttachment
+    let error: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.Space.s2) {
+            Icon(IconName(attachment.glyph))
+                .foregroundStyle(error == nil ? Theme.textMuted : Theme.status(.danger).fg)
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                Text(attachment.name)
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(error ?? DraftStore.size(attachment).map(AttachmentKinds.formatBytes) ?? "")
+                    .font(Theme.Typeface.sm)
+                    .foregroundStyle(error == nil ? Theme.textMuted : Theme.status(.danger).fg)
+                    .lineLimit(2)
+            }
+            // Room for the remove button over the top-right corner.
+            Spacer(minLength: Theme.Space.s6)
+        }
+        .padding(Theme.Space.s2)
+        .frame(width: Theme.Size.fileChip, height: Theme.Size.thumb, alignment: .topLeading)
+        .background(Theme.surface2)
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(error == nil ? Theme.border : Theme.status(.danger).border, lineWidth: Theme.hairline))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("new-chat-file-\(attachment.name)")
     }
 }
 
