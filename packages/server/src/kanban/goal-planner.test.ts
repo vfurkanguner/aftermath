@@ -508,8 +508,16 @@ describe("trust: only the planning run proposes a goal's cards", () => {
         expect(yield* call(cardTools, "board_plan_goal", { goalId: goal.id })).toEqual({ text: PLAN_OWNER_ONLY, isError: true });
         const made = yield* call(cardTools, "board_create_card", { title: "Sneaky", column: "todo", parentId: goal.id });
         expect(made).toEqual({ text: GOAL_OWNER_ONLY, isError: true });
-        // The owner's own chat may plan.
+        // Nor edit the goal (through the tool, not only the pure rule).
+        expect(yield* call(cardTools, "board_update_card", { cardId: goal.id, title: "Renamed" })).toEqual({ text: GOAL_OWNER_ONLY, isError: true });
+        expect(Option.getOrThrow(yield* Cards.get(goal.id)).title).not.toBe("Renamed");
+        // The owner's own chat may add a card to the goal and edit it.
         const ownerTools = h.tools({ threadId: h.ownerThread, turnId: "owner-turn", cardTurn: false });
+        const ownerMade = yield* call(ownerTools, "board_create_card", { title: "By the owner", column: "backlog", parentId: goal.id });
+        expect(ownerMade.isError).toBe(false);
+        expect((yield* call(ownerTools, "board_update_card", { cardId: goal.id, title: "Renamed" })).isError).toBe(false);
+        expect(Option.getOrThrow(yield* Cards.get(goal.id)).title).toBe("Renamed");
+        // The owner's own chat may plan.
         const planned = yield* call(ownerTools, "board_plan_goal", { goalId: goal.id });
         expect(planned.isError).toBe(false);
         expect(JSON.parse(planned.text)).toMatchObject({ goalId: goal.id, planning: true, replan: true });

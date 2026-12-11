@@ -14,6 +14,8 @@ import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import * as ThreadMoves from "../db/thread-moves.js";
+import * as Threads from "../db/threads.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { BoardService, boardServiceLayer } from "./board-service.js";
 import { checkDependsOn } from "./dependencies.js";
@@ -460,6 +462,19 @@ describe("archiving a goal asks before it archives its open cards", () => {
     await run((projectId) =>
       Effect.gen(function* () {
         expect(yield* write(projectId, true, (id) => id === "open2")).toEqual({ kind: "busy" });
+        expect(Option.getOrThrow(yield* Cards.get("open1")).attention).toBeNull();
+      }),
+    );
+  });
+
+  test("a card whose chat a thread move holds: nothing is archived", async () => {
+    await run((projectId) =>
+      Effect.gen(function* () {
+        yield* Threads.insert({ id: "t-2", projectId, title: "c", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+        yield* Cards.setThread("open2", "t-2");
+        yield* ThreadMoves.setThreadMove("t-2", "moving", { name: "B", hostId: "host-B" });
+        expect(yield* write(projectId, true)).toEqual({ kind: "busy" });
+        expect(Option.getOrThrow(yield* Cards.get("open2")).column).toBe("in_progress");
         expect(Option.getOrThrow(yield* Cards.get("open1")).attention).toBeNull();
       }),
     );

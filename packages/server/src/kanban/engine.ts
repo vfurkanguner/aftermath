@@ -1323,8 +1323,9 @@ export const archiveWrite = (cardId: string, archived: boolean) =>
 /**
  * Goals, under the project lock, before the goal itself is archived: its open cards (neither Done
  * nor archived). `ask`: there are some and the owner has not confirmed (`withChildren`): nothing
- * is written, and the owner is asked (their titles). `busy`: one has a live run: nothing is written.
- * Else each is moved to the top of Backlog when elsewhere (`beforeArchive` first) and archived.
+ * is written, and the owner is asked (their titles). `busy`: one has a live run, or its chat is
+ * frozen by a thread move (its bundle carries its column): nothing is written. Else each is moved
+ * to the top of Backlog when elsewhere (`beforeArchive` first) and archived.
  */
 export const archiveGoalCardsWrite = <R>(p: {
   readonly projectId: string;
@@ -1338,6 +1339,9 @@ export const archiveGoalCardsWrite = <R>(p: {
     if (open.length === 0) return { kind: "archived", archived: [] as ReadonlyArray<string> } as const;
     if (!p.withChildren) return { kind: "ask", titles: open.map((c) => c.title) } as const;
     if (open.some((c) => p.busy(c.id))) return { kind: "busy" } as const;
+    for (const child of open) {
+      if (yield* ThreadMoves.isFrozen(child.threadId)) return { kind: "busy" } as const;
+    }
     for (const child of open) {
       yield* p.beforeArchive(child.id);
       if (child.column !== "backlog") {
@@ -5511,6 +5515,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (cascade.kind === "ask") return yield* Effect.fail(new CardInvalid({ reason: "goal-open-children" }));
               if (cascade.kind === "busy") return yield* Effect.fail(new CardBusy({ reason: "running" }));
               archivedChildren = cascade.archived;
+              // As the engine's own move out of a column does: an archived card has no unsaved end to show.
+              for (const id of cascade.archived) unsaved.delete(id);
             }
             const outcome = yield* archiveWrite(cardId, archived).pipe(withDb);
             if (outcome === "gone") return yield* Effect.fail(new CardNotFound({ cardId }));
