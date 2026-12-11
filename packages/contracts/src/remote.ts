@@ -229,14 +229,14 @@ export const PAIRING_COPY = {
     other: "The connection failed{detail}.",
   },
   unreachableHelp:
-    "Check that Aftermath is allowed under Local Network on both Macs (System Settings › Privacy & Security › Local Network), that the other Mac's firewall lets Aftermath in, and that both Macs are on the same network. Or type the other Mac's Tailscale address.",
+    "Check that Aftermath is allowed under Local Network on both Macs (System Settings › Privacy & Security › Local Network), that the other Mac's firewall lets Aftermath in, and that both Macs are on the same network with Wi-Fi client isolation off (guest networks often block Macs from reaching each other). Or type the other Mac's Tailscale address.",
   openLocalNetwork: "Open Local Network settings",
   localNetworkTitle: "Local Network",
   localNetwork: {
     unknown: "Not checked yet: no other Mac was found on this network.",
     allowed: "Aftermath can reach other Macs on this network.",
     denied:
-      "macOS is blocking Aftermath from reaching Macs on this network. Turn Aftermath on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath.",
+      "macOS is blocking Aftermath from reaching Macs on this network. Turn Aftermath on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath. If it is already on, turn it off and on again: after an update macOS may treat Aftermath as a new app.",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",

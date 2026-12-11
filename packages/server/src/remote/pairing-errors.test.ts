@@ -64,6 +64,7 @@ test("every failure and connect error has copy; 'could not reach' names Local Ne
   for (const error of ["no-route", "refused", "timeout", "not-found", "other"] as const) expect(PAIRING_COPY.connectErrors[error]).not.toBe("");
   expect(PAIRING_COPY.unreachableHelp).toMatch(/Local Network/);
   expect(PAIRING_COPY.unreachableHelp).toMatch(/firewall/);
+  expect(PAIRING_COPY.unreachableHelp).toMatch(/client isolation/);
   expect(PAIRING_COPY.unreachableHelp).toMatch(/Tailscale/);
   expect(PAIRING_COPY.failed.unreachable).not.toBe(PAIRING_COPY.refused.closed);
 });

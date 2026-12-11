@@ -1525,6 +1525,7 @@ test("pairing-unreachable-says-why", async () => {
   const help = b.page.getByTestId("pairing-unreachable-help");
   await expect(help).toContainText("Local Network");
   await expect(help).toContainText("firewall");
+  await expect(help).toContainText("client isolation");
   await expect(help).toContainText("Tailscale");
   await expect(b.page.getByTestId("pairing-open-local-network")).toHaveText(COPY_OPEN_LOCAL_NETWORK);
   await screenshot(b.page, t, "b-unreachable");
