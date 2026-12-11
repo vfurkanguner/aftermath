@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -13,8 +12,8 @@ const DEV_PORT = Number(process.env.AFTERMATH_DEV_PORT) || DEFAULT_DEV_PORT;
 
 /** The launch screen's head script: the saved theme on `<html>` before the first paint. */
 const THEME_BOOT = themeBootScript(THEME_STORAGE_KEY, THEMES);
-/** The build's CSP allows that one inline script by its hash, and no other. */
-const THEME_BOOT_HASH = `'sha256-${createHash("sha256").update(THEME_BOOT).digest("base64")}'`;
+/** Its file, beside index.html: a same-origin classic script, so the CSP stays `script-src 'self'`. */
+const THEME_BOOT_FILE = "theme-boot.js";
 
 /** Directives both modes share. The renderer only ever talks to the loopback server. */
 const COMMON_CSP = [
@@ -28,7 +27,7 @@ const COMMON_CSP = [
   "frame-src http://127.0.0.1:*/frame/",
 ];
 /** The built app, loaded from file://. */
-const BUILD_CSP = [...COMMON_CSP, `script-src 'self' ${THEME_BOOT_HASH}`, "connect-src ws://127.0.0.1:*"];
+const BUILD_CSP = [...COMMON_CSP, "script-src 'self'", "connect-src ws://127.0.0.1:*"];
 /**
  * Dev only: the React Refresh preamble is an inline module script, and Vite's HMR
  * client opens a WebSocket back to the dev server.
@@ -58,9 +57,20 @@ const csp = (apply: "serve" | "build", directives: readonly string[]): Plugin =>
  */
 const launchScreen = (): Plugin => ({
   name: "aftermath-launch-screen",
+  // Dev serves the boot script from memory; the build writes it next to index.html.
+  configureServer(server) {
+    server.middlewares.use(`/${THEME_BOOT_FILE}`, (_req, res) => {
+      res.setHeader("Content-Type", "text/javascript");
+      res.end(THEME_BOOT);
+    });
+  },
+  generateBundle() {
+    this.emitFile({ type: "asset", fileName: THEME_BOOT_FILE, source: THEME_BOOT });
+  },
   transformIndexHtml: (html) => ({
     html: html.replace("<body>", `<body>\n    ${launchScreenHtml()}`),
-    tags: [{ tag: "script", children: THEME_BOOT, injectTo: "head" }],
+    // Classic and synchronous (no `type="module"`, no defer): it runs before the body paints.
+    tags: [{ tag: "script", attrs: { src: `./${THEME_BOOT_FILE}` }, injectTo: "head" }],
   }),
 });
 

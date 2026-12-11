@@ -66,7 +66,10 @@ export const installLaunchDiagnostics = (): void => {
     configurable: true,
     value: (open: boolean): void => {
       document.getElementById(LAUNCH_ID)?.remove();
-      if (open) document.body.insertAdjacentHTML("beforeend", launchScreenHtml());
+      if (!open) return;
+      document.body.insertAdjacentHTML("beforeend", launchScreenHtml());
+      // A re-opened screen leaves on the next dismissal, as at launch.
+      leaving = false;
     },
   });
 };
