@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vite-plus/test";
+import { claims, DESKTOP_REDIRECT, pkce, setup } from "./harness.js";
+
+type World = Awaited<ReturnType<typeof setup>>;
+
+/** The sealed request from the email form the sign-in page leads to. */
+const sealedRequest = async (w: World, challenge: string): Promise<string> => {
+  const response = await w.call(
+    w.authorizeQuery({ client_id: "aftermath-desktop", redirect_uri: DESKTOP_REDIRECT, response_type: "code", scope: "openid email", state: "st", code_challenge: challenge, code_challenge_method: "S256", provider: "email" }),
+  );
+  expect(response.status).toBe(200);
+  return /name="request" value="([^"]+)"/.exec(await response.text())![1]!;
+};
+
+const linkToken = (w: World, index = -1): string => /token=([A-Za-z0-9_-]+)/.exec(w.mail.at(index)!.text)![1]!;
+
+describe("email links", () => {
+  it("are not offered, and their routes refuse, unless EMAIL_ENABLED=1", async () => {
+    for (const off of [{ EMAIL_ENABLED: "0" }, { EMAIL_ENABLED: undefined }, { EMAIL_FROM: "" }, { EMAIL: undefined }]) {
+      const w = await setup(off);
+      expect((await w.form("/email/start", { request: "x", email: "a@example.com" })).status).toBe(404);
+      expect((await w.form("/email/verify", { token: "x".repeat(43) })).status).toBe(404);
+      expect(w.mail).toHaveLength(0);
+    }
+  });
+
+  it("send one link from EMAIL_FROM; opening it shows a button, and only the POST signs in", async () => {
+    const w = await setup();
+    const { verifier, challenge } = await pkce();
+    const sent = await w.form("/email/start", { request: await sealedRequest(w, challenge), email: " Ada@Example.com " });
+    expect(sent.status).toBe(200);
+    expect(w.mail).toHaveLength(1);
+    expect(w.mail[0]).toMatchObject({ to: "ada@example.com", from: { email: "signin@example.com", name: "Aftermath" } });
+    const token = linkToken(w);
+
+    // Only the hash is stored.
+    const row = w.sqlite.prepare("SELECT token_hash, email, expires_at FROM email_links").get()!;
+    expect(row.token_hash).not.toBe(token);
+    expect(row.expires_at).toBe(w.nowS() + 600);
+
+    const opened = await w.call(`/email/verify?token=${token}`);
+    expect(opened.status).toBe(200);
+    expect(await opened.text()).toContain('method="post"');
+    expect(w.sqlite.prepare("SELECT used_at FROM email_links").get()!.used_at).toBeNull();
+
+    const used = await w.form("/email/verify", { token });
+    expect(used.status).toBe(303);
+    const to = new URL(used.headers.get("location")!);
+    expect(to.searchParams.get("state")).toBe("st");
+    const tokens = (await (await w.exchange(to.searchParams.get("code")!, verifier)).json()) as { id_token: string };
+    expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com", email_verified: true });
+  });
+
+  it("work once", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" });
+    const token = linkToken(w);
+    expect((await w.form("/email/verify", { token })).status).toBe(303);
+    const again = await w.form("/email/verify", { token });
+    expect(again.status).toBe(400);
+    expect(again.headers.get("location")).toBeNull();
+  });
+
+  it("end after 10 minutes", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" });
+    w.advance(600);
+    expect((await w.form("/email/verify", { token: linkToken(w) })).status).toBe(400);
+  });
+
+  it("an unknown token signs no one in", async () => {
+    const w = await setup();
+    expect((await w.form("/email/verify", { token: "A".repeat(43) })).status).toBe(400);
+  });
+
+  it("join the account of the same verified email", async () => {
+    const w = await setup();
+    const google = claims((await w.tokensFor({ sub: "g-1", email: "ada@example.com", email_verified: true })).id_token).sub;
+    const { verifier, challenge } = await pkce();
+    await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" });
+    const to = new URL((await w.form("/email/verify", { token: linkToken(w) })).headers.get("location")!);
+    const tokens = (await (await w.exchange(to.searchParams.get("code")!, verifier)).json()) as { id_token: string };
+    expect(claims(tokens.id_token).sub).toBe(google);
+  });
+
+  it("are limited to 3 per address per 10 minutes, and per client IP", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    const request = await sealedRequest(w, challenge);
+    for (let i = 0; i < 3; i += 1) expect((await w.form("/email/start", { request, email: "ada@example.com" })).status).toBe(200);
+    expect((await w.form("/email/start", { request, email: "ADA@example.com" })).status).toBe(429);
+    expect((await w.form("/email/start", { request, email: "bob@example.com" })).status).toBe(200);
+    expect(w.mail).toHaveLength(4);
+    w.advance(601);
+    expect((await w.form("/email/start", { request: await sealedRequest(w, challenge), email: "ada@example.com" })).status).toBe(200);
+
+    w.limits.email = false;
+    expect((await w.form("/email/start", { request, email: "carol@example.com" })).status).toBe(429);
+    expect(w.limiterKeys).toContain("email:203.0.113.7");
+    expect(w.limiterKeys.join(" ")).not.toContain("carol");
+  });
+
+  it("refuse a malformed address and a forged or expired request", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    const request = await sealedRequest(w, challenge);
+    expect((await w.form("/email/start", { request, email: "not an address" })).status).toBe(400);
+    expect((await w.form("/email/start", { request: `${request}x`, email: "ada@example.com" })).status).toBe(400);
+    w.advance(15 * 60 + 1);
+    expect((await w.form("/email/start", { request, email: "ada@example.com" })).status).toBe(400);
+    expect(w.mail).toHaveLength(0);
+  });
+});

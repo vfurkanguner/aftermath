@@ -1,0 +1,72 @@
+/*
+ * The Worker's bindings, secrets and vars (README "Secrets and vars"). Only the shapes this Worker
+ * uses are declared, so it needs no `@cloudflare/workers-types`; a D1 database, a `send_email`
+ * binding and Rate Limiting bindings satisfy them, and the unit tests pass in-memory fakes.
+ */
+
+export interface D1Result<T = Record<string, unknown>> {
+  results: T[];
+  meta: { changes: number };
+}
+
+export interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+  run(): Promise<D1Result>;
+}
+
+export interface D1Database {
+  prepare(sql: string): D1PreparedStatement;
+  batch(statements: D1PreparedStatement[]): Promise<D1Result[]>;
+}
+
+/** Cloudflare Email Sending's Workers binding (`send_email`). Throws when the send fails. */
+export interface SendEmail {
+  send(message: { to: string; from: { email: string; name?: string }; subject: string; text: string; html: string }): Promise<unknown>;
+}
+
+/** A Workers Rate Limiting binding (`ratelimits`). */
+export interface RateLimit {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface Env {
+  DB: D1Database;
+  EMAIL?: SendEmail;
+  /** Email links started per client IP (wrangler.jsonc `ratelimits`). */
+  EMAIL_IP_LIMITER?: RateLimit;
+  /** `/token` and `/revoke` calls per client IP. */
+  TOKEN_LIMITER?: RateLimit;
+  /** The P-256 private JWK that signs every token (secret). */
+  SIGNING_KEY?: string;
+  /** During a rotation: the previous key's public JWK, still listed in `/jwks` (var or secret). */
+  SIGNING_KEY_PREVIOUS?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  APPLE_SERVICES_ID?: string;
+  APPLE_TEAM_ID?: string;
+  APPLE_KEY_ID?: string;
+  /** The Sign in with Apple key's `.p8` text (PKCS#8 PEM). */
+  APPLE_PRIVATE_KEY?: string;
+  /** The iOS app's bundle id: the audience of a native Sign in with Apple ID token. */
+  APPLE_BUNDLE_ID?: string;
+  /** "1" turns email links on (needs Workers Paid and a verified sender domain). */
+  EMAIL_ENABLED?: string;
+  /** `signin@example.com` or `Aftermath <signin@example.com>`. */
+  EMAIL_FROM?: string;
+}
+
+const set = (value: string | undefined): value is string => value !== undefined && value.trim() !== "";
+
+export type WebProvider = "apple" | "google" | "email";
+
+/** Which providers this deployment offers: a provider whose vars are missing is not offered. */
+export const providers = (env: Env) => ({
+  google: set(env.GOOGLE_CLIENT_ID) && set(env.GOOGLE_CLIENT_SECRET),
+  apple: set(env.APPLE_SERVICES_ID) && set(env.APPLE_TEAM_ID) && set(env.APPLE_KEY_ID) && set(env.APPLE_PRIVATE_KEY),
+  appleNative: set(env.APPLE_BUNDLE_ID),
+  email: env.EMAIL_ENABLED?.trim() === "1" && set(env.EMAIL_FROM) && env.EMAIL !== undefined,
+});
+
+export const offered = (env: Env, provider: WebProvider): boolean => providers(env)[provider];

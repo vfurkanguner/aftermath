@@ -1,0 +1,95 @@
+import type { Ctx } from "./context.js";
+import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
+import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./email.js";
+import type { Env } from "./env.js";
+import { clientIp, json, notFound, page } from "./http.js";
+import { signingKeys } from "./jose.js";
+import { authorize, discovery, jwks, revoke, token, userinfo } from "./oidc.js";
+import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
+
+/*
+ * The auth Worker's routes (spec 2026-12-11, "The Worker"). Pure Web `Request`/`Response`, with the
+ * clock and outbound fetch injectable, so it runs in a Worker and in unit tests alike. Nothing is
+ * logged: no tokens, codes, emails or IPs ever reach `console`.
+ */
+
+export interface Deps {
+  now?: () => number;
+  fetch?: typeof fetch;
+}
+
+const MAC_PATH = /^\/directory\/macs\/([^/]+)$/;
+
+const route = async (ctx: Ctx): Promise<Response> => {
+  const { pathname } = ctx.url;
+  const method = ctx.request.method;
+  const get = method === "GET" || method === "HEAD";
+
+  if (pathname === "/.well-known/openid-configuration" && get) return discovery(ctx);
+  if (pathname === "/jwks" && get) return jwks(ctx);
+  if (pathname === "/authorize" && get) return authorize(ctx, startWeb, emailForm);
+  if ((pathname === "/start/google" || pathname === "/start/apple") && get) return start(ctx, pathname === "/start/google" ? "google" : "apple");
+  if (pathname === "/callback/google" && get) return googleCallback(ctx);
+  if (pathname === "/callback/apple" && method === "POST") return appleCallback(ctx);
+  if (pathname === "/email" && get) return emailPage(ctx);
+  if (pathname === "/email/start" && method === "POST") return emailStart(ctx);
+  if (pathname === "/email/verify" && get) return emailConfirm(ctx);
+  if (pathname === "/email/verify" && method === "POST") return emailVerify(ctx);
+  if (pathname === "/userinfo" && (get || method === "POST")) return userinfo(ctx);
+
+  if ((pathname === "/token" || pathname === "/revoke") && method === "POST") {
+    const limiter = ctx.env.TOKEN_LIMITER;
+    if (limiter !== undefined && !(await limiter.limit({ key: `token:${clientIp(ctx.request)}` })).success) {
+      return json(429, { error: "temporarily_unavailable", error_description: "too many requests" }, { "retry-after": "60" });
+    }
+    return pathname === "/token" ? token(ctx, nativeApple) : revoke(ctx);
+  }
+
+  if (pathname === "/directory/macs" && get) return listMacs(ctx);
+  const mac = MAC_PATH.exec(pathname);
+  if (mac !== null) {
+    let hostId: string;
+    try {
+      hostId = decodeURIComponent(mac[1]!);
+    } catch {
+      return notFound();
+    }
+    if (method === "PUT") return putMac(ctx, hostId);
+    if (method === "DELETE") return deleteMac(ctx, hostId);
+  }
+  return notFound();
+};
+
+export const handle = async (request: Request, env: Env, deps: Deps = {}): Promise<Response> => {
+  const url = new URL(request.url);
+  let keys;
+  try {
+    keys = await signingKeys(env.SIGNING_KEY, env.SIGNING_KEY_PREVIOUS);
+  } catch {
+    return page(503, "Not set up", "<p>This sign-in server is missing its signing key.</p>");
+  }
+  const ctx: Ctx = {
+    request,
+    url,
+    env,
+    keys,
+    issuer: url.origin,
+    nowS: Math.floor((deps.now ?? Date.now)() / 1000),
+    fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
+  };
+  try {
+    return await route(ctx);
+  } catch {
+    return json(500, { error: "server_error" });
+  }
+};
+
+/** The daily cleanup (cron): ended links and refresh tokens, and Macs 30 days unrefreshed. */
+export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<void> => {
+  const nowS = Math.floor(nowMs / 1000);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM email_links WHERE expires_at <= ?").bind(nowS),
+    env.DB.prepare("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(nowS),
+    env.DB.prepare("DELETE FROM macs WHERE updated_at <= ?").bind(nowS - MAC_STALE_S),
+  ]);
+};

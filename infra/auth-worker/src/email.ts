@@ -1,0 +1,126 @@
+import { normalizeEmail, resolveAccount } from "./accounts.js";
+import type { AuthRequest, Ctx } from "./context.js";
+import { offered } from "./env.js";
+import { clientIp, escapeHtml, formOf, page } from "./http.js";
+import { randomToken, sha256b64url } from "./jose.js";
+import { finishSignIn, openRequest, parseRequestJson, sealRequest } from "./oidc.js";
+
+/*
+ * Email magic links (only when `EMAIL_ENABLED`): 10 minutes, one use, only the token's hash in D1,
+ * sent through the Worker's `send_email` binding. Limited per address (D1: links started for it in
+ * the last 10 minutes) and per client IP (the `EMAIL_IP_LIMITER` binding; IPs are never stored).
+ *
+ * Opening the link shows a button; only pressing it (a POST) uses the link, so a mail scanner that
+ * fetches links does not burn it. The link may be opened in any browser: the code it ends in still
+ * needs the app's PKCE verifier.
+ */
+
+export const LINK_TTL_S = 10 * 60;
+export const LINKS_PER_ADDRESS = 3;
+const EMAIL_MAX = 254;
+const EMAIL_SHAPE = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
+
+const unavailable = (): Response => page(404, "Sign-in unavailable", "<p>Email links are not turned on for this server.</p>");
+const expiredRequest = (): Response => page(400, "Sign-in expired", "<p>This sign-in took too long or did not start here. Start again from Aftermath.</p>");
+
+const formPage = (sealed: string, message = ""): Response =>
+  page(
+    message === "" ? 200 : 400,
+    "Email me a link",
+    `${message === "" ? "" : `<p>${escapeHtml(message)}</p>`}
+<form method="post" action="/email/start">
+<input type="hidden" name="request" value="${escapeHtml(sealed)}">
+<input type="email" name="email" required maxlength="${EMAIL_MAX}" autocomplete="email" placeholder="you@example.com" aria-label="Email address">
+<button type="submit">Send the link</button>
+</form>`,
+  );
+
+/** The address form for a pending request (`/authorize?provider=email`). */
+export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Response> => {
+  if (!offered(ctx.env, "email")) return unavailable();
+  return formPage(await sealRequest(ctx, request));
+};
+
+/** `GET /email?request=…` from the sign-in page. */
+export const emailPage = async (ctx: Ctx): Promise<Response> => {
+  if (!offered(ctx.env, "email")) return unavailable();
+  const sealed = ctx.url.searchParams.get("request");
+  if ((await openRequest(ctx, sealed)) === null) return expiredRequest();
+  return formPage(sealed!);
+};
+
+const sender = (from: string): { email: string; name: string } => {
+  const match = /^\s*(.*?)\s*<\s*([^<>\s]+)\s*>\s*$/.exec(from);
+  return match === null ? { email: from.trim(), name: "Aftermath" } : { email: match[2]!, name: match[1] === "" ? "Aftermath" : match[1]!.replace(/^"|"$/g, "") };
+};
+
+const linkHash = (token: string): Promise<string> => sha256b64url(`email:${token}`);
+
+/** `POST /email/start`: `request` (sealed) and `email`. */
+export const emailStart = async (ctx: Ctx): Promise<Response> => {
+  if (!offered(ctx.env, "email")) return unavailable();
+  const form = await formOf(ctx.request);
+  const sealed = form?.get("request") ?? null;
+  const request = await openRequest(ctx, sealed);
+  if (form === null || request === null) return expiredRequest();
+  const email = normalizeEmail(form.get("email") ?? "");
+  if (email.length > EMAIL_MAX || !EMAIL_SHAPE.test(email)) return formPage(sealed!, "That does not look like an email address.");
+
+  const tooMany = (): Response => page(429, "Too many links", "<p>Too many sign-in links were asked for. Wait a few minutes, then try again.</p>");
+  if (ctx.env.EMAIL_IP_LIMITER !== undefined && !(await ctx.env.EMAIL_IP_LIMITER.limit({ key: `email:${clientIp(ctx.request)}` })).success) return tooMany();
+  const recent = await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM email_links WHERE email = ? AND created_at > ?")
+    .bind(email, ctx.nowS - LINK_TTL_S)
+    .first<{ n: number }>();
+  if ((recent?.n ?? 0) >= LINKS_PER_ADDRESS) return tooMany();
+
+  const token = randomToken(32);
+  await ctx.env.DB.prepare("INSERT INTO email_links (token_hash, email, request_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await linkHash(token), email, JSON.stringify(request), ctx.nowS, ctx.nowS + LINK_TTL_S)
+    .run();
+  const link = `${ctx.issuer}/email/verify?token=${token}`;
+  try {
+    await ctx.env.EMAIL!.send({
+      to: email,
+      from: sender(ctx.env.EMAIL_FROM!),
+      subject: "Sign in to Aftermath",
+      text: `Open this link to sign in to Aftermath:\n\n${link}\n\nIt works once, for 10 minutes. If you did not ask for it, ignore this email.\n`,
+      html: `<p>Open this link to sign in to Aftermath:</p><p><a href="${escapeHtml(link)}">Sign in to Aftermath</a></p><p>It works once, for 10 minutes. If you did not ask for it, ignore this email.</p>`,
+    });
+  } catch {
+    // The row stays and still counts toward the address's limit; nothing about the failure is logged.
+    return page(502, "Email not sent", "<p>The email could not be sent. Try again in a moment.</p>");
+  }
+  return page(200, "Check your inbox", "<p>We sent you a link. Open it on this device to finish signing in; it works once, for 10 minutes.</p>");
+};
+
+const usedOrExpired = (): Response => page(400, "Link expired", "<p>This link has expired or was already used. Start again from Aftermath.</p>");
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
+/** `GET /email/verify?token=…`: a button, so only a person (not a link scanner) uses the link. */
+export const emailConfirm = (ctx: Ctx): Response => {
+  if (!offered(ctx.env, "email")) return unavailable();
+  const token = ctx.url.searchParams.get("token") ?? "";
+  if (!TOKEN_SHAPE.test(token)) return usedOrExpired();
+  return page(
+    200,
+    "Sign in to Aftermath",
+    `<form method="post" action="/email/verify"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit">Continue to Aftermath</button></form>`,
+  );
+};
+
+/** `POST /email/verify`: uses the link (once, within 10 minutes) and returns to the app. */
+export const emailVerify = async (ctx: Ctx): Promise<Response> => {
+  if (!offered(ctx.env, "email")) return unavailable();
+  const form = await formOf(ctx.request);
+  const token = form?.get("token") ?? "";
+  if (!TOKEN_SHAPE.test(token)) return usedOrExpired();
+  const row = await ctx.env.DB.prepare(
+    "UPDATE email_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING email, request_json",
+  )
+    .bind(ctx.nowS, await linkHash(token), ctx.nowS)
+    .first<{ email: string; request_json: string }>();
+  const request = row === null ? null : parseRequestJson(row.request_json);
+  if (row === null || request === null) return usedOrExpired();
+  const account = await resolveAccount(ctx.env.DB, { provider: "email", subject: row.email, email: row.email, emailVerified: true }, ctx.nowS);
+  return finishSignIn(ctx, request, account, "email");
+};
