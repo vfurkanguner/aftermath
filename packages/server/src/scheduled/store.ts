@@ -345,6 +345,13 @@ export const hasActionTask = (projectId: string, action: ScheduleAction) =>
 /** 2026-12-08: the settings key that says the project's weekly follow-ups task was seeded once. */
 export const followUpsTaskSeededKey = (projectId: string): string => `scheduled.followUpsSeeded.${projectId}`;
 
+/** Metrics 2: the settings key that says the project's daily report task was seeded once. */
+export const boardReportTaskSeededKey = (projectId: string): string => `scheduled.boardReportSeeded.${projectId}`;
+
+/** The "seeded once" key of a seeded action's task (the follow-ups key predates the others). */
+export const seededKeyOf = (action: ScheduleAction, projectId: string): string =>
+  action === "follow-ups" ? followUpsTaskSeededKey(projectId) : action === "board-report" ? boardReportTaskSeededKey(projectId) : `scheduled.${action}Seeded.${projectId}`;
+
 /**
  * 2026-12-08: the project's task of `action`, seeded once: none is made when one exists, or when one
  * was seeded before (the owner deleted it: it stays deleted). Returns the new task's id, or null.
@@ -352,7 +359,7 @@ export const followUpsTaskSeededKey = (projectId: string): string => `scheduled.
 export const seedActionTask = (t: TaskWrite & { readonly action: ScheduleAction }, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const key = followUpsTaskSeededKey(t.projectId);
+    const key = seededKeyOf(t.action, t.projectId);
     const seeded = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM settings WHERE key = ${key}`;
     if ((seeded[0]?.n ?? 0) > 0) return null;
     const existing = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_tasks
@@ -360,4 +367,24 @@ export const seedActionTask = (t: TaskWrite & { readonly action: ScheduleAction 
     yield* sql`INSERT INTO settings (key, value) VALUES (${key}, ${String(nowMs)}) ON CONFLICT(key) DO NOTHING`;
     if ((existing[0]?.n ?? 0) > 0) return null;
     return yield* saveTask(t, nowMs);
+  }).pipe(Effect.orDie);
+
+/** Metrics 2: the project's task of `action` (the oldest, should there be more), or null. */
+export const actionTask = (projectId: string, action: ScheduleAction) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE project_id = ? AND action = ? ORDER BY created_at, id LIMIT 1`,
+      [projectId, action],
+    );
+    const row = rows[0];
+    return row === undefined ? null : toTask(row);
+  }).pipe(Effect.orDie);
+
+/** Whether the project's task of `action` was seeded before (it may have been deleted since). */
+export const wasSeeded = (projectId: string, action: ScheduleAction) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM settings WHERE key = ${seededKeyOf(action, projectId)}`;
+    return (rows[0]?.n ?? 0) > 0;
   }).pipe(Effect.orDie);

@@ -14,7 +14,7 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes" | "notes";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes" | "notes" | "metrics";
 
 export const NEW_TAB_TITLE = "New tab";
 
@@ -27,6 +27,9 @@ const ChangesTab = lazy(() => import("./changes/changes-tab").then((m) => ({ def
 /** Notes (the markdown editor and preview) load with their first tab, not with the app. */
 const NOTES_KIND_TITLE = "Notes";
 const NotesTab = lazy(() => import("./notes/notes-tab").then((m) => ({ default: m.NotesTab })));
+/** Metrics 2: the board's numbers and daily reports load with their first tab. */
+const METRICS_KIND_TITLE = "Metrics";
+const MetricsTab = lazy(() => import("./metrics/metrics-tab").then((m) => ({ default: m.MetricsTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
@@ -113,6 +116,18 @@ export const SIDE_KINDS: readonly SideKind[] = [
     render: ({ chat, tab }) => (
       <Suspense fallback={null}>
         <NotesTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
+  },
+  {
+    id: "metrics",
+    title: METRICS_KIND_TITLE,
+    icon: "activity",
+    // The project's board numbers (owner-only): any chat of the project, a draft too.
+    enabled: () => true,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <MetricsTab chat={chat} tab={tab} />
       </Suspense>
     ),
   },

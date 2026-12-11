@@ -222,6 +222,30 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
       }
     });
 
+  /**
+   * Metrics 2: the daily board report (coalesced): to the owner's phones only (it carries $), under
+   * their cards switch, once per phone whatever the number of projects it covers.
+   */
+  const boardReport = (notice: { readonly title: string; readonly body: string; readonly projectIds: ReadonlyArray<string> }) =>
+    Effect.gen(function* () {
+      const host = yield* deps.host;
+      if (host === undefined) return;
+      const owners = (yield* deps.targets).filter((t) => t.isOwner && t.prefs.cards);
+      yield* Effect.forEach(
+        owners,
+        (target) =>
+          deps.deliver(target, {
+            kind: "board-report",
+            hostId: host.hostId,
+            hostName: host.hostName,
+            title: notice.title,
+            body: notice.body,
+            ts: now(),
+          }),
+        { concurrency: DELIVERY_CONCURRENCY, discard: true },
+      );
+    });
+
   /** The flags present at boot: remembered, not pushed. */
   const seed = Effect.gen(function* () {
     for (const card of yield* deps.flaggedCards(ALL_PROJECTS)) flagged.set(card.cardId, card.attention);
@@ -240,7 +264,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
     }
   };
 
-  return { onActivity, onBoardChange, seed, stats: () => ({ approvals: approvalRecipients.size, flagged: flagged.size }) };
+  return { onActivity, onBoardChange, seed, boardReport, stats: () => ({ approvals: approvalRecipients.size, flagged: flagged.size }) };
 };
 
 const guarded =
@@ -258,11 +282,12 @@ export const runPushNotifier = (
     const lock = yield* Semaphore.make(1);
     const locked = (effect: Effect.Effect<void>) => Semaphore.withPermit(lock, effect);
     yield* notifier.seed.pipe(guarded("seed"));
+    const boardReport = (notice: Parameters<typeof notifier.boardReport>[0]) => locked(notifier.boardReport(notice).pipe(guarded("report")));
     yield* Stream.runForEach(inputs.activity, (a) => locked(notifier.onActivity(a).pipe(guarded("activity")))).pipe(Effect.forkScoped);
     // Every board signal re-reads the flagged cards: a window's signals are one read. Not a debounce:
     // that waits for a quiet spell, which a busy board never has, and a new flag's push would wait too.
     yield* Stream.runForEach(inputs.boardChanges.pipe(Stream.groupedWithin(Number.MAX_SAFE_INTEGER, Duration.millis(BOARD_COALESCE_MS))), (ps) =>
       locked(notifier.onBoardChange(ps.at(-1) ?? ALL_PROJECTS).pipe(guarded("board"))),
     ).pipe(Effect.forkScoped);
-    return notifier;
+    return { ...notifier, boardReport };
   });

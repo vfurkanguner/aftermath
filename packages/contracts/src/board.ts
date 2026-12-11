@@ -1430,6 +1430,13 @@ export const CardCost = Schema.Struct({
 });
 export type CardCost = typeof CardCost.Type;
 
+/** Metrics 2: rate-limit pauses (requeued runs) and the time they lost. */
+export const CardRateLimit = Schema.Struct({
+  pauses: NonNegativeInt,
+  pausedMs: NonNegativeInt,
+});
+export type CardRateLimit = typeof CardRateLimit.Type;
+
 export const CardMetrics = Schema.Struct({
   cardId: Schema.String,
   title: Schema.String,
@@ -1462,9 +1469,20 @@ export const CardMetrics = Schema.Struct({
   approvedToTestMs: Schema.NullOr(NonNegativeInt),
   /** From the last test run's end to the merge; null: no such pair. */
   testToMergeMs: Schema.NullOr(NonNegativeInt),
+  /**
+   * Metrics 2: from the last "Review approved" before the merge to the merge; null: no such pair.
+   * Absent on a row recorded before Metrics 2.
+   */
+  approvedToMergeMs: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   testRuns: Schema.Array(CardTestRunMetrics),
   cost: CardCost,
   stalls: Schema.Array(CardStall),
+  /**
+   * Metrics 2: the card's runs that waited on a rate limit (C1 §3 requeues) and how long they
+   * waited, from the requeue to their start (or to now / their end while one never started).
+   * Absent on a row recorded before Metrics 2.
+   */
+  rateLimit: Schema.optionalKey(CardRateLimit),
   /** True: the card is gone; this is its last `card_metrics` row (appended when it was deleted). */
   recorded: Schema.Boolean,
 });
@@ -1507,10 +1525,104 @@ export const BoardMetricsAggregates = Schema.Struct({
   costPerFinishedCardUsd: Schema.NullOr(Schema.Number),
   /** Most frequent first (at most `METRICS_TOP_STALLS`). */
   topStallReasons: Schema.Array(StallReasonCount),
+  /** Metrics 2: from the last "Review approved" to the merge, over the merged cards that have it. */
+  approvedToMerge: MetricsSpread,
+  /** Metrics 2: cards with a stall still set (not in Done). */
+  stuck: NonNegativeInt,
+  /** Metrics 2: Σ e2e run time, the whole suite's runs and the affected tests' (and runs of no known scope). */
+  testTime: Schema.Struct({ wholeMs: NonNegativeInt, affectedMs: NonNegativeInt, otherMs: NonNegativeInt }),
+  /** Metrics 2: Σ rate-limit pauses of the window's cards. */
+  rateLimit: CardRateLimit,
+  /**
+   * Metrics 2: the cards behind each number (`MetricsLinkKey`, or `stall:<reason>` for a stall
+   * reason), newest first; a key with no card is absent.
+   */
+  behind: Schema.Record(Schema.String, Schema.Array(Schema.String)),
 });
 export type BoardMetricsAggregates = typeof BoardMetricsAggregates.Type;
 
 export const METRICS_TOP_STALLS = 5;
+
+/** Metrics 2: the numbers of the metrics panel that link to their cards (`BoardMetricsAggregates.behind`). */
+export const METRICS_LINK_KEYS = [
+  "cards",
+  "merged",
+  "reverted",
+  "stuck",
+  "firstPass",
+  "approvedToTest",
+  "approvedToMerge",
+  "testWhole",
+  "testAffected",
+  "cost",
+  "rateLimit",
+] as const;
+export type MetricsLinkKey = (typeof METRICS_LINK_KEYS)[number];
+/** The `behind` key of a stall reason's cards. */
+export const stallLinkKey = (reason: string): string => `stall:${reason}`;
+
+/*
+ * Metrics 2 (roadmap C4): the daily board report. Built from the numbers (no agent turn) by the
+ * seeded `board-report` scheduled task, kept in `board_reports`, shown in the metrics panel, sent
+ * as one macOS notification and pushed to the owner's iPhone (the headline and summary only).
+ */
+
+export const BoardReportCard = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+});
+export type BoardReportCard = typeof BoardReportCard.Type;
+
+/** A card stuck at report time: why (`needsYouOf`'s reason) and the one action that unblocks it. */
+export const BoardReportStuck = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  reason: Schema.String,
+  action: Schema.String,
+});
+export type BoardReportStuck = typeof BoardReportStuck.Type;
+
+export const BoardReport = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  /** When it was made. */
+  at: Schema.String,
+  /** What it covers: since the project's previous report (the first: the 24 h before it). */
+  since: Schema.String,
+  merged: Schema.Array(BoardReportCard),
+  reverted: Schema.Array(BoardReportCard),
+  stuck: Schema.Array(BoardReportStuck),
+  /** Rate-limit pauses of runs requeued in the period, and the time they lost. */
+  rateLimit: CardRateLimit,
+  /** $ the period's turns cost (known costs). */
+  costUsd: Schema.Number,
+  /** "6 merged, 1 stuck". */
+  headline: Schema.String,
+  /** The plain-text summary (the notification's and the phone's). */
+  text: Schema.String,
+});
+export type BoardReport = typeof BoardReport.Type;
+
+/** Reports `BoardReports` returns at most. */
+export const BOARD_REPORTS_MAX = 30;
+
+/** The project's daily-report task as the panel shows it (to switch it off or on). */
+export const BoardReportTask = Schema.Struct({
+  id: Schema.String,
+  enabled: Schema.Boolean,
+  /** The schedule in words ("Every day at 09:00"). */
+  words: Schema.String,
+});
+export type BoardReportTask = typeof BoardReportTask.Type;
+
+export const BoardReports = Schema.Struct({
+  projectId: Schema.String,
+  /** Newest first. */
+  reports: Schema.Array(BoardReport),
+  /** Null: the project has no report task (the owner deleted it). */
+  task: Schema.NullOr(BoardReportTask),
+});
+export type BoardReports = typeof BoardReports.Type;
 
 export const BoardMetrics = Schema.Struct({
   projectId: Schema.String,
@@ -1972,5 +2084,14 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, since: Schema.optionalKey(Schema.String) },
     success: BoardMetrics,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * Metrics 2 (owner only: reports carry costs): the project's daily reports, newest first (at
+   * most `BOARD_REPORTS_MAX`), and its report task.
+   */
+  Rpc.make("BoardReports", {
+    payload: { projectId: Schema.String },
+    success: BoardReports,
+    error: Schema.Union([NotFound, DbError]),
   }),
 );

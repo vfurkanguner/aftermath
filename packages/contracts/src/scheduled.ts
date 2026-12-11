@@ -26,7 +26,7 @@ export type ScheduleCardColumn = (typeof SCHEDULE_CARD_COLUMNS)[number];
  * (seeded once per project, Mondays 09:00; the owner can edit, turn off or delete it). Its prompt
  * is only a description; agent and model are what the collected card runs with.
  */
-export const SCHEDULE_ACTIONS = ["follow-ups", "main-e2e"] as const;
+export const SCHEDULE_ACTIONS = ["follow-ups", "main-e2e", "board-report"] as const;
 export type ScheduleAction = (typeof SCHEDULE_ACTIONS)[number];
 export const FOLLOW_UPS_TASK_TITLE = "Collect follow-ups";
 export const FOLLOW_UPS_TASK_SCHEDULE = "every monday at 09:00";
@@ -45,6 +45,17 @@ export const MAIN_E2E_TASK_TITLE = "Nightly e2e on main";
 export const MAIN_E2E_TASK_SCHEDULE = "every day at 03:00";
 export const MAIN_E2E_TASK_PROMPT =
   "Runs the whole e2e suite at main's head in a clean worktree, on the board's test slots. Skipped when main has not moved since the last green run. Green: nothing else happens. Red: one To do card “main is red: …” with the failures and the merges since the last green run. No agent turn runs for the suite.";
+/**
+ * Metrics 2 (roadmap C4): `board-report` builds the project's daily report from the board's
+ * numbers (no agent turn): what merged and reverted since the last report, what is stuck and the
+ * one action that unblocks it, rate-limit pauses and the time lost, $ spent. It is kept for the
+ * metrics panel, shown as one macOS notification and pushed to the owner's iPhone. Seeded once per
+ * project with cards (every day at 09:00, on); the owner can edit, turn off or delete it.
+ */
+export const BOARD_REPORT_TASK_TITLE = "Daily board report";
+export const BOARD_REPORT_TASK_SCHEDULE = "every day at 09:00";
+export const BOARD_REPORT_TASK_PROMPT =
+  "Builds this project's daily report from the board's numbers: what merged and reverted since the last report, what is stuck and the one action that unblocks it, rate-limit pauses and the time they cost, and $ spent. Shown in the Metrics panel, sent as one notification and to your iPhone. No agent turn runs for it.";
 /** Told to the nightly's suite (`1`): run the whole suite, whatever changed (scripts/board-e2e: `--nightly`). */
 export const E2E_NIGHTLY_ENV = "E2E_NIGHTLY";
 

@@ -21,12 +21,14 @@ import {
   type TurnFailureReason,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Fiber, PubSub, Schedule, Semaphore, Stream } from "effect";
+import type { BoardReport } from "@aftermath/contracts";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
 import type { MainRedInput } from "../kanban/main-red.js";
+import { seedBoardReportTasks } from "./board-report-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
 import type { MainE2eDeps, MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
@@ -102,6 +104,14 @@ export interface SchedulerDeps {
   };
   /** 2026-12-10: the nightly `main-e2e` task's git and suite (`main-e2e.ts`). */
   readonly mainE2e: MainE2eDeps;
+  /**
+   * Metrics 2: the daily `board-report` task. `make` builds the project's report from the board's
+   * numbers and stores it (no agent turn); `deliver` hands it to the notifications (coalesced).
+   */
+  readonly report: {
+    readonly make: (p: { readonly projectId: string; readonly runId: string; readonly nowMs: number }) => Effect.Effect<BoardReport, unknown>;
+    readonly deliver: (report: BoardReport) => Effect.Effect<void>;
+  };
   readonly engine: {
     readonly acquireSlot: (key: string) => Effect.Effect<boolean>;
     readonly releaseSlot: (key: string) => Effect.Effect<void>;
@@ -138,6 +148,8 @@ const RESTART_COPY = "Aftermath restarted during the run.";
 const STOPPED_COPY = "The run was stopped before it finished.";
 const OVERLAP_COPY = "The previous run of this task is still going.";
 const RUNS_DEFAULT = 50;
+/** Metrics 2: how often projects without a report task are looked for (besides the boot). */
+export const REPORT_SEED_EVERY_MS = 3_600_000;
 
 const toRun = (r: Store.RunRow): ScheduledRun => ({
   id: r.id,
@@ -402,6 +414,24 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         fiber.addObserver(() => mainFibers.delete(fiber));
       });
 
+    /**
+     * Metrics 2: the daily report (`action: "board-report"`): built from the numbers, stored, then
+     * delivered (the notification and the phone, coalesced). No account, slot or agent turn.
+     */
+    const startBoardReport = (run: Store.RunRow, task: Store.TaskRow) =>
+      Effect.gen(function* () {
+        const nowMs = deps.now();
+        yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        const made = yield* deps.report.make({ projectId: task.projectId, runId: run.id, nowMs }).pipe(Effect.result);
+        if (made._tag === "Failure") {
+          yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `The report could not be made: ${errorText(made.failure)}` });
+          return;
+        }
+        yield* finish(run.id, task.projectId, { status: "done", waitingFor: null, error: null });
+        yield* deps.report.deliver(made.success);
+      });
+
     const wait = (run: Store.RunRow, projectId: string, waitingFor: "slot" | "rate-limit" | "account-login" | "hold") =>
       run.status === "waiting" && run.waitingFor === waitingFor
         ? Effect.void
@@ -478,6 +508,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const name = project._tag === "Some" ? project.value.name : "";
         yield* (task.action === "follow-ups"
           ? startFollowUps(run, task)
+          : task.action === "board-report"
+            ? startBoardReport(run, task)
           : task.action === "main-e2e"
             ? startMainE2e(run, task)
             : task.target === "card"
@@ -493,9 +525,27 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       }
     });
 
+    /** Metrics 2: every project with cards gets its daily report task, once (at boot, then hourly). */
+    let reportSeededAt: number | null = null;
+    const seedReports = Effect.gen(function* () {
+      const nowMs = deps.now();
+      if (reportSeededAt !== null && nowMs - reportSeededAt < REPORT_SEED_EVERY_MS) return;
+      reportSeededAt = nowMs;
+      const seeded = yield* seedBoardReportTasks(nowMs, localTimeZone()).pipe(
+        withDb,
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : deps.log(`report tasks not seeded: ${Cause.pretty(cause)}`).pipe(Effect.as([] as ReadonlyArray<string>)),
+        ),
+      );
+      for (const projectId of seeded) yield* changed(projectId);
+    });
+
     const tick: Effect.Effect<void> = lock
       .withPermits(1)(
         Effect.gen(function* () {
+          yield* seedReports;
           const { projects } = yield* Store.claimDue(deps.now()).pipe(withDb);
           for (const projectId of projects) yield* changed(projectId);
           yield* pump;
@@ -537,7 +587,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       for (const run of pending) {
         if (run.status !== "running") continue;
         const task = yield* Store.getTask(run.taskId).pipe(withDb);
-        if (task?.action === "main-e2e") {
+        if (task?.action === "main-e2e" || task?.action === "board-report") {
+          // A report cut by the restart is not made again (the next day's covers its period).
           // The nightly's suite was cut (its tree is swept at boot): the next night runs it again.
           yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
         } else if (task?.target === "card") {

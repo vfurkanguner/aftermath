@@ -10,7 +10,8 @@ import { DbError } from "./errors.js";
  * the host without opening the app.
  */
 
-export const PUSH_KINDS = ["approval", "approval-resolved", "turn-finished", "turn-failed", "card-stuck"] as const;
+/** Metrics 2: `board-report`: the daily board report's headline and summary (owner devices only, the cards switch). */
+export const PUSH_KINDS = ["approval", "approval-resolved", "turn-finished", "turn-failed", "card-stuck", "board-report"] as const;
 export const PushKind = Schema.Literals(PUSH_KINDS);
 export type PushKind = typeof PushKind.Type;
 

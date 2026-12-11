@@ -114,6 +114,12 @@ export interface NotifierShape {
    * Shown beside any chat's live notification, never replacing it.
    */
   readonly boardNotice: (notice: BoardNotice) => Effect.Effect<void>;
+  /**
+   * Metrics 2: the daily board report's one notification (already coalesced across projects by
+   * `report-notices.ts`): "Aftermath: 6 merged, 1 stuck". Only the master switch applies (the
+   * owner turns the report off on its task); shown whether or not the app is in front.
+   */
+  readonly boardReport: (text: { readonly title: string; readonly body: string }) => Effect.Effect<void>;
   /** Diagnostics `notify.timers` (summary + target prune fibers) / `notify.targets`. */
   readonly stats: () => { readonly timers: number; readonly targets: number };
 }
@@ -626,9 +632,16 @@ export const notifierLayer = (params: NotifierParams) =>
           );
         }).pipe(guarded("board"));
 
+      const boardReport: NotifierShape["boardReport"] = (text) =>
+        Effect.sync(() => {
+          if (!port.connected || !settings.get().notify.enabled) return;
+          post({ type: "notify", notificationId: crypto.randomUUID(), title: text.title, body: text.body, silent: silent() });
+        });
+
       return {
         shellEvents: Stream.fromPubSub(shellHub),
         boardNotice,
+        boardReport,
         sendTest,
         remoteConnected,
         remoteThread,

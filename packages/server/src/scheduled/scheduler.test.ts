@@ -1,7 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FOLLOW_UPS_TASK_TITLE, SCHEDULE_CONTINUE_TEXT, type ScheduledTaskInput } from "@aftermath/contracts";
+import {
+  BOARD_REPORT_TASK_TITLE,
+  type BoardReport,
+  FOLLOW_UPS_TASK_TITLE,
+  SCHEDULE_CONTINUE_TEXT,
+  type ScheduledTaskInput,
+} from "@aftermath/contracts";
+import { listReports, makeReport } from "../db/board-reports.js";
 import { Effect, Option, PubSub, Stream } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
@@ -63,6 +70,8 @@ const rig = Effect.gen(function* () {
     slotBusy: false,
     waited: [] as string[],
   };
+  /** Metrics 2: the reports handed to the notifications. */
+  const delivered: BoardReport[] = [];
   let n = 0;
   const scheduler = yield* makeScheduler({
     db,
@@ -127,6 +136,11 @@ const rig = Effect.gen(function* () {
           return main.results.shift() ?? { kind: "passed" };
         }),
     },
+    // Metrics 2: the real report on the test DB (nothing stuck), delivered into `delivered`.
+    report: {
+      make: (p) => makeReport({ ...p, stuck: [] }).pipe(Effect.provideContext(db)),
+      deliver: (report) => Effect.sync(() => void delivered.push(report)),
+    },
     engine: {
       acquireSlot: (key) =>
         Effect.sync(() => {
@@ -166,7 +180,7 @@ const rig = Effect.gen(function* () {
     ...over,
   });
   const runsOf = (taskId: string) => Store.listRuns(taskId, 100);
-  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project, main };
+  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project, main, delivered };
 });
 
 test("saves plain words with the next 3 runs, and refuses words it cannot read", async () => {
@@ -604,6 +618,70 @@ test("the nightly waits for a test slot like any run, and a suite that cannot fi
       expect(run?.cardId).toBeNull();
       expect(yield* Store.mainGreen(r.project.id)).toBeNull();
       expect(r.main.waited).toEqual([run!.id]);
+    }),
+  );
+});
+
+// Metrics 2: the daily report (`action: "board-report"`), seeded once per project with cards at
+// the first tick; its run builds the report from the numbers (no agent turn, no slot), stores it
+// and delivers it once. Turned off, it does not run; deleted, it is never seeded again.
+test("the seeded daily board report: made at its slot with no agent turn, stored, delivered once; off and deleted stay so", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      // No card yet: nothing is seeded.
+      yield* r.scheduler.tick;
+      expect(yield* r.scheduler.list(r.project.id)).toEqual([]);
+      yield* Cards.insert({
+        id: "card-r",
+        projectId: r.project.id,
+        column: "todo",
+        rank: "a0",
+        title: "Report me",
+        description: "",
+        agent: "claude",
+        model: "default",
+        permissionMode: "auto",
+        accountId: "acc-default",
+      });
+      // Seeding is hourly after the boot's: an hour later the project gets its task.
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      const tasks = yield* r.scheduler.list(r.project.id);
+      const task = tasks.find((t) => t.action === "board-report");
+      expect(task).toMatchObject({ title: BOARD_REPORT_TASK_TITLE, words: "Every day at 09:00", enabled: true, target: "card" });
+
+      // At its slot: done, no chat, no slot, no card; one report stored and delivered.
+      r.clock.now = task!.nextRunAt! + MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent).toEqual([]);
+      expect(r.threads).toEqual([]);
+      expect(r.cards).toEqual([]);
+      expect(r.slots.used).toBe(0);
+      const [run] = yield* r.runsOf(task!.id);
+      expect(run).toMatchObject({ status: "done", error: null, cardId: null });
+      const reports = yield* listReports(r.project.id);
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ projectId: r.project.id, headline: "0 merged, 0 stuck" });
+      expect(r.delivered.map((x) => x.id)).toEqual([reports[0]!.id]);
+      // The next report starts where this one ended.
+      r.clock.now += MINUTE;
+      const second = yield* r.scheduler.runNow(task!.id);
+      expect(second.status).toBe("done");
+      const [newest] = yield* listReports(r.project.id);
+      expect(newest!.since).toBe(reports[0]!.at);
+
+      // Off: its next slot does not run.
+      yield* r.scheduler.setEnabled(task!.id, false);
+      r.clock.now += 24 * HOUR;
+      yield* r.scheduler.tick;
+      expect(yield* listReports(r.project.id)).toHaveLength(2);
+
+      // Deleted: never seeded again.
+      yield* r.scheduler.remove(task!.id);
+      r.clock.now += 2 * HOUR;
+      yield* r.scheduler.tick;
+      expect((yield* r.scheduler.list(r.project.id)).filter((t) => t.action === "board-report")).toEqual([]);
     }),
   );
 });
