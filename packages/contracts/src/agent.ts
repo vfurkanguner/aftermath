@@ -30,6 +30,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_card_status`,
   // Goals: one goal's progress and children, read-only.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_goal_status`,
+  // Metrics 1: the board's numbers, read-only (an owner chat's only).
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_metrics`,
   // Goals 3: the planning run's plan is only recorded (a draft, or applied as the owner's setting
   // says); an unattended planning run never stops to ask.
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_propose_plan`,
