@@ -479,8 +479,13 @@ public actor HostConnection {
     }
 
     func learn(_ routes: [HostRoute]) {
+        learn(routes: routes.map(\.text))
+    }
+
+    /// Routes from elsewhere (the account's directory), after the ones already known.
+    public func learn(routes: [String]) {
         let before = host.routes
-        host.learn(routes)
+        host.learn(routes: routes)
         if host.routes != before { onHostChange?(host) }
     }
 

@@ -53,3 +53,31 @@ public struct AccountConfig: Equatable, Sendable {
 public enum AccountProvider: String, Sendable, CaseIterable {
     case apple, google, email
 }
+
+/// What the Worker offers, from its discovery document.
+public struct AccountOffer: Equatable, Sendable {
+    public let providers: [AccountProvider]
+    /// Native Sign in with Apple (`APPLE_BUNDLE_ID` set on the Worker).
+    public let appleNative: Bool
+
+    public init(providers: [AccountProvider], appleNative: Bool) {
+        self.providers = providers
+        self.appleNative = appleNative
+    }
+
+    /// Everything (before discovery answers, or when it can't be read: the Worker's page then
+    /// says what it really offers).
+    public static let all = AccountOffer(providers: AccountProvider.allCases, appleNative: true)
+
+    public static func parse(_ data: Data, config: AccountConfig) throws -> AccountOffer {
+        guard let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], m["issuer"] as? String == config.issuer else {
+            throw AccountError.badAnswer
+        }
+        let names = m["aftermath_providers"] as? [String] ?? []
+        let grants = m["grant_types_supported"] as? [String] ?? []
+        return AccountOffer(
+            providers: AccountProvider.allCases.filter { names.contains($0.rawValue) },
+            appleNative: grants.contains(AccountClient.appleGrant)
+        )
+    }
+}

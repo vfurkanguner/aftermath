@@ -74,6 +74,14 @@ final class AccountConfigTests: XCTestCase {
         XCTAssertEqual(testConfig.directoryURL.absoluteString, "https://auth.example.com/directory/macs")
     }
 
+    func testOfferFollowsTheWorkersDiscovery() throws {
+        let doc = #"{"issuer":"https://auth.example.com","aftermath_providers":["apple","google"],"grant_types_supported":["authorization_code","refresh_token"]}"#
+        XCTAssertEqual(try AccountOffer.parse(Data(doc.utf8), config: testConfig), AccountOffer(providers: [.apple, .google], appleNative: false))
+        let native = #"{"issuer":"https://auth.example.com","aftermath_providers":["google","email"],"grant_types_supported":["urn:aftermath:params:oauth:grant-type:apple-id-token"]}"#
+        XCTAssertEqual(try AccountOffer.parse(Data(native.utf8), config: testConfig), AccountOffer(providers: [.google, .email], appleNative: true))
+        XCTAssertThrowsError(try AccountOffer.parse(Data(#"{"issuer":"https://evil.example"}"#.utf8), config: testConfig))
+    }
+
     func testUnsetOrUnsafeMeansNoAccountSignIn() {
         XCTAssertNil(AccountConfig(text: nil))
         XCTAssertNil(AccountConfig(text: ""))

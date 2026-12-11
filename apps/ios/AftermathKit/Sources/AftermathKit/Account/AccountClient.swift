@@ -86,6 +86,16 @@ public struct AccountClient: Sendable {
         return try MacDirectory.parse(data)
     }
 
+    /// Which ways to sign in the Worker offers (its discovery's `aftermath_providers`, and whether
+    /// native Sign in with Apple's grant is set up). A provider with missing secrets is not offered.
+    public func offered() async throws -> AccountOffer {
+        var request = URLRequest(url: config.endpoint("/.well-known/openid-configuration"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw AccountError.offline("the sign-in server answered \(response.statusCode)") }
+        return try AccountOffer.parse(data, config: config)
+    }
+
     // MARK: plumbing
 
     func token(_ fields: [String: String]) async throws -> Data {
