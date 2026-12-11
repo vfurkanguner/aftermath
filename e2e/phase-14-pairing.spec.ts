@@ -41,7 +41,7 @@
 // in through the fake issuer and a headless capture browser; hosts bind loopback and advertise a
 // per-test `_aftermath-e2e-<id>._tcp` type.
 import { createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1483,4 +1483,100 @@ test("pairing-rogue-host-unconfirmed", async () => {
   } finally {
     await new Promise<void>((resolve) => rogue.close(() => resolve()));
   }
+});
+
+// ---------------------------------------------------------------- 2026-12-11: say why it failed
+
+/** Copy (plan-chosen, contracts `PAIRING_COPY`), restated so a drift fails. */
+const COPY_ACCEPTING = "The other Mac isn't accepting pairings. Click “Pair a device” there first";
+const COPY_COULD_NOT_REACH = (name: string): string => `Couldn't reach ${name}`;
+const COPY_CONN_REFUSED = "Nothing answered on that port (connection refused). Is remote access on there?";
+const COPY_OPEN_LOCAL_NETWORK = "Open Local Network settings";
+const COPY_INCOMPATIBLE = (name: string): string => `${name} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again`;
+
+/** A loopback port nothing listens on (bound, then closed): connecting to it is refused. */
+const closedPort = async (): Promise<number> => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+};
+
+test("pairing-unreachable-says-why", async () => {
+  // A Mac that cannot be reached is not "isn't accepting pairings": the OS's reason, what to check,
+  // and a way to the Local Network permission.
+  const t = "pairing-unreachable-says-why";
+  await startAuth();
+  const b = await launch("B", testType());
+  await signInOwner(b);
+  const port = await closedPort();
+  const dialog = await connectDialog(b);
+  await dialog.getByTestId("connect-address").fill(`127.0.0.1:${port}`);
+  await dialog.getByTestId("connect-address-go").click();
+  const screen = b.page.getByTestId("pairing-screen");
+  await expect(screen).toHaveAttribute("data-phase", "failed", { timeout: UI_MS });
+  const result = b.page.getByTestId("pairing-result");
+  await expect(result).toHaveAttribute("data-failure", "unreachable");
+  await expect(result).toHaveAttribute("data-error", "refused");
+  await expect(result).toContainText(COPY_COULD_NOT_REACH(`127.0.0.1:${port}`));
+  await expect(result).not.toContainText(COPY_ACCEPTING);
+  await expect(b.page.getByTestId("pairing-os-error")).toHaveText(COPY_CONN_REFUSED);
+  const help = b.page.getByTestId("pairing-unreachable-help");
+  await expect(help).toContainText("Local Network");
+  await expect(help).toContainText("firewall");
+  await expect(help).toContainText("Tailscale");
+  await expect(b.page.getByTestId("pairing-open-local-network")).toHaveText(COPY_OPEN_LOCAL_NETWORK);
+  await screenshot(b.page, t, "b-unreachable");
+  evidence(t, { address: `127.0.0.1:${port}`, result: await result.textContent() });
+});
+
+test("pairing-incompatible-version", async () => {
+  // A host that does not speak this hello's version says so; the owner is told to update, not blamed on the window.
+  const t = "pairing-incompatible-version";
+  await startAuth();
+  const b = await launch("B", testType());
+  await signInOwner(b);
+  const rogue = new WebSocketServer({ host: "127.0.0.1", port: 0, path: PAIR_PATH });
+  await new Promise<void>((resolve) => rogue.once("listening", () => resolve()));
+  rogue.on("connection", (ws) => ws.once("message", () => ws.send(JSON.stringify({ refused: "version" }), () => ws.close())));
+  try {
+    const port = (rogue.address() as AddressInfo).port;
+    const dialog = await connectDialog(b);
+    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${port}`);
+    await dialog.getByTestId("connect-address-go").click();
+    await expect(b.page.getByTestId("pairing-screen")).toHaveAttribute("data-phase", "failed", { timeout: UI_MS });
+    const result = b.page.getByTestId("pairing-result");
+    await expect(result).toHaveAttribute("data-failure", "incompatible");
+    await expect(result).toHaveText(COPY_INCOMPATIBLE(`127.0.0.1:${port}`));
+    await screenshot(b.page, t, "b-incompatible");
+  } finally {
+    await new Promise<void>((resolve) => rogue.close(() => resolve()));
+  }
+});
+
+test("discovery-hides-this-mac", async () => {
+  // Both Macs advertise; each lists the other and never itself (picking itself only led to its own refusal).
+  const t = "discovery-hides-this-mac";
+  await startAuth();
+  const type = testType();
+  const a = await launch("A", type);
+  const c = await launch("C", type);
+  await signInOwner(a);
+  await signInOwner(c);
+  const hostA = await turnOn(a);
+  const hostC = await turnOn(c);
+  const dialog = await connectDialog(a);
+  const row = (hostId: string) => dialog.locator(`[data-testid="discovered-host"][data-host-id="${hostId}"]`);
+  await expect(row(hostC.hostId)).toHaveCount(1, { timeout: UI_MS });
+  // A's own advert is live (C lists it) by now, yet A never shows it.
+  const discoveredC = (await streamValues(c.page, "WatchDiscoveredHosts", {}, { until: (v) => (v.at(-1) as Discovered[] | undefined)?.some((h) => h.hostId === hostA.hostId) === true, ms: UI_MS })).at(-1) as Discovered[];
+  await new Promise((r) => setTimeout(r, DISCOVERY_MS));
+  await expect(row(hostA.hostId)).toHaveCount(0);
+  const discoveredA = (await streamValues(a.page, "WatchDiscoveredHosts", {}, { until: (v) => (v.at(-1) as Discovered[] | undefined)?.some((h) => h.hostId === hostC.hostId) === true, ms: UI_MS })).at(-1) as Discovered[];
+  await screenshot(a.page, t, "a-lists-only-c");
+  evidence(t, { hostA: hostA.hostId, hostC: hostC.hostId, discoveredA, discoveredC });
+  expect(discoveredA.map((h) => h.hostId)).not.toContain(hostA.hostId);
+  expect(discoveredC.map((h) => h.hostId)).not.toContain(hostC.hostId);
+  expect(discoveredC.map((h) => h.hostId)).toContain(hostA.hostId);
 });

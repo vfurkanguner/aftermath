@@ -386,6 +386,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ClosePairingWindow: HOST_ONLY,
   DecidePairing: HOST_ONLY,
   WatchDiscoveredHosts: HOST_ONLY,
+  WatchLocalNetwork: HOST_ONLY,
   StartPairing: HOST_ONLY,
   RejectCode: HOST_ONLY,
   ConfirmCode: HOST_ONLY,

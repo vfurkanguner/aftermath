@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import {
   type DiscoveredHost,
+  type LocalNetworkState,
   NotSignedIn,
   PAIR_ID_MAX,
   PAIR_MESSAGE_MAX_BYTES,
@@ -15,9 +16,7 @@ import {
   PAIRING_WINDOW_MS,
   type PairedAs,
   type PairedHost,
-  PAIRING_REFUSALS,
   type PairingPhase,
-  type PairingRefusal,
   RemoteUnavailable,
 } from "@aftermath/contracts";
 import { Context, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect";
@@ -26,7 +25,10 @@ import WebSocket from "ws";
 import { routeKindOf } from "./tailscale.js";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
+import { readHost } from "../db/remote.js";
 import { discoverHosts } from "./discovery.js";
+import { watchLocalNetwork } from "./local-network.js";
+import { BAD_REPLY, NO_REPLY, type OpenFailure, phaseOfException, phaseOfOpenFailure, phaseOfRefusal } from "./pairing-errors.js";
 import { UNPAIR_PENDING_KEY } from "./link-manager.js";
 import { commit, idTokenNonce, sas } from "./sas.js";
 
@@ -74,6 +76,8 @@ export interface PairingClientConfig {
 
 export interface PairingClientShape {
   readonly discovered: Stream.Stream<readonly DiscoveredHost[]>;
+  /** Whether macOS lets this app reach the LAN Macs discovery sees (`local-network.ts`). */
+  readonly localNetwork: Stream.Stream<LocalNetworkState>;
   readonly start: (address: string, port: number) => Stream.Stream<PairingPhase, NotSignedIn | RemoteUnavailable>;
   /** "Codes don't match" / "Codes match" for the pairing `pairingId` (its `code` phase names it). */
   readonly rejectCode: (pairingId: string) => Effect.Effect<void>;
@@ -92,7 +96,8 @@ const isB64url = (value: unknown, bytes: number): value is string => {
 const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-const refusalOf = (value: unknown): PairingRefusal => ((PAIRING_REFUSALS as readonly unknown[]).includes(value) ? (value as PairingRefusal) : "closed");
+/** The host's `refused` answer as a phase; none (the socket ended mid-protocol): the host dropped the request. */
+const refusalOf = (value: unknown): PairingPhase => (value === undefined ? { phase: "refused", reason: "closed" } : phaseOfRefusal(value));
 
 /** The Mac's name as Sharing shows it: what the host's prompt names this device. */
 const deviceName = (): Promise<string> =>
@@ -110,10 +115,16 @@ interface Conn {
   readonly close: () => void;
 }
 
-const openConn = (address: string, port: number): Promise<Conn | undefined> =>
+const openConn = (address: string, port: number): Promise<Conn | OpenFailure> =>
   new Promise((resolve) => {
     const host = address.includes(":") ? `[${address}]` : address;
-    const ws = new WebSocket(`ws://${host}:${port}${PAIR_PATH}`, { handshakeTimeout: OPEN_TIMEOUT_MS, maxPayload: PAIR_MESSAGE_MAX_BYTES });
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://${host}:${port}${PAIR_PATH}`, { handshakeTimeout: OPEN_TIMEOUT_MS, maxPayload: PAIR_MESSAGE_MAX_BYTES });
+    } catch (error) {
+      // An address `ws` cannot make a URL of.
+      return resolve({ kind: "error", error });
+    }
     const inbox: (Record<string, unknown> | undefined)[] = [];
     const waiters: ((m: Record<string, unknown> | undefined) => void)[] = [];
     let closed = false;
@@ -136,8 +147,11 @@ const openConn = (address: string, port: number): Promise<Conn | undefined> =>
       for (const waiter of waiters.splice(0)) waiter(undefined);
     });
     ws.on("error", () => undefined);
-    ws.once("unexpected-response", () => resolve(undefined));
-    ws.once("error", () => resolve(undefined));
+    ws.once("unexpected-response", (_request, response) => {
+      resolve({ kind: "http", status: response.statusCode ?? 0 });
+      ws.terminate();
+    });
+    ws.once("error", (error) => resolve({ kind: "error", error }));
     ws.once("open", () =>
       resolve({
         next: () => {
@@ -181,6 +195,9 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         }),
       ).pipe(Effect.orDie);
 
+      /** This Mac's own host id (undefined before its first On): never listed, never paired with. */
+      const ownHostId = run(readHost).pipe(Effect.map((row) => row?.hostId));
+
       const pinnedHostOf = (hostId: string) =>
         run(
           Effect.gen(function* () {
@@ -212,10 +229,13 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
       /** One pairing, step by step; `emit` reports each phase, the last being `paired` or `refused`. */
       const pair = async (address: string, port: number, sealer: Sealer, emit: (p: PairingPhase) => void, aborted: Promise<void>): Promise<void> => {
         const account = await Effect.runPromise(auth.account);
-        if (account === undefined) return emit({ phase: "refused", reason: "closed" });
+        if (account === undefined) return emit({ phase: "failed", reason: "not-signed-in" });
         emit({ phase: "connecting" });
-        const conn = await Promise.race([openConn(address, port), aborted.then(() => undefined)]);
-        if (conn === undefined) return emit({ phase: "refused", reason: "closed" });
+        const opened = await Promise.race([openConn(address, port), aborted.then(() => undefined)]);
+        // The dialog closed meanwhile: nobody is told.
+        if (opened === undefined) return;
+        if (!("next" in opened)) return emit(phaseOfOpenFailure(opened));
+        const conn: Conn = opened;
         const link: Conn = conn;
         void aborted.then(() => conn.close());
         try {
@@ -233,12 +253,14 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
             commit: commit(clientNonce),
           });
           const host = await withTimeout(conn.next(), PAIR_STEP_TIMEOUT_MS, undefined);
-          if (host === undefined) return emit({ phase: "refused", reason: "closed" });
-          if (host.refused !== undefined) return emit({ phase: "refused", reason: refusalOf(host.refused) });
+          if (host === undefined) return emit(NO_REPLY);
+          if (host.refused !== undefined) return emit(phaseOfRefusal(host.refused));
           const { hostId, hostPub, hostNonce, hostName } = host;
           if (!text(hostId, PAIR_ID_MAX) || !isB64url(hostPub, ED25519_KEY_BYTES) || !isB64url(hostNonce, NONCE_BYTES) || !text(hostName, PAIR_NAME_MAX * 2)) {
-            return emit({ phase: "refused", reason: "closed" });
+            return emit(BAD_REPLY);
           }
+          // This Mac's own host answered (its own address typed, or its own advert picked).
+          if (hostId === (await Effect.runPromise(ownHostId))) return emit({ phase: "failed", reason: "self" });
           // Review I3: a host id this Mac already pinned must answer with the pinned key. Another key
           // is refused before anything else is sent; the pin is never replaced (Forget it first).
           const pinned = await Effect.runPromise(pinnedHostOf(hostId));
@@ -259,7 +281,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               ]);
               if (token.kind === "host") {
                 Effect.runFork(Fiber.interrupt(fiber));
-                return emit({ phase: "refused", reason: refusalOf(token.value?.refused) });
+                return emit(refusalOf(token.value?.refused));
               }
               // Without a token (the round was cancelled) the pairing goes on, "not verified".
               if (token.value !== undefined) conn.send({ googleIdToken: token.value });
@@ -294,7 +316,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               if (first !== "confirm") {
                 // The host answered before the user confirmed: a refusal is passed on; a `paired`
                 // is a host that skipped the user's confirmation, refused and never pinned.
-                if (first !== undefined && first.paired !== true) return emit({ phase: "refused", reason: refusalOf(first.refused) });
+                if (first !== undefined && first.paired !== true) return emit(refusalOf(first.refused));
                 return emit({ phase: "refused", reason: "closed" });
               }
               link.send({ confirm: CONFIRM_MATCH });
@@ -308,10 +330,10 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               if (outcome === "timeout") return emit({ phase: "refused", reason: "timeout" });
               if (outcome === "reject") return mismatch();
               if (outcome === undefined) return emit({ phase: "refused", reason: "closed" });
-              if (outcome.paired !== true) return emit({ phase: "refused", reason: refusalOf(outcome.refused) });
+              if (outcome.paired !== true) return emit(refusalOf(outcome.refused));
               const deviceId = outcome.deviceId;
               const pairedAs = (PAIRED_AS as readonly unknown[]).includes(outcome.pairedAs) ? (outcome.pairedAs as PairedAs) : undefined;
-              if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId) || pairedAs === undefined) return emit({ phase: "refused", reason: "closed" });
+              if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId) || pairedAs === undefined) return emit(BAD_REPLY);
               const der = privateKey.export(PKCS8_DER);
               const sealedKey = sealer.seal(der);
               der.fill(0);
@@ -352,15 +374,17 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
                 // The renderer let go (the dialog closed): the socket and the browser round end.
                 yield* Effect.addFinalizer(() => Effect.sync(() => abort()));
                 void pair(address, port, sealer, (p) => Queue.offerUnsafe(queue, p), aborted)
-                  .catch(() => Queue.offerUnsafe(queue, { phase: "refused", reason: "closed" }))
+                  .catch((error: unknown) => Queue.offerUnsafe(queue, phaseOfException(error)))
                   .finally(() => Queue.endUnsafe(queue));
               }),
             ),
           ),
         );
 
+      const discovered = discoverHosts({ type: config.bonjourType, testBind: config.testBind, pairedHostIds, ownHostId });
       return {
-        discovered: discoverHosts({ type: config.bonjourType, testBind: config.testBind, pairedHostIds }),
+        discovered,
+        localNetwork: watchLocalNetwork(discovered),
         start,
         rejectCode: (pairingId) => Effect.sync(() => handles.get(pairingId)?.reject()),
         confirmCode: (pairingId) => Effect.sync(() => handles.get(pairingId)?.confirm()),

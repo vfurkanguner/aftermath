@@ -1,4 +1,4 @@
-import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, type LocalNetworkState, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -182,6 +182,39 @@ function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
   );
 }
 
+/**
+ * Local Network (2026-12-11): whether macOS lets Aftermath reach the Macs discovery sees on this
+ * network (`WatchLocalNetwork`: a probe that gets "No route to host" from a Mac answering mDNS). When
+ * denied, a button opens System Settings › Privacy & Security › Local Network.
+ */
+function LocalNetworkRow() {
+  const [state, setState] = useState<LocalNetworkState>("unknown");
+  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchLocalNetwork({}), (next) => Effect.sync(() => setState(next)))), []);
+  const canOpen = window.aftermathShell?.openLocalNetworkSettings !== undefined;
+  return (
+    <SettingRow
+      label={PAIRING_COPY.localNetworkTitle}
+      hint={
+        <span data-testid="remote-local-network" data-state={state} className={cn(state === "denied" && "text-status-danger")}>
+          {PAIRING_COPY.localNetwork[state]}
+        </span>
+      }
+      aside={
+        state === "denied" && canOpen ? (
+          <Button
+            data-testid="remote-open-local-network"
+            variant="secondary"
+            size="sm"
+            onClick={() => void window.aftermathShell?.openLocalNetworkSettings?.().catch(() => false)}
+          >
+            {PAIRING_COPY.openLocalNetwork}
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+}
+
 /** How long a reach choice waits for the next one before it is written. */
 const REACH_SAVE_DELAY_MS = 400;
 
@@ -347,6 +380,7 @@ export function RemoteAccessSection() {
           />
         ) : null}
         {host !== null ? <ReachableOnRow host={host} /> : null}
+        <LocalNetworkRow />
         <SettingRow
           label={REMOTE_COPY.hostNameLabel}
           aside={

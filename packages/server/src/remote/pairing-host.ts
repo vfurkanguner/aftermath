@@ -120,6 +120,10 @@ const parseHello = (raw: unknown): Hello | undefined => {
   return { deviceName: m.deviceName.trim(), account: { name: account.name.trim(), email }, devicePub: m.devicePub, commit: m.commit };
 };
 
+/** A hello that names a protocol version (`v`) other than the ones this host speaks. */
+export const isOtherVersion = (raw: Record<string, unknown> | undefined): boolean =>
+  raw !== undefined && raw.v !== undefined && raw.v !== PAIR_PROTOCOL_VERSION && raw.v !== PAIR_PROTOCOL_VERSION_V2;
+
 /** How a request ended: approved (the reply carries the device) or refused. */
 type End = { readonly kind: "approved"; readonly deviceId: string; readonly pairedAs: PairedAs } | { readonly kind: "refused"; readonly reason: PairingRefusal };
 
@@ -525,6 +529,9 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const first = yield* next(PAIR_STEP_TIMEOUT_MS);
       if (first.kind === "end") return first.end;
       const hello = first.kind === "msg" ? parseHello(first.value) : undefined;
+      // A hello of a protocol version this host does not speak is told so (2026-12-11: the client
+      // shows "update both Macs", never "isn't accepting pairings"); it counts as a dropped peer.
+      if (hello === undefined && first.kind === "msg" && isOtherVersion(first.value)) return yield* refuse("version");
       if (hello === undefined) return yield* dropped;
       const hostNonce = randomId(NONCE_BYTES);
       // A phone: a fresh key-agreement key for its push key (step 2 carries its point).

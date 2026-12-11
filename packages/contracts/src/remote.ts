@@ -210,6 +210,33 @@ export const PAIRING_COPY = {
     busy: "The other Mac is pairing with another device. Try again in a moment",
     closed: "The other Mac isn't accepting pairings. Click “Pair a device” there first",
     "identity-changed": "{hostName}'s identity changed — forget it, then pair again",
+    version: "{hostName} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again",
+  },
+  /** `failed` phases (2026-12-11): the pairing never reached the other Mac's owner. */
+  failed: {
+    unreachable: "Couldn't reach {hostName}",
+    "not-signed-in": "Sign in to pair this Mac",
+    incompatible: "{hostName} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again",
+    unexpected: "Pairing failed unexpectedly{detail}. Try again",
+    self: "That's this Mac. Pick the other Mac in the list",
+  },
+  /** What the OS said when the connection could not open. */
+  connectErrors: {
+    "no-route": "macOS said “No route to host”: it did not let Aftermath reach that address.",
+    refused: "Nothing answered on that port (connection refused). Is remote access on there?",
+    timeout: "The other Mac didn't answer in time.",
+    "not-found": "That address couldn't be found.",
+    other: "The connection failed{detail}.",
+  },
+  unreachableHelp:
+    "Check that Aftermath is allowed under Local Network on both Macs (System Settings › Privacy & Security › Local Network), that the other Mac's firewall lets Aftermath in, and that both Macs are on the same network. Or type the other Mac's Tailscale address.",
+  openLocalNetwork: "Open Local Network settings",
+  localNetworkTitle: "Local Network",
+  localNetwork: {
+    unknown: "Not checked yet: no other Mac was found on this network.",
+    allowed: "Aftermath can reach other Macs on this network.",
+    denied:
+      "macOS is blocking Aftermath from reaching Macs on this network. Turn Aftermath on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath.",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",
@@ -376,16 +403,46 @@ export const DiscoveredHost = Schema.Struct({
   port: Schema.Number,
   /** This Mac already holds a pairing with it. */
   paired: Schema.Boolean,
+  /**
+   * Set when another listed Mac has the same name: what tells them apart (the host name it
+   * advertises under, else its address).
+   */
+  hint: Schema.optionalKey(Schema.String),
 });
 export type DiscoveredHost = typeof DiscoveredHost.Type;
 
 /**
  * `identity-changed` is the client's own refusal: the host answered with a key other than the one
- * this Mac pinned for that host id (Forget it first, then pair again).
+ * this Mac pinned for that host id (Forget it first, then pair again). `version`: the host does not
+ * speak the hello's protocol version (a client shows it as the `incompatible` failure).
  */
-export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed", "identity-changed"] as const;
+export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed", "identity-changed", "version"] as const;
 export const PairingRefusal = Schema.Literals(PAIRING_REFUSALS);
 export type PairingRefusal = typeof PairingRefusal.Type;
+
+/**
+ * Why a pairing ended before the other Mac's owner could answer (2026-12-11): it could not be
+ * reached (`error` says what the OS said), this Mac is not signed in, the other Mac speaks another
+ * protocol, the address is this Mac itself, or something unexpected (`detail`).
+ */
+export const PAIRING_FAILURES = ["unreachable", "not-signed-in", "incompatible", "unexpected", "self"] as const;
+export const PairingFailure = Schema.Literals(PAIRING_FAILURES);
+export type PairingFailure = typeof PairingFailure.Type;
+/** The OS's reason a connection did not open: EHOSTUNREACH/ENETUNREACH, ECONNREFUSED, a timeout, an unknown name. */
+export const CONNECT_ERRORS = ["no-route", "refused", "timeout", "not-found", "other"] as const;
+export const ConnectError = Schema.Literals(CONNECT_ERRORS);
+export type ConnectError = typeof ConnectError.Type;
+
+/**
+ * Whether macOS lets this app reach Macs on the LAN (Local Network privacy): `denied` when a Mac
+ * that answers on mDNS gives "No route to host" and no LAN Mac could be reached; `unknown` until a
+ * LAN Mac was probed.
+ */
+export const LOCAL_NETWORK_STATES = ["unknown", "allowed", "denied"] as const;
+export const LocalNetworkState = Schema.Literals(LOCAL_NETWORK_STATES);
+export type LocalNetworkState = typeof LocalNetworkState.Type;
+/** System Settings › Privacy & Security › Local Network. */
+export const LOCAL_NETWORK_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 
 /**
  * The client's pairing, step by step. `browser`: the fresh Google ID token round is waiting in the
@@ -401,6 +458,13 @@ export const PairingPhase = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
   /** `hostName`: for `identity-changed`, the name this Mac pinned that host under (the Mac the user knows). */
   Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal, hostName: Schema.optionalKey(Schema.String) }),
+  /** The pairing ended on this side (see `PairingFailure`); `error` for `unreachable`, `detail` for `unexpected` / `other`. */
+  Schema.Struct({
+    phase: Schema.Literal("failed"),
+    reason: PairingFailure,
+    error: Schema.optionalKey(ConnectError),
+    detail: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type PairingPhase = typeof PairingPhase.Type;
 
@@ -793,6 +857,8 @@ export const RemoteRpcs = RpcGroup.make(
   }),
   /** Client (this Mac only): the hosts its discovery sees, again on every change. */
   Rpc.make("WatchDiscoveredHosts", { payload: {}, success: Schema.Array(DiscoveredHost), error: DbError, stream: true }),
+  /** Client (this Mac only): whether macOS lets this app reach the LAN Macs discovery sees, at once and on every change. */
+  Rpc.make("WatchLocalNetwork", { payload: {}, success: LocalNetworkState, error: DbError, stream: true }),
   /** Client: pairs with the host at `address:port`; ends after `paired` or `refused`. */
   Rpc.make("StartPairing", {
     payload: { address: Schema.String, port: Schema.Number },

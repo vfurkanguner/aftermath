@@ -28,6 +28,7 @@ import {
   GOOGLE_CLIENT_CONFIGURED_CHANNEL,
   MENU_COMMAND_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
+  OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
@@ -94,6 +95,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   windowShown: (): boolean => windowShown,
   /** Settings → Other Macs → Connect: opens (or focuses) the paired host's window; `false` when refused. */
   openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
+  /** Opens System Settings › Privacy & Security › Local Network; `false` when refused. */
+  openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL),
   /** Calls `listener` with each app menu item that acts in the page (File › Reopen Closed Tab); returns its remover. */
   onMenuCommand: (listener: (command: string) => void): (() => void) => {
     const handler = (_event: unknown, command: unknown): void => {
