@@ -137,7 +137,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
     } else {
       setNotice({ kind: "error", text: errorText(s.error) });
       // A reveal waiting on this read is dropped: a later poll must not take the owner's selection.
-      setReveal(null);
+      // A read already in flight before the reveal is not the one it waits for: the queued pass is.
+      setReveal((r) => (r !== null && seq > r.after ? null : r));
     }
     if (list.ok) setTargets(list.value);
     if (u.ok) setUndo(u.value);

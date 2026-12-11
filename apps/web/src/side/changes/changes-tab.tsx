@@ -431,8 +431,10 @@ function ChangesBody({
                   disabled={selected.status === "deleted"}
                   onClick={() => openEditor(selected)}
                 />
-                {/* Source Control lists uncommitted changes only: a file only on the Branch has no row there. */}
-                {checkout?.scm != null && scmOk !== null && inStatus(scmOk.entries, selected.path) ? (
+                {/* Source Control lists uncommitted changes only: a file only on the Branch has no row
+                    there. Until the status is read (or while it fails) the action stays; the panel
+                    says so if the file has no row. */}
+                {checkout?.scm != null && (scmOk === null || inStatus(scmOk.entries, selected.path)) ? (
                   <FileAction label="Open in Source Control" icon="sourceControl" testId="changes-open-scm" onClick={() => openSourceControl(selected)} />
                 ) : null}
                 {checkout?.scm?.kind === "project" && writes !== null && writes.stage ? (
