@@ -26,13 +26,15 @@ export const PAGE_COPY = {
   signUpOff: "Sign-up is off on this Mac",
   signUpOffNote: "Turn on \u201cAllow sign-up\u201d in Aftermath's Settings \u2192 Sign-in, or sign up with a passkey.",
   checkInbox: "Check your inbox",
-  checkInboxNote: (to: string, minutes: number): string =>
-    `We sent a sign-in link to ${to}. Open it on this Mac, in this browser. It works once and expires in ${minutes} minutes.`,
+  checkInboxNote: (to: string, minutes: number, privateRelay = false): string =>
+    `We sent a sign-in link to ${to}. Open it on this Mac, in this browser. It works once and expires in ${minutes} minutes.` +
+    (privateRelay ? " This is an Apple Hide My Email address: Apple's relay forwards the mail only if the sender is registered with Apple." : ""),
   linkNotSent: "The sign-in link couldn't be sent",
   tooManyLinks: "Too many links to this address",
   tooManyLinksNote: (minutes: number): string => `Try again in ${minutes} min.`,
   linkInvalid: "This link was used or has expired",
-  linkInvalidNote: "Start again from Aftermath's Settings to get a new one.",
+  linkInvalidNote:
+    "A link works once, before it expires, and only in the browser where you started signing in on this Mac. Start again from Aftermath's Settings to get a new one.",
   emailVerified: "Email verified",
   emailVerifiedNote: "You can now sign in with an email link. You can close this tab.",
 } as const;

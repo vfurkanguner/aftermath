@@ -133,13 +133,51 @@ export const pdfPageCount = (bytes: Uint8Array): number => {
   const pages = text.match(/\/Type\s*\/Page(?![a-zA-Z])/g)?.length ?? 0;
   let count = 0;
   for (const m of text.matchAll(/\/Type\s*\/Pages(?![a-zA-Z])/g)) {
-    // The dictionary around this `/Type /Pages`: from its `<<` to its `>>` (no nested dictionary
-    // holds a `/Count` in a page tree node).
-    const start = text.lastIndexOf("<<", m.index);
-    const end = text.indexOf(">>", m.index);
-    if (start === -1 || end === -1) continue;
-    const found = /\/Count\s+(\d{1,7})/.exec(text.slice(start, end));
+    // The dictionary around this `/Type /Pages`, its own entries only: a page tree node often
+    // holds an inherited `/Resources << … >>` before or after its `/Count`.
+    const own = ownEntriesAround(text, m.index);
+    const found = own === undefined ? null : /\/Count\s+(\d{1,7})/.exec(own);
     if (found !== null) count = Math.max(count, Number(found[1]));
   }
   return Math.max(pages, count);
+};
+
+/** How far from a key `ownEntriesAround` looks for its dictionary's ends (a page tree node is small). */
+const DICT_SCAN_MAX = 65_536;
+
+/**
+ * The top-level text of the `<< … >>` dictionary enclosing `at`, nested dictionaries left out
+ * (`<<`/`>>` balanced both ways); undefined when its ends are not found near `at`.
+ */
+export const ownEntriesAround = (text: string, at: number): string | undefined => {
+  let depth = 0;
+  let start = -1;
+  for (let i = at; i >= 1 && at - i < DICT_SCAN_MAX; i--) {
+    const pair = text.slice(i - 1, i + 1);
+    if (pair === ">>") {
+      depth += 1;
+      i -= 1;
+    } else if (pair === "<<") {
+      if (depth === 0) {
+        start = i - 1;
+        break;
+      }
+      depth -= 1;
+      i -= 1;
+    }
+  }
+  if (start === -1) return undefined;
+  const own: string[] = [];
+  depth = 0;
+  let from = start;
+  for (let i = start; i < text.length - 1 && i - start < DICT_SCAN_MAX; i++) {
+    const pair = text.slice(i, i + 2);
+    if (pair !== "<<" && pair !== ">>") continue;
+    if (depth === 1) own.push(text.slice(from, i));
+    depth += pair === "<<" ? 1 : -1;
+    i += 1;
+    from = i + 1;
+    if (depth === 0) return own.join(" ");
+  }
+  return undefined;
 };

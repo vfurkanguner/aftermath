@@ -3,6 +3,7 @@ import {
   ATTACHMENT_DEFAULTS,
   IMAGE_MAX_BYTES,
   PDF_DOCUMENT_THREAD_BYTES,
+  TEXT_INLINE_TURN_BYTES,
   VIDEO_MAX_BYTES,
   attachmentMaxBytes,
   declaredKindOf,
@@ -84,5 +85,16 @@ describe("planAttachmentDelivery", () => {
         { kind: "pdf", size: half, inline: true },
       ]),
     ).toEqual(["document", "path", "document"]);
+  });
+  it("shares one inline text budget per turn, first come first served", () => {
+    const half = TEXT_INLINE_TURN_BYTES / 2;
+    expect(
+      planAttachmentDelivery([
+        { kind: "text", size: half, inline: true },
+        { kind: "text", size: half + 1, inline: true },
+        { kind: "text", size: half, inline: true },
+        { kind: "text", size: 1, inline: true },
+      ]),
+    ).toEqual(["inline", "path", "inline", "path"]);
   });
 });

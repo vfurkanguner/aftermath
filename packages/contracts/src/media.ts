@@ -91,6 +91,12 @@ export const TEXT_INLINE_CEILING = 10_485_760;
 export const PDF_DOCUMENT_MAX_BYTES = 8_388_608;
 export const PDF_DOCUMENT_MAX_PAGES = 100;
 export const PDF_DOCUMENT_THREAD_BYTES = 12_582_912;
+/**
+ * Text inlined into one turn's prompt, all files together (about 64k tokens): past it, a text file
+ * goes as a path, first come first served, so a large JSON or log never overflows the model's
+ * context. It caps the owner's per-file `textInlineMaxBytes` too.
+ */
+export const TEXT_INLINE_TURN_BYTES = 262_144;
 
 /** The upload cap for a kind: images and videos fixed, the rest from the owner's settings. */
 export const attachmentMaxBytes = (kind: AttachmentKind, prefs: AttachmentPrefs): number => {
@@ -177,15 +183,21 @@ export type AttachmentDelivery = "image" | "document" | "inline" | "path";
  * Each attachment's delivery, in order. `inline` is the server's judgment at bind (a text file
  * within the owner's inline cap; a PDF within the document limits and what is left of the thread's
  * document budget, earlier turns' documents counted); one turn's documents also never pass
- * `PDF_DOCUMENT_THREAD_BYTES` together, first come first served.
+ * `PDF_DOCUMENT_THREAD_BYTES` together, nor its inlined text `TEXT_INLINE_TURN_BYTES`, each first
+ * come first served.
  */
 export const planAttachmentDelivery = (
   attachments: ReadonlyArray<{ readonly kind: AttachmentKind; readonly size: number; readonly inline: boolean }>,
 ): ReadonlyArray<AttachmentDelivery> => {
   let documentBytes = 0;
+  let textBytes = 0;
   return attachments.map((a): AttachmentDelivery => {
     if (a.kind === "image") return "image";
-    if (a.kind === "text") return a.inline ? "inline" : "path";
+    if (a.kind === "text") {
+      if (!a.inline || textBytes + a.size > TEXT_INLINE_TURN_BYTES) return "path";
+      textBytes += a.size;
+      return "inline";
+    }
     if (a.kind === "pdf" && a.inline && documentBytes + a.size <= PDF_DOCUMENT_THREAD_BYTES) {
       documentBytes += a.size;
       return "document";
