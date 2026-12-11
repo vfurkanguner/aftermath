@@ -52,8 +52,21 @@ const tr = newP13Tracker();
 const TEST_MS = 120_000;
 /** Past the undo window: the server's window closes and nothing else may happen. */
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
-/** The search triggers on `cards` (0010), which a rebuild of the table must keep. */
-const CARD_TRIGGERS = ["cards_search_ad", "cards_search_ai", "cards_search_au"];
+/**
+ * The triggers on `cards` at head, by name: the search triggers (0010), which a rebuild of the
+ * table must keep, and the transition triggers (0058_card_metrics), which the downgrade drops and
+ * the re-run of 0058 at boot makes again.
+ */
+const CARD_TRIGGERS = [
+  "cards_search_ad",
+  "cards_search_ai",
+  "cards_search_au",
+  "cards_transitions_ai",
+  "cards_transitions_attention",
+  "cards_transitions_column",
+  "cards_transitions_merge",
+  "cards_transitions_owner",
+];
 /** The board header's quiet meta (unslop audit item 5). */
 const RUNNING_META = "Running 0 of 3";
 /** Final review A-M1: the board's log when @dnd-kit's Accessibility plugin is not found. */

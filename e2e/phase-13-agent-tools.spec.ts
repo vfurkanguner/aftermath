@@ -56,6 +56,8 @@ const BOARD_SERVER = "aftermath-board";
 const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
+/** Metrics 1: the owner's own chats only, listed right after the read tools. */
+const METRICS_TOOL_NAME = "board_metrics";
 /**
  * 2026-12-07: the owner's own chat's tools, listed after the card tools (refused elsewhere). Goals 3
  * adds `board_plan_goal` (a goal's planning run) before them.
@@ -882,11 +884,16 @@ test("agent-tools-off", async () => {
   // 2026-12-07: the owner-chat tools (`board_plan_goal`, `board_stop_card`, `board_resume_card`)
   // are listed too; they refuse in a card's turn.
   expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME] });
-  // A chat turn in the project gets it too.
+  // A chat turn in the project gets it too. Metrics 1: an owner chat also gets `board_metrics`
+  // (after the read tools; a card's turn never sees it).
   const chat = await createThread(e.page, e.projectId, "board chat");
   const listed = await sendRpc(e.page, chat.id, "tools-list please");
   await waitTurnEnd(e.dataDir, chat.id, listed);
-  expect(storedEvents(e.dataDir, chat.id).some((ev) => ev.type === "tool-result" && String(ev.body.output).startsWith(`${BOARD_SERVER}: ${BOARD_TOOLS.join(",")}`))).toBe(true);
+  const chatTools = [...BOARD_TOOLS.slice(0, 3), METRICS_TOOL_NAME, ...BOARD_TOOLS.slice(3)];
+  const chatListings = storedEvents(e.dataDir, chat.id)
+    .filter((ev) => ev.turnId === listed && ev.type === "tool-result")
+    .map((ev) => String(ev.body.output));
+  expect(chatListings.some((out) => out.startsWith(`${BOARD_SERVER}: ${chatTools.join(",")}`)), chatListings.join("\n")).toBe(true);
 
   // Review M3: a turn already running when the owner turns it off (it waits 6 s, then lists).
   const lateChat = await createThread(e.page, e.projectId, "late chat");

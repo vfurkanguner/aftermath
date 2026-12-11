@@ -284,7 +284,15 @@ export async function seedCards(page: Page, projectId: string, n: number): Promi
 }
 
 export type CardDetailView = {
-  card: CardInfo & { worktree: string; queuePosition: number | null; imageCount: number; permissionMode: string; model: string };
+  card: CardInfo & {
+    worktree: string;
+    queuePosition: number | null;
+    imageCount: number;
+    permissionMode: string;
+    model: string;
+    /** The run whose undo window is open on the server, else null. */
+    undoRunId: string | null;
+  };
   description: string;
   images: { id: string; name: string }[];
   worktree: { branch: string; path: string; baseRef: string | null; baseSha: string; baseDirty: boolean; state: string } | null;
