@@ -2083,8 +2083,7 @@ const WIDE_SIDEBAR_PX = 560;
  * drop goes to an empty column, far ones too (Backlog ↔ Code Review), in a narrow window, with a
  * wide sidebar, with the strip scrolled to either end, and in a wide window. Only Backlog, To Do
  * and Code Review: no run, review or merge starts. A drop at slot 0 of a column that holds a card
- * and was off screen when the drag began is `drag-slot-0-in-column-scrolled-in` (fixme, card
- * e695cef2): the board puts it at the column's end.
+ * and was off screen when the drag began is `drag-slot-0-in-column-scrolled-in` (card e695cef2).
  */
 test("drag-lands-in-target-any-width", async () => {
   test.setTimeout(TEST_MS);
@@ -2161,13 +2160,14 @@ test("drag-lands-in-target-any-width", async () => {
 });
 
 /**
- * Card e695cef2 (suspected board bug, open): in a narrow board, a drop at slot 0 of Code Review,
- * which holds one card and was off screen when the drag began, shows the drop line at the
- * column's end (index 1) while the pointer and the dragged card's centre hold still on that card's
- * top half; seen with the strip scrolled by code and by the board's own auto-scroll alike. Fixme
- * until the board is fixed; then this passes as is.
+ * Card e695cef2: in a narrow board, a drop at slot 0 of Code Review, which holds one card and was
+ * off screen when the drag began, showed the drop line at the column's end (index 1) while the
+ * pointer and the dragged card's centre held still on that card's top half; seen with the strip
+ * scrolled by code and by the board's own auto-scroll alike. The card's `@dnd-kit` shape was
+ * missing or stale after it scrolled in; the board now re-measures what is under the pointer
+ * (`apps/web/src/board/drag-shapes.ts`).
  */
-test.fixme("drag-slot-0-in-column-scrolled-in", async () => {
+test("drag-slot-0-in-column-scrolled-in", async () => {
   test.setTimeout(TEST_MS);
   const { launched, page, projectId } = await setup();
   const [a, b] = ["scrolled-in alpha", "scrolled-in beta"] as const;
