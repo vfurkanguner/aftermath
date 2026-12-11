@@ -12,6 +12,12 @@ final class AppModel {
     let store: HostStore
     let secrets: SecretStore
     let transport: HostTransport = URLSessionTransport()
+    /// The Aftermath account (spec 2026-12-11): sign-in, the account's Macs, connecting to one.
+    let account: AccountModel
+    /// The first-launch setup while it shows.
+    var onboarding: OnboardingStart?
+    /// A setup view is on screen (first launch, or Settings → Sign in): it presents the QR pairing.
+    var setupShowing = false
     private(set) var deviceKey: (any DeviceKey)?
     private(set) var keyFailure: String?
     private(set) var hosts: [HostModel] = []
@@ -35,7 +41,13 @@ final class AppModel {
         } catch {
             keyFailure = error.localizedDescription
         }
+        // The account's tokens sit with the hosts, in the shared group (spec: "existing SharedKeychain").
+        account = AccountModel(secrets: shared)
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
+        account.admitted = { [weak self] host, pushKey in self?.paired(host, pushKey: pushKey) }
+        account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
+        // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
+        if !Self.onboardingDone, hosts.isEmpty, keyFailure == nil { onboarding = .welcome }
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
@@ -43,6 +55,48 @@ final class AppModel {
         push.onOpenThread = { [weak self] hostId, threadId in self?.openThread = OpenThread(hostId: hostId, threadId: threadId) }
         if let pending = push.takePendingOpen() { openThread = OpenThread(hostId: pending.hostId, threadId: pending.threadId) }
         if !hosts.isEmpty { push.requestPermission() }
+    }
+
+    // MARK: onboarding
+
+    static let onboardingDoneKey = "AftermathOnboardingDone"
+
+    /// Whether the first-launch setup was finished or skipped (the UI tests pass
+    /// `-AftermathOnboardingDone YES`).
+    static var onboardingDone: Bool {
+        get { UserDefaults.standard.bool(forKey: onboardingDoneKey) }
+        set { UserDefaults.standard.set(newValue, forKey: onboardingDoneKey) }
+    }
+
+    func finishOnboarding() {
+        Self.onboardingDone = true
+        onboarding = nil
+    }
+
+    /// On launch: the account's session and Mac list.
+    func launchAccount() async {
+        await account.launch()
+    }
+
+    /// Pull-to-refresh on the host list: the account's Macs again, and every connection redialed.
+    func refresh() async {
+        reconnectAll()
+        await account.loadMacs()
+    }
+
+    /// Connects to one of the account's Macs (onboarding and the host list).
+    func connect(_ mac: DirectoryMac) async -> AccountModel.ConnectOutcome {
+        guard let key = deviceKey else { return .failed(keyFailure ?? "This iPhone has no key.") }
+        // Already here (by QR or the account): admitting again would replace its working static.
+        if hosts.contains(where: { $0.id == mac.hostId }) { return .connected }
+        return await account.connect(mac, deviceKey: key, statics: store)
+    }
+
+    /// Routes the directory lists for a Mac already on this iPhone (a Mac on a new network).
+    private func learn(routes: [String], hostId: String) {
+        guard let host = hosts.first(where: { $0.id == hostId }) else { return }
+        // Through the connection, which stores it (`onHostChange`) when anything is new.
+        Task { await host.connection.learn(routes: routes) }
     }
 
     /// Debug builds only (spec §4): `-AftermathSoftKeys YES` uses a software key kept in the
@@ -72,7 +126,8 @@ final class AppModel {
 
     /// `aftermath://pair?…` from the system Camera, `simctl openurl` or our scanner.
     func open(_ url: URL) {
-        guard url.scheme == "aftermath" else { return }
+        // `aftermath://auth/callback` belongs to a sign-in (its web session takes it), never a pairing.
+        guard url.scheme == "aftermath", url.host != "auth" else { return }
         startPairing(text: url.absoluteString)
     }
 
@@ -92,18 +147,19 @@ final class AppModel {
         }
     }
 
-    /// A finished pairing: stored, and its connection started.
-    func paired(_ host: PairedHost, pushKey: SymmetricKey) {
+    /// A finished pairing (QR) or account admission: stored, and its connection started.
+    func paired(_ host: PairedHost, pushKey: SymmetricKey?) {
         try? store.save(host)
-        try? store.savePushKey(pushKey, hostId: host.hostId)
+        if let pushKey { try? store.savePushKey(pushKey, hostId: host.hostId) }
         if let old = hosts.first(where: { $0.id == host.hostId }) {
             old.stop()
             hosts.removeAll { $0.id == host.hostId }
         }
         hosts.append(makeHost(host))
         showHostList = false
-        // Spec §5.3 step 4: after pairing, ask for notifications and register for push.
-        PushCoordinator.shared.requestPermission()
+        // Spec §5.3 step 4: after pairing, ask for notifications and register for push. During
+        // the setup its own last step asks instead.
+        if onboarding == nil { PushCoordinator.shared.requestPermission() }
     }
 
     // MARK: unpairing

@@ -8,6 +8,11 @@
 	<!-- Approvals are `interruption-level: time-sensitive`: they may break through a Focus. -->
 	<key>com.apple.developer.usernotifications.time-sensitive</key>
 	<true/>
+	<!-- Account sign-in (spec 2026-12-11): native Sign in with Apple; the Worker exchanges its ID token. -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
 	<!-- The app's own group first (where its device key already lives), then the one shared with the
 	     Notification Service Extension. -->
 	<key>keychain-access-groups</key>
