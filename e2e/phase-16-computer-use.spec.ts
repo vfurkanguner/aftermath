@@ -1,0 +1,211 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page, test } from "@playwright/test";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { rawRpc } from "./helpers/observe";
+import { openThreadPanel, threadOf } from "./helpers/phase10";
+import { addProjectRpc, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { makeGitRepo } from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+/*
+ * Computer use with per-app approval (card 2026-12-11), on the real built app with the scripted
+ * agent (`fixtures/agent/phase-16-computer`) and a fake app target standing in for the helper's
+ * `--computer` mode (`fixtures/computer/fake-helper.mjs`: a full-tier "Fake Notes" whose top-left
+ * corner is a link, and Safari, a browser). Nothing here touches a real app or asks macOS anything:
+ * the switch is turned on by RPC, not by the Settings toggle (which asks macOS).
+ *  - computer-off-until-turned-on: no `aftermath-computer` on an owner turn while the switch is off.
+ *  - computer-access-per-app: an Auto-mode chat still asks; the dialog lists each app with its tier;
+ *    the owner allows Fake Notes only; screenshots of it come back, Safari is refused.
+ *  - computer-tiers-and-links: Safari granted is read-only (a click is refused); a click on Fake
+ *    Notes' link is refused; a click elsewhere and typing go through.
+ *  - computer-settings-revoke-audit: Settings › Computer use lists the grants and the audited
+ *    actions; Revoke ends the grant at once; the audit file has every action.
+ *  - computer-stop-halts: Stop during an action that never ends ends the turn at once, and the
+ *    queued action after it does not run.
+ */
+
+const report = createReporter("phase-16");
+const here = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = resolve(here, "fixtures/agent/phase-16-computer");
+const FAKE_HELPER = resolve(here, "fixtures/computer/fake-helper.mjs");
+const SERVER = "aftermath-computer";
+const NOTES = "dev.aftermath.fake.notes";
+const SAFARI = "com.apple.Safari";
+const CONNECT_MS = 20_000;
+const UI_MS = 15_000;
+const TURN_MS = 60_000;
+
+test.describe.configure({ mode: "serial" });
+
+let launched: Launched | null = null;
+let root = "";
+let repoDir = "";
+let projectId = "";
+let threadId = "";
+const P = (): Page => launched!.page;
+const tool = (name: string): string => `mcp__${SERVER}__${name}`;
+const auditLines = (): Array<Record<string, unknown>> => {
+  const file = join(launched!.dataDir, "computer-use", "audit.jsonl");
+  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+};
+
+test.beforeAll(async () => {
+  test.setTimeout(180_000);
+  const temp = makeTempRoot();
+  root = temp.root;
+  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES, AFTERMATH_TEST_COMPUTER_HELPER: FAKE_HELPER }, { dataDir: temp.dataDir });
+  await expect(P().getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  const repo = makeGitRepo();
+  repoDir = dirname(repo);
+  projectId = await addProjectRpc(P(), repo);
+  // Auto mode: the access request must ask anyway.
+  threadId = (await threadOf(P(), projectId, "Computer tour", { permissionMode: "auto" })).id;
+  await openThreadPanel(P(), { id: threadId, title: "Computer tour" });
+});
+
+test.afterAll(async () => {
+  await launched?.cleanup().catch(() => undefined);
+  if (repoDir !== "") rmSync(repoDir, { recursive: true, force: true });
+  if (root !== "") removeTempRoot(root);
+  report.writeReport();
+});
+
+test.afterEach(async ({}, info) => {
+  if (info.status !== "passed" && launched !== null) await report.screenshot(P(), info.title, "failure").catch(() => undefined);
+  report.record(info.title, info.status ?? "unknown", info.duration);
+});
+
+type Outcome = { name: string; output: string; isError: boolean };
+
+const outcomes = (turnId: string): Outcome[] => {
+  const events = storedEvents(launched!.dataDir, threadId).filter((e) => e.turnId === turnId);
+  const results = new Map(events.filter((e) => e.type === "tool-result").map((e) => [String(e.body.toolCallId), e.body] as const));
+  return events
+    .filter((e) => e.type === "tool-call")
+    .map((e) => {
+      const r = results.get(String(e.body.toolCallId));
+      return { name: String(e.body.name), output: String(r?.output ?? ""), isError: r?.isError === true };
+    });
+};
+
+const turn = async (prompt: string): Promise<Outcome[]> => {
+  const turnId = await sendRpc(P(), threadId, prompt);
+  await waitTurnEnd(launched!.dataDir, threadId, turnId, TURN_MS);
+  return outcomes(turnId);
+};
+
+const setSwitch = (claudeUsesApps: boolean) => rpcValue(P(), "UpdateSettings", { computer: { claudeUsesApps } });
+
+/** Asks for `apps`, answers in the dialog (switching off `refuse`), and returns the tool's outcome. */
+const askFor = async (apps: string, refuse: ReadonlyArray<string> = []): Promise<Outcome[]> => {
+  const turnId = await sendRpc(P(), threadId, `cask ${apps}`);
+  const card = P().locator('[data-testid="approval-card"][data-computer]');
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  for (const app of refuse) await card.locator(`[data-testid="computer-access-app"][data-app="${app}"]`).getByTestId("computer-access-toggle").click();
+  await card.getByTestId("approval-approve").click();
+  await waitTurnEnd(launched!.dataDir, threadId, turnId, TURN_MS);
+  return outcomes(turnId);
+};
+
+test("computer-off-until-turned-on", async () => {
+  const off = await turn("ctools");
+  expect(off[0]?.output ?? "").not.toContain(SERVER);
+  await setSwitch(true);
+  const on = await turn("ctools");
+  expect(on[0]?.output ?? "").toContain(`${SERVER}: `);
+  const listed = await turn("capps");
+  expect(listed[0]?.isError, listed[0]?.output).toBe(false);
+  expect(listed[0]!.output).toContain(`Fake Notes · ${NOTES} · would be "full"`);
+  expect(listed[0]!.output).toContain(`Safari · ${SAFARI} · would be "read"`);
+});
+
+test("computer-access-per-app", async () => {
+  // Nothing granted yet: refused, the helper never asked.
+  const before = await turn(`cshot ${NOTES}`);
+  expect(before[0]?.isError).toBe(true);
+  expect(before[0]!.output).toContain("is not granted to this chat");
+
+  const turnId = await sendRpc(P(), threadId, `cask ${NOTES},${SAFARI}`);
+  const card = P().locator('[data-testid="approval-card"][data-computer]');
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  await expect(card.locator(`[data-testid="computer-access-app"][data-app="${NOTES}"]`)).toHaveAttribute("data-tier", "full");
+  await expect(card.locator(`[data-testid="computer-access-app"][data-app="${SAFARI}"]`)).toHaveAttribute("data-tier", "read");
+  await expect(card.getByTestId("computer-access-reason")).toHaveText("Take a tour of the fixture app.");
+  // No "Always" offer, whatever the mode.
+  await expect(card.getByTestId("approval-approve-always")).toHaveCount(0);
+  await card.locator(`[data-testid="computer-access-app"][data-app="${SAFARI}"]`).getByTestId("computer-access-toggle").click();
+  await card.getByTestId("approval-approve").click();
+  await waitTurnEnd(launched!.dataDir, threadId, turnId, TURN_MS);
+  const asked = outcomes(turnId);
+  expect(asked.map((o) => o.name)).toEqual([tool("computer_request_access")]);
+  expect(asked[0]!.output).toContain(`${NOTES}: granted "full"`);
+  expect(asked[0]!.output).toContain(`${SAFARI}: not granted`);
+
+  const shot = await turn(`cshot ${NOTES}`);
+  expect(shot[0]?.isError, shot[0]?.output).toBe(false);
+  expect(shot[0]!.output).toContain('window 101: "Notes fixture"');
+  const safari = await turn(`cshot ${SAFARI}`);
+  expect(safari[0]?.isError).toBe(true);
+});
+
+test("computer-tiers-and-links", async () => {
+  const granted = await askFor(SAFARI);
+  expect(granted[0]!.output).toContain(`${SAFARI}: granted "read"`);
+  const safariShot = await turn(`cshot ${SAFARI}`);
+  expect(safariShot[0]?.isError, safariShot[0]?.output).toBe(false);
+  const safariClick = await turn(`cclick ${SAFARI} 201 300 300`);
+  expect(safariClick[0]?.isError).toBe(true);
+  expect(safariClick[0]!.output).toContain("browser_open");
+
+  const link = await turn(`cclick ${NOTES} 101 10 10`);
+  expect(link[0]?.isError).toBe(true);
+  expect(link[0]!.output).toContain("Links in other apps are never clicked");
+  const click = await turn(`cclick ${NOTES} 101 300 300`);
+  expect(click[0]?.isError, click[0]?.output).toBe(false);
+  const typed = await turn(`ctype ${NOTES}`);
+  expect(typed[0]?.isError, typed[0]?.output).toBe(false);
+});
+
+test("computer-settings-revoke-audit", async () => {
+  await P().keyboard.press("Meta+Comma");
+  const panel = P().locator('[data-testid="settings-panel"][data-state="ready"]');
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await panel.locator('[data-testid="settings-tab"][data-tab="computer"]').click();
+  const grants = panel.getByTestId("computer-grants");
+  await expect(grants.locator(`[data-testid="computer-revoke"][data-app="${NOTES}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(grants.locator(`[data-testid="computer-revoke"][data-app="${SAFARI}"]`)).toBeVisible();
+  await expect(panel.getByTestId("computer-audit-row").first()).toBeVisible();
+  await report.screenshot(P(), "computer-settings-revoke-audit", "settings");
+  await grants.locator(`[data-testid="computer-revoke"][data-app="${NOTES}"]`).click();
+  await expect(grants.locator(`[data-testid="computer-revoke"][data-app="${NOTES}"]`)).toHaveCount(0, { timeout: UI_MS });
+  await P().keyboard.press("Escape");
+
+  const after = await turn(`cshot ${NOTES}`);
+  expect(after[0]?.isError).toBe(true);
+  expect(after[0]!.output).toContain("is not granted to this chat");
+
+  const lines = auditLines();
+  const done = lines.filter((l) => l["ok"] === true).map((l) => `${String(l["bundleId"])}:${String(l["action"])}`);
+  expect(done).toEqual(expect.arrayContaining([`${NOTES}:screenshot`, `${NOTES}:click`, `${NOTES}:type`, `${SAFARI}:screenshot`]));
+  expect(lines.some((l) => l["bundleId"] === NOTES && l["action"] === "click" && l["ok"] === false), "the link click is audited as refused").toBe(true);
+  expect(lines.every((l) => typeof l["at"] === "string" && l["threadId"] === threadId)).toBe(true);
+  expect(JSON.stringify(lines)).not.toContain("hello from the fixture");
+});
+
+test("computer-stop-halts", async () => {
+  await askFor(NOTES);
+  const turnId = await sendRpc(P(), threadId, `cslow ${NOTES}`);
+  // The first screenshot (window 999) never answers; Stop while it runs.
+  await expect.poll(() => outcomes(turnId).length, { timeout: UI_MS }).toBeGreaterThan(0);
+  const stoppedAt = Date.now();
+  expect(await rawRpc(P(), "InterruptTurn", { threadId })).toMatchObject({ ok: true });
+  await waitTurnEnd(launched!.dataDir, threadId, turnId, 15_000);
+  expect(Date.now() - stoppedAt, "the turn ended at once").toBeLessThan(10_000);
+  const calls = outcomes(turnId);
+  expect(calls[0]?.isError).toBe(true);
+  // The queued second screenshot did not reach the app.
+  expect(calls.slice(1).every((c) => c.isError)).toBe(true);
+  expect(auditLines().filter((l) => l["action"] === "screenshot" && l["ok"] === true && String(l["at"]) > new Date(stoppedAt).toISOString())).toEqual([]);
+});

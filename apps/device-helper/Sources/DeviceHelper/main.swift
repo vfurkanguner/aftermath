@@ -9,6 +9,7 @@ import IOSurface
 //                                           stream that booted simulator over stdio (Protocol.swift);
 //                                           --set names a non-default device set (simctl --set)
 //   aftermath-device-helper --speech        on-device dictation over stdio (Speech.swift)
+//   aftermath-device-helper --computer      one computer-use request on stdin, one JSON answer (Computer.swift)
 //   aftermath-device-helper --speech-file <path> [--locale <id>]
 //                                           transcribe one audio file and print it (a manual check)
 //
@@ -234,6 +235,10 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--probe") {
     runProbe()
 }
+// Computer use (Computer.swift): one request on stdin, one answer, then exit.
+if arguments.first == "--computer" {
+    runComputer()
+}
 // Dictation (Speech.swift): its own mode, nothing of the device stream runs.
 if arguments.first == "--speech" {
     runSpeech()
@@ -250,5 +255,5 @@ if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
    !arguments[setIndex + 1].isEmpty, !arguments[setIndex + 1].hasPrefix("--") {
     runStream(udid: arguments[index + 1], deviceSetPath: arguments[setIndex + 1])
 }
-log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>]")
+log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>] | --computer")
 exit(ExitCode.usage)

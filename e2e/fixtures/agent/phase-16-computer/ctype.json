@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-computer",
+      "tool": "computer_type",
+      "input": {
+        "app": "{{promptWord.1}}",
+        "text": "hello from the fixture"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}
