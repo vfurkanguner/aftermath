@@ -140,8 +140,8 @@ export const testText = (): NotificationText => ({ title: APP_TITLE, body: TEST_
  * Remote access (Task 10): the host tells its owner a paired device connected. The title is the
  * spec's `{deviceName} connected`; the body is the account the host stored for it.
  */
-export const remoteConnectedText = (deviceName: string, accountName: string): NotificationText => ({
-  title: cut(ACCOUNTS_COPY.connected.replace("{deviceName}", cleanName(deviceName)), NOTIFY_TITLE_MAX),
+export const remoteConnectedText = (deviceName: string, accountName: string, byAccount = false): NotificationText => ({
+  title: cut((byAccount ? ACCOUNTS_COPY.connectedByAccount : ACCOUNTS_COPY.connected).replace("{deviceName}", cleanName(deviceName)), NOTIFY_TITLE_MAX),
   body: cut(cleanName(accountName, UNKNOWN_ACCOUNT), NOTIFY_BODY_MAX),
 });
 

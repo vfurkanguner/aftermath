@@ -15,28 +15,10 @@ export const PAGE_COPY = {
   unavailable: "This sign-in method isn't available yet",
   passkeyAdded: "Passkey added",
   passkeyAddedNote: "You can sign in with it from Aftermath's Settings. You can close this tab.",
-  googleLinked: "Google linked",
-  googleLinkedNote: "You can now also sign in with Google. You can close this tab.",
-  pairVerified: "Google confirmed your account",
+  accountLinked: "Account connected",
+  accountLinkedNote: "This Mac's account now signs in with your Aftermath account too. You can close this tab.",
+  pairVerified: "Your Aftermath account confirmed you",
   pairVerifiedNote: "You can close this tab and go back to Aftermath to finish pairing.",
-  // Amendment 2026-12-10: Apple, magic links, "Allow sign-up".
-  appleLinked: "Apple linked",
-  appleLinkedNote: "You can now also sign in with Apple. You can close this tab.",
-  refusedLinkNote: "This Apple ID isn't linked to this Mac's account. Sign in another way, then link Apple in Aftermath's Settings.",
-  signUpOff: "Sign-up is off on this Mac",
-  signUpOffNote: "Turn on \u201cAllow sign-up\u201d in Aftermath's Settings \u2192 Sign-in, or sign up with a passkey.",
-  checkInbox: "Check your inbox",
-  checkInboxNote: (to: string, minutes: number, privateRelay = false): string =>
-    `We sent a sign-in link to ${to}. Open it on this Mac, in this browser. It works once and expires in ${minutes} minutes.` +
-    (privateRelay ? " This is an Apple Hide My Email address: Apple's relay forwards the mail only if the sender is registered with Apple." : ""),
-  linkNotSent: "The sign-in link couldn't be sent",
-  tooManyLinks: "Too many links to this address",
-  tooManyLinksNote: (minutes: number): string => `Try again in ${minutes} min.`,
-  linkInvalid: "This link was used or has expired",
-  linkInvalidNote:
-    "A link works once, before it expires, and only in the browser where you started signing in on this Mac. Start again from Aftermath's Settings to get a new one.",
-  emailVerified: "Email verified",
-  emailVerifiedNote: "You can now sign in with an email link. You can close this tab.",
 } as const;
 
 /** The passkey page (`/auth/begin` for a passkey attempt), per mode. */

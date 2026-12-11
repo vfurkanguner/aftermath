@@ -17,7 +17,7 @@ export const reopenPairingPrompt = (): void => {
 const kindCopy = (request: PairingRequest): string =>
   request.kind === "owner" ? (request.deviceKind === "phone" ? PAIRING_COPY.yourPhone : PAIRING_COPY.youAnotherMac) : PAIRING_COPY.anotherPerson;
 const verificationCopy = (request: PairingRequest): string =>
-  request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : request.verification === "qr" ? PAIRING_COPY.phoneLabel : PAIRING_COPY.notVerified;
+  request.verification === "account" ? PAIRING_COPY.verifiedByAccount : request.verification === "qr" ? PAIRING_COPY.phoneLabel : PAIRING_COPY.notVerified;
 const SEP = " · ";
 
 /**
@@ -130,7 +130,7 @@ export function PairingPrompt() {
                   {pairingCopy(PAIRING_COPY.sameAs, { name: a.name })}
                 </span>
                 <span data-testid="pairing-prompt-same-as-verification" className="text-xs text-text-muted">
-                  {a.verified ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified}
+                  {a.verified ? PAIRING_COPY.verifiedByAccount : PAIRING_COPY.notVerified}
                 </span>
               </label>
             ))}

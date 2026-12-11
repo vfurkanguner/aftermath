@@ -62,24 +62,6 @@ export interface ComputerPermissions {
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";
 
 /**
- * Renderer → main (Settings → Sign-in): save the owner's Google OAuth client in the Keychain and
- * hand it to the server, or clear it with `null`. Resolves when saved; nothing is returned.
- */
-export const SET_GOOGLE_CLIENT_CHANNEL = "aftermath:set-google-client";
-
-/** Renderer → main: whether a Google OAuth client is saved (a boolean, never the client). */
-export const GOOGLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:google-client-configured";
-
-/** Renderer → main (Settings → Sign-in → Apple): save Sign in with Apple's client in the Keychain, or clear it with `null`. */
-export const SET_APPLE_CLIENT_CHANNEL = "aftermath:set-apple-client";
-/** Renderer → main: whether an Apple client is saved (a boolean, never the client). */
-export const APPLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:apple-client-configured";
-/** Renderer → main (Settings → Sign-in → Email): save the Cloudflare sender in the Keychain, or clear it with `null`. */
-export const SET_EMAIL_SENDER_CHANNEL = "aftermath:set-email-sender";
-/** Renderer → main: whether an email sender is saved (a boolean, never the token). */
-export const EMAIL_SENDER_CONFIGURED_CHANNEL = "aftermath:email-sender-configured";
-
-/**
  * Renderer → main (Settings → Sign-in): open a sign-in URL in the system browser. Only the app's
  * own server's `http://localhost:<port>/auth/…` is accepted; resolves `false` for anything else.
  */

@@ -12,6 +12,7 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.s6) {
+                    AccountSettingsSection()
                     if model.hosts.isEmpty {
                         EmptyState(icon: .computer, title: "No Mac is paired with this iPhone.")
                     }
@@ -96,6 +97,66 @@ struct NoteRow: View {
     }
 }
 
+/// The Aftermath account (spec 2026-12-11): who is signed in and Sign out (revoked at the Worker),
+/// or Sign in. Absent when this build has no auth Worker.
+struct AccountSettingsSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirming = false
+    @State private var signingIn = false
+    @State private var working = false
+
+    var body: some View {
+        let account = model.account
+        if account.available {
+            SettingsGroup("Account") {
+                if account.signedIn {
+                    ValueRow(title: "Signed in as", value: account.email ?? "Your account")
+                        .accessibilityIdentifier("settings-account-email")
+                    RowDivider()
+                    Button(role: .destructive) {
+                        confirming = true
+                    } label: {
+                        ListRow(icon: .signOut, iconTone: .danger, title: "Sign out") {
+                            if working { Spinner(tone: .danger) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working)
+                    .accessibilityIdentifier("settings-sign-out")
+                } else {
+                    Button {
+                        signingIn = true
+                    } label: {
+                        ListRow(icon: .account, title: "Sign in") {
+                            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-sign-in")
+                }
+            } footer: {
+                Text(account.signedIn
+                    ? "Your account's Macs show up on the Macs screen. Signing out keeps the Macs already on this iPhone."
+                    : "Sign in with the same account as your Mac to connect to it without a QR code.")
+            }
+            .confirmationDialog("Sign out of your Aftermath account?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Sign out", role: .destructive) {
+                    working = true
+                    Task {
+                        await account.signOut()
+                        working = false
+                    }
+                }
+            } message: {
+                Text("This iPhone stops listing your account's Macs. The Macs already on it stay; remove one with Unpair.")
+            }
+            .sheet(isPresented: $signingIn) {
+                OnboardingView(start: .signIn)
+            }
+        }
+    }
+}
+
 struct HostSettingsSection: View {
     @Environment(AppModel.self) private var model
     let host: HostModel
@@ -133,7 +194,11 @@ struct HostSettingsSection: View {
                     .accessibilityIdentifier("settings-unpair-\(host.id)")
                 }
             } footer: {
-                Text(host.paired.owner ? "Paired as the owner of \(host.name)." : "Paired as a guest of \(host.name).")
+                if host.paired.viaAccount {
+                    Text("Connected with your account, as the owner of \(host.name).")
+                } else {
+                    Text(host.paired.owner ? "Paired as the owner of \(host.name)." : "Paired as a guest of \(host.name).")
+                }
             }
             if host.state != .unpaired && host.updateNeeded == nil {
                 HostNotificationsSection(host: host)

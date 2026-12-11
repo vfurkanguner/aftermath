@@ -2,7 +2,7 @@ import type { Duplex } from "node:stream";
 import { Effect, Stream } from "effect";
 import { type RemoteAcceptor, tapConnOf, tapWriter } from "./acceptor.js";
 import type { X25519KeyPair } from "./noise.js";
-import { NOISE_FIRST_BYTE, noisePrologue, respond } from "./noise-duplex.js";
+import { type Authorized, NOISE_FIRST_BYTE, noisePrologue, respond } from "./noise-duplex.js";
 
 /*
  * The host's Noise responder (Noise spec, "Host"), a decorator on the `RemoteAcceptor`: it runs after
@@ -11,8 +11,9 @@ import { NOISE_FIRST_BYTE, noisePrologue, respond } from "./noise-duplex.js";
  * the authenticated device (`noiseDeviceOf`); anything else (an HTTP method letter) → handed on as
  * plaintext, which the LAN guard then restricts (`/hello`, `/pair`, `/noise-key`, unregistered phones).
  *
- * An unknown or revoked static, a slow or malformed handshake, or more than `maxPending` handshakes in
- * flight: the socket is destroyed, nothing sent.
+ * An unknown or revoked static (unless its message 1 carries an account admission this Mac accepts),
+ * a slow or malformed handshake, or more than `maxPending` handshakes in flight: the socket is
+ * destroyed, nothing sent.
  */
 
 export interface SecureAcceptorOptions {
@@ -20,6 +21,11 @@ export interface SecureAcceptorOptions {
   readonly noise: X25519KeyPair;
   /** The live device holding this static (base64url), else undefined. */
   readonly findDevice: (pub: string) => Promise<string | undefined>;
+  /**
+   * An unknown static whose message 1 carries a payload: a phone asking to be admitted by its
+   * Aftermath account (`account-admission.ts`). Undefined refuses.
+   */
+  readonly admit?: ((pub: string, payload: Buffer) => Promise<Authorized | undefined>) | undefined;
   readonly timeoutMs: number;
   readonly maxPending: number;
   /**
@@ -82,7 +88,12 @@ export const secureAcceptor = (inner: RemoteAcceptor, o: SecureAcceptorOptions):
         prologue,
         s: o.noise,
         timeoutMs: o.timeoutMs,
-        authorize: (rs) => o.findDevice(rs.toString("base64url")),
+        authorize: async (rs, payload) => {
+          const pub = rs.toString("base64url");
+          const known = await o.findDevice(pub);
+          if (known !== undefined || payload.length === 0 || o.admit === undefined) return known;
+          return o.admit(pub, payload);
+        },
         observe: plainWrite === undefined || conn === undefined ? undefined : (dir, chunk) => plainWrite(dir, conn, chunk),
       });
     } catch {

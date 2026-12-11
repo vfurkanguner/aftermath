@@ -39,6 +39,10 @@ public enum IconName: String, CaseIterable, Sendable {
     case radio, radioOn
     /// A checkbox option, off / on.
     case checkbox, checkboxOn
+    /// Account sign-in: Continue with Apple / Google, Email me a link.
+    case appleSignIn, googleSignIn, emailSignIn
+    /// Sign out of the account.
+    case signOut
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -127,6 +131,10 @@ public enum IconName: String, CaseIterable, Sendable {
         case .radioOn: return .radioButton
         case .checkbox: return .square
         case .checkboxOn: return .checkSquare
+        case .appleSignIn: return .appleLogo
+        case .googleSignIn: return .googleLogo
+        case .emailSignIn: return .envelope
+        case .signOut: return .signOut
         }
     }
 }

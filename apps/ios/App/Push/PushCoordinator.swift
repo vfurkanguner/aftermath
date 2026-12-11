@@ -54,6 +54,16 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Onboarding's last step: asks (once; iOS remembers), registers with APNs when allowed, and
+    /// says whether notifications are on.
+    func askPermission() async -> Bool {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        if granted {
+            if let token = Self.testToken { received(token: token) } else { UIApplication.shared.registerForRemoteNotifications() }
+        }
+        return granted
+    }
+
     /// The phone's own permission (Settings says so when it's off).
     static func permission() async -> NotificationPermission {
         switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
