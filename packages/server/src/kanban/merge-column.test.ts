@@ -152,6 +152,18 @@ describe("the pipeline's route into Done (a passed suite)", () => {
       }),
     );
   });
+  test("risk policy: a strict change held for the owner waits in Merge, not queued (its Merge offered)", async () => {
+    await boot(
+      "test",
+      Effect.gen(function* () {
+        expect(yield* placeHeadedDone(yield* card(), "pipeline", true, true)).toBe("merge");
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: null });
+        // The owner's Merge takes it into the queue.
+        expect(yield* ownerMergeWrite("card-1")).toBeNull();
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: "queued", mergeQueuedBy: "owner" });
+      }),
+    );
+  });
   test("no merge queue: straight to Done, never queued", async () => {
     await boot(
       "test",

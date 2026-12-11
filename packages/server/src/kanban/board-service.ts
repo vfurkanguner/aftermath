@@ -22,6 +22,7 @@ import {
   type GoalPlanSummary,
   type BoardColumn,
   type CardBadge,
+  type CardRisk,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -111,6 +112,13 @@ import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
 import { syncGoalFollowUp } from "./follow-ups.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
+import { cardRiskOfRow } from "./risk-policy.js";
+
+/** `BoardCard.risk`: present once the card's level was read or raised. */
+const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?: CardRisk } => {
+  const risk = cardRiskOfRow(card);
+  return risk === null ? {} : { risk };
+};
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -509,6 +517,7 @@ export const boardServiceLayer = (
           ? { attentionNote: attentionNote(card.lastError) }
           : {}),
         ...(harnessCard !== null ? { harnessCard } : {}),
+        ...riskField(card),
         updatedAt: card.updatedAt,
       };
     };

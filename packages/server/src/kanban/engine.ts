@@ -6,6 +6,7 @@ import {
   type Actor,
   type AgentId,
   type PermissionMode,
+  type CardRisk,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -116,6 +117,8 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  type RiskInputs,
+  riskInputs,
   type ChangedFile,
   changedFiles,
   commitWorktreeChanges,
@@ -327,6 +330,18 @@ import {
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
+import {
+  cardRiskOf,
+  cardRiskOfRow,
+  changeRiskFrom,
+  effectiveRisk,
+  isRiskPolicyFile,
+  LIGHT_DONE_LINE,
+  LIGHT_DONE_FALLBACK_LINE,
+  RISK_POLICY_MAX_BYTES,
+  riskLine,
+  STRICT_OWNER_HOLD_LINE,
+} from "./risk-policy.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -535,6 +550,14 @@ export interface LiveReview {
   readonly anchor: ReviewAnchor | null;
   /** The worktree its verdict was given on (the guard read at the turn's end, unchanged); saved with the run's end. */
   reviewed: WorktreeFingerprint | null;
+  /** Risk policy: the card's level as this review started (its prompt says it); null: not read. */
+  readonly risk: CardRisk | null;
+  /**
+   * Risk policy: set at the turn's end of a light card's approve (git, outside the lock): its work
+   * is committed and `approval` re-taken on the committed tree, so the approve may skip Test (e2e)
+   * and go to Merge (`lightDoneStep`). False: the normal path (a commit or re-approval failed).
+   */
+  lightDone: boolean;
 }
 
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
@@ -548,6 +571,8 @@ export type FixSource =
  */
 type PipelineStep =
   | { readonly kind: "test" }
+  /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
+  | { readonly kind: "light-done" }
   | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
   /**
    * C0 §3: the diff gates found a secret; the card is already in In progress (placed in the
@@ -1294,11 +1319,17 @@ export const placeHeadedDone = (
   card: Pick<CardRow, "id" | "projectId" | "column" | "rank">,
   by: MergeQueuedBy,
   queueRuns: boolean,
+  /**
+   * Risk policy: a strict change the policy holds for the owner: in Merge it does not join the
+   * queue; it waits there for the owner's Merge (`canMerge`). Without the queue (Done means not
+   * merged yet) there is nothing to hold.
+   */
+  hold = false,
 ) =>
   Effect.gen(function* () {
     const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
     yield* placeCard(card, into, 0);
-    if (into === "merge") yield* enqueueOnMerge(card, by);
+    if (into === "merge" && !hold) yield* enqueueOnMerge(card, by);
     return into;
   });
 
@@ -2481,7 +2512,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // pipeline fix the review's findings or the failed suite's report.
           const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value))
+              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value), run.review.risk)
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixRunPrompt(run.fix.report)
@@ -2643,6 +2674,75 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       changedFiles(setup.root, setup.baseSha).pipe(
         Effect.map((f) => f as typeof f | null),
         Effect.catch(() => Effect.succeed(null)),
+      );
+
+    /**
+     * Risk policy: the level the project's policy (its files at the card's base) gives the card's
+     * change, stored on the card (`cards.risk`, with an activity line when it changed), and the
+     * card's risk with the owner's raise on top. Git, so outside the project lock. Never fails the
+     * run: a read that fails makes the change strict (`changeRiskFrom`), a write that fails is
+     * logged and the run goes on at the level read.
+     */
+    const readCardRisk = (cardId: string, worktree: { readonly path: string; readonly baseSha: string }) =>
+      Effect.gen(function* () {
+        const paths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
+          Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        const inputs = yield* riskInputs(worktree.path, worktree.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
+          Effect.map((i): RiskInputs | null => i),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        const computed = changeRiskFrom(inputs, paths);
+        const json = JSON.stringify(computed);
+        const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (row === null) return null;
+        const risk = cardRiskOf(computed, row.riskRaised);
+        if (row.risk !== json && risk !== null) {
+          yield* Cards.setRisk(cardId, json).pipe(withDb);
+          yield* CardActivity.add(cardId, riskLine(risk)).pipe(withDb);
+        }
+        return risk;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card ${cardId} risk level not read`).pipe(Effect.as(null as CardRisk | null)),
+        ),
+      );
+
+    /**
+     * Risk policy: at a light card's approve (its turn's end, git, outside the lock), the commit
+     * before Done (`commitBeforeDone`) and the approval re-taken on the committed tree
+     * (`approvalAfterCommit`). Sets `review.lightDone` when both worked; otherwise the card takes
+     * the normal path (Test (e2e)), said on its activity. Only for a card in Review whose level
+     * (with the owner's raise) is light.
+     */
+    const lightCommit = (cardId: string, review: LiveReview) =>
+      Effect.gen(function* () {
+        const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (row === null || row.column !== "review" || effectiveRisk(cardRiskOfRow(row)) !== "light") return;
+        const orNull = <A, E>(e: Effect.Effect<A, E>) =>
+          e.pipe(
+            Effect.map((a): A | null => a),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+        const refusal = yield* commitBeforeDone(cardId, row.title, review.worktreePath, review.baseSha);
+        const after = refusal === null ? yield* orNull(worktreeFingerprint(review.worktreePath)) : null;
+        const files = after === null ? null : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
+        const next = approvalAfterCommit({ approval: review.approval, after, files });
+        if (next === null || after === null) {
+          yield* log(`card ${cardId} light change not committed after review`);
+          yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
+          return;
+        }
+        review.approval = next;
+        review.reviewed = after;
+        review.lightDone = true;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
+        ),
       );
 
     /**
@@ -3132,7 +3232,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
-                  yield* placeHeadedDone(card, "pipeline", mergeHooks !== null);
+                  // Risk policy: a strict change the policy holds waits in Merge for the owner.
+                  const risk = cardRiskOfRow(card);
+                  const hold = risk !== null && risk.level === "strict" && risk.ownerApproval;
+                  const into = yield* placeHeadedDone(card, "pipeline", mergeHooks !== null, hold);
+                  if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_LINE);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
                 } else if (outcome.kind === "failed") {
@@ -3492,6 +3596,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
+        /** Risk policy: the card's level as this review starts (set below). */
+        let reviewRisk: CardRisk | null = null;
         if (run.kind === "review") {
           // C0 §3: the diff gates on the way into Review, before any review thread or turn (git,
           // so outside the project lock). Unread: the start fails closed (`review-error`).
@@ -3507,6 +3613,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           // The gate passed: a harness failure it had before is no longer "in a row".
           yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
+          if (!stillStarting(run)) return;
+          // Risk policy: the level the project's policy gives this change (git, outside the lock).
+          reviewRisk = yield* readCardRisk(run.cardId, worktree);
           if (!stillStarting(run)) return;
           // Review convergence: the card's last verdict. A `changes` one given on exactly this
           // worktree is not reviewed again (git read outside the lock; unreadable: the review
@@ -3555,13 +3664,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // The test-writing turn, or straight to the suite (the project's "Test-writing turn";
           // `auto`: skipped when the change already touches an e2e spec). A git failure here
           // only means the turn runs.
+          // Risk policy: a strict change keeps the full path, its test-writing turn included.
+          const turnMode = effectiveRisk(cardRiskOfRow(card.value)) === "strict" ? "always" : setup.testTurn;
           const touchesSpecs =
-            setup.testTurn === "auto" && setup.unsandboxed
+            turnMode === "auto" && setup.unsandboxed
               ? yield* worktreeChangeTouches(worktree.path, worktree.baseSha, isE2eSpecPath).pipe(
                   Effect.catch(() => Effect.succeed(null)),
                 )
               : null;
-          const path = testTurnDecision(setup.testTurn, setup.unsandboxed, touchesSpecs);
+          const path = testTurnDecision(turnMode, setup.unsandboxed, touchesSpecs);
           // The card's activity says which path this run took (once: a run requeued for an agent
           // slot decides again, and says nothing new).
           if (run.wantsTurn !== true) {
@@ -3657,6 +3768,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 approval: null,
                 anchor,
                 reviewed: null,
+                risk: reviewRisk,
+                lightDone: false,
               };
               reviewThreads.set(thread.id, run.id);
               pastReviewThreads.add(thread.id);
@@ -4585,6 +4698,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const card = current.value;
             // The step's run keeps the ended run's depth (an agent's chain never restarts at 0).
             const inherited = pipelineStart(ended);
+            if (step.kind === "light-done") {
+              if (card.column !== "review") return;
+              yield* placeHeadedDone(card, "pipeline", mergeHooks !== null).pipe(withDb);
+              if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
+              yield* logRun(ended.id, "pipeline:light-done");
+              yield* CardActivity.addAfter(card.id, LIGHT_DONE_LINE).pipe(withDb);
+              // Card sub-chats: its agents end with the work, as after a passed suite.
+              yield* cardThreads.doneCard(card.id);
+              return;
+            }
             if (step.kind === "test") {
               if (card.column !== "review") return;
               yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
@@ -6317,10 +6440,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // 2026-12-08: never for a follow-up card. Its findings about older code are recorded and
           // dropped; the ones its change introduced go back to its own fix run while a round is
           // left, else they are recorded too and the card approves.
+          // Risk policy: a light card's approve opens no follow-up card and, once its work was
+          // committed at the turn's end (`lightCommit`), skips Test (e2e).
+          const light = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "light";
           if (decision.kind === "approve" && Option.isSome(current)) {
             const outcome = yield* approveFindingsWrite(current.value, decision.report, {
               blockedBy: notFixedCauseOf({ mayTouchCard, retry, autoPipeline }),
               autoRounds,
+              light,
             });
             if (outcome.kind === "own-fix") {
               yield* logRun(run.id, "follow-ups:own-fix");
@@ -6340,7 +6467,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Pipeline off (or a background retry, which never starts a run): the verdict is
           // recorded and the card stays in Review.
           if (!mayTouchCard || retry || !autoPipeline) return null;
-          if (decision.kind === "approve") return approveStep;
+          if (decision.kind === "approve") return light && run.review?.lightDone === true ? lightDoneStep : approveStep;
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
             const step: PipelineStep = {
@@ -6403,6 +6530,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return null;
       });
     const approveStep: PipelineStep = { kind: "test" };
+    const lightDoneStep: PipelineStep = { kind: "light-done" };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
@@ -6525,6 +6653,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             review.approval = approvalSnapshot(after, files);
             if (review.approval === null) yield* log(`card run ${tracked.id} review approval not taken`);
+            // Risk policy: a light card's approve skips Test (e2e). Done means committed (C0 §4),
+            // so its work is committed here (git, before the lock) and the approval re-taken on the
+            // committed tree; when either fails the card takes the normal path.
+            if (review.approval !== null && autoPipeline) yield* lightCommit(tracked.cardId, review);
           }
         }
         // C0 §3: with the pipeline off, a completed implement-thread run parks its card in Review

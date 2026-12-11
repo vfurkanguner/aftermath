@@ -2,16 +2,21 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { isRuleFile } from "../sandbox/policy.js";
+import { reviewPrompt } from "./prompt.js";
 import {
   cardRiskOf,
+  cardRiskOfRow,
   changeRisk,
+  changeRiskFrom,
   effectiveRisk,
   isRiskPolicyFile,
   matchesPattern,
   parseRiskPolicy,
   pathRisk,
   policyDirOf,
+  parseStoredRisk,
   type RiskPolicy,
+  reviewRiskSection,
   riskLine,
   strictFloorOf,
 } from "./risk-policy.js";
@@ -276,5 +281,39 @@ describe("Aftermath's own policy", () => {
     ["packages/server/src/chat/service.ts", 5],
   ])("%s is normal", (path, lines) => {
     expect(level(path, lines)).toBe("normal");
+  });
+});
+
+describe("stored risk and the review prompt", () => {
+  it("parses a stored level leniently", () => {
+    expect(parseStoredRisk(null)).toBeNull();
+    expect(parseStoredRisk("{bad")).toBeNull();
+    expect(parseStoredRisk(JSON.stringify({ level: "x" }))).toBeNull();
+    expect(parseStoredRisk(JSON.stringify({ level: "strict", reasons: ["a", 3], ownerApproval: true }))).toEqual({
+      level: "strict",
+      reasons: ["a"],
+      ownerApproval: true,
+    });
+    expect(cardRiskOfRow({ risk: JSON.stringify({ level: "light", reasons: [] }), riskRaised: "normal" })?.level).toBe("normal");
+  });
+
+  it("changeRiskFrom fails closed when git could not read", () => {
+    expect(changeRiskFrom(null, ["README.md"]).level).toBe("strict");
+    expect(changeRiskFrom({ policies: [], changedLines: 1 }, null).level).toBe("strict");
+    expect(changeRiskFrom({ policies: [{ path: ".aftermath-risk.json", text: null }], changedLines: 1 }, ["README.md"]).level).toBe("strict");
+    expect(changeRiskFrom({ policies: [], changedLines: 1 }, ["README.md"]).level).toBe("light");
+  });
+
+  it("tells the reviewer what a light or strict level asks", () => {
+    const base = { computed: null, raised: null, ownerApproval: false };
+    expect(reviewRiskSection(null)).toBeNull();
+    expect(reviewRiskSection({ ...base, level: "normal", reasons: [] })).toBeNull();
+    expect(reviewRiskSection({ ...base, level: "light", reasons: ["docs only: README.md"] })).toMatch(
+      /^Risk level: light \(docs only: README\.md\)\. .*no Test \(e2e\) step.*blocker and major findings only/,
+    );
+    expect(reviewRiskSection({ ...base, level: "strict", reasons: [], ownerApproval: true })).toMatch(/thoroughly.*The owner approves it before it merges\.$/);
+    const prompt = reviewPrompt({ title: "T", description: "D" }, "abc", null, false, { ...base, level: "light", reasons: [] });
+    expect(prompt).toContain("Risk level: light.");
+    expect(reviewPrompt({ title: "T", description: "D" }, "abc")).not.toContain("Risk level");
   });
 });

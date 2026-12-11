@@ -325,3 +325,59 @@ export const riskLine = (risk: CardRisk): string =>
 /** A raise's activity line. */
 export const riskRaisedLine = (raised: RiskLevel | null): string =>
   raised === null ? "Risk level: back to the policy's" : `Risk level raised to ${raised} by the owner`;
+
+/**
+ * A change's level from what git read (`riskInputs`) and its changed paths. Either unread (null):
+ * strict, fail closed (a policy that cannot be read may hold strict paths).
+ */
+export const changeRiskFrom = (
+  inputs: { readonly policies: ReadonlyArray<{ readonly path: string; readonly text: string | null }>; readonly changedLines: number | null } | null,
+  paths: ReadonlyArray<string> | null,
+): ChangeRisk => {
+  if (inputs === null || paths === null) {
+    return { level: "strict", reasons: ["the change or the risk policy could not be read"], ownerApproval: false };
+  }
+  const policies: RiskPolicy[] = [];
+  const errors: RiskPolicyError[] = [];
+  for (const file of inputs.policies) {
+    const parsed = file.text === null ? { path: file.path, error: "unreadable" } : parseRiskPolicy(file.path, file.text);
+    if ("error" in parsed) errors.push(parsed);
+    else policies.push(parsed);
+  }
+  return changeRisk({ policies, errors, paths, changedLines: inputs.changedLines });
+};
+
+/** A stored `cards.risk` (JSON `ChangeRisk`), or null when absent or not one. */
+export const parseStoredRisk = (json: string | null): ChangeRisk | null => {
+  if (json === null) return null;
+  try {
+    const v = JSON.parse(json) as Record<string, unknown>;
+    if (typeof v !== "object" || v === null || !isLevel(v["level"])) return null;
+    const reasons = Array.isArray(v["reasons"]) ? v["reasons"].filter((r): r is string => typeof r === "string") : [];
+    return { level: v["level"], reasons: reasons.slice(0, RISK_REASONS_MAX), ownerApproval: v["ownerApproval"] === true };
+  } catch {
+    return null;
+  }
+};
+
+/** The card's risk from its row (`cards.risk`, `cards.risk_raised`). */
+export const cardRiskOfRow = (row: { readonly risk: string | null; readonly riskRaised: RiskLevel | null }): CardRisk | null =>
+  cardRiskOf(parseStoredRisk(row.risk), row.riskRaised);
+
+/** A light card's approve that skips Test (e2e). */
+export const LIGHT_DONE_LINE = "Review approved → Merge (light change: no Test (e2e) step; the merge check still runs)";
+/** A light card's approve that could not skip Test: its work could not be committed and re-approved. */
+export const LIGHT_DONE_FALLBACK_LINE = "Light change, but its work could not be committed after the review → Test (e2e)";
+/** A strict card the policy holds for the owner's Merge. */
+export const STRICT_OWNER_HOLD_LINE = "Strict change: tests passed → waits in Merge for the owner's Merge";
+
+/** The review prompt's risk section: what this level asks of the reviewer. */
+export const reviewRiskSection = (risk: CardRisk | null): string | null => {
+  if (risk === null || risk.level === "normal") return null;
+  const why = risk.reasons.length > 0 ? ` (${risk.reasons.join("; ")})` : "";
+  return risk.level === "light"
+    ? `Risk level: light${why}. This change takes the light path: no Test (e2e) step follows your approve and no follow-up card is opened. Check that it is correct and stays as small and harmless as its level says (a change that does more than that is a major finding). Report blocker and major findings only; leave minor and nit ones out.`
+    : `Risk level: strict${why}. Review it thoroughly: security, credentials and user data, sandbox and trust rules, data migrations, and how it can fail; a change here that is not clearly safe is a major finding.${
+        risk.ownerApproval ? " The owner approves it before it merges." : ""
+      }`;
+};

@@ -11,6 +11,9 @@ import {
   type MetricsLinkKey,
   type MetricsSpread,
   NEEDS_YOU_KINDS,
+  RISK_LEVELS,
+  type RiskLevel,
+  type RiskLevelMetrics,
   stallLinkKey,
   type StallReasonCount,
   usdText,
@@ -75,6 +78,8 @@ export interface MetricsInput {
     readonly column: BoardColumn;
     readonly createdAt: string;
     readonly mergeState: string | null;
+    /** Risk policy: the card's level (`CardRisk.level`); null: never read nor raised. */
+    readonly risk?: RiskLevel | null;
   };
   /** Oldest first. */
   readonly transitions: ReadonlyArray<MetricsTransition>;
@@ -236,6 +241,7 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     cost: { inputTokens, outputTokens, costUsd, unknownCostTurns },
     stalls,
     rateLimit: rateLimitOf(input.runs, now),
+    risk: card.risk ?? null,
     recorded: false,
   };
 };
@@ -403,8 +409,33 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     testTime,
     rateLimit,
     behind,
+    byRisk: riskSplit(cards),
   };
 };
+
+/**
+ * Risk policy: first-pass yield and cost per level, light → strict. A card whose level was never
+ * read (or a row from before the policy) counts as `normal`, the level its pipeline followed.
+ */
+export const riskSplit = (cards: ReadonlyArray<CardMetrics>): ReadonlyArray<RiskLevelMetrics> =>
+  RISK_LEVELS.map((level) => {
+    const mine = cards.filter((c) => (c.risk ?? "normal") === level);
+    const merged = mine.filter((c) => c.merged);
+    const finishedCosts = mine
+      .filter((c) => c.finishedAt !== null)
+      .map((c) => c.cost.costUsd)
+      .filter((v): v is number => v !== null);
+    return {
+      level,
+      cards: mine.length,
+      merged: merged.length,
+      firstPassYieldPct:
+        merged.length === 0 ? null : round2((100 * merged.filter((c) => c.firstPassYield === true).length) / merged.length),
+      costUsd: mine.reduce((n, c) => n + (c.cost.costUsd ?? 0), 0),
+      costPerFinishedCardUsd:
+        finishedCosts.length === 0 ? null : finishedCosts.reduce((n, c) => n + c, 0) / finishedCosts.length,
+    };
+  });
 
 /** Metrics 2: a card stuck now: a stall still set, and not in Done (a deleted card's row never is). */
 export const isStuck = (c: CardMetrics): boolean =>
@@ -488,6 +519,19 @@ export const metricsSummary = (m: {
   }
   const perCard = a.costPerFinishedCardUsd === null ? "" : `, ${usdText(a.costPerFinishedCardUsd)} per finished card`;
   lines.push(`Cost: ${usdText(a.costUsd)} total${perCard}.`);
+  const byLevel = (a.byRisk ?? []).filter((r) => r.cards > 0);
+  if (byLevel.some((r) => r.level !== "normal")) {
+    lines.push(
+      `By risk level: ${byLevel
+        .map(
+          (r) =>
+            `${r.level} ${r.cards} card${r.cards === 1 ? "" : "s"}${r.firstPassYieldPct === null ? "" : `, first-pass ${Math.round(r.firstPassYieldPct)}%`}${
+              r.costPerFinishedCardUsd === null ? "" : `, ${usdText(r.costPerFinishedCardUsd)} per finished card`
+            }`,
+        )
+        .join("; ")}.`,
+    );
+  }
   if (a.rateLimit.pauses > 0) {
     lines.push(`Rate-limit pauses: ${a.rateLimit.pauses} (${durationText(a.rateLimit.pausedMs)} lost).`);
   }

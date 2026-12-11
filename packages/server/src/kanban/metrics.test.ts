@@ -321,6 +321,24 @@ describe("aggregates", () => {
     expect(a.columns.in_progress?.count).toBe(4);
   });
 
+  test("risk policy: first-pass yield and cost split by level (no level read counts as normal)", () => {
+    const usd = (costUsd: number | null) => ({ inputTokens: 1, outputTokens: 1, costUsd, unknownCostTurns: costUsd === null ? 1 : 0 });
+    const cards = [
+      card({ cardId: "l1", risk: "light", merged: true, firstPassYield: true, finishedAt: min(1), cost: usd(1) }),
+      card({ cardId: "l2", risk: "light", merged: true, firstPassYield: false, finishedAt: min(2), cost: usd(3) }),
+      card({ cardId: "n1", risk: null, merged: true, firstPassYield: true, finishedAt: min(3), cost: usd(10) }),
+      card({ cardId: "n2", cost: usd(5) }),
+      card({ cardId: "s1", risk: "strict", cost: usd(null) }),
+    ];
+    expect(aggregateMetrics(cards).byRisk).toEqual([
+      { level: "light", cards: 2, merged: 2, firstPassYieldPct: 50, costUsd: 4, costPerFinishedCardUsd: 2 },
+      { level: "normal", cards: 2, merged: 1, firstPassYieldPct: 100, costUsd: 15, costPerFinishedCardUsd: 10 },
+      { level: "strict", cards: 1, merged: 0, firstPassYieldPct: null, costUsd: 0, costPerFinishedCardUsd: null },
+    ]);
+    // The level rides on the card's metrics row.
+    expect(deriveCardMetrics(input({ column: "review", transitions: [col(0, "review")] }), T0).risk).toBeNull();
+  });
+
   test("nothing merged: no yield, no rounds, no cost per card", () => {
     const a = aggregateMetrics([card({})]);
     expect(a.firstPassYieldPct).toBeNull();
