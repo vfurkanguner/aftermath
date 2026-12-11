@@ -325,6 +325,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DiscardGoalPlan: OWNER_REMOTE,
   GetGoalSettings: project("project"),
   SetGoalSettings: OWNER_REMOTE,
+  // Metrics 1: the board's numbers carry costs: the owner's.
+  BoardMetrics: OWNER_REMOTE,
   // Claude accounts: the host's
   WatchAccounts: HOST_ONLY,
   CreateAccount: HOST_ONLY,

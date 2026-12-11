@@ -13,6 +13,7 @@ import {
   touchesOwnerOnlyTestSettings,
 } from "@aftermath/contracts";
 import * as Cards from "../db/cards.js";
+import { boardMetrics } from "../db/card-metrics.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
 import {
@@ -430,6 +431,15 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.as({ projectId, autoApprove }),
           dbBoundary("SetGoalSettings"),
         ),
+      // Metrics 1 (owner-only by access class): the board's own numbers.
+      BoardMetrics: ({ projectId, since }) => {
+        const sinceMs = since === undefined ? null : Date.parse(since);
+        if (sinceMs !== null && Number.isNaN(sinceMs)) return Effect.fail(new CardInvalid({ reason: "since" }));
+        return requireProject(projectId).pipe(
+          Effect.andThen(boardMetrics(projectId, sinceMs).pipe(Effect.provideContext(db))),
+          dbBoundary("BoardMetrics"),
+        );
+      },
     };
   }),
 );

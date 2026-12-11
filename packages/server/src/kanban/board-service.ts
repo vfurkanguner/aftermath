@@ -92,6 +92,7 @@ import { makeTimingRing, ThreadHub } from "../chat/hub.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
+import * as CardMetrics from "../db/card-metrics.js";
 import * as GoalPlans from "../db/goal-plans.js";
 import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
@@ -1101,6 +1102,9 @@ export const boardServiceLayer = (
             // The thread and the worktree survive (their card link becomes NULL); the card's kept
             // test reports go with it (review I4b).
             const testRuns = yield* CardRuns.testRunIds(cardId).pipe(withDb);
+            // Metrics 1: a finished card's numbers outlive it (`card_metrics`, append-only); read
+            // while its review runs still link their threads (their usage).
+            yield* CardMetrics.recordBeforeDelete(cardId, card.projectId).pipe(withDb);
             // Before the row goes: its review-thread links (`card_runs`) go with it.
             yield* engine.hideCardThreads(cardId);
             yield* Cards.remove(cardId).pipe(withDb);

@@ -1,0 +1,280 @@
+import { BoardColumn, type BoardMetrics, CardMetrics } from "@aftermath/contracts";
+import { Cause, Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import {
+  aggregateMetrics,
+  byNewest,
+  deriveCardMetrics,
+  inWindow,
+  type MetricsInput,
+  type MetricsRun,
+  type MetricsTransition,
+} from "../kanban/metrics.js";
+
+/*
+ * Metrics 1 (roadmap C4). Two tables:
+ *
+ * - `card_transitions`: a card's history, one row per column it entered, attention it took or
+ *   lost, merge state it took or lost, and an `owner` marker when the owner's move, Resume or
+ *   reply gave it a fresh set of rounds (`auto_rounds` reset from above 0). SQLite triggers on
+ *   `cards` write it, so every path that moves a card or flags it (engine, board service, merge
+ *   queue, boot recovery) is recorded without one more statement of its own. It goes with its card.
+ *   A later migration that rebuilds `cards` must save and restore it and re-create the triggers
+ *   (as `card_activity` is saved, see 0028).
+ * - `card_metrics`: append-only, one row per finished card (`card_id`, `finished_at`: the move into
+ *   Done it describes), the card's `CardMetrics` as JSON, written when the metrics are read. A
+ *   card that leaves Done and finishes again gets another row. Deleting a card appends its final
+ *   row, keyed on the delete time (`<ISO>~deleted`; finished or not: a card reverted and parked in Backlog keeps
+ *   its revert), and a deleted card is read from its newest row. Goes with its project.
+ *
+ * Existing cards are seeded with their current column, attention and merge state at
+ * `updated_at` (`seeded` = 1): what happened before 0058 is not known.
+ */
+
+const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+const log = (field: string, value: string, at = NOW) =>
+  `INSERT INTO card_transitions (card_id, at, field, value) VALUES (NEW.id, ${at}, '${field}', ${value})`;
+
+export const CARD_METRICS_DDL: ReadonlyArray<string> = [
+  `CREATE TABLE IF NOT EXISTS card_transitions (
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    field TEXT NOT NULL CHECK (field IN ('column', 'attention', 'merge', 'owner')),
+    value TEXT,
+    seeded INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS card_transitions_card ON card_transitions (card_id, at)`,
+  `CREATE TABLE IF NOT EXISTS card_metrics (
+    card_id TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    finished_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    metrics TEXT NOT NULL,
+    PRIMARY KEY (card_id, finished_at)
+  )`,
+  `CREATE INDEX IF NOT EXISTS card_metrics_project ON card_metrics (project_id, finished_at)`,
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'column', column_id, 1 FROM cards
+    WHERE NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id)`,
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'attention', attention, 1 FROM cards
+    WHERE attention IS NOT NULL AND NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id AND t.field = 'attention')`,
+  `INSERT INTO card_transitions (card_id, at, field, value, seeded)
+    SELECT id, updated_at, 'merge', merge_state, 1 FROM cards
+    WHERE merge_state IS NOT NULL AND NOT EXISTS (SELECT 1 FROM card_transitions t WHERE t.card_id = cards.id AND t.field = 'merge')`,
+  `DROP TRIGGER IF EXISTS cards_transitions_ai`,
+  `CREATE TRIGGER cards_transitions_ai AFTER INSERT ON cards BEGIN
+    ${log("column", "NEW.column_id", "NEW.created_at")};
+    INSERT INTO card_transitions (card_id, at, field, value)
+      SELECT NEW.id, NEW.created_at, 'attention', NEW.attention WHERE NEW.attention IS NOT NULL;
+    INSERT INTO card_transitions (card_id, at, field, value)
+      SELECT NEW.id, NEW.created_at, 'merge', NEW.merge_state WHERE NEW.merge_state IS NOT NULL;
+  END`,
+  `DROP TRIGGER IF EXISTS cards_transitions_column`,
+  `CREATE TRIGGER cards_transitions_column AFTER UPDATE OF column_id ON cards
+    WHEN NEW.column_id IS NOT OLD.column_id BEGIN ${log("column", "NEW.column_id")}; END`,
+  `DROP TRIGGER IF EXISTS cards_transitions_attention`,
+  `CREATE TRIGGER cards_transitions_attention AFTER UPDATE OF attention ON cards
+    WHEN NEW.attention IS NOT OLD.attention BEGIN ${log("attention", "NEW.attention")}; END`,
+  `DROP TRIGGER IF EXISTS cards_transitions_merge`,
+  `CREATE TRIGGER cards_transitions_merge AFTER UPDATE OF merge_state ON cards
+    WHEN NEW.merge_state IS NOT OLD.merge_state BEGIN ${log("merge", "NEW.merge_state")}; END`,
+  `DROP TRIGGER IF EXISTS cards_transitions_owner`,
+  `CREATE TRIGGER cards_transitions_owner AFTER UPDATE OF auto_rounds ON cards
+    WHEN NEW.auto_rounds = 0 AND OLD.auto_rounds > 0 BEGIN ${log("owner", "NULL")}; END`,
+];
+
+/** Migration `0058_card_metrics`. Idempotent. */
+export const cardMetricsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const statement of CARD_METRICS_DDL) yield* sql.unsafe(statement);
+});
+
+type Row = Readonly<Record<string, unknown>>;
+const query = (text: string, params: ReadonlyArray<string | number | null>) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<Row>(text, params));
+const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const num = (v: unknown): number => (typeof v === "number" ? v : v === null || v === undefined ? 0 : Number(v));
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+const isColumn = Schema.is(BoardColumn);
+
+/** Which cards to read: one project's, or one card. Goals never run, so they have no metrics. */
+type Scope = { readonly projectId: string } | { readonly cardId: string };
+const where = (scope: Scope): readonly [string, string] =>
+  "projectId" in scope
+    ? ["c.project_id = ? AND c.kind IS NOT 'goal'", scope.projectId]
+    : ["c.id = ? AND c.kind IS NOT 'goal'", scope.cardId];
+
+/** A JSON column's field, NULL when the column is not valid JSON. */
+const field = (column: string, path: string) =>
+  `CASE WHEN json_valid(${column}) THEN json_extract(${column}, '${path}') END`;
+
+/** Each card's rows, as `MetricsInput`. */
+const loadInputs = (scope: Scope) =>
+  Effect.gen(function* () {
+    const [cond, param] = where(scope);
+    const cards = yield* query(
+      `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState
+       FROM cards c WHERE ${cond}`,
+      [param],
+    );
+    // A run's usage: every row its turn stored on its thread (a review run's own thread, else the card's).
+    const usage = (expr: string) => `(SELECT ${expr} FROM usage_turns u
+        WHERE u.thread_id = COALESCE(r.thread_id, c.thread_id) AND u.turn_id = r.turn_id)`;
+    const runs = yield* query(
+      `SELECT r.card_id AS cardId, r.id, r.kind, r.state, r.requested_at AS requestedAt, r.started_at AS startedAt,
+         r.ended_at AS endedAt, r.depth, r.caller,
+         ${field("r.review_report", "$.verdict")} AS verdict,
+         r.test_report IS NOT NULL AND json_valid(r.test_report) AS hasTest,
+         ${field("r.test_report", "$.slot")} AS slot,
+         ${field("r.test_report", "$.runMs")} AS runMs,
+         ${field("r.test_report", "$.durationMs")} AS durationMs,
+         ${field("r.test_report", "$.failed")} AS failed,
+         ${usage("COUNT(DISTINCT u.turn_id)")} AS turns,
+         ${usage("COALESCE(SUM(u.input_tokens), 0)")} AS inputTokens,
+         ${usage("COALESCE(SUM(u.output_tokens), 0)")} AS outputTokens,
+         ${usage("SUM(u.cost_usd)")} AS costUsd,
+         ${usage("COUNT(DISTINCT CASE WHEN u.cost_usd IS NULL THEN u.turn_id END)")} AS unknownCostTurns
+       FROM card_runs r JOIN cards c ON c.id = r.card_id
+       WHERE ${cond} ORDER BY r.card_id, r.seq`,
+      [param],
+    );
+    const transitions = yield* query(
+      `SELECT t.card_id AS cardId, t.at, t.field, t.value, t.seeded FROM card_transitions t JOIN cards c ON c.id = t.card_id
+       WHERE ${cond} ORDER BY t.card_id, t.at, t.rowid`,
+      [param],
+    );
+    const ownerLines = yield* query(
+      `SELECT a.card_id AS cardId, a.at FROM card_activity a JOIN cards c ON c.id = a.card_id
+       WHERE ${cond} AND (a.text LIKE '%by the owner%' OR a.text LIKE '%for the owner%')`,
+      [param],
+    );
+
+    const group = <T>(rows: ReadonlyArray<Row>, map: (r: Row) => T) => {
+      const out = new Map<string, T[]>();
+      for (const r of rows) {
+        const id = String(r.cardId);
+        const list = out.get(id) ?? [];
+        list.push(map(r));
+        out.set(id, list);
+      }
+      return out;
+    };
+    const runsOf = group(runs, (r): MetricsRun => {
+      const turns = num(r.turns);
+      return {
+        id: String(r.id),
+        kind: String(r.kind),
+        state: String(r.state),
+        requestedAt: String(r.requestedAt),
+        startedAt: str(r.startedAt),
+        endedAt: str(r.endedAt),
+        depth: num(r.depth),
+        caller: str(r.caller),
+        verdict: str(r.verdict),
+        test: num(r.hasTest) === 1
+          ? { slot: str(r.slot), runMs: numOrNull(r.runMs), durationMs: numOrNull(r.durationMs), failed: numOrNull(r.failed) }
+          : null,
+        usage: {
+          turns,
+          inputTokens: num(r.inputTokens),
+          outputTokens: num(r.outputTokens),
+          costUsd: numOrNull(r.costUsd),
+          unknownCostTurns: num(r.unknownCostTurns),
+        },
+      };
+    });
+    const transitionsOf = group(transitions, (r): MetricsTransition => ({
+      at: String(r.at),
+      field: String(r.field) as MetricsTransition["field"],
+      value: str(r.value),
+      ...(num(r.seeded) === 1 ? { seeded: true } : {}),
+    }));
+    const ownerOf = group(ownerLines, (r) => ({ at: String(r.at) }));
+
+    return cards.flatMap((c): MetricsInput[] => {
+      const id = String(c.id);
+      if (!isColumn(c.col)) return [];
+      return [
+        {
+          card: { id, title: String(c.title), column: c.col, createdAt: String(c.createdAt), mergeState: str(c.mergeState) },
+          transitions: transitionsOf.get(id) ?? [],
+          runs: runsOf.get(id) ?? [],
+          ownerLines: ownerOf.get(id) ?? [],
+        },
+      ];
+    });
+  });
+
+const encode = Schema.encodeSync(Schema.fromJsonString(CardMetrics));
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(CardMetrics));
+
+const insertRow = (verb: "INSERT OR IGNORE" | "INSERT OR REPLACE", projectId: string, m: CardMetrics, key: string, now: string) =>
+  query(`${verb} INTO card_metrics (card_id, project_id, finished_at, recorded_at, metrics) VALUES (?, ?, ?, ?, ?)`, [
+    m.cardId,
+    projectId,
+    key,
+    now,
+    encode(m),
+  ]);
+
+/** Records each finished card's metrics once per finish (`INSERT OR IGNORE` on card and finish). */
+const record = (projectId: string, rows: ReadonlyArray<CardMetrics>, now: string) =>
+  Effect.forEach(
+    rows.filter((m) => m.finishedAt !== null),
+    (m) => insertRow("INSERT OR IGNORE", projectId, m, m.finishedAt!, now),
+    { discard: true },
+  );
+
+/**
+ * The card's final metrics, appended before it is deleted (keyed on the delete time, so it is the
+ * newest row: a revert or a send-back since its finish is what stays). Never fails the delete: a
+ * failure is logged and the card goes without it.
+ */
+export const recordBeforeDelete = (cardId: string, projectId: string, now = Date.now()) =>
+  Effect.gen(function* () {
+    const at = new Date(now).toISOString();
+    for (const input of yield* loadInputs({ cardId })) {
+      // Its own key, sorting after a finish recorded in the same millisecond (never replacing it).
+      yield* insertRow("INSERT OR REPLACE", projectId, deriveCardMetrics(input, now), `${at}~deleted`, at);
+    }
+  }).pipe(
+    Effect.orDie,
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.sync(() => console.error(`[server] card ${cardId} metrics not recorded before delete`)),
+    ),
+  );
+
+/**
+ * The project's metrics at `now`: live rows for its cards (recording the finished ones), plus the
+ * newest recorded row of each card that is gone; `since` (epoch ms) keeps the window's rows.
+ */
+export const boardMetrics = (projectId: string, since: number | null, now = Date.now()) =>
+  Effect.gen(function* () {
+    const at = new Date(now).toISOString();
+    const live = (yield* loadInputs({ projectId })).map((i) => deriveCardMetrics(i, now));
+    yield* record(projectId, live, at);
+    const liveIds = new Set(live.map((m) => m.cardId));
+    const stored = yield* query(
+      `SELECT card_id AS cardId, metrics FROM card_metrics WHERE project_id = ? ORDER BY finished_at, recorded_at`,
+      [projectId],
+    );
+    const gone = new Map<string, CardMetrics>();
+    for (const row of stored) {
+      const id = String(row.cardId);
+      if (liveIds.has(id)) continue;
+      const m = decode(row.metrics);
+      if (m._tag === "Some") gone.set(id, { ...m.value, recorded: true });
+    }
+    const cards = [...live, ...gone.values()].filter((m) => inWindow(m, since)).sort(byNewest);
+    const result: BoardMetrics = {
+      projectId,
+      since: since === null ? null : new Date(since).toISOString(),
+      at,
+      cards,
+      aggregates: aggregateMetrics(cards),
+    };
+    return result;
+  }).pipe(Effect.orDie);

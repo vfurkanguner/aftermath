@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0058_card_metrics: the `cards_transitions_*` triggers on `cards`, then `card_metrics` and
+ *   `card_transitions` (their indexes go with them);
  * - 0057_notes: `notes` (its index goes with it);
  * - 0056_goal_plans: the table `goal_plans` (its index goes with it);
  * - 0055_goal_cards: the index `cards_parent`, then `cards.parent_id`;
@@ -73,8 +75,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0057_notes`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 57;
+/** The newest migration this helper undoes (`0058_card_metrics`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 58;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -97,6 +99,21 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0058: the triggers on `cards` first (a downgrade may have re-created them on an older `cards`),
+  // then its two tables.
+  const metricsTriggers = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'cards\\_transitions\\_%' ESCAPE '\\'")
+    .all() as { name: string }[];
+  for (const { name } of metricsTriggers) {
+    db.exec(`DROP TRIGGER "${name}"`);
+    dropped.push(name);
+  }
+  for (const table of ["card_metrics", "card_transitions"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE "${table}"`);
+      dropped.push(table);
+    }
+  }
   // 0057: the table (its index goes with it).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes'").get() !== undefined) {
     db.exec('DROP TABLE "notes"');

@@ -25,6 +25,8 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
+import { boardMetrics } from "../db/card-metrics.js";
+import { metricsToolResult, parseSince } from "./metrics.js";
 import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
@@ -99,6 +101,9 @@ const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
 /** 2026-12-07: `board_stop_card` / `board_resume_card` from anywhere but the owner's own chat. */
 export const OWNER_CHAT_ONLY =
   "Only the owner's own chat can stop, cancel or resume a card's run. Ask the owner (the card's Stop or Resume now on the board).";
+/** Metrics 1: `board_metrics` from anywhere but the owner's own chat (it carries costs). */
+export const METRICS_OWNER_ONLY = "Only the owner's own chat reads the board's metrics.";
+const SINCE_INVALID = "since must be a number of days (like 30d) or a date (like 2026-12-01).";
 /** `board_stop_card` while the card's run is being made. */
 export const RUN_STARTING = "The card's run is starting; try again in a moment. Nothing was changed.";
 /** `board_resume_card` on a card with no run waiting on a retry or a rate limit. */
@@ -414,6 +419,19 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (Option.isNone(detail)) return refused(NO_CARD);
         saw(turn, target);
         return ok(cardStatusOf(detail.value, { attention: target.attention, maxRounds: engine.agentSettings().autoRounds }));
+      });
+
+    /** Metrics 1: the project's pipeline numbers (aggregates and the newest cards), the owner's own chat only. */
+    const metrics = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        if (caller === null) return refused(TOOL_FAILED);
+        if (!(yield* isOwnerChat(turn, caller))) return refused(METRICS_OWNER_ONLY);
+        const now = Date.now();
+        const since = parseSince(stringArg(input, "since"), now);
+        if (since === "invalid") return refused(SINCE_INVALID);
+        const m = yield* boardMetrics(caller.thread.projectId, since, now).pipe(withDb);
+        return ok(metricsToolResult(m));
       });
 
     /** Goals: one goal's derived column, progress, children (with their state) and needs-you list. */
@@ -1053,6 +1071,19 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_goal_status", (input) => goalStatus(turn, input)),
         },
         {
+          name: "board_metrics",
+          description:
+            "Only the owner's own chat: this board's pipeline numbers (read-only). Aggregates: first-pass yield (merged with no fix round, %), mean rounds, median/p90 waits (Review approved to test start, test end to merge, time in each column, test run time), cost ($ total and per finished card) and the top stall reasons (how often, how often the owner had to act, median time to clear). Then the newest cards: rounds, runs of each kind (implement, review, test, fix, merge check), time per column, waits, test runs (minutes, whole suite or affected tests), tokens and $, each stall (reason, start, clear, owner acted), merged and reverted. Times are milliseconds.",
+          params: [
+            {
+              name: "since",
+              description: "Only cards finished since then (plus every card still on the way): a number of days (30d) or a date (2026-12-01). Default: all.",
+              required: false,
+            },
+          ],
+          call: guarded("board_metrics", (input) => metrics(turn, input)),
+        },
+        {
           name: "board_create_card",
           description:
             `Creates a card in any column; it shows \"Created by\" this agent. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
@@ -1174,7 +1205,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         };
         return { name: AGENT_BOARD_SERVER_NAME, tools: [...readOnly, propose] };
       }
-      const tools = [...(has.manage ? manageTools : []), ...(has.progress ? progressTools : [])];
+      // Metrics 1: the board's numbers are for the owner's own chats; a card's turn never sees them.
+      const manage = cardTurn ? manageTools.filter((t) => t.name !== "board_metrics") : manageTools;
+      const tools = [...(has.manage ? manage : []), ...(has.progress ? progressTools : [])];
       return { name: AGENT_BOARD_SERVER_NAME, tools };
     };
 

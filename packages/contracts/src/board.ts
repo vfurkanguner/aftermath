@@ -150,6 +150,8 @@ export const BOARD_TOOL_NAMES = [
   // Goals 3: an owner chat starts a goal's planning run; the planning run hands in its plan.
   "board_plan_goal",
   "board_propose_plan",
+  // Metrics 1: the board's own numbers, read-only, for the owner's own chats.
+  "board_metrics",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -1318,6 +1320,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "goal-open-children",
     /** Goals: only the owner (or the goal's planning run) makes goals and their cards. */
     "goal-owner-only",
+    /** `BoardMetrics`: a `since` that is no date. */
+    "since",
   ]),
 }) {}
 
@@ -1381,6 +1385,143 @@ export type AgentStart = typeof AgentStart.Type;
 
 /** Review M6: the activity line when the owner undoes an agent's start. */
 export const UNDONE_BY_OWNER_COPY = "Undone by the owner";
+
+/*
+ * Metrics 1 (roadmap C4, owner decision 2026-12-08): the board's own numbers per card, derived
+ * from its runs, its column/attention/merge history (`card_transitions`), its activity and the
+ * usage its runs' turns recorded. Durations are milliseconds; times are ISO strings.
+ */
+
+/** The run kinds a card's metrics count: implement (first, continue, resume, reply), review, test (and e2e setup), fix, merge check. */
+export const METRICS_RUN_KINDS = ["implement", "review", "test", "fix", "mergeCheck"] as const;
+export type MetricsRunKind = (typeof METRICS_RUN_KINDS)[number];
+
+/**
+ * One stall: an attention (`CARD_ATTENTIONS`) or a refused merge (`merge-conflict`,
+ * `merge-failed`), from when it was set to when it cleared (null: still set). `ownerActed`: the
+ * owner did something between the two (a move or reply that reset the rounds, a Resume, a line
+ * "by/for the owner"); a stall still set needs the owner when it is a "Needs you" kind.
+ */
+export const CardStall = Schema.Struct({
+  reason: Schema.String,
+  startedAt: Schema.String,
+  clearedAt: Schema.NullOr(Schema.String),
+  /** To its clear, or to now while still set. */
+  durationMs: NonNegativeInt,
+  ownerActed: Schema.Boolean,
+});
+export type CardStall = typeof CardStall.Type;
+
+/** One e2e run of the card: its own wall time and whether it ran the whole suite or the affected tests (null: not known). */
+export const CardTestRunMetrics = Schema.Struct({
+  runId: Schema.String,
+  durationMs: Schema.NullOr(NonNegativeInt),
+  scope: Schema.NullOr(Schema.Literals(["whole", "affected"])),
+  passed: Schema.NullOr(Schema.Boolean),
+});
+export type CardTestRunMetrics = typeof CardTestRunMetrics.Type;
+
+/** Tokens and dollars of every turn the card's runs made (review runs included). `costUsd` null: no turn has a known cost. */
+export const CardCost = Schema.Struct({
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  costUsd: Schema.NullOr(Schema.Number),
+  unknownCostTurns: NonNegativeInt,
+});
+export type CardCost = typeof CardCost.Type;
+
+export const CardMetrics = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  /** Where the card is now; a recorded row of a deleted card keeps where it was. */
+  column: BoardColumn,
+  createdAt: Schema.String,
+  /** The last move into Done; null while it is not there. */
+  finishedAt: Schema.NullOr(Schema.String),
+  /** On main: the merge queue merged it (a card already in Done before 0058 counts too). Done without a merge is finished, not merged. */
+  merged: Schema.Boolean,
+  mergedAt: Schema.NullOr(Schema.String),
+  /** Merged and later reverted (C3 §3). */
+  reverted: Schema.Boolean,
+  revertedAt: Schema.NullOr(Schema.String),
+  /** Merged with no fix round; null while not merged. */
+  firstPassYield: Schema.NullOr(Schema.Boolean),
+  /** Fix runs that started (each is one automatic round). */
+  rounds: NonNegativeInt,
+  /** Started runs of each kind. */
+  runs: Schema.Struct({
+    implement: NonNegativeInt,
+    review: NonNegativeInt,
+    test: NonNegativeInt,
+    fix: NonNegativeInt,
+    mergeCheck: NonNegativeInt,
+  }),
+  /** Time in each column (the current one up to now); a column it never sat in is absent. */
+  columnMs: Schema.Record(Schema.String, NonNegativeInt),
+  /** From the last "Review approved" to the next test run's start; null: no such pair. */
+  approvedToTestMs: Schema.NullOr(NonNegativeInt),
+  /** From the last test run's end to the merge; null: no such pair. */
+  testToMergeMs: Schema.NullOr(NonNegativeInt),
+  testRuns: Schema.Array(CardTestRunMetrics),
+  cost: CardCost,
+  stalls: Schema.Array(CardStall),
+  /** True: the card is gone; this is its last `card_metrics` row (appended when it was deleted). */
+  recorded: Schema.Boolean,
+});
+export type CardMetrics = typeof CardMetrics.Type;
+
+/** A duration's median and 90th percentile over the cards that have it (null: none has). */
+export const MetricsSpread = Schema.Struct({
+  count: NonNegativeInt,
+  medianMs: Schema.NullOr(NonNegativeInt),
+  p90Ms: Schema.NullOr(NonNegativeInt),
+});
+export type MetricsSpread = typeof MetricsSpread.Type;
+
+export const StallReasonCount = Schema.Struct({
+  reason: Schema.String,
+  count: NonNegativeInt,
+  /** Of `count`, those the owner had to act on (or that still wait for the owner). */
+  ownerActed: NonNegativeInt,
+  medianMs: Schema.NullOr(NonNegativeInt),
+});
+export type StallReasonCount = typeof StallReasonCount.Type;
+
+export const BoardMetricsAggregates = Schema.Struct({
+  cards: NonNegativeInt,
+  finished: NonNegativeInt,
+  merged: NonNegativeInt,
+  reverted: NonNegativeInt,
+  /** Merged with 0 fix rounds, of merged cards, 0..100; null: none merged. */
+  firstPassYieldPct: Schema.NullOr(Schema.Number),
+  /** Mean fix rounds over merged cards; null: none merged. */
+  meanRounds: Schema.NullOr(Schema.Number),
+  approvedToTest: MetricsSpread,
+  testToMerge: MetricsSpread,
+  testRun: MetricsSpread,
+  /** Time in each column, over the cards that sat in it. */
+  columns: Schema.Record(Schema.String, MetricsSpread),
+  /** Σ known cost of every card in the window. */
+  costUsd: Schema.Number,
+  /** Mean known cost of the finished cards; null: none finished with a known cost. */
+  costPerFinishedCardUsd: Schema.NullOr(Schema.Number),
+  /** Most frequent first (at most `METRICS_TOP_STALLS`). */
+  topStallReasons: Schema.Array(StallReasonCount),
+});
+export type BoardMetricsAggregates = typeof BoardMetricsAggregates.Type;
+
+export const METRICS_TOP_STALLS = 5;
+
+export const BoardMetrics = Schema.Struct({
+  projectId: Schema.String,
+  since: Schema.NullOr(Schema.String),
+  /** When the numbers were derived (the "now" of live values). */
+  at: Schema.String,
+  /** Newest first (finished by `finishedAt`, live ones by `createdAt`). */
+  cards: Schema.Array(CardMetrics),
+  aggregates: BoardMetricsAggregates,
+});
+export type BoardMetrics = typeof BoardMetrics.Type;
 
 export const BoardRpcs = RpcGroup.make(
   /**
@@ -1821,5 +1962,15 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, autoApprove: Schema.Boolean },
     success: GoalSettings,
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Metrics 1 (owner only: it carries costs): the project's per-card pipeline numbers and their
+   * aggregates. `since` (ISO): only cards finished at or after it, plus every card not finished.
+   * A `since` that is no date fails `CardInvalid("since")`.
+   */
+  Rpc.make("BoardMetrics", {
+    payload: { projectId: Schema.String, since: Schema.optionalKey(Schema.String) },
+    success: BoardMetrics,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
 );
