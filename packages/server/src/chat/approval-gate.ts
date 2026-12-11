@@ -10,6 +10,7 @@ import {
   DEVICE_SANDBOXED_BUILD_COPY,
   QUESTION_TOOL,
   PLAN_TOOL,
+  PRECHECK_TOOL,
   PROGRESS_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
@@ -663,6 +664,10 @@ export const decide = (d: DecideInput): Decision => {
   }
   // C1 §7: a card turn's progress note only writes that card's own note (the tool checks it): never asked.
   if (d.cardTurn === true && d.toolName === PROGRESS_TOOL) return { kind: "allow" };
+  // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run
+  // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
+  // rest). A non-owner's turn falls through to its own rules (never allowed outright).
+  if (d.cardTurn === true && d.toolName === PRECHECK_TOOL && d.forceAsk !== true) return { kind: "allow" };
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".

@@ -7,6 +7,7 @@ import {
   deriveCardMetrics,
   inWindow,
   type MetricsInput,
+  type MetricsPrecheck,
   type MetricsRun,
   type MetricsTransition,
 } from "../kanban/metrics.js";
@@ -144,6 +145,12 @@ const loadInputs = (scope: Scope) =>
        WHERE ${cond} ORDER BY t.card_id, t.at, t.rowid`,
       [param],
     );
+    const prechecks = yield* query(
+      `SELECT p.card_id AS cardId, p.id, p.started_at AS startedAt, p.ended_at AS endedAt, p.outcome, p.slot,
+         p.run_ms AS runMs, p.failed FROM card_prechecks p JOIN cards c ON c.id = p.card_id
+       WHERE ${cond} ORDER BY p.card_id, p.started_at`,
+      [param],
+    );
     const ownerLines = yield* query(
       `SELECT a.card_id AS cardId, a.at FROM card_activity a JOIN cards c ON c.id = a.card_id
        WHERE ${cond} AND (a.text LIKE '%by the owner%' OR a.text LIKE '%for the owner%')`,
@@ -192,6 +199,15 @@ const loadInputs = (scope: Scope) =>
       ...(num(r.seeded) === 1 ? { seeded: true } : {}),
     }));
     const ownerOf = group(ownerLines, (r) => ({ at: String(r.at) }));
+    const prechecksOf = group(prechecks, (r): MetricsPrecheck => ({
+      id: String(r.id),
+      startedAt: String(r.startedAt),
+      endedAt: str(r.endedAt),
+      outcome: String(r.outcome),
+      slot: str(r.slot),
+      runMs: numOrNull(r.runMs),
+      failed: numOrNull(r.failed),
+    }));
 
     return cards.flatMap((c): MetricsInput[] => {
       const id = String(c.id);
@@ -202,6 +218,7 @@ const loadInputs = (scope: Scope) =>
           transitions: transitionsOf.get(id) ?? [],
           runs: runsOf.get(id) ?? [],
           ownerLines: ownerOf.get(id) ?? [],
+          prechecks: prechecksOf.get(id) ?? [],
         },
       ];
     });

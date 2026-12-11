@@ -80,6 +80,20 @@ export interface MetricsInput {
   readonly transitions: ReadonlyArray<MetricsTransition>;
   readonly runs: ReadonlyArray<MetricsRun>;
   readonly ownerLines: ReadonlyArray<MetricsOwnerLine>;
+  /** 2026-12-11: the card's pre-review e2e runs (`board_run_e2e`), oldest first. Absent: none. */
+  readonly prechecks?: ReadonlyArray<MetricsPrecheck>;
+}
+
+/** One pre-review e2e run (`card_prechecks`): it counts toward the card's test time, never as a Test stage run. */
+export interface MetricsPrecheck {
+  readonly id: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;
+  readonly outcome: string;
+  /** The report's slot (`whole-suite` or `test`), own time and failures; null when it kept none. */
+  readonly slot: string | null;
+  readonly runMs: number | null;
+  readonly failed: number | null;
 }
 
 const IMPLEMENT_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "reply"]);
@@ -166,6 +180,18 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     scope: r.test === null ? null : r.test.slot === "whole-suite" ? "whole" : r.test.slot === "test" ? "affected" : null,
     passed: r.test === null || r.test.failed === null ? null : r.test.failed === 0 && r.state === "completed",
   }));
+  // 2026-12-11: the agent's own pre-review runs take test slots and machine time too. A run still
+  // going has no time yet; a stopped one counts what it ran.
+  for (const p of input.prechecks ?? []) {
+    if (p.outcome === "running") continue;
+    testRunMetrics.push({
+      runId: p.id,
+      durationMs: p.runMs ?? span(ms(p.startedAt), ms(p.endedAt)),
+      scope: p.slot === "whole-suite" ? "whole" : p.slot === "test" ? "affected" : null,
+      passed: p.outcome === "passed" ? true : p.outcome === "failed" ? false : null,
+      precheck: true,
+    });
+  }
 
   // Cost: every run's turn, review runs included.
   let inputTokens = 0;
@@ -504,7 +530,7 @@ export const metricsToolResult = (m: {
     testToMergeMs: c.testToMergeMs,
     approvedToMergeMs: c.approvedToMergeMs ?? null,
     rateLimit: c.rateLimit ?? null,
-    testRuns: c.testRuns.map((r) => ({ durationMs: r.durationMs, scope: r.scope, passed: r.passed })),
+    testRuns: c.testRuns.map((r) => ({ durationMs: r.durationMs, scope: r.scope, passed: r.passed, ...(r.precheck ? { precheck: true } : {}) })),
     cost: c.cost,
     stalls: c.stalls,
     ...(c.recorded ? { deleted: true } : {}),

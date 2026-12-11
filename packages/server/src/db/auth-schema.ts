@@ -60,7 +60,7 @@ export const authMethodsMigration = Effect.gen(function* () {
 });
 
 /**
- * `0060_auth_account` (spec 2026-12-11): a binding may come from the Aftermath account (the auth
+ * `0061_auth_account` (spec 2026-12-11): a binding may come from the Aftermath account (the auth
  * Worker). The old methods stay allowed, so a Mac signed in before keeps its binding (it reads as
  * `account`); `auth_binding` is rebuilt the same way as in `0054`, its rows copied as they are.
  */
