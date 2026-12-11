@@ -14,8 +14,12 @@ export const NOTE_TITLE_MAX_CHARS = 200;
 /** Largest note body, in UTF-16 code units (about 1 MB): a save past it is refused. */
 export const NOTE_BODY_MAX_CHARS = 1_000_000;
 
-/** Why a note call failed: the database, a note that does not exist, or a body past the cap. */
-export const NOTE_FAILURE_REASONS = ["db", "not-found", "too-large"] as const;
+/**
+ * Why a note call failed: the database, a note that does not exist, a body past the cap, an edit
+ * of an archived note (read-only until restored), or an edit based on an older version than the
+ * stored one (another window changed it since).
+ */
+export const NOTE_FAILURE_REASONS = ["db", "not-found", "too-large", "archived", "stale"] as const;
 export type NoteFailureReason = (typeof NOTE_FAILURE_REASONS)[number];
 
 export const Note = Schema.Struct({
@@ -52,9 +56,18 @@ export const NoteRpcs = RpcGroup.make(
     success: Note,
     error: NoteFailed,
   }),
-  /** Changes a note's title and body (the editor's autosave); returns the stored note. */
+  /**
+   * Changes a note's title and body (the editor's autosave); returns the stored note. An archived
+   * note is `archived`. `baseUpdatedMs`: the `updatedMs` of the version the edit started from; a
+   * note stored since with another one is `stale` (nothing is written).
+   */
   Rpc.make("UpdateNote", {
-    payload: { id: Schema.String, title: Schema.String, body: Schema.String },
+    payload: {
+      id: Schema.String,
+      title: Schema.String,
+      body: Schema.String,
+      baseUpdatedMs: Schema.optional(Schema.Number),
+    },
     success: Note,
     error: NoteFailed,
   }),

@@ -1,6 +1,7 @@
 import { clampBrowserTabCap } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
 import { appSettingsNow, useAppSettings } from "@/data/accounts";
+import { onWorkspace } from "@/data/store";
 import { getSideLayout, toggleRight } from "../side-layout-store";
 import { refocusColumn } from "../side-keys";
 import {
@@ -8,6 +9,7 @@ import {
   allSideTabSets,
   appendBackgroundTab,
   closeTab,
+  dropSideTabs,
   onTabClosed,
   onTabsRekeyed,
   openTabOfKind,
@@ -34,7 +36,7 @@ export const bridge = (): BrowserBridge | undefined => window.aftermathShell?.br
 const BROWSER = "browser";
 export const BROWSER_TABS_STORE_KEY = "aftermath.side.browserTabs";
 const SAVE_DELAY_MS = 400;
-/** The most chats whose browser tabs are kept across launches (the most recently changed). */
+/** The most chats whose browser tabs are kept across launches (the most recently changed: `changedAt`). */
 const SAVED_CHATS_MAX = 40;
 const SAVED_TITLE_MAX = 300;
 const SAVED_URL_MAX = 4096;
@@ -182,6 +184,13 @@ const readSaved = (): ReadonlyMap<string, SavedChat> => {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** When each chat's browser tabs last changed (a counter): the save keeps the latest chats. */
+const changedAt = new Map<string, number>();
+let changes = 0;
+const touch = (chatKey: string): void => {
+  changedAt.set(chatKey, ++changes);
+};
+
 const saveNow = (): void => {
   saveTimer = null;
   const out: Record<string, SavedChat> = {};
@@ -203,6 +212,9 @@ const saveNow = (): void => {
     const selected = selectedOf.get(chatKey);
     entries.push([chatKey, { tabs, selected: selected !== undefined && tabs.some((t) => t.id === selected) ? selected : null }]);
   }
+  // Oldest change first, so the cap drops the chats changed longest ago (and a launch reads them
+  // back in that order).
+  entries.sort(([a], [b]) => (changedAt.get(a) ?? 0) - (changedAt.get(b) ?? 0));
   for (const [chatKey, chat] of entries.slice(-SAVED_CHATS_MAX)) out[chatKey] = chat;
   try {
     window.localStorage.setItem(BROWSER_TABS_STORE_KEY, JSON.stringify(out));
@@ -215,9 +227,39 @@ const scheduleSave = (): void => {
   if (saveTimer === null) saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
 };
 
+/** Saves now what a scheduled save would (the window closing or quitting). */
+const flushSave = (): void => {
+  if (saveTimer === null) return;
+  clearTimeout(saveTimer);
+  saveNow();
+};
+
+/** The chats whose tabs came back at launch, until the workspace shows whether they still exist. */
+const restoredKeys = new Set<string>();
+/** Every thread id the workspace has listed this session. */
+const knownThreads = new Set<string>();
+
+/**
+ * Drops the tabs of chats whose thread is gone (deleted, or archived out of the workspace): a
+ * restored chat absent from the workspace, or a thread it listed before and no longer does. A
+ * chat it has not listed yet (a draft that just became a thread) is kept.
+ */
+export const pruneGoneChats = (threadIds: ReadonlySet<string>): void => {
+  // An empty list is a workspace not (yet) read, never "every thread deleted".
+  if (threadIds.size === 0) return;
+  for (const [chatKey, set] of [...allSideTabSets()]) {
+    if (chatKey.startsWith(DRAFT_PREFIX) || threadIds.has(chatKey) || set.tabs.length === 0) continue;
+    if (restoredKeys.has(chatKey) || knownThreads.has(chatKey)) dropSideTabs(chatKey);
+  }
+  restoredKeys.clear();
+  for (const id of threadIds) knownThreads.add(id);
+};
+
 /** Brings back the saved browser tabs (unloaded: each loads when shown). */
 const restore = (): void => {
   for (const [chatKey, chat] of readSaved()) {
+    restoredKeys.add(chatKey);
+    touch(chatKey);
     for (const tab of chat.tabs) {
       if (sideTabsOf(chatKey).some((t) => t.id === tab.id)) continue;
       hints.set(tab.id, { id: tab.id, ...(tab.url === "" ? {} : { url: tab.url }), ...(tab.title === "" ? {} : { title: tab.title }) });
@@ -262,6 +304,8 @@ const syncAll = (b: BrowserBridge): void => {
     const active = set.activeId !== null && tabs.some((t) => t.id === set.activeId) ? set.activeId : null;
     const signature = `${cap}|${active ?? ""}|${tabs.map((t) => t.id).join(",")}`;
     if (lastSync.get(chatKey) === signature) continue;
+    // A restored chat keeps its saved place until it really changes.
+    if (lastSync.has(chatKey) || !changedAt.has(chatKey)) touch(chatKey);
     lastSync.set(chatKey, signature);
     if (active !== null && selectedOf.get(chatKey) !== active) selectedOf.set(chatKey, active);
     b.tabs(chatKey, tabs.map((t) => hints.get(t.id) ?? { id: t.id }), active, cap);
@@ -274,6 +318,7 @@ const onEvent = (event: BrowserEvent): void => {
     case "state": {
       states.set(keyOf(event.state.chatKey, event.state.tabId), event.state);
       hints.delete(event.state.tabId);
+      touch(event.state.chatKey);
       emit();
       scheduleSave();
       return;
@@ -289,6 +334,7 @@ const onEvent = (event: BrowserEvent): void => {
     }
     case "selected": {
       selectedOf.set(event.chatKey, event.tabId);
+      touch(event.chatKey);
       // The owner is looking at the chat's browser: the column follows the agent's tab.
       const set = allSideTabSets().get(event.chatKey);
       const active = set?.tabs.find((t) => t.id === set.activeId);
@@ -323,6 +369,7 @@ export const installBrowserEvents = (): (() => void) => {
   const offClosed = onTabClosed((tab, chatKey) => {
     if (tab.kind !== BROWSER) return;
     b.close(chatKey, tab.id);
+    touch(chatKey);
     states.delete(keyOf(chatKey, tab.id));
     hints.delete(tab.id);
     if (selectedOf.get(chatKey) === tab.id) selectedOf.delete(chatKey);
@@ -344,19 +391,27 @@ export const installBrowserEvents = (): (() => void) => {
     selectedOf.delete(from);
     if (selected !== undefined && !selectedOf.has(to)) selectedOf.set(to, selected);
     lastSync.delete(from);
+    touch(to);
     emit();
   });
   restore();
   syncAll(b);
+  // A deleted or archived thread's tabs are dropped (closed in the main, and no longer saved).
+  const offWorkspace = onWorkspace((workspace) =>
+    pruneGoneChats(new Set(workspace.projects.flatMap((p) => p.threads.map((t) => t.id)))),
+  );
+  // Quitting (⌘Q) or closing the window never runs the stop below: save what is waiting now.
+  window.addEventListener("pagehide", flushSave);
+  window.addEventListener("beforeunload", flushSave);
   return () => {
     offEvents();
     offTabs();
     offClosed();
     offRekeyed();
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer);
-      saveNow();
-    }
+    offWorkspace();
+    window.removeEventListener("pagehide", flushSave);
+    window.removeEventListener("beforeunload", flushSave);
+    flushSave();
   };
 };
 

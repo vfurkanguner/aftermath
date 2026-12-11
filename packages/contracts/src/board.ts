@@ -1561,6 +1561,24 @@ export type MetricsLinkKey = (typeof METRICS_LINK_KEYS)[number];
 /** The `behind` key of a stall reason's cards. */
 export const stallLinkKey = (reason: string): string => `stall:${reason}`;
 
+/**
+ * "45 s", "12 min", "3 h 5 min", "2 d 4 h": a duration in words. One copy for the metrics panel
+ * and the server's summaries and reports, so both say a duration the same way.
+ */
+export const durationText = (msValue: number): string => {
+  const s = Math.round(Math.max(0, msValue) / 1000);
+  if (s < 60) return `${s} s`;
+  const min = Math.round(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
+  const d = Math.floor(h / 24);
+  return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
+};
+
+/** "$12.40" (cents; under a cent: "<$0.01"). */
+export const usdText = (usd: number): string => (usd > 0 && usd < 0.005 ? "<$0.01" : `$${usd.toFixed(2)}`);
+
 /*
  * Metrics 2 (roadmap C4): the daily board report. Built from the numbers (no agent turn) by the
  * seeded `board-report` scheduled task, kept in `board_reports`, shown in the metrics panel, sent

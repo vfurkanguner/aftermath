@@ -6,12 +6,14 @@ import {
   type CardRateLimit,
   type CardStall,
   type CardTestRunMetrics,
+  durationText,
   METRICS_TOP_STALLS,
   type MetricsLinkKey,
   type MetricsSpread,
   NEEDS_YOU_KINDS,
   stallLinkKey,
   type StallReasonCount,
+  usdText,
 } from "@aftermath/contracts";
 
 /*
@@ -411,20 +413,8 @@ export const parseSince = (raw: string | undefined, now: number): number | null 
   return Number.isNaN(t) ? "invalid" : t;
 };
 
-/** "45 s", "12 min", "3 h 5 min", "2 d 4 h": a duration in words. */
-export const durationText = (msValue: number): string => {
-  const s = Math.round(Math.max(0, msValue) / 1000);
-  if (s < 60) return `${s} s`;
-  const min = Math.round(s / 60);
-  if (min < 60) return `${min} min`;
-  const h = Math.floor(min / 60);
-  if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
-  const d = Math.floor(h / 24);
-  return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
-};
-
-/** "$12.40" (cents; under a cent: "<$0.01"). */
-export const usdText = (usd: number): string => (usd > 0 && usd < 0.005 ? "<$0.01" : `$${usd.toFixed(2)}`);
+// Shared with the metrics panel (contracts), so the panel and the summaries agree.
+export { durationText, usdText };
 
 const spreadText = (s: MetricsSpread): string | null =>
   s.medianMs === null ? null : `median ${durationText(s.medianMs)} (p90 ${durationText(s.p90Ms ?? s.medianMs)}, ${s.count} card${s.count === 1 ? "" : "s"})`;

@@ -116,6 +116,13 @@ export const openingTab = (
 export const reviewCountTone = (verdict: "approve" | "changes" | null | undefined): StatusTone =>
   verdict === "changes" ? "warning" : "neutral";
 
+/**
+ * The Tests tab's count: the failures of the report it lists. A card in test-error lists no report
+ * (the error replaces it), so it counts none.
+ */
+export const testsCount = (badge: BoardCard["badge"] | undefined, report: CardDetail["testReport"] | undefined): number =>
+  badge === "test-error" ? 0 : (report?.failed ?? 0);
+
 /** The Runs list's state badge, in the drawer's own words. */
 export const RUN_STATE_LABEL: Readonly<Record<CardRunSummary["state"], string>> = {
   pending: "Pending",
