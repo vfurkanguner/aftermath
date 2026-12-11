@@ -45,7 +45,7 @@ export const laneCellLane = (id: string): string | null => (laneCellColumn(id) =
 
 /**
  * Goals 2 follow-up: whether a drag target belongs to another lane than the dragged card's. A drag
- * never changes a card's goal, so such a target is refused (the drop stays where it was): else the
+ * never changes a card's goal, so such a target is refused (the drop goes back to the card's own place): else the
  * card would land in that column of its own lane, away from the pointer, with nothing to say why.
  * `targetLane`: the target card's lane when the target is a card shown in the lanes.
  */

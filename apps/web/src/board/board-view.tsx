@@ -265,7 +265,11 @@ const computeDrop = (
       return goal !== undefined && isActiveGoal(goal);
     };
     const lane = (c: BoardCardData) => shownLaneOf(c, isLane);
-    if (dragged !== undefined && crossesLane(targetId, lane(dragged), over === undefined ? null : lane(over))) return previous;
+    // Refused: the card's own place (a drop there moves nothing), not the last cell the pointer
+    // crossed on its way (a drop released over another lane would land there).
+    if (dragged !== undefined && crossesLane(targetId, lane(dragged), over === undefined ? null : lane(over))) {
+      return from === null ? null : { cardId, column: from.column, index: from.index };
+    }
   }
   // A column, or a swimlane's cell of one (Goals 2): the end of that column.
   const dropColumn = isColumnId(targetId) ? targetId : laneCellColumn(targetId);

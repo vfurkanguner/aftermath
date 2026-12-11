@@ -97,7 +97,8 @@ test("goals-lanes-drag-stays-in-its-lane", async () => {
   await lanesView(e);
   await expect(lane(e.page, a.id).getByTestId("board-card").filter({ hasText: "lane a one" })).toHaveCount(1, { timeout: UI_MS });
 
-  // Over another goal's lane: no drop line there; the line stays in the card's own lane.
+  // Over another goal's lane: no drop line there; the line goes back to the card's own place (its
+  // way there crossed its own lane's To do cell: a release must not land it there either).
   await pickUp(e.page, "lane a one");
   await hover(e.page, cell(e.page, b.id, "todo"));
   await expect(cell(e.page, b.id, "todo")).not.toHaveAttribute("data-drop-target", "true");
