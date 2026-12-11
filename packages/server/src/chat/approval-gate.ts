@@ -26,7 +26,8 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as Threads from "../db/threads.js";
 import { PROJECT_CLAUDE_DENIED, isRuleFile } from "../sandbox/policy.js";
-import { rememberableFolder } from "./allowed-folders.js";
+import { rememberableFolders } from "./allowed-folders.js";
+import { type ClaudeWorktree, linkedClaudeWorktree, segmentsBelow, spelledCaseVariant } from "./claude-worktrees.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
@@ -303,11 +304,12 @@ const GUARDED_NAMES: ReadonlySet<string> = new Set(
  * project's card worktree). Claude config's hooks and MCP servers run unsandboxed on a later turn, as
  * the sandbox's `PROJECT_CLAUDE_DENIED` rule says; another card's worktree is never this turn's to
  * touch. Case-folded, as `rememberableFolder`, so a case variant asks too.
+ * Claude Code worktrees: `worktree`'s hop (`<repo>/.claude/worktrees/<name>`, a real linked worktree)
+ * is left out; `widen` (a remembered folder) also scans from the folder's own first guarded segment,
+ * so a folder remembered in `.claude/worktrees` covers its real worktrees only (`segmentsBelow`).
  */
-const holdsGuardedEntry = (root: string, real: string): boolean =>
-  relative(root, real)
-    .split(sep)
-    .some((segment) => GUARDED_NAMES.has(segment.toLowerCase()));
+const holdsGuardedEntry = (root: string, real: string, worktree: ClaudeWorktree | null, widen = false): boolean =>
+  segmentsBelow(root, real, worktree, GUARDED_NAMES, widen).some((segment) => GUARDED_NAMES.has(segment.toLowerCase()));
 
 /** A stored remembered folder that still resolves to exactly itself (no symlink swapped in, not gone). */
 const isStillPhysical = (dir: string): boolean => {
@@ -347,12 +349,26 @@ export const classifyTarget = (
     const writable = scope.writableRoots.map(realOrSpelled);
     const project = scope.projectRoot === undefined ? undefined : realOrSpelled(scope.projectRoot);
     const ruleRoots = [realCwd, ...(project === undefined ? [] : [project]), ...(scope.configRoots ?? []).map(realOrSpelled)];
+    // Claude Code worktrees: a target spelled with `.claude` or its `worktrees` in another case never
+    // gets the worktree exemption (the physical path is canonical, so only the spelling shows it).
+    const variant =
+      spelledCaseVariant(isAbsolute(target) ? target : `${scope.cwd}${sep}${target}`) ||
+      spelledCaseVariant(resolve(scope.cwd, target));
+    /** The path below `root`, a Claude Code worktree's hop left out (`segmentsBelow`). */
+    const below = (root: string, real: string, worktree: ClaudeWorktree | null, widen = false): string =>
+      segmentsBelow(root, real, worktree, GUARDED_NAMES, widen).join(sep);
     // Case-folded containment, as a guard: `.Claude/x` and `claude.md` are the same files on a
-    // case-insensitive volume, and over-matching only asks (or refuses a card turn) more.
-    const isRule = (real: string): boolean =>
-      ruleRoots.some((root) => isInsideExcluded(root, real) && isRuleFile(relative(root, real)));
+    // case-insensitive volume, and over-matching only asks (or refuses a card turn) more. A remembered
+    // folder never makes a rule file pass unasked, and neither does a Claude Code worktree's own.
+    const isRule = (real: string, worktree: ClaudeWorktree | null): boolean =>
+      ruleRoots.some((root) => isInsideExcluded(root, real) && isRuleFile(below(root, real, worktree))) ||
+      remembered.some((dir) => isInsideExcluded(dir, real) && isRuleFile(below(dir, real, worktree, true))) ||
+      (worktree !== null && isRuleFile(relative(worktree.top, real)));
     let ruleFile = false;
     const classOf = (real: string): PathClass => {
+      // A real Claude Code worktree (`linkedClaudeWorktree`) the path lies in: its hop
+      // (`.claude/worktrees/<name>`) is project code, not Claude config. Null: none, or not provably one.
+      const worktree = variant ? null : linkedClaudeWorktree(real);
       // Case variants err toward asking. The guard matches case-folded (`isInsideExcluded`), so
       // `.AFTERMATH/...` is still guarded; the own-cwd exemption needs the target inside the cwd
       // exactly (`isInsideDir`), so `worktrees/A` never borrows `worktrees/a`'s exemption on a
@@ -360,18 +376,25 @@ export const classifyTarget = (
       const isGuarded = guarded.some(
         (dir) => isInsideExcluded(dir, real) && !(isInsideExcluded(dir, realCwd) && isInsideDir(realCwd, real)),
       );
-      if (isRule(real)) {
+      if (isRule(real, worktree)) {
         ruleFile = true;
         return "guarded";
       }
       if (isGuarded) return "guarded";
-      if (isInsideDir(realCwd, real)) return holdsGuardedEntry(realCwd, real) ? "guarded" : "inside";
+      if (isInsideDir(realCwd, real)) {
+        if (!holdsGuardedEntry(realCwd, real, null)) return "inside";
+        if (holdsGuardedEntry(realCwd, real, worktree)) return "guarded";
+        // A Claude Code worktree under the cwd: another branch's code, classified as any folder
+        // outside the cwd (remembered, the project, writable, or outside: asks with its folder).
+      }
       const rememberedBy = remembered.filter((dir) => isInsideDir(dir, real));
-      if (rememberedBy.length > 0) return rememberedBy.some((dir) => holdsGuardedEntry(dir, real)) ? "guarded" : "remembered";
+      if (rememberedBy.length > 0) {
+        return rememberedBy.some((dir) => holdsGuardedEntry(dir, real, worktree, true)) ? "guarded" : "remembered";
+      }
       // Case-folded, as a guard: over-matching the project only asks more.
       if (project !== undefined && isInsideExcluded(project, real)) return "project";
       const writableBy = writable.filter((dir) => isInsideDir(dir, real));
-      if (writableBy.length > 0) return writableBy.some((dir) => holdsGuardedEntry(dir, real)) ? "guarded" : "writable";
+      if (writableBy.length > 0) return writableBy.some((dir) => holdsGuardedEntry(dir, real, worktree)) ? "guarded" : "writable";
       return "outside";
     };
     let best: { readonly cls: PathClass; readonly path: string } | undefined;
@@ -690,6 +713,8 @@ interface Pending {
   readonly projectId: string;
   /** Auto-mode approvals: the folder "Always allow this folder" remembers; absent: none offered. */
   readonly folder: string | undefined;
+  /** "Always allow all worktrees of this repo" (`<repo>/.claude/worktrees`); absent: none offered. */
+  readonly worktreesFolder?: string | undefined;
   readonly deferred: Deferred.Deferred<ApproveOutcome>;
   /** MCP Apps: a view's own call, asked outside any running turn; it never sets the thread's status. */
   readonly app?: boolean;
@@ -844,7 +869,10 @@ export const approvalGateLayer = Layer.effect(
         // "Always allow this folder": the folder it would remember, or no offer at all when that
         // folder is a dangerous one (`rememberableFolder`).
         const folderAsk = decided.reason === "outside-cwd" && decided.allowAlways === "folder";
-        const folder = folderAsk ? rememberableFolder(decided.path, homedir(), turnGate.forbiddenRoots ?? []) : null;
+        const offered = folderAsk ? rememberableFolders(decided.path, homedir(), turnGate.forbiddenRoots ?? []) : null;
+        const folder = offered?.folder ?? null;
+        // "Always allow all worktrees of this repo": only beside a folder offer in a Claude Code worktree.
+        const worktreesFolder = offered?.worktrees;
         const decision: typeof decided =
           folderAsk && folder === null ? { ...decided, allowAlways: false } : decided;
 
@@ -868,6 +896,7 @@ export const approvalGateLayer = Layer.effect(
               turnAccountId: turnGate.forceAsk ? turnGate.accountId : undefined,
               projectId: thread.value.projectId,
               folder: folder ?? undefined,
+              worktreesFolder,
               deferred,
             });
             const event = yield* append(turnId, {
@@ -880,6 +909,7 @@ export const approvalGateLayer = Layer.effect(
               path: decision.reason === "ask-mode" ? null : decision.path,
               allowAlways: decision.allowAlways,
               ...(folder === null ? {} : { folder }),
+              ...(worktreesFolder === undefined ? {} : { worktreesFolder }),
             });
             yield* hub.setStatus(threadId, "awaiting-approval");
             if (onOpened !== undefined) yield* onOpened(requestId, event.at);
@@ -1013,11 +1043,18 @@ export const approvalGateLayer = Layer.effect(
             const remember = decision === "approve-always" && request.allowAlways && local;
             // Auto-mode approvals: `approve-folder` remembers the request's folder for the project,
             // only when one was offered and from this Mac or the owner's; otherwise a single approve.
-            const rememberFolder = decision === "approve-folder" && request.folder !== undefined && local ? request.folder : undefined;
+            // `approve-worktrees` remembers the request's `worktreesFolder` the same way (recorded as
+            // `approve-folder`: a folder was remembered).
+            const offeredFolder =
+              decision === "approve-folder" ? request.folder : decision === "approve-worktrees" ? request.worktreesFolder : undefined;
+            const rememberFolder = offeredFolder !== undefined && local ? offeredFolder : undefined;
             const recorded: ApprovalResolution =
-              (decision === "approve-always" && !remember) || (decision === "approve-folder" && rememberFolder === undefined)
+              (decision === "approve-always" && !remember) ||
+              ((decision === "approve-folder" || decision === "approve-worktrees") && rememberFolder === undefined)
                 ? "approve"
-                : decision;
+                : decision === "approve-worktrees"
+                  ? "approve-folder"
+                  : decision;
             // Every write happens before the approval takes effect: if one fails, the request
             // stays pending and can be answered again (both writes are idempotent).
             if (remember) {

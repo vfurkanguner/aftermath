@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +26,19 @@ const p = (rel: string): string => join(R, rel);
 
 beforeAll(() => {
   R = physicalPath(mkdtempSync(join(tmpdir(), "gate-folders-")));
-  for (const dir of ["proj/.git", "proj/src", "else/.git", "else/src", "data"]) mkdirSync(p(dir), { recursive: true });
+  for (const dir of ["proj/.git", "proj/src", "else/.git", "else/src", "data", "cc"]) mkdirSync(p(dir), { recursive: true });
+  // A repo with a Claude Code worktree (`claude --worktree`: `<repo>/.claude/worktrees/<name>`).
+  git("init");
+  git("commit", "--allow-empty", "-m", "init");
+  git("worktree", "add", "-b", "wt1", ".claude/worktrees/wt1");
 });
+
+const git = (...args: string[]): void => {
+  execFileSync("git", ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "init.defaultBranch=main", ...args], {
+    cwd: p("cc"),
+    stdio: "ignore",
+  });
+};
 
 afterAll(() => {
   if (R !== "") rmSync(R, { recursive: true, force: true });
@@ -182,4 +194,51 @@ test("non-owner: an outside-cwd ask within the turn's roots has no folder offer;
   expect(request?.allowAlways).toBe(false);
   expect(request?.folder).toBeUndefined();
   expect(resolutions(out.events)).toEqual(["approve"]);
+});
+
+test("owner: a Claude Code worktree offers its folder and all worktrees; approve-worktrees stores the worktrees folder", async () => {
+  const out = await withGate("auto", (h) =>
+    Effect.gen(function* () {
+      const first = yield* h.ask(p("cc/.claude/worktrees/wt1/a.ts"), OWNER, "approve-worktrees");
+      const stored = yield* AllowedPaths.list(h.projectId);
+      const again = yield* h.ask(p("cc/.claude/worktrees/wt1/b.ts"), OWNER);
+      // A worktree made after the answer stops asking too.
+      git("worktree", "add", "-b", "wt-later", ".claude/worktrees/later");
+      const later = yield* h.ask(p("cc/.claude/worktrees/later/c.ts"), OWNER);
+      // The repo's Claude config still asks, with nothing to remember.
+      const config = yield* h.ask(p("cc/.claude/settings.json"), OWNER, "approve-worktrees");
+      return { first, again, later, config, stored: stored.map((r) => r.path), events: yield* h.events() };
+    }),
+  );
+  expect(out.first).toEqual({ result: "allow", asked: true });
+  expect(out.stored).toEqual([p("cc/.claude/worktrees")]);
+  expect(out.again).toEqual({ result: "allow", asked: false });
+  expect(out.later).toEqual({ result: "allow", asked: false });
+  expect(out.config).toEqual({ result: "allow", asked: true });
+  const [request, configRequest] = requests(out.events);
+  expect(request?.allowAlways).toBe("folder");
+  expect(request?.folder).toBe(p("cc/.claude/worktrees/wt1"));
+  expect(request?.worktreesFolder).toBe(p("cc/.claude/worktrees"));
+  expect(configRequest?.allowAlways).toBe(false);
+  expect(configRequest?.folder).toBeUndefined();
+  expect(configRequest?.worktreesFolder).toBeUndefined();
+  // Recorded as a remembered folder; on a request with no worktrees offer it is a single approve.
+  expect(resolutions(out.events)).toEqual(["approve-folder", "approve"]);
+});
+
+test("owner: approve-folder on a Claude Code worktree stores only that worktree", async () => {
+  const out = await withGate("auto", (h) =>
+    Effect.gen(function* () {
+      git("worktree", "add", "-b", "wt-one", ".claude/worktrees/one");
+      git("worktree", "add", "-b", "wt-two", ".claude/worktrees/two");
+      const first = yield* h.ask(p("cc/.claude/worktrees/one/a.ts"), OWNER, "approve-folder");
+      const same = yield* h.ask(p("cc/.claude/worktrees/one/b.ts"), OWNER);
+      const other = yield* h.ask(p("cc/.claude/worktrees/two/a.ts"), OWNER, "deny");
+      return { first, same, other, stored: (yield* AllowedPaths.list(h.projectId)).map((r) => r.path) };
+    }),
+  );
+  expect(out.first).toEqual({ result: "allow", asked: true });
+  expect(out.same).toEqual({ result: "allow", asked: false });
+  expect(out.other).toEqual({ result: "deny", asked: true });
+  expect(out.stored).toEqual([p("cc/.claude/worktrees/one")]);
 });

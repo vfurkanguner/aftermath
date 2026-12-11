@@ -7,6 +7,13 @@ import { approvalAccess } from "@aftermath/contracts";
 export const folderLine = (folder: string): string =>
   `Remembers ${folder}: reads and writes there stop asking.`;
 
+/**
+ * The visible line under "Always allow all worktrees of this repo" (a Claude Code worktree's ask):
+ * the `.claude/worktrees` folder it remembers, worktrees made later included.
+ */
+export const worktreesLine = (folder: string): string =>
+  `All worktrees remembers ${folder}, new ones included.`;
+
 /** The line under an approval card's title: why the request needs an answer. */
 export const reasonLine = (part: {
   reason: "ask-mode" | "outside-cwd" | "device-install";

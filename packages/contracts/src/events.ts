@@ -83,6 +83,11 @@ export const ApprovalRequest = Schema.Struct({
   /** The folder "Always allow this folder" would remember; present only with `allowAlways: "folder"`. */
   folder: Schema.optionalKey(Schema.String),
   /**
+   * "Always allow all worktrees of this repo" (`approve-worktrees`): `<repo>/.claude/worktrees`, beside
+   * `folder` when the path lies in a Claude Code worktree. Absent otherwise.
+   */
+  worktreesFolder: Schema.optionalKey(Schema.String),
+  /**
    * MCP Apps (spec 2026-12-07 §3.4): a view's own tool call, asked outside any running turn; it stays
    * answerable after its turn ended. Absent on every agent's ask.
    */
