@@ -10,6 +10,8 @@ import {
   parseGoalChildrenMax,
   CARD_PROGRESS_MAX,
   GOAL_PLAN_CARDS_MAX,
+  PRECHECK_RUNS_PER_ROUND,
+  PRECHECK_TOOL_NAME,
   PROGRESS_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
@@ -993,6 +995,15 @@ export const agentToolsLayer = Layer.effectDiscard(
         });
       });
 
+    /** 2026-12-11: `board_run_e2e`, the engine's pre-review run for the turn's own card run. */
+    const runE2e = (turn: TurnState) =>
+      Effect.gen(function* () {
+        const caller = yield* callerOf(turn.threadId);
+        const label = caller === null ? "the card's agent" : caller.label;
+        const out = yield* engine.runPrecheck({ threadId: turn.threadId, turnId: turn.turnId, agentLabel: label });
+        return "refused" in out ? refused(out.refused) : { text: JSON.stringify(out.result), isError: out.result.result === "error" };
+      });
+
     /**
      * A handler that never fails: a defect before any change is a tool error, logged by tool name
      * only. The setting is checked on every call (review M3): turning it off reaches turns that
@@ -1048,6 +1059,12 @@ export const agentToolsLayer = Layer.effectDiscard(
           description: `Replaces this card's progress note: what earlier runs decided, what is done and what comes next. Every later run of this card (after a retry, a restart, a review or a failed test) starts with it. Update it before you end your turn. At most ${CARD_PROGRESS_MAX} characters; an empty text clears it.`,
           params: [{ name: "text", description: "The whole note (it replaces the previous one).", required: true }],
           call: guarded(PROGRESS_TOOL_NAME, (input) => setProgress(turn, input), true),
+        },
+        {
+          name: PRECHECK_TOOL_NAME,
+          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review; skip it for changes no e2e test covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, and where the report is (under .aftermath/e2e-precheck in this worktree). At most ${PRECHECK_RUNS_PER_ROUND} runs per round, one at a time. It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
+          params: [],
+          call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
       ];
       const manageTools: TurnTool[] = [

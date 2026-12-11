@@ -35,6 +35,17 @@ Every board test run takes this path, the "suite only" one (no test-writing turn
 
 The report's first note measures the run: "Ran the whole suite (N tests): …", or "Ran only the tests this change affects: N of the suite's M tests (P %) …". The notes then give each spec or test with its reason. A selection over 60 % of the suite runs as selected, and the report says so. It also takes the whole-suite slot, because it loads the Mac like a whole run.
 
+## Before review: the card's agent runs its affected tests (`board_run_e2e`)
+
+2026-12-11. A card's sandbox cannot start Electron or Chromium, so its agent could not run the UI it changed. A card's implement or fix turn now has the `board_run_e2e` board tool. It asks Aftermath to run this E2E command in the card's worktree, outside the sandbox, the same way the Test stage does. The selection is therefore the same one (the worktree's changes, uncommitted ones included).
+
+- **Offered, never required.** The agent decides when a run is worth it. The tool waits for the result and returns pass or fail, the failing tests with their messages, and the report's place: `.aftermath/e2e-precheck/` in the card's worktree (out of git; only the newest run's report is kept).
+- **Same slots and limits.** It takes a test slot like any other run (at most `board.maxTestRuns`, 3 by default), the App URL key, and the whole-suite slot when the selection says whole suite (one at a time). Every process it started is closed when it ends. It is stopped, and its processes closed, if the card's run ends first.
+- **Capped.** At most 2 runs per round (one implement or fix run), one at a time per card.
+- **Only outside the sandbox, only for a clean change.** It needs "Run the test suite outside the sandbox" on, and a change the diff gates pass (no secret, no rule file).
+- **Counted.** Each run is a line in the card's activity and counts toward the card's test time in Metrics (`testRuns[].precheck`).
+- **The Test stage still runs** after review. A pre-review pass never replaces it.
+
 ## Quarantined tests
 
 Owner decision 2026-12-09. `e2e/quarantine.json` lists known-flaky tests, filled from the flaky ledger (below). Each entry has the spec, the title, the reason, the date it was added (`since`) and a link. The link points at the "Flaky tests" card once the ledger opens one; until then it is the card that added the test. `scripts/board-e2e/quarantine.mjs` reads the list.
