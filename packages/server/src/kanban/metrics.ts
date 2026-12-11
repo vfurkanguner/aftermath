@@ -3,11 +3,14 @@ import {
   type BoardColumn,
   type BoardMetricsAggregates,
   type CardMetrics,
+  type CardRateLimit,
   type CardStall,
   type CardTestRunMetrics,
   METRICS_TOP_STALLS,
+  type MetricsLinkKey,
   type MetricsSpread,
   NEEDS_YOU_KINDS,
+  stallLinkKey,
   type StallReasonCount,
 } from "@aftermath/contracts";
 
@@ -37,6 +40,8 @@ export interface MetricsRun {
   readonly endedAt: string | null;
   readonly depth: number;
   readonly caller: string | null;
+  /** C1 §3: the run is a rate-limit requeue when above 0 (Metrics 2). Absent: 0. */
+  readonly rateLimitStreak?: number;
   /** A review run's verdict (`review_report.verdict`); null: none. */
   readonly verdict: string | null;
   /** A test run's report, when it has one. */
@@ -145,6 +150,13 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     .filter((t): t is number => t !== null && (mergeTime === null || t <= mergeTime))
     .sort((a, b) => b - a)[0];
   const testToMergeMs = span(lastTestEnd ?? null, mergeTime);
+  // Metrics 2: the last approval before the merge → the merge.
+  const lastApproval = started
+    .filter((r) => r.kind === "review" && r.verdict === "approve")
+    .map((r) => ms(r.endedAt))
+    .filter((t): t is number => t !== null && mergeTime !== null && t <= mergeTime)
+    .sort((a, b) => b - a)[0];
+  const approvedToMergeMs = span(lastApproval ?? null, mergeTime);
 
   const testRunMetrics: CardTestRunMetrics[] = testRuns.map((r) => ({
     runId: r.id,
@@ -186,11 +198,23 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     columnMs,
     approvedToTestMs,
     testToMergeMs,
+    approvedToMergeMs,
     testRuns: testRunMetrics,
     cost: { inputTokens, outputTokens, costUsd, unknownCostTurns },
     stalls,
+    rateLimit: rateLimitOf(input.runs, now),
     recorded: false,
   };
+};
+
+/** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
+export const pauseMs = (r: Pick<MetricsRun, "requestedAt" | "startedAt" | "endedAt">, now: number): number =>
+  span(ms(r.requestedAt), ms(r.startedAt) ?? ms(r.endedAt) ?? now) ?? 0;
+
+/** Metrics 2: the runs that were rate-limit requeues, and the time they waited. */
+export const rateLimitOf = (runs: ReadonlyArray<MetricsRun>, now: number): CardRateLimit => {
+  const paused = runs.filter((r) => (r.rateLimitStreak ?? 0) > 0);
+  return { pauses: paused.length, pausedMs: paused.reduce((n, r) => n + pauseMs(r, now), 0) };
 };
 
 /** The owner's own moves and replies, as epoch ms: the rounds resets, owner-only runs and owner lines. */
@@ -292,6 +316,40 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     .slice(0, METRICS_TOP_STALLS);
 
   const finishedCosts = notNull(finished.map((c) => c.cost.costUsd));
+
+  // Metrics 2: the panel's extra numbers and the cards behind each.
+  const stuck = cards.filter(isStuck);
+  const testTime = { wholeMs: 0, affectedMs: 0, otherMs: 0 };
+  for (const r of cards.flatMap((c) => c.testRuns)) {
+    const d = r.durationMs ?? 0;
+    if (r.scope === "whole") testTime.wholeMs += d;
+    else if (r.scope === "affected") testTime.affectedMs += d;
+    else testTime.otherMs += d;
+  }
+  const rateLimit = cards.reduce(
+    (n, c) => ({ pauses: n.pauses + (c.rateLimit?.pauses ?? 0), pausedMs: n.pausedMs + (c.rateLimit?.pausedMs ?? 0) }),
+    { pauses: 0, pausedMs: 0 },
+  );
+  const ids = (list: ReadonlyArray<CardMetrics>) => list.map((c) => c.cardId);
+  const links: Record<MetricsLinkKey, ReadonlyArray<string>> = {
+    cards: ids(cards),
+    merged: ids(merged),
+    reverted: ids(cards.filter((c) => c.reverted)),
+    stuck: ids(stuck),
+    firstPass: ids(merged.filter((c) => c.firstPassYield === true)),
+    approvedToTest: ids(cards.filter((c) => c.approvedToTestMs !== null)),
+    approvedToMerge: ids(cards.filter((c) => (c.approvedToMergeMs ?? null) !== null)),
+    testWhole: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "whole"))),
+    testAffected: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "affected"))),
+    cost: ids(cards.filter((c) => (c.cost.costUsd ?? 0) > 0)),
+    rateLimit: ids(cards.filter((c) => (c.rateLimit?.pauses ?? 0) > 0)),
+  };
+  const behind: Record<string, ReadonlyArray<string>> = {};
+  for (const [key, list] of Object.entries(links)) if (list.length > 0) behind[key] = list;
+  for (const { reason } of topStallReasons) {
+    behind[stallLinkKey(reason)] = ids(cards.filter((c) => c.stalls.some((s) => s.reason === reason)));
+  }
+
   return {
     cards: cards.length,
     finished: finished.length,
@@ -307,8 +365,17 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     costPerFinishedCardUsd:
       finishedCosts.length === 0 ? null : finishedCosts.reduce((n, c) => n + c, 0) / finishedCosts.length,
     topStallReasons,
+    approvedToMerge: spreadOf(notNull(cards.map((c) => c.approvedToMergeMs ?? null))),
+    stuck: stuck.length,
+    testTime,
+    rateLimit,
+    behind,
   };
 };
+
+/** Metrics 2: a card stuck now: a stall still set, and not in Done (a deleted card's row never is). */
+export const isStuck = (c: CardMetrics): boolean =>
+  !c.recorded && c.column !== "done" && c.stalls.some((s) => s.clearedAt === null);
 
 /** Newest first: finished cards by when they finished, the others by when they were made. */
 export const byNewest = (a: CardMetrics, b: CardMetrics): number =>
@@ -341,13 +408,90 @@ export const parseSince = (raw: string | undefined, now: number): number | null 
   return Number.isNaN(t) ? "invalid" : t;
 };
 
-/** `board_metrics`'s result: the aggregates and the newest cards, the long lists capped. */
+/** "45 s", "12 min", "3 h 5 min", "2 d 4 h": a duration in words. */
+export const durationText = (msValue: number): string => {
+  const s = Math.round(Math.max(0, msValue) / 1000);
+  if (s < 60) return `${s} s`;
+  const min = Math.round(s / 60);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
+  const d = Math.floor(h / 24);
+  return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
+};
+
+/** "$12.40" (cents; under a cent: "<$0.01"). */
+export const usdText = (usd: number): string => (usd > 0 && usd < 0.005 ? "<$0.01" : `$${usd.toFixed(2)}`);
+
+const spreadText = (s: MetricsSpread): string | null =>
+  s.medianMs === null ? null : `median ${durationText(s.medianMs)} (p90 ${durationText(s.p90Ms ?? s.medianMs)}, ${s.count} card${s.count === 1 ? "" : "s"})`;
+
+const STUCK_IN_SUMMARY = 5;
+
+/**
+ * Metrics 2: the board's numbers as a few ready-to-read sentences (the owner asks "how are we
+ * doing?" and `board_metrics` answers in one call).
+ */
+export const metricsSummary = (m: {
+  readonly since: string | null;
+  readonly at: string;
+  readonly cards: ReadonlyArray<CardMetrics>;
+  readonly aggregates: BoardMetricsAggregates;
+}): string => {
+  const a = m.aggregates;
+  const lines: string[] = [];
+  const sinceMs = ms(m.since);
+  const atMs = ms(m.at);
+  const period =
+    sinceMs === null || atMs === null
+      ? "All time"
+      : `Since ${m.since!.slice(0, 10)} (${durationText(atMs - sinceMs)})`;
+  lines.push(`${period}: ${a.cards} card${a.cards === 1 ? "" : "s"}, ${a.finished} finished.`);
+  const yieldText = a.firstPassYieldPct === null ? "" : `, first-pass yield ${Math.round(a.firstPassYieldPct)}% (mean ${a.meanRounds ?? 0} fix rounds)`;
+  lines.push(`${a.merged} merged${yieldText}; ${a.reverted} reverted; ${a.stuck} stuck now.`);
+  const toTest = spreadText(a.approvedToTest);
+  const toMerge = spreadText(a.approvedToMerge);
+  if (toTest !== null || toMerge !== null) {
+    lines.push(
+      `Waits from review approved: to test start ${toTest ?? "none yet"}; to merged ${toMerge ?? "none yet"}.`,
+    );
+  }
+  const t = a.testTime;
+  if (t.wholeMs + t.affectedMs + t.otherMs > 0) {
+    lines.push(
+      `Test runs: ${durationText(t.wholeMs + t.affectedMs + t.otherMs)} (whole suite ${durationText(t.wholeMs)}, affected tests ${durationText(t.affectedMs)}).`,
+    );
+  }
+  const perCard = a.costPerFinishedCardUsd === null ? "" : `, ${usdText(a.costPerFinishedCardUsd)} per finished card`;
+  lines.push(`Cost: ${usdText(a.costUsd)} total${perCard}.`);
+  if (a.rateLimit.pauses > 0) {
+    lines.push(`Rate-limit pauses: ${a.rateLimit.pauses} (${durationText(a.rateLimit.pausedMs)} lost).`);
+  }
+  if (a.topStallReasons.length > 0) {
+    lines.push(
+      `Top stall reasons: ${a.topStallReasons.map((r) => `${r.reason} ×${r.count}${r.ownerActed > 0 ? ` (owner acted ${r.ownerActed})` : ""}`).join(", ")}.`,
+    );
+  }
+  const stuck = m.cards.filter(isStuck);
+  if (stuck.length > 0) {
+    const named = stuck.slice(0, STUCK_IN_SUMMARY).map((c) => {
+      const open = c.stalls.find((s) => s.clearedAt === null);
+      return `“${c.title}” (${open?.reason ?? "stalled"}, ${durationText(open?.durationMs ?? 0)})`;
+    });
+    const more = stuck.length > STUCK_IN_SUMMARY ? ` and ${stuck.length - STUCK_IN_SUMMARY} more` : "";
+    lines.push(`Stuck: ${named.join(", ")}${more}.`);
+  }
+  return lines.join("\n");
+};
+
+/** `board_metrics`'s result: a summary, the aggregates and the newest cards, the long lists capped. */
 export const metricsToolResult = (m: {
   readonly since: string | null;
   readonly at: string;
   readonly cards: ReadonlyArray<CardMetrics>;
   readonly aggregates: BoardMetricsAggregates;
 }) => ({
+  summary: metricsSummary(m),
   since: m.since,
   at: m.at,
   aggregates: m.aggregates,
@@ -365,6 +509,8 @@ export const metricsToolResult = (m: {
     columnMs: c.columnMs,
     approvedToTestMs: c.approvedToTestMs,
     testToMergeMs: c.testToMergeMs,
+    approvedToMergeMs: c.approvedToMergeMs ?? null,
+    rateLimit: c.rateLimit ?? null,
     testRuns: c.testRuns.map((r) => ({ durationMs: r.durationMs, scope: r.scope, passed: r.passed })),
     cost: c.cost,
     stalls: c.stalls,

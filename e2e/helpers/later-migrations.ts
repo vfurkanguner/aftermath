@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0059_board_reports: `board_reports` (its index goes with it);
  * - 0058_card_metrics: the `cards_transitions_*` triggers on `cards`, then `card_metrics` and
  *   `card_transitions` (their indexes go with them);
  * - 0057_notes: `notes` (its index goes with it);
@@ -75,8 +76,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0058_card_metrics`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 58;
+/** The newest migration this helper undoes (`0059_board_reports`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 59;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -99,6 +100,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0059: the table (its index goes with it).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_reports'").get() !== undefined) {
+    db.exec('DROP TABLE "board_reports"');
+    dropped.push("board_reports");
+  }
   // 0058: the triggers on `cards` first (a downgrade may have re-created them on an older `cards`),
   // then its two tables.
   const metricsTriggers = db

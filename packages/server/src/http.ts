@@ -101,6 +101,9 @@ import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
 import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js";
+import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.js";
+import { makeReport } from "./db/board-reports.js";
+import { stuckOf } from "./kanban/board-report.js";
 import { Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
@@ -746,12 +749,13 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     // The phone notifier: approvals, finished turns, stuck cards, to every phone that may see them.
+    let phoneReport: ((n: { readonly title: string; readonly body: string; readonly projectIds: ReadonlyArray<string> }) => Effect.Effect<void>) | null = null;
     {
       const pushService = Context.get(push, PushService);
       const watchers = Context.get(push, ThreadWatchers);
       const remoteService = Context.get(remote, RemoteService);
       const board = Context.get(kanban, KanbanEngine);
-      yield* runPushNotifier(
+      const phone = yield* runPushNotifier(
         {
           host: withDb(readHost).pipe(
             Effect.flatMap((row) => (row === undefined ? Effect.succeed(undefined) : Effect.map(remoteService.hostName, (hostName) => ({ hostId: row.hostId, hostName })))),
@@ -789,6 +793,7 @@ export const startServer = (
           boardChanges: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
         },
       ).pipe(Scope.provide(scope), Effect.onError(() => close));
+      phoneReport = phone.boardReport;
     }
     // Pairing, the client's side (this Mac pairs with a host): discovery and the `/pair` dialer.
     const pairingClient = yield* Layer.buildWithScope(
@@ -848,6 +853,22 @@ export const startServer = (
     // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
     // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started
     // with the board below (after its restart resume), never before the listener is up.
+    // Metrics 2: the daily reports of one tick are one notification (the Mac and the owner's iPhone).
+    const reportNotices = yield* makeReportNotices({
+      projectName: (projectId) =>
+        Projects.get(projectId).pipe(
+          Effect.provideContext(db),
+          Effect.map((p) => Option.getOrUndefined(p)?.name),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      send: (notice) =>
+        Effect.andThen(
+          Context.get(notify, Notifier).boardReport(notice),
+          phoneReport === null ? Effect.void : phoneReport(notice),
+        ),
+      windowMs: REPORT_COALESCE_MS,
+      log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+    });
     const scheduler = yield* (() => {
       const board = Context.get(kanban, KanbanEngine);
       const boardService = Context.get(kanban, BoardService);
@@ -870,6 +891,15 @@ export const startServer = (
         },
         // 2026-12-10: the nightly on main (`main-e2e`): main's head in a clean worktree, on the board's slots.
         mainE2e: makeMainE2e({ db, runMainSuite: (p) => board.runMainSuite(p) }),
+        // Metrics 2: the daily report: the board's numbers and what is stuck now (no agent turn).
+        report: {
+          make: ({ projectId, runId, nowMs }) =>
+            boardService.noticeSnapshot(projectId).pipe(
+              Effect.map(stuckOf),
+              Effect.flatMap((stuck) => makeReport({ projectId, runId, nowMs, stuck }).pipe(Effect.provideContext(db))),
+            ),
+          deliver: reportNotices.add,
+        },
         engine: {
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,

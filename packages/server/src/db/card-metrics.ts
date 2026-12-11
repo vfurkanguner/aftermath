@@ -123,7 +123,7 @@ const loadInputs = (scope: Scope) =>
         WHERE u.thread_id = COALESCE(r.thread_id, c.thread_id) AND u.turn_id = r.turn_id)`;
     const runs = yield* query(
       `SELECT r.card_id AS cardId, r.id, r.kind, r.state, r.requested_at AS requestedAt, r.started_at AS startedAt,
-         r.ended_at AS endedAt, r.depth, r.caller,
+         r.ended_at AS endedAt, r.depth, r.caller, r.rate_limit_streak AS rateLimitStreak,
          ${field("r.review_report", "$.verdict")} AS verdict,
          r.test_report IS NOT NULL AND json_valid(r.test_report) AS hasTest,
          ${field("r.test_report", "$.slot")} AS slot,
@@ -171,6 +171,7 @@ const loadInputs = (scope: Scope) =>
         endedAt: str(r.endedAt),
         depth: num(r.depth),
         caller: str(r.caller),
+        rateLimitStreak: num(r.rateLimitStreak),
         verdict: str(r.verdict),
         test: num(r.hasTest) === 1
           ? { slot: str(r.slot), runMs: numOrNull(r.runMs), durationMs: numOrNull(r.durationMs), failed: numOrNull(r.failed) }

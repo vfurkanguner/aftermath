@@ -198,3 +198,20 @@ test("the approval line names the tool and its command", () => {
   expect(approvalWhat("Write", { file_path: "/a/b.ts" })).toBe("Write `/a/b.ts`");
   expect(approvalWhat("Mystery", 3)).toBe("Mystery");
 });
+
+// Metrics 2: the daily board report reaches the owner's phones only (it carries $), once each,
+// under the cards switch; with no host nothing goes.
+test("the daily report: one push per owner phone with the cards switch on, none to others", async () => {
+  const OFF = target("phone-owner-off", "owner", true, { ...PUSH_PREFS_DEFAULT, cards: false });
+  const { notifier, sent } = setup({ targets: [OWNER_PHONE, ADA_PHONE, OFF] });
+  await run(notifier.boardReport({ title: "Aftermath: 6 merged, 1 stuck", body: "aftermath · $4.20 spent", projectIds: ["p1", "p2"] }));
+  expect(sent).toEqual([
+    {
+      deviceId: "phone-owner",
+      message: { kind: "board-report", hostId: "host", hostName: "Mac Studio", title: "Aftermath: 6 merged, 1 stuck", body: "aftermath · $4.20 spent", ts: 42 },
+    },
+  ]);
+  const none = setup({ host: Effect.succeed(undefined) });
+  await run(none.notifier.boardReport({ title: "t", body: "b", projectIds: ["p1"] }));
+  expect(none.sent).toEqual([]);
+});

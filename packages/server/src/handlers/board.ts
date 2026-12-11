@@ -14,6 +14,9 @@ import {
 } from "@aftermath/contracts";
 import * as Cards from "../db/cards.js";
 import { boardMetrics } from "../db/card-metrics.js";
+import { listReports } from "../db/board-reports.js";
+import { actionTask } from "../scheduled/store.js";
+import { taskWords } from "../scheduled/scheduler.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
 import {
@@ -440,6 +443,22 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("BoardMetrics"),
         );
       },
+      // Metrics 2 (owner-only by access class): the daily reports and their task.
+      BoardReports: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const reports = yield* listReports(projectId);
+              const task = yield* actionTask(projectId, "board-report");
+              return {
+                projectId,
+                reports,
+                task: task === null ? null : { id: task.id, enabled: task.enabled, words: taskWords(task) },
+              };
+            }).pipe(Effect.provideContext(db)),
+          ),
+          dbBoundary("BoardReports"),
+        ),
     };
   }),
 );
