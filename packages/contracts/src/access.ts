@@ -365,6 +365,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListSimulatorOptions: OWNER_REMOTE,
   CreateSimulator: OWNER_REMOTE,
   DeleteSimulator: OWNER_REMOTE,
+  SetSimulatorLightweight: OWNER_REMOTE,
   // the host's sign-in
   AuthStart: HOST_ONLY,
   AuthCancel: HOST_ONLY,

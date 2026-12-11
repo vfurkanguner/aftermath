@@ -395,7 +395,8 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
     laneFree();
     const running = d.platform === "ios" ? d.device.state === "booted" : d.device.state === "running";
     try {
-      await devices.open(d.platform, d.id, chatKey);
+      // Card 2026-12-11: an agent's boot defaults its simulator to Lightweight mode.
+      await devices.open(d.platform, d.id, chatKey, undefined, false, "agent");
     } catch (error) {
       if (error instanceof DeviceInUse) throw new Refused(DEVICE_TOOL_COPY.inUse(error.title));
       if (error instanceof DeviceUnavailable) throw new Refused(OPEN_COPY[error.reason]);

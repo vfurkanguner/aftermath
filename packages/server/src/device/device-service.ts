@@ -45,6 +45,18 @@ import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
 import { createSimulator, deleteSimulator, SIM_SET_DIR, simulatorOptions } from "./simulators.js";
 import { SIM_IDLE_MS, SIM_REAP_EVERY_MS, sessionIdle, type SimView, simsToShutDown } from "./sim-reaper.js";
+import {
+  findSimslim,
+  LightweightPrefs,
+  parseMeasure,
+  SIMSLIM_MEASURE_MS,
+  SIMSLIM_NO_REBOOT_MS,
+  SIMSLIM_PRE_BOOT_MS,
+  simslimMeasureArgs,
+  simslimOffArgs,
+  simslimOnArgs,
+  slimPersistsBeforeBoot,
+} from "./simslim.js";
 
 /*
  * The device service (plan 2026-11-30-device-panel, Task 2): discovery, lifecycle, per-chat
@@ -79,6 +91,8 @@ const SIMCTL_BOOT_CALL_MS = 60_000;
 /** How long the server's stop waits for `simctl boot` calls in flight to answer. */
 const STOP_BOOT_CALL_WAIT_MS = 5_000;
 const BOOT_MARKER_DIR = "device-boots";
+/** Card 2026-12-11: the per-simulator Lightweight choices, below the data dir. */
+const SIMSLIM_PREFS_FILE = "simslim.json";
 /** A cold boot takes ≈ 25 s on an idle M4, and 163 s was measured under a load average of 50. */
 const ANDROID_BOOT_MS = 600_000;
 /**
@@ -135,6 +149,8 @@ const log = (line: string): void => console.error(`[server] ${line}`);
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
 const deviceKey = (platform: DevicePlatform, id: string): string => `${platform}:${id}`;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** A tool's first stderr line, for the log (bounded). */
+const firstLine = (text: string): string => (text.trim().split("\n")[0] ?? "").slice(0, 200) || "no output";
 
 /** What the stream endpoint hands the service for one socket. */
 export interface StreamSink {
@@ -281,7 +297,19 @@ export interface DeviceManagerOptions {
   readonly simReapEveryMs?: number | null | undefined;
   /** How long a simulator (or session) may sit unused (`SIM_IDLE_MS` unless set: E2E only). */
   readonly simIdleMs?: number | undefined;
+  /**
+   * Card 2026-12-11 (Lightweight mode): the `simslim` binary, asked at each use (the owner may
+   * install it while Aftermath runs); null: not installed. Unset: never (the feature is off).
+   */
+  readonly simslim?: (() => string | null) | undefined;
+  /** Where the per-simulator Lightweight choices are kept (`<dataDir>/simslim.json`); unset: memory only. */
+  readonly simslimPrefsFile?: string | undefined;
+  /** Whether a chat is a card's (its runs' simulators default to Lightweight); unset: none is. */
+  readonly isCardChat?: ((chatKey: string) => Promise<boolean>) | undefined;
 }
+
+/** Who opens a device: the Device panel (by hand, or a card chat's tab) or Claude's device tools. */
+export type DeviceOpener = "panel" | "agent";
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
 export interface DeviceTestSwitches {
@@ -334,6 +362,12 @@ export class DeviceManager {
   /** Releases a run's end deferred because its chat's turn was live: chat → give up after (ms). */
   private readonly pendingRelease = new Map<string, number>();
   private releaseRetry: NodeJS.Timeout | null = null;
+  /** Card 2026-12-11: each simulator's Lightweight choice (persisted). */
+  private readonly lightweight: LightweightPrefs;
+  /** Simulators whose last boot by Aftermath booted stock because simslim failed. */
+  private readonly lightweightFailed = new Set<string>();
+  /** simslim's measured footprint of a simulator booted slim (dropped once it is down). */
+  private readonly measured = new Map<string, string>();
 
   /**
    * Review round 3 (owner rule: a finished test closes everything it started): `chatKey`'s test
@@ -414,6 +448,7 @@ export class DeviceManager {
   constructor(private readonly opts: DeviceManagerOptions) {
     // Review M2: picture-file dirs a server that died left behind go at start, not at its next stream.
     void sweepFrameDirs();
+    this.lightweight = new LightweightPrefs(opts.simslimPrefsFile ?? null);
     const every = opts.simReapEveryMs === undefined ? SIM_REAP_EVERY_MS : opts.simReapEveryMs;
     this.reaper = every === null ? null : setInterval(() => void this.reapIdle().catch(() => undefined), every);
     this.reaper?.unref();
@@ -468,7 +503,39 @@ export class DeviceManager {
         keyboard: a.keyboard,
       };
     });
-    return { ios, android };
+    const slim = this.simslimBinary() !== null;
+    if (!slim) return { ios, android, simslim: false };
+    return { ios: ios.map((d) => this.withLightweight(d)), android, simslim: true };
+  }
+
+  /** The `simslim` binary now; null when not installed (or the feature is off). */
+  private simslimBinary(): string | null {
+    return this.opts.simslim?.() ?? null;
+  }
+
+  /** A listed simulator with its Lightweight switch, failure notice and measured memory. */
+  private withLightweight(d: IosDevice): IosDevice {
+    const up = d.state === "booted";
+    if (!up) this.measured.delete(d.udid);
+    const memory = up ? this.measured.get(d.udid) : undefined;
+    return {
+      ...d,
+      lightweight: this.lightweight.get(d.udid)?.on ?? false,
+      ...(memory === undefined ? {} : { memory }),
+      ...(this.lightweightFailed.has(d.udid) ? { lightweightFailed: true } : {}),
+    };
+  }
+
+  /**
+   * Card 2026-12-11: a simulator's Lightweight switch, remembered and applied at Aftermath's next
+   * boot of it (never to a running simulator: a reboot would end its stream).
+   */
+  async setLightweight(udid: string, on: boolean): Promise<void> {
+    if (this.stopping) throw new SimulatorActionFailed({ reason: "server-stopping" });
+    if (this.simslimBinary() === null) throw new SimulatorActionFailed({ reason: "invalid" });
+    if ((await iosState(this.opts.paths.simSet, udid)) === "missing") throw new SimulatorActionFailed({ reason: "not-found" });
+    this.lightweight.set(udid, { on, applied: this.lightweight.get(udid)?.applied ?? false });
+    this.lightweightFailed.delete(udid);
   }
 
   // ------------------------------------------------------------ Aftermath's own simulators (Task 5b)
@@ -506,6 +573,9 @@ export class DeviceManager {
         entry.guard.cancel();
       }
       rmSync(this.bootMarker(udid), { force: true });
+      this.lightweight.delete(udid);
+      this.lightweightFailed.delete(udid);
+      this.measured.delete(udid);
     })();
     this.opening.set(key, attempt);
     try {
@@ -534,14 +604,14 @@ export class DeviceManager {
    * paired non-owner (fix round 2, N1): from the holding chat it is re-granted only a session that
    * is already theirs; another's answers `DeviceInUse`, and Take over (attributed) is the way in.
    */
-  async open(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): Promise<DeviceOpened> {
+  async open(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false, opener: DeviceOpener = "panel"): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     // A chat that opens a device again claims it anew: a release its ended run deferred is off.
     this.pendingRelease.delete(chatKey);
     const key = deviceKey(platform, id);
     // Serialised per device: a second chat waits for a boot in progress, then sees its owner.
     const previous = this.opening.get(key) ?? Promise.resolve();
-    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey, by, person));
+    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey, by, person, opener));
     this.opening.set(key, attempt);
     try {
       return await attempt;
@@ -557,7 +627,7 @@ export class DeviceManager {
     if (booting !== undefined && booting.chatKey === chatKey && (!person || booting.by === by)) booting.abort.abort();
   }
 
-  private async openNow(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): Promise<DeviceOpened> {
+  private async openNow(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false, opener: DeviceOpener = "panel"): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     const existingId = this.byDevice.get(key);
@@ -583,7 +653,8 @@ export class DeviceManager {
     this.booting.set(key, booting);
     let session: Session;
     try {
-      session = platform === "ios" ? await this.openIos(id, chatKey, booting.abort.signal) : await this.openAndroid(id, chatKey, booting.abort.signal);
+      session =
+        platform === "ios" ? await this.openIos(id, chatKey, booting.abort.signal, opener) : await this.openAndroid(id, chatKey, booting.abort.signal);
     } finally {
       if (this.booting.get(key) === booting) this.booting.delete(key);
     }
@@ -609,14 +680,19 @@ export class DeviceManager {
     return answer.ok;
   }
 
-  private async openIos(udid: string, chatKey: string, signal: AbortSignal): Promise<Session> {
+  private async openIos(udid: string, chatKey: string, signal: AbortSignal, opener: DeviceOpener = "panel"): Promise<Session> {
     const { simSet } = this.opts.paths;
-    const state = await iosState(simSet, udid);
-    if (state === "missing") throw new DeviceUnavailable({ reason: "not-found" });
+    const listed = (await listIos(simSet)).find((d) => d.udid === udid);
+    if (listed === undefined) throw new DeviceUnavailable({ reason: "not-found" });
+    let state: IosDevice["state"] | "missing" = listed.state;
     const binary = helperPath(this.opts.helperOverride);
     if (binary === null) throw new DeviceUnavailable({ reason: "helper-missing" });
     if (!(await this.probe(binary))) throw new DeviceUnavailable({ reason: "unsupported-xcode" });
+    // Card 2026-12-11: Lightweight mode only for a simulator Aftermath boots now (never one running).
+    const slimAfterBoot = state === "shutdown" ? await this.slimBeforeBoot(udid, listed.runtime, chatKey, opener, signal) : false;
+    if (slimAfterBoot !== false) state = slimAfterBoot.state;
     if (state !== "booted") await this.bootIos(udid, state, signal);
+    if (slimAfterBoot !== false) await this.slimAfterBoot(udid, slimAfterBoot, signal);
 
     const session: Session = {
       id: randomUUID(),
@@ -677,6 +753,90 @@ export class DeviceManager {
     helper.send({ type: "pause" });
     session.paused = true;
     return session;
+  }
+
+  /**
+   * Card 2026-12-11 (Lightweight mode, `simslim.ts`), before Aftermath boots a shut-down simulator:
+   * its choice (a first boot records the default: on for Claude's device tools and card chats, off
+   * for the owner's own opens), written into it before boot where the runtime keeps it, or undone
+   * (`off`) when it was turned off. A simslim failure never blocks the boot: it is logged, the row
+   * shows a notice, and the simulator boots stock. False when simslim is not installed. `state`:
+   * the simulator's state after (simslim may leave one it booted up: it is shut down again first).
+   */
+  private async slimBeforeBoot(
+    udid: string,
+    runtime: string,
+    chatKey: string,
+    opener: DeviceOpener,
+    signal: AbortSignal,
+  ): Promise<false | { readonly state: IosDevice["state"] | "missing"; readonly noReboot: boolean; readonly slim: boolean }> {
+    const simslim = this.simslimBinary();
+    if (simslim === null) return false;
+    const { simSet } = this.opts.paths;
+    let pref = this.lightweight.get(udid);
+    if (pref === undefined) {
+      const card = opener === "agent" ? true : await (this.opts.isCardChat?.(chatKey) ?? Promise.resolve(false)).catch(() => false);
+      pref = { on: card, applied: false };
+      this.lightweight.set(udid, pref);
+    }
+    const persistent = slimPersistsBeforeBoot(runtime);
+    let args: string[] | null = null;
+    if (pref.on && persistent && !pref.applied) args = simslimOnArgs(simSet, udid, "pre-boot");
+    else if (!pref.on && pref.applied) args = simslimOffArgs(simSet, udid);
+    let state: IosDevice["state"] | "missing" = "shutdown";
+    if (args !== null) {
+      const out = await run(simslim, args, SIMSLIM_PRE_BOOT_MS, signal);
+      if (out.ok) {
+        this.lightweight.set(udid, { on: pref.on, applied: pref.on });
+        this.lightweightFailed.delete(udid);
+      } else {
+        log(`device: simslim ${pref.on ? "on" : "off"} failed; booting the simulator stock (${firstLine(out.stderr)})`);
+        this.lightweightFailed.add(udid);
+      }
+      state = await this.downAfterSimslim(udid);
+      if (signal.aborted) throw new DeviceUnavailable({ reason: this.stopping ? "server-stopping" : "cancelled" });
+    } else if (!pref.on) {
+      this.lightweightFailed.delete(udid);
+    }
+    const applied = this.lightweight.get(udid)?.applied ?? false;
+    return { state, noReboot: pref.on && !persistent, slim: pref.on && persistent && applied };
+  }
+
+  /**
+   * A simulator simslim booted (`--preserve-boot-state` returns it shut down, but a failure or a
+   * cancel may not): shut down again, so Aftermath's boot below is its own, under its guard.
+   */
+  private async downAfterSimslim(udid: string): Promise<IosDevice["state"] | "missing"> {
+    const { simSet } = this.opts.paths;
+    const state = await iosState(simSet, udid);
+    if (state !== "booted" && state !== "booting") return state;
+    await run(xcrun(), simctlArgs(simSet, ["shutdown", udid]), SIMCTL_BOOT_CALL_MS);
+    return iosState(simSet, udid);
+  }
+
+  /**
+   * After Aftermath's boot: an older runtime is slimmed for this boot only (`--no-reboot`); a slim
+   * simulator's footprint is measured in the background (the row shows it).
+   */
+  private async slimAfterBoot(udid: string, plan: { readonly noReboot: boolean; readonly slim: boolean }, signal: AbortSignal): Promise<void> {
+    const simslim = this.simslimBinary();
+    if (simslim === null) return;
+    const { simSet } = this.opts.paths;
+    let slim = plan.slim;
+    if (plan.noReboot) {
+      const out = await run(simslim, simslimOnArgs(simSet, udid, "no-reboot"), SIMSLIM_NO_REBOOT_MS, signal);
+      if (out.ok) this.lightweightFailed.delete(udid);
+      else {
+        log(`device: simslim on --no-reboot failed; the simulator runs stock (${firstLine(out.stderr)})`);
+        this.lightweightFailed.add(udid);
+      }
+      slim = out.ok;
+    }
+    if (!slim || signal.aborted) return;
+    void run(simslim, simslimMeasureArgs(simSet, udid), SIMSLIM_MEASURE_MS).then((out) => {
+      const memory = out.ok ? parseMeasure(out.stdout) : null;
+      if (memory !== null) this.measured.set(udid, memory);
+    });
   }
 
   /**
@@ -1390,6 +1550,11 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         androidKeyHome: join(opts.dataDir, ANDROID_KEY_HOME),
         testAdbSourceProperties: opts.testAdbSourceProperties,
         testAdbEmuScan: opts.testAdbEmuScan,
+        // Card 2026-12-11: Lightweight mode through simslim when installed (never bundled).
+        simslim: () => findSimslim(process.env),
+        simslimPrefsFile: join(opts.dataDir, SIMSLIM_PREFS_FILE),
+        isCardChat: (chatKey) =>
+          Effect.runPromise(Threads.isCardThread(chatKey).pipe(Effect.catchCause(() => Effect.succeed(false)), Effect.provideContext(db))),
         // E2E only: the reaper's idle time, and a tick at a quarter of it.
         ...(opts.testSimReapMs === undefined
           ? {}
@@ -1497,6 +1662,7 @@ export const simulatorHandlersLayer = SimulatorRpcs.toLayer(
       CreateSimulator: ({ runtime, deviceType, name }) =>
         Effect.tryPromise({ try: () => devices.createSimulator({ runtime, deviceType, name }), catch: simulatorFailure }),
       DeleteSimulator: ({ udid }) => Effect.tryPromise({ try: () => devices.deleteSimulator(udid), catch: simulatorFailure }),
+      SetSimulatorLightweight: ({ udid, on }) => Effect.tryPromise({ try: () => devices.setLightweight(udid, on), catch: simulatorFailure }),
     };
   }),
 );

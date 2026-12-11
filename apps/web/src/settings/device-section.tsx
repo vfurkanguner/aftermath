@@ -1,5 +1,5 @@
-import type { DevicePrefs } from "@aftermath/contracts";
-import { useState } from "react";
+import { type DevicePrefs, SIMSLIM_INSTALL_COMMAND } from "@aftermath/contracts";
+import { useEffect, useState } from "react";
 import { SettingRow } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
@@ -11,10 +11,28 @@ const LABEL = "Let Claude use the device";
 const HINT =
   "Claude can see and use the simulator or emulator open in a chat's Device tab: screenshots, taps, typing, buttons, launching apps. Off, the tab still works by hand.";
 const UPDATE_FAILED = "Could not save the change. Try again.";
+/** Card 2026-12-11: the only trace of Lightweight mode while simslim is not installed. */
+export const SIMSLIM_HINT = "Install simslim to run lighter simulators:";
+
+/** Whether the server found simslim (`ListDevices`), asked once; null until it answers. */
+const useSimslimInstalled = (): boolean | null => {
+  const [installed, setInstalled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.ListDevices({})).then((r) => {
+      if (live && r.ok) setInstalled(r.value.simslim === true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return installed;
+};
 
 /** Device: the switch for Claude's device tools (`aftermath-device`). */
 export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
   const [error, setError] = useState<string | null>(null);
+  const simslim = useSimslimInstalled();
   const update = (claudeUsesDevice: boolean): void => {
     setError(null);
     void call((c) => c.UpdateSettings({ device: { claudeUsesDevice } })).then((r) => {
@@ -31,6 +49,11 @@ export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
           onCheckedChange={update}
         />
       </SettingRow>
+      {simslim === false ? (
+        <RowNote data-testid="settings-simslim-hint">
+          {SIMSLIM_HINT} <code className="select-text font-mono">{SIMSLIM_INSTALL_COMMAND}</code>
+        </RowNote>
+      ) : null}
       {error === null ? null : (
         <RowNote data-testid="settings-error" tone="danger">
           {error}
