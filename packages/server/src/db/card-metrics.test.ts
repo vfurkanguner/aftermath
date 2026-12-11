@@ -196,6 +196,27 @@ test("a deleted card keeps its final metrics, finished or not", async () => {
   expect(m.aggregates.firstPassYieldPct).toBe(0);
 });
 
+test("a card deleted unfinished counts as on the way only in windows that start before its delete", async () => {
+  const dir = freshDir();
+  const deletedAt = Date.now();
+  const m = await boot(
+    dir,
+    Effect.gen(function* () {
+      const projectId = yield* seed(dir, "c1", "review");
+      yield* recordBeforeDelete("c1", projectId, deletedAt);
+      yield* Cards.remove("c1");
+      return {
+        before: yield* boardMetrics(projectId, deletedAt - 60_000, deletedAt + 120_000),
+        after: yield* boardMetrics(projectId, deletedAt + 60_000, deletedAt + 120_000),
+        all: yield* boardMetrics(projectId, null, deletedAt + 120_000),
+      };
+    }),
+  );
+  expect(m.before.cards.map((c) => c.cardId)).toEqual(["c1"]);
+  expect(m.after.cards).toEqual([]);
+  expect(m.all.cards.map((c) => [c.cardId, c.recorded])).toEqual([["c1", true]]);
+});
+
 test("a card recorded in Done, then reverted, parked in Backlog and deleted, counts as reverted", async () => {
   const dir = freshDir();
   const m = await boot(

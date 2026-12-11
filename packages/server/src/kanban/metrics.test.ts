@@ -301,6 +301,9 @@ describe("aggregates", () => {
     expect(inWindow(card({ column: "backlog", createdAt: min(0) }), since)).toBe(false);
     expect(inWindow(card({ column: "backlog", createdAt: min(16) }), since)).toBe(true);
     expect(inWindow(card({ finishedAt: min(10) }), null)).toBe(true);
+    // Follow-ups 5.3: a card deleted unfinished was on the way only until its delete.
+    expect(inWindow(card({ column: "review" }), since, min(10))).toBe(false);
+    expect(inWindow(card({ column: "review" }), since, min(20))).toBe(true);
     // Reverted in the window: parked in Backlog, made long before.
     expect(inWindow(card({ column: "backlog", createdAt: min(0), reverted: true, revertedAt: min(20) }), since)).toBe(true);
     expect(inWindow(card({ column: "backlog", createdAt: min(0), reverted: true, revertedAt: min(10) }), since)).toBe(false);
