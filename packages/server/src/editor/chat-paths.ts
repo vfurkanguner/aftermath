@@ -1,6 +1,6 @@
-import { access, constants, lstat, open, realpath, stat } from "node:fs/promises";
+import { access, constants, lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { chatPathCandidate, type ChatPathInfo, EDITOR_MAX_FILE_BYTES } from "@aftermath/contracts";
 import { childPath } from "../login-path.js";
 import { type Checkout, resolveIn } from "./paths.js";
@@ -27,6 +27,8 @@ const RUNS: ReadonlySet<string> = new Set([
   "prefpane", "saver", "kext", "plugin", "bundle", "appex", "xpc", "qlgenerator", "mdimporter", "service",
   "widget", "wdgt", "shortcut", "mobileconfig", "configprofile",
   "fileloc", "inetloc", "webloc", "url",
+  // Pages the default browser would load from file:// and run the scripts of.
+  "html", "htm", "xhtml", "shtml", "svg", "svgz", "webarchive", "mht", "mhtml",
 ]);
 
 const ANY_EXECUTE = 0o111;
@@ -149,16 +151,31 @@ export const knownCommands = async (
       return false;
     }
   };
+  // The default macOS volume ignores case (`stat("/usr/bin/Make")` finds `make`), so a name counts
+  // only when its folder lists it with exactly that spelling: capitalised prose ("Make sure…",
+  // "Open the app") is never a command.
+  const listings = new Map<string, Promise<ReadonlySet<string>>>();
+  const listed = (dir: string, name: string): Promise<boolean> => {
+    let names = listings.get(dir);
+    if (names === undefined) {
+      names = readdir(dir).then(
+        (entries) => new Set(entries),
+        () => new Set<string>(),
+      );
+      listings.set(dir, names);
+    }
+    return names.then((set) => set.has(name));
+  };
   const known: string[] = [];
   for (const name of new Set(names)) {
     if (name.startsWith("/") || name.startsWith("~/")) {
       const abs = name.startsWith("~/") ? resolve(home, name.slice(2)) : resolve(name);
-      if (await executable(abs)) known.push(name);
+      if ((await listed(dirname(abs), basename(abs))) && (await executable(abs))) known.push(name);
       continue;
     }
     if (!COMMAND_NAME.test(name) || name === "." || name === "..") continue;
     for (const dir of pathDirs) {
-      if (await executable(join(dir, name))) {
+      if ((await listed(dir, name)) && (await executable(join(dir, name)))) {
         known.push(name);
         break;
       }

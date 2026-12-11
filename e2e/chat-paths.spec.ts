@@ -91,7 +91,8 @@ test("chat-paths-open-reveal-and-unlabeled-run", async () => {
   await expect.poll(() => opens(e.dataDir).length, { timeout: UI_MS }).toBe(3);
   expect(opens(e.dataDir)[2]![0]).toBe("-R");
 
-  // Fences: the unlabeled command block gets ▶; the prose block and the python block do not.
+  // Fences: the unlabeled command block gets ▶; the prose block (its "Open" is not `open`, though the
+  // case-insensitive volume would find /usr/bin/Open) and the python block do not.
   const blocks = panel.locator('[data-streamdown="code-block"]');
   await expect(blocks).toHaveCount(3);
   await expect(blocks.nth(0).getByTestId("code-run-button")).toHaveCount(1, { timeout: UI_MS });

@@ -89,7 +89,7 @@ describe("openArgsFor", () => {
 });
 
 describe("runsByName", () => {
-  test.each(["/A/Aftermath.app", "/A/Aftermath.app/", "x.command", "x.SH", "x.pkg", "x.terminal", "x.workflow", "x.tool", "x.webloc"])("%s runs", (p) => {
+  test.each(["/A/Aftermath.app", "/A/Aftermath.app/", "x.command", "x.SH", "x.pkg", "x.terminal", "x.workflow", "x.tool", "x.webloc", "page.html", "x.HTM", "logo.svg"])("%s runs", (p) => {
     expect(runsByName(p)).toBe(true);
   });
   test.each(["a.ts", "build.zip", "notes.txt", "folder", ".app"])("%s does not", (p) => {
@@ -107,5 +107,16 @@ describe("knownCommands", () => {
     writeFileSync(join(bin, "notexec"), "");
     const known = await knownCommands(["xattr", "notexec", "nope", "../bin/xattr", "~/bin/xattr", "~/bin/notexec"], [bin], f.home);
     expect(known).toEqual(["xattr", "~/bin/xattr"]);
+  });
+
+  test("only the exact spelling counts: capitalised prose is not a command on a case-insensitive volume", async () => {
+    const f = fixture();
+    const bin = join(f.home, "bin");
+    mkdirSync(bin);
+    for (const name of ["make", "open"]) {
+      writeFileSync(join(bin, name), "");
+      chmodSync(join(bin, name), 0o755);
+    }
+    expect(await knownCommands(["Make", "Open", "MAKE", "~/bin/Make", "make", "~/bin/open"], [bin], f.home)).toEqual(["make", "~/bin/open"]);
   });
 });

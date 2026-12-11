@@ -2,7 +2,7 @@
   "steps": [
     {
       "type": "text",
-      "text": "Built `out/app.zip` in `./out`; `run.sh` installs it. Not there: `out/missing.txt`. A system tool: `/bin/ls`.\n\nThen:\n\n```\nls -d . && echo \"PATHS-$((1+1))\"\n```\n\nProse:\n\n```\nNot a command at all\n```\n\nPython:\n\n```python\nprint(1)\n```\n"
+      "text": "Built `out/app.zip` in `./out`; `run.sh` installs it. Not there: `out/missing.txt`. A system tool: `/bin/ls`.\n\nThen:\n\n```\nls -d . && echo \"PATHS-$((1+1))\"\n```\n\nProse:\n\n```\nOpen the app and make sure it starts\n```\n\nPython:\n\n```python\nprint(1)\n```\n"
     }
   ]
 }
