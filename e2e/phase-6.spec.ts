@@ -74,7 +74,9 @@ const QUIET_POLL_MS = 500;
 const HOLD_MS = 3_000;
 const HOLD_POLL_MS = 250;
 const UNDO_AFTER_MS = 1_000;
-const LATE_UNDO_MS = 5_500;
+/** The late Undo polls the server's window from this long before it should close, this often. */
+const LATE_POLL_LEAD_MS = 500;
+const LATE_POLL_MS = 50;
 const NOTHING_HAPPENS_MS = 1_000;
 const REPLY_RUNNING_MS = 1_000;
 const PROMOTE_MS = 1_000;
@@ -549,7 +551,14 @@ test("undo-starts-nothing", async () => {
   await expect(startToast(page, "hang one")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const lateRunId = (await startToast(page, "hang one").getAttribute("data-run-id"))!;
   const lateToast = page.locator(`[data-testid="start-toast"][data-run-id="${lateRunId}"]`);
-  await sleep(Math.max(0, lateDrop + LATE_UNDO_MS - Date.now()));
+  // The late Undo must land after the server's window closed and before the toast's linger ends
+  // (push + START_UNDO_MS + 1.5 s). A fixed sleep from the drop loses that margin to RPC latency
+  // under load, so wait for the server to close the window (the card's `undoRunId` clears) and
+  // click right away.
+  await sleep(Math.max(0, lateDrop + START_WINDOW_MS - LATE_POLL_LEAD_MS - Date.now()));
+  await expect
+    .poll(async () => (await cardDetail(page, id)).card.undoRunId, { timeout: UI_TIMEOUT_MS, intervals: [LATE_POLL_MS] })
+    .toBeNull();
   await lateToast.getByTestId("start-toast-undo").click();
   await expect(lateToast.getByTestId("start-toast-text")).toHaveText("Already started", { timeout: UI_TIMEOUT_MS });
   const undoLateResult = ((await lateToast.getByTestId("start-toast-text").textContent()) ?? "").trim();
@@ -1826,6 +1835,14 @@ const WCAG_AA = 4.5;
 /** Enough files that `git worktree add` takes long enough to cancel or quit in the middle of it. */
 const BIG_REPO_FILES = 30_000;
 const BIG_REPO_DIRS = 300;
+/**
+ * How long a start may wait on BIG_REPO_FILES' `worktree add`. A run cancelled while starting is
+ * not interrupted: its add finishes under the project's git lock (so the card never gets a second
+ * worktree), and the card's next run waits for it, then takes that worktree over. Under a loaded
+ * whole-suite run that checkout (plus its attribute scan) can take well over 30 s; git itself
+ * bounds it at WORKTREE_ADD_TIMEOUT_MS (120 s).
+ */
+const BIG_ADD_MS = 90_000;
 /** A tree that `worktree remove` cannot finish inside the E2E removal timeout. */
 const BIG_TREE_FILES = 6_000;
 const REMOVE_TIMEOUT_MS = "150";
@@ -2314,7 +2331,7 @@ test("removal-timeout-marks-failed", async () => {
 });
 
 test("one-worktree-per-card-race-and-quit", async () => {
-  test.setTimeout(LONG_TEST_MS);
+  test.setTimeout(LONG_TEST_MS + BIG_ADD_MS);
   const dataDir = dataRoot();
   const r = bigRepo(BIG_REPO_FILES, BIG_REPO_DIRS);
   let s = await setup({ dataDir, repo: r });
@@ -2328,13 +2345,22 @@ test("one-worktree-per-card-race-and-quit", async () => {
   await sleep(START_WINDOW_MS);
   const midAdd = (await cardDetail(s.page, a.id)).worktree;
   await rpcMove(s.page, a.id, "todo", 0, true);
+  const backAt = Date.now();
   await rpcMove(s.page, a.id, "in_progress", 0);
-  await waitDetail(s.page, a.id, (d) => d.card.badge === "running", WITHIN_START_MS + RUN_DONE_MS * 2);
+  // The second run waits for the cancelled run's add to finish (BIG_ADD_MS), then takes it over.
+  await waitDetail(s.page, a.id, (d) => d.card.badge === "running", WITHIN_START_MS + BIG_ADD_MS);
+  const raceMs = Date.now() - backAt;
   const raced = cardWorktrees(r);
   expect(raced.length).toBe(1);
   expect(branches(r).length).toBe(1);
   expect((await cardDetail(s.page, a.id)).worktree?.state).toBe("active");
-  facts.race = { cancelledMidAdd: midAdd === null || midAdd.state === "none", worktrees: raced.length, branches: branches(r).length, state: "active" };
+  facts.race = {
+    cancelledMidAdd: midAdd === null || midAdd.state === "none",
+    secondRunRunningAfterMs: raceMs,
+    worktrees: raced.length,
+    branches: branches(r).length,
+    state: "active",
+  };
   await screenshot(s.page, "one-worktree-per-card-race-and-quit", "one-after-race");
   await stopAll(s.page, [a.id]);
 
@@ -2353,7 +2379,8 @@ test("one-worktree-per-card-race-and-quit", async () => {
   expect(bootTrees).toBeLessThanOrEqual(2);
   await waitBadge(s.page, "hang quit", "interrupted", UI_TIMEOUT_MS);
   await card(s.page, "hang quit").getByTestId("card-resume").click();
-  await waitDetail(s.page, b.id, (d) => d.card.badge === "running", RUN_DONE_MS * 2);
+  // Resume may make the 30 000-file checkout again (a quit mid-add rolls it back).
+  await waitDetail(s.page, b.id, (d) => d.card.badge === "running", BIG_ADD_MS);
   const finalTrees = cardWorktrees(r);
   expect(finalTrees.length).toBe(2);
   expect(branches(r).length).toBe(2);
