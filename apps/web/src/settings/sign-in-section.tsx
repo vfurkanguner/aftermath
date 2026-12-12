@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
@@ -10,6 +11,7 @@ import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { RowNote } from "./row-note";
+import { selectSettingsTab } from "./settings-store";
 
 /*
  * Settings → Sign-in (spec 2026-12-11): who is signed in on this Mac and how. With an auth Worker in
@@ -18,7 +20,11 @@ import { RowNote } from "./row-note";
  * sign-in credential is ever typed here: they live only as the Worker's secrets.
  */
 
-const TITLE = "Sign-in";
+const TITLE = "Your Aftermath account";
+const DESCRIPTION = "Who owns this Mac: sign-in, passkeys and the devices that connect to it.";
+const COPY_DEVICES = "Devices";
+const COPY_DEVICES_HINT = "Phones and Macs paired with this Mac, and who can reach it.";
+const COPY_OPEN_DEVICES = "Manage devices";
 const COPY_UNAVAILABLE = "Available in the Aftermath app only.";
 const COPY_NOT_SIGNED_IN = "Not signed in";
 const COPY_SIGN_IN_ACCOUNT = "Sign in";
@@ -165,6 +171,46 @@ function AccountRows() {
     </span>
   ) : null;
   const method = state.method === null ? undefined : METHOD_LABEL[state.method];
+  const signInButtons = (
+    <>
+      {options.account ? (
+        <Button data-testid="sign-in-aftermath" variant="default" size="sm" disabled={busy} onClick={signIn}>
+          {COPY_SIGN_IN_ACCOUNT}
+        </Button>
+      ) : null}
+      {passkeySignIn ? (
+        <Button data-testid="sign-in-passkey" variant={options.account ? "secondary" : "default"} size="sm" disabled={busy} onClick={signInPasskey}>
+          {COPY_SIGN_IN_PASSKEY}
+        </Button>
+      ) : null}
+    </>
+  );
+  // Signed out with nothing under way: the UI 8 sign-in drawing, what signing in gives, and how.
+  if (!state.signedIn && !pending) {
+    return (
+      <EmptyState
+        illustration="signIn"
+        title={
+          <span data-testid="sign-in-account" data-signed-in="false">
+            {COPY_NOT_SIGNED_IN}
+          </span>
+        }
+        description={
+          <>
+            {options.account ? COPY_SIGN_IN_ACCOUNT_HINT : COPY_SIGNED_OUT_HINT}
+            {message === null ? null : (
+              <>
+                <br />
+                {message}
+              </>
+            )}
+          </>
+        }
+        action={signInButtons}
+        className="py-8"
+      />
+    );
+  }
   return (
     <>
       <ListItem
@@ -208,18 +254,7 @@ function AccountRows() {
             </Button>
           </>
         ) : (
-          <>
-            {options.account ? (
-              <Button data-testid="sign-in-aftermath" variant="default" size="sm" disabled={busy} onClick={signIn}>
-                {COPY_SIGN_IN_ACCOUNT}
-              </Button>
-            ) : null}
-            {passkeySignIn ? (
-              <Button data-testid="sign-in-passkey" variant={options.account ? "secondary" : "default"} size="sm" disabled={busy} onClick={signInPasskey}>
-                {COPY_SIGN_IN_PASSKEY}
-              </Button>
-            ) : null}
-          </>
+          signInButtons
         )}
       </div>
       {state.signedIn && options.account && options.accountLinked ? (
@@ -295,8 +330,17 @@ export function SignInSection() {
   }
   return (
     <div data-testid="settings-sign-in" className="flex flex-col gap-6">
-      <Section title={TITLE}>
+      <Section title={TITLE} description={DESCRIPTION}>
         <AccountRows />
+        <SettingRow
+          label={COPY_DEVICES}
+          hint={COPY_DEVICES_HINT}
+          aside={
+            <Button data-testid="sign-in-devices" variant="secondary" size="sm" onClick={() => selectSettingsTab("remote")}>
+              {COPY_OPEN_DEVICES}
+            </Button>
+          }
+        />
       </Section>
     </div>
   );

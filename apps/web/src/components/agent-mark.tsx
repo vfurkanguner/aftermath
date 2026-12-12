@@ -10,7 +10,13 @@ import { initialsOf } from "@/components/ui/avatar";
  */
 
 /** An agent's logo in a round chip. */
-export function AgentMark({ kind, className }: { readonly kind: AccountKind | "codex"; readonly className?: string }) {
+export function AgentMark({
+  kind,
+  className,
+}: {
+  readonly kind: AccountKind | "codex" | "antigravity";
+  readonly className?: string;
+}) {
   return kind === "claude" ? (
     <span
       aria-hidden="true"
