@@ -57,7 +57,6 @@ import {
   activityOf,
   activityText,
   chatHoverText,
-  longAgo,
   needsYouChats,
   nextNeedsYou,
   shortAgo,
@@ -318,19 +317,20 @@ const subscribeMinute = (l: () => void): (() => void) => {
 };
 const useMinuteNow = (): number => useSyncExternalStore(subscribeMinute, () => minuteNow);
 
-/** A chat row's time on its right (`5m`), its words for screen readers (`5 min ago`). */
+/**
+ * A chat row's time on its right (`5m`), drawn by `.am-row-time` from `data-time` so the row's
+ * text stays its title. Hidden from assistive tech: the row's hover line says it in words.
+ */
 function RowTime({ iso, className }: { iso: string; className?: string }) {
-  const now = useMinuteNow();
-  const text = shortAgo(iso, now);
+  const text = shortAgo(iso, useMinuteNow());
   if (text === "") return null;
   return (
     <span
       data-testid="thread-time"
-      aria-label={longAgo(iso, now)}
-      className={cn("shrink-0 text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
-    >
-      {text}
-    </span>
+      data-time={text}
+      aria-hidden="true"
+      className={cn("am-row-time shrink-0 text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
+    />
   );
 }
 

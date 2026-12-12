@@ -92,7 +92,9 @@ test("ui10-sidebar-details", async () => {
     // Chat status as tinted icons, with the time on the right and the agent on hover.
     await expect(row(page, running).locator('[data-run-icon="running"]')).toHaveCount(1);
     await expect(row(page, waiting).locator('[data-run-icon="needs-you"]')).toHaveCount(1);
-    await expect(row(page, waiting).getByTestId("thread-time")).toHaveText(/^(now|\d+[mhdw])$/);
+    await expect(row(page, waiting).getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
+    // Drawn as generated content: the row's own text stays its title.
+    await expect(row(page, waiting)).toHaveText("UI 10 waiting chat");
     await expect(row(page, waiting)).toHaveAttribute("title", /UI 10 waiting chat · Waiting for you · Claude/);
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]').first();
     await expect(idle.locator('[data-run-icon="idle"]')).toHaveCount(1);
