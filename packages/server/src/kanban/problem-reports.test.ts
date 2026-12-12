@@ -183,6 +183,32 @@ test("the same environment kind reported again opens one Harness card with every
   );
 });
 
+test("reports a Done harness card already held do not count again: one new report does not reopen it", async () => {
+  // Harness card -6 (2026-12-12): the first report after the "MCP did not connect" card merged
+  // reopened it at once with all 12 old reports. Real time: the card's Done time is wall-clock.
+  const t = Date.now() - 60 * MIN;
+  await boot(
+    Effect.gen(function* () {
+      yield* problemReportWrite(yield* card("card-1"), { id: "r1", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t });
+      yield* problemReportWrite(yield* card("card-2"), { id: "r2", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t + MIN });
+      const [first] = yield* harnessCards();
+      expect(first).toBeDefined();
+      yield* Cards.move(first!.id, "done", "z0");
+      const now = Date.now() + MIN;
+      expect(yield* problemReportWrite(yield* card("card-3"), { id: "r3", kind: "mcp", message: "once more", nowMs: now })).toBeNull();
+      expect((yield* harnessCards()).map((c) => c.column)).toEqual(["done"]);
+      // Two new reports after it: the problem is back, so a new card opens with only those.
+      expect(yield* problemReportWrite(yield* card("card-1"), { id: "r4", kind: "mcp", message: "back again", nowMs: now + MIN })).toBe(
+        problemHarnessTitle("mcp"),
+      );
+      const reopened = (yield* harnessCards()).find((c) => c.column === "todo");
+      expect(reopened!.description).toContain("(card-3)");
+      expect(reopened!.description).toContain("back again");
+      expect(reopened!.description).not.toContain("(card-2)");
+    }),
+  );
+});
+
 test("the task's own problems and reports outside the window open no Harness card", async () => {
   await boot(
     Effect.gen(function* () {

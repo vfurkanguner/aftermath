@@ -1382,3 +1382,58 @@ test("agent-start-toast-no-replay-after-reconnect", async () => {
   expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
   evidence("agent-start-toast-no-replay-after-reconnect", { replayFramesSeen: true, toastsAfterReplay: 1, toastAfterUndoAndDrop: 0 });
 });
+
+test("agent-problem-done-harness-not-reopened", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Harness card 2026-12-12 ("MCP did not connect", opened six times): reports a Done "Harness:
+  // agents report …" card already held never count again. One new report after it reached Done
+  // opens nothing; a second one opens a fresh card with only the new reports.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string; description: string }>(
+      e,
+      `SELECT id, column_id AS "column", description FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportFrom = async (word: string) => {
+    const c = await rpcCard(e.page, e.projectId, `problem-mcp ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual([false]);
+    return c;
+  };
+
+  // Two cards report it: the harness card opens in Todo with both.
+  const a = await reportFrom("a");
+  await reportFrom("b");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  const first = harnessRows()[0]!;
+  expect(first.description).toContain(`(${a.id})`);
+  // The owner fixes it: the card reaches Done.
+  await rpcMove(e.page, first.id, "done", 0);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: UI_MS, ...POLL }).toEqual(["done"]);
+
+  // One new report: the old two no longer count, so nothing opens.
+  const c = await reportFrom("c");
+  expect(harnessRows().map((r) => r.column)).toEqual(["done"]);
+
+  // A second new report: the problem is back, and a fresh card holds only the new reports.
+  const d = await reportFrom("d");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["done", "todo"]);
+  const reopened = harnessRows()[1]!;
+  expect(reopened.description).toContain(`(${c.id})`);
+  expect(reopened.description).toContain(`(${d.id})`);
+  expect(reopened.description).not.toContain(`(${a.id})`);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "agent-problem-done-harness-not-reopened", "reopened");
+  evidence("agent-problem-done-harness-not-reopened", {
+    afterDoneOneReport: ["done"],
+    afterDoneTwoReports: ["done", "todo"],
+    reopenedHolds: ["c", "d"],
+  });
+});
