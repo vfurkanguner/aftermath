@@ -33,6 +33,12 @@ export interface ControlAnswer {
   readonly limitsReached: readonly LimitReached[];
 }
 
+export interface Activity {
+  readonly active: boolean;
+  /** The next scheduled run (Unix s), or null. */
+  readonly nextWakeAt: number | null;
+}
+
 export type ControlFetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export const HEARTBEAT_EVERY_MS = 60 * 1000;
@@ -78,7 +84,7 @@ export const makeControlClient = (opts: {
   /** `AFTERMATH_CONTROL_TOKEN`. */
   readonly token: string;
   /** Whether anything is happening now, and the next schedule's time (Unix s) if one is set. */
-  readonly activity: () => { readonly active: boolean; readonly nextWakeAt: number | null };
+  readonly activity: () => Activity | Promise<Activity>;
   readonly fetch?: ControlFetch;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
@@ -108,7 +114,13 @@ export const makeControlClient = (opts: {
       pending = { seq: lastSeq, spend: [...fresh.values()] };
       fresh = new Map();
     }
-    const { active, nextWakeAt } = opts.activity();
+    let activity: Activity;
+    try {
+      activity = await opts.activity();
+    } catch {
+      activity = { active: true, nextWakeAt: null };
+    }
+    const { active, nextWakeAt } = activity;
     const body = { active, nextWakeAt, ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
     let response: Response;
     try {
@@ -144,6 +156,22 @@ export const makeControlClient = (opts: {
   };
 
   return { addSpend, beat, blockedFor, last: () => answer, removed: () => gone };
+};
+
+/** Beats now and then every `everyMs` (one at a time) until stopped or the host is removed. */
+export const startHeartbeat = (client: ControlClient, everyMs: number = HEARTBEAT_EVERY_MS): (() => void) => {
+  let busy = false;
+  const tick = () => {
+    if (busy || client.removed()) return;
+    busy = true;
+    void client.beat().finally(() => {
+      busy = false;
+    });
+  };
+  tick();
+  const timer = setInterval(tick, everyMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 };
 
 /** The words a held-back run shows (the card's or chat's notice). */

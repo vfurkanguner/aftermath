@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { limitNotice, makeControlClient } from "./control-client.js";
+import { controlToken, takeControlToken } from "./control-token.js";
 
 const START = Date.UTC(2026, 11, 12, 10, 0, 0);
 
@@ -89,5 +90,29 @@ describe("Cloud 3: the host's control client", () => {
     expect(t.client.removed()).toBe(true);
     expect(await t.client.beat()).toBe(false);
     expect(t.seen).toHaveLength(1);
+  });
+
+  test("the control token leaves the environment before anything starts; none on a Mac", () => {
+    const env: NodeJS.ProcessEnv = { AFTERMATH_CONTROL_TOKEN: " ctl-token ", PATH: "/bin" };
+    takeControlToken(env);
+    expect(controlToken()).toBe("ctl-token");
+    expect(env).toEqual({ PATH: "/bin" });
+    takeControlToken({});
+    expect(controlToken()).toBeUndefined();
+  });
+
+  test("activity that cannot be read counts as active (never sleep a host by mistake)", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const client = makeControlClient({
+      authUrl: "https://auth.example.test",
+      token: "t",
+      activity: () => Promise.reject(new Error("db busy")),
+      fetch: async (_u, init) => {
+        seen.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        return Response.json({ idleMinutes: 30, members: [], limitsReached: [] });
+      },
+    });
+    await client.beat();
+    expect(seen[0]).toEqual({ active: true, nextWakeAt: null });
   });
 });

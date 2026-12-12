@@ -28,6 +28,8 @@ import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
+import { makeControlClient, startHeartbeat } from "./cloud-host/control-client.js";
+import { controlToken } from "./cloud-host/control-token.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
@@ -892,6 +894,27 @@ export const startServer = (
       cloud: { gate: cloudGate, wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId) },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
+    // Cloud 3: on a managed cloud host, report health to the control plane about once a minute:
+    // whether anything runs here (so it sleeps when idle) and the next schedule (so it wakes for it).
+    const hostControlToken = controlToken();
+    if (hostControlToken !== undefined && opts.authUrl !== undefined) {
+      const sqlClient = Context.get(db, SqlClient.SqlClient);
+      const nextScheduled = sqlClient<{ next: number | null }>`SELECT MIN(next_run_at) AS next FROM scheduled_tasks WHERE enabled = 1`.pipe(
+        Effect.map((rows) => rows[0]?.next ?? null),
+        Effect.orElseSucceed(() => null),
+      );
+      const control = makeControlClient({
+        authUrl: opts.authUrl,
+        token: hostControlToken,
+        activity: async () => {
+          const next = await Effect.runPromise(nextScheduled);
+          return { active: (machines.localActivity()?.running ?? 0) > 0, nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+        },
+        log: (line) => console.error(line),
+      });
+      const stopHeartbeat = startHeartbeat(control);
+      yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
+    }
     const threadMove = yield* Layer.buildWithScope(
       threadMoveLayer({
         dataDir: opts.dataDir,

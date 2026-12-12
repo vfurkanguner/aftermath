@@ -433,7 +433,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId, at, stages: diagnose(probes), identity } satisfies Diagnosis;
     });
 
-  return { watch, snapshot, connect, wake, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a) };
+  return { watch, snapshot, connect, wake, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { runEntry } from "./boot.js";
 import { bwrapWorks } from "./sandbox/suite-sandbox.js";
 import { TOKEN_ENV } from "./config.js";
+import { takeControlToken } from "./cloud-host/control-token.js";
 import { headlessLaunchOf } from "./headless/launch.js";
 import { loadHeadlessSecrets, makeHeadlessShellPort, SecretsError } from "./headless/secrets-dir.js";
 
@@ -24,6 +25,8 @@ const writeLine = (message: unknown): Promise<void> =>
 
 const envToken = process.env[TOKEN_ENV];
 delete process.env[TOKEN_ENV];
+// Cloud 3: a managed host's control token, out of the environment before anything starts.
+takeControlToken(process.env);
 
 const refuse = (message: string): void => {
   void writeLine({ type: "failed", message }).finally(() => process.exit(EXIT_FAILED));

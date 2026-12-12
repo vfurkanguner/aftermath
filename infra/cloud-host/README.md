@@ -106,8 +106,27 @@ Aftermath never reads them. Sign the CLI in on the host, as the `aftermath` user
 On Linux the sandbox denies every sandboxed agent command and test suite from reading that file,
 `~/.git-credentials` and `~/.config/git/credentials`. These are the files macOS keeps in the
 Keychain. The rest of the read-deny list (`~/.ssh`, `~/.aws`, account config dirs, the data dir
-and its secrets) is the same as on macOS. Whether a managed host may use a subscription login or
-needs an API key is an open decision of the spec (before phase 3).
+and its secrets) is the same as on macOS.
+
+On a **managed** cloud host (Cloud 3) agents use the user's or team's own Anthropic API key
+(BYOK): set `ANTHROPIC_API_KEY` as a project environment secret (below). Aftermath does not offer
+a Claude.ai sign-in there and does not resell usage
+(`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). The subscription
+login above is for an own server only.
+
+## Control plane (managed hosts, Cloud 3)
+
+A managed host gets `AFTERMATH_CONTROL_TOKEN` from the control plane (a provider secret). The
+entry takes it out of the environment at once (nothing it starts inherits it) and, with
+`AFTERMATH_AUTH_URL` set, reports to `POST /cloud/host/heartbeat` about once a minute: whether a
+turn or card run is running here, and the next scheduled task's time. The control plane puts the
+host to sleep after its idle minutes and wakes it for that schedule. Health only: no code, chats
+or keys. Without the token (a Mac, an own server) nothing is reported.
+`packages/server/src/cloud-host/`.
+
+Not yet: spend reports and holding back new runs when a spend limit is reached. The client
+supports both (`addSpend`, `blockedFor`, `limitNotice`). Wiring them needs each turn's cost
+attributed to the Aftermath account that started it, and the run starters asking `blockedFor`.
 
 ## Project environments
 
