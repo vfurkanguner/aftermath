@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+  addInvites,
+  defaultWhere,
+  finishPlan,
+  INVITES_MAX,
+  ORG_NAME_MAX,
+  parseEmails,
+  removeInvite,
+  setInviteRole,
+  whereName,
+  whereProblem,
+  type Workspace,
+} from "./share-plan";
+
+const ACME: Workspace = { kind: "org", id: "t-acme", name: "Acme", members: 4 };
+const PERSONAL: Workspace = { kind: "personal" };
+
+describe("parseEmails", () => {
+  it("splits on commas, semicolons and spaces, lower-cases and drops repeats", () => {
+    expect(parseEmails(" Ada@Acme.com, bob@acme.com;ada@acme.com\n<cy@x.io>")).toEqual({
+      emails: ["ada@acme.com", "bob@acme.com", "cy@x.io"],
+      invalid: [],
+    });
+  });
+  it("keeps what is not an address apart", () => {
+    expect(parseEmails("ada@acme.com bob nope@x")).toEqual({ emails: ["ada@acme.com"], invalid: ["bob", "nope@x"] });
+  });
+});
+
+describe("addInvites", () => {
+  it("adds new addresses with the role and re-roles one already there, in place", () => {
+    const a = addInvites([], "ada@acme.com bob@acme.com", "member").invites;
+    const b = addInvites(a, "ADA@acme.com", "admin").invites;
+    expect(b).toEqual([
+      { email: "ada@acme.com", role: "admin" },
+      { email: "bob@acme.com", role: "member" },
+    ]);
+  });
+  it("never invites the person sharing", () => {
+    expect(addInvites([], "me@acme.com, ada@acme.com", "member", "Me@Acme.com").invites).toEqual([{ email: "ada@acme.com", role: "member" }]);
+  });
+  it("stops at the cap and says so", () => {
+    const many = Array.from({ length: INVITES_MAX }, (_, i) => ({ email: `p${i}@x.io`, role: "viewer" as const }));
+    const r = addInvites(many, "late@x.io", "member");
+    expect(r.invites).toHaveLength(INVITES_MAX);
+    expect(r.full).toBe(true);
+  });
+  it("changes and removes one invite", () => {
+    const list = addInvites([], "ada@acme.com bob@acme.com", "member").invites;
+    expect(setInviteRole(list, "bob@acme.com", "viewer")[1]).toEqual({ email: "bob@acme.com", role: "viewer" });
+    expect(removeInvite(list, "ada@acme.com")).toEqual([{ email: "bob@acme.com", role: "member" }]);
+  });
+});
+
+describe("where the board lives", () => {
+  it("defaults to the first organization, else Personal", () => {
+    expect(defaultWhere([PERSONAL, ACME])).toEqual({ kind: "org", id: "t-acme" });
+    expect(defaultWhere([PERSONAL])).toEqual({ kind: "personal" });
+  });
+  it("needs a name for a new organization, within the limit", () => {
+    expect(whereProblem({ kind: "new", name: "  " }, [])).toBe("Name the organization.");
+    expect(whereProblem({ kind: "new", name: "x".repeat(ORG_NAME_MAX + 1) }, [])).toBe(`Up to ${ORG_NAME_MAX} characters.`);
+    expect(whereProblem({ kind: "new", name: " Initech " }, [])).toBeNull();
+  });
+  it("refuses an organization the person is not in, and nothing picked", () => {
+    expect(whereProblem({ kind: "org", id: "t-gone" }, [PERSONAL, ACME])).not.toBeNull();
+    expect(whereProblem(null, [PERSONAL])).not.toBeNull();
+    expect(whereProblem({ kind: "org", id: "t-acme" }, [PERSONAL, ACME])).toBeNull();
+  });
+  it("names the workspace", () => {
+    expect(whereName({ kind: "org", id: "t-acme" }, [ACME])).toBe("Acme");
+    expect(whereName({ kind: "personal" }, [ACME])).toBe("Personal");
+    expect(whereName({ kind: "new", name: " Initech " }, [])).toBe("Initech");
+  });
+});
+
+describe("finishPlan", () => {
+  it("trims a new organization's name and turns open-to-org off for Personal", () => {
+    const base = { invites: [], openToOrg: true, agentPickup: "own", mergeApprovers: "admins" } as const;
+    expect(finishPlan({ ...base, where: { kind: "new", name: " Initech " } })).toMatchObject({ where: { kind: "new", name: "Initech" }, openToOrg: true });
+    expect(finishPlan({ ...base, where: { kind: "personal" } }).openToOrg).toBe(false);
+  });
+});

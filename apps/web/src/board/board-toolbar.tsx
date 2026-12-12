@@ -196,6 +196,7 @@ function BoardFilter({ projectId }: { projectId: string }) {
 }
 
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
+  { key: "share", label: "Share board…", icon: "cloud", testId: "board-share-open" },
   { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
   { key: "agents", label: "Agent settings…", icon: "agent", testId: "board-agent-settings-open" },
   { key: "environment", label: "Environment…", icon: "terminal", testId: "board-environment-open" },
