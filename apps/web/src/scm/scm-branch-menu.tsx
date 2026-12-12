@@ -8,7 +8,8 @@ import { ListItem } from "@/components/ui/list-item";
 
 /*
  * UI 2: the branch picker's list, opened from the toolbar's branch button: a new branch's name
- * (Enter or Create), then the local branches, the current one checked.
+ * (Enter or Create), then the local branches, the current one checked. UI 11: branches in violet
+ * (the toolbar's and the history's branch colour), the current one's check in green.
  */
 export function ScmBranchMenu({
   branches,
@@ -22,7 +23,7 @@ export function ScmBranchMenu({
   const [name, setName] = useState("");
   const trimmed = name.trim();
   return (
-    <Card data-testid="scm-branch-menu" className="mx-3 mb-2 flex max-h-72 flex-col overflow-hidden">
+    <Card data-testid="scm-branch-menu" className="mx-3 flex max-h-72 flex-col overflow-hidden">
       <div className="flex items-center gap-2 border-b border-border p-2">
         <Input
           data-testid="scm-branch-new"
@@ -37,7 +38,7 @@ export function ScmBranchMenu({
           className="h-8 font-mono text-ui-base"
         />
         <Button type="button" size="sm" variant="secondary" data-testid="scm-branch-create" disabled={busy || trimmed === ""} onClick={() => onSwitch(trimmed, true)}>
-          <Icon name="newBranch" size="sm" />
+          <Icon name="newBranch" size="sm" className="text-hue-violet" />
           Create
         </Button>
       </div>
@@ -47,7 +48,7 @@ export function ScmBranchMenu({
             <ListItem
               asChild
               selected={b.current}
-              icon={<Icon name={b.current ? "check" : "branch"} />}
+              icon={<Icon name={b.current ? "check" : "branch"} className={b.current ? "text-hue-green" : "text-hue-violet"} />}
               title={<span className="font-mono">{b.name}</span>}
               trailing={b.upstream ?? undefined}
               className="py-1.5"

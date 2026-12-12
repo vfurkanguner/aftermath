@@ -1,6 +1,7 @@
 import { type DiffFile, hunkSelection, type LineSelection, parsePatch, selectionSize } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { FileDiffBody, rendersDiff } from "@/review/file-diff";
 import { linesLabel, linesOfRange, type RenderedRange } from "./scm-part2-view";
 
@@ -35,6 +36,8 @@ export function ScmDiffView({
   const selectable = parsed !== null && parsed.hunks.length > 0 && rendersDiff(file);
   const actions: ReadonlyArray<SelectionAction> = side === "staged" ? ["unstage"] : untracked ? ["stage"] : ["stage", "discard"];
   const label = (a: SelectionAction) => (a === "stage" ? "Stage" : a === "unstage" ? "Unstage" : "Discard");
+  /** The same icons as the file rows' actions. */
+  const icon = (a: SelectionAction): IconName => (a === "stage" ? "add" : a === "unstage" ? "minus" : "discard");
   const selection = useMemo(
     () => (selectable ? { selected: range, onSelect: (r: RenderedRange | null) => setRange(r) } : undefined),
     [selectable, range],
@@ -43,11 +46,14 @@ export function ScmDiffView({
   return (
     <div data-testid="scm-diff-view">
       {selectable ? (
+        // UI 11: the lines bar and each hunk on even 28 px rows, 12 px from the edges, actions at the end.
         <div className="flex flex-col gap-1 border-b border-border px-3 py-2">
-          <div data-testid="scm-lines-bar" className="flex min-h-6 items-center gap-1 text-ui-sm text-text-muted">
+          <div data-testid="scm-lines-bar" className="flex h-7 items-center gap-1 text-ui-sm text-text-muted">
             {pickedCount > 0 && picked !== null ? (
               <>
-                <span data-testid="scm-lines-count">{linesLabel(picked)} selected</span>
+                <span data-testid="scm-lines-count" className="mr-auto">
+                  {linesLabel(picked)} selected
+                </span>
                 {actions.map((a) => (
                   <Button
                     key={a}
@@ -61,6 +67,7 @@ export function ScmDiffView({
                       setRange(null);
                     }}
                   >
+                    <Icon name={icon(a)} size="sm" />
                     {label(a)} lines
                   </Button>
                 ))}
@@ -69,15 +76,21 @@ export function ScmDiffView({
                 </Button>
               </>
             ) : (
-              <span>Drag across lines in the diff to pick them.</span>
+              <span className="flex items-center gap-1.5">
+                <Icon name="tip" size="sm" />
+                Drag across lines in the diff to pick them.
+              </span>
             )}
           </div>
           {parsed.hunks.map((h, i) => (
-            <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex min-h-6 items-center gap-1 text-ui-sm">
-              <span className="min-w-0 truncate font-mono text-text-muted">
-                @@ -{h.oldStart},{h.oldCount} +{h.newStart},{h.newCount} @@{h.section}
+            <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex h-7 items-center gap-2 text-ui-sm">
+              <span className="min-w-0 flex-1 truncate font-mono text-text-muted">
+                <span className="text-hue-blue">
+                  @@ -{h.oldStart},{h.oldCount} +{h.newStart},{h.newCount} @@
+                </span>
+                {h.section}
               </span>
-              <span className="ml-auto flex shrink-0 gap-0.5">
+              <span className="flex shrink-0 items-center gap-1">
                 {actions.map((a) => (
                   <Button
                     key={a}
@@ -88,6 +101,7 @@ export function ScmDiffView({
                     disabled={readOnly}
                     onClick={() => onAction(a, hunkSelection(parsed, i), "hunk")}
                   >
+                    <Icon name={icon(a)} size="sm" />
                     {label(a)} hunk
                   </Button>
                 ))}

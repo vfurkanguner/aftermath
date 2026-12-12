@@ -55,7 +55,7 @@ export function ScmSyncLine({ projectId, git, onUndone }: { readonly projectId: 
   };
 
   return (
-    <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 text-ui-sm text-text-muted">
+    <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 text-ui-sm text-text-muted">
       {fetched !== null ? (
         <span data-testid="scm-sync-line" className="flex items-center gap-1.5 tabular-nums">
           <Icon name="history" size="sm" />

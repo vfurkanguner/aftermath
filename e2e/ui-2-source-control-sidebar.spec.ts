@@ -92,7 +92,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   for (const view of ["changes", "history", "pr"]) await expect(panel.getByTestId(`scm-tab-${view}`)).toBeVisible();
   const row = panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="notes.md"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await expect(row.locator('[data-slot="status-badge"]')).toHaveText("U");
+  await expect(row.getByTestId("scm-row-status")).toHaveText("U");
   await screenshot(page, "ui2-sidebar-git-line-opens-source-control-and-follows-it", "panel");
 
   // Stage and commit in the panel: the sidebar says ↑1 at once (no poll to wait for).
