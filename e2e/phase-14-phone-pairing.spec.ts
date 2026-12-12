@@ -437,6 +437,46 @@ test("ui14-phone-guided-flow", async () => {
   await screenshot(a.page, t, "paired-list");
 });
 
+test("ui14-phone-busy-while-a-mac-window-is-open", async () => {
+  // UI 14 review: Add a device › Phone never replaces a window another device is pairing through.
+  // While "Pair a device" (a Mac's window) is open, the phone path says another device is pairing,
+  // offers Stop, and opens its own window (with its QR) only after that one is stopped.
+  const t = "ui14-phone-busy-while-a-mac-window-is-open";
+  const a = await launchHost();
+  await signInOwner(a);
+  const section = await remoteSection(a.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await remoteHost(a.page, (h) => h.on);
+  await section.getByTestId("remote-pair-open").click();
+  const macWindow = await remoteHost(a.page, (h) => h.pairing !== null);
+  expect(macWindow.pairing!.phoneUrl).toBeUndefined();
+
+  await section.getByTestId("remote-add-device").click();
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await dialog.getByTestId("add-device-phone").click();
+  await dialog.getByTestId("add-device-next").click();
+  const busy = dialog.getByTestId("add-device-phone-busy");
+  await expect(busy).toBeVisible({ timeout: UI_MS });
+  await expect(busy).toContainText("Another device is pairing with this Mac");
+  // No request is waiting, so only Stop is offered; the Mac's window is still the open one.
+  await expect(dialog.getByTestId("add-device-busy-review")).toHaveCount(0);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveCount(0);
+  const still = await remoteHost(a.page, (h) => h.pairing !== null);
+  expect(still.pairing!.phoneUrl).toBeUndefined();
+  expect(still.pairing!.closesAt).toBe(macWindow.pairing!.closesAt);
+  await screenshot(a.page, t, "busy");
+
+  // Stop: the Mac's window closes, then the phone's opens with its QR.
+  await dialog.getByTestId("add-device-busy-stop").click();
+  const phoneWindow = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  await expect(busy).toHaveCount(0, { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(phoneWindow.pairing!.phoneUrl!);
+  await screenshot(a.page, t, "phone-window-after-stop");
+});
+
 /** QR scanned, codes match, the owner approves: the phone's device id. */
 const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof makePhone>): Promise<string> => {
   const q = url.searchParams;
