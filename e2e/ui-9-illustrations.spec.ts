@@ -102,7 +102,7 @@ test("ui-9-board-empty-every-theme", async () => {
   // The minimum window: the illustration and its button stay inside Backlog's body.
   await setContentSize(e.launched.app, page, WINDOW_MIN.width, WINDOW_MIN.height);
   const body = await boxOf(backlog.getByTestId("board-column-body"), "backlog body");
-  expectInside(await boxOf(empty.locator("svg"), "illustration"), body, "illustration in Backlog");
+  expectInside(await boxOf(empty.locator('svg[data-slot="illustration"]'), "illustration"), body, "illustration in Backlog");
   expectInside(await boxOf(action, "New card"), body, "New card in Backlog");
   const overflow = await backlog.getByTestId("board-column-body").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(overflow, "no sideways overflow in Backlog").toBeLessThanOrEqual(1);
