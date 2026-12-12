@@ -1,6 +1,8 @@
-import { BOARD_COLUMNS, type BoardCard, type BoardColumn, type GoalProgress } from "@aftermath/contracts";
+import { BOARD_COLUMNS, type BoardCard, type BoardColumn, type GoalProgress, isArchived } from "@aftermath/contracts";
+import { type Hue, hueOf } from "@/components/ui/hue";
 import type { StatusTone } from "@/components/ui/status";
 import type { ColumnLists } from "@/data/board";
+import { matchesFilter } from "./board-ui-store";
 
 /*
  * Goals 2 (2026-12-11): what the board's goal views say, as pure functions. A goal's column,
@@ -107,3 +109,66 @@ export const laneLists = (
 
 /** The needs-you row's "Goal: Ship onboarding" (nothing for a card of no goal). */
 export const goalOfText = (title: string): string => `Goal: ${title}`;
+
+/*
+ * UI 12 (2026-12-12): parent cards on the board. A goal shows as a card at the top of its derived
+ * column, in its own hue, with its subtasks listed under it; its child cards carry the same hue.
+ */
+
+/** A goal's colour: fixed by its id (`hueOf`), so a rename keeps it, and its children reuse it. */
+export const goalHue = (goalId: string): Hue => hueOf(goalId);
+
+/** Each column's hue on a subtask's state icon (red is left for failures and needs-you). */
+export const COLUMN_HUE: Readonly<Record<BoardColumn, Hue>> = {
+  backlog: "orange",
+  todo: "blue",
+  in_progress: "violet",
+  review: "amber",
+  test: "teal",
+  merge: "pink",
+  done: "green",
+};
+
+/** How many subtasks a parent card lists before "+N more". */
+export const SUBTASKS_SHOWN = 4;
+
+/** The subtasks a parent card lists: its cards that are not archived, in board order. */
+export const subtaskIds = (ids: readonly string[], card: (id: string) => BoardCard | undefined): string[] =>
+  ids.filter((id) => {
+    const c = card(id);
+    return c !== undefined && !isArchived(c);
+  });
+
+/** What the list shows: the first `SUBTASKS_SHOWN` (all once expanded) and how many are folded. */
+export const visibleSubtasks = (
+  ids: readonly string[],
+  expanded: boolean,
+): { readonly shown: readonly string[]; readonly more: number } =>
+  expanded || ids.length <= SUBTASKS_SHOWN
+    ? { shown: ids, more: 0 }
+    : { shown: ids.slice(0, SUBTASKS_SHOWN), more: ids.length - SUBTASKS_SHOWN };
+
+export const moreSubtasksText = (n: number): string => `+${n} more`;
+export const FEWER_SUBTASKS = "Show fewer";
+
+/** The ids of the goals whose derived column is `column` (the parent cards of that column). */
+export const goalsInColumn = (
+  goals: readonly string[],
+  column: BoardColumn,
+  card: (id: string) => BoardCard | undefined,
+): string[] => goals.filter((id) => card(id)?.column === column);
+
+/**
+ * Whether a parent card passes the board's filters: the goal filter keeps only its own goal; the
+ * text filter keeps it when its title or one of its subtasks' titles holds the text.
+ */
+export const parentMatches = (
+  goalId: string,
+  goalTitle: string,
+  childTitles: readonly string[],
+  query: string,
+  goalFilter: string | null,
+): boolean => {
+  if (goalFilter !== null && goalFilter !== goalId) return false;
+  return matchesFilter(goalTitle, query) || childTitles.some((t) => matchesFilter(t, query));
+};
