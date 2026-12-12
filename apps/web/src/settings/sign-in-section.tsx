@@ -1,4 +1,4 @@
-import { type AuthAttemptState, type AuthMethod, type AuthPurpose, type AuthState, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
+import { type AccountProvider, type AuthAttemptState, type AuthMethod, type AuthPurpose, type AuthState, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
@@ -91,9 +91,15 @@ export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["stat
  * start (copy to show), or `null` once the browser has it; the attempt then runs on the server
  * (`AuthAttempt`), and a page that would not open cancels it.
  */
-export async function startAuth(method: AuthMethod, purpose: AuthPurpose): Promise<string | null> {
+export async function startAuth(
+  method: AuthMethod,
+  purpose: AuthPurpose,
+  hint?: { readonly provider: AccountProvider; readonly email?: string },
+): Promise<string | null> {
   const shell = window.aftermathShell;
-  const r = await call((c) => c.AuthStart({ method, purpose }));
+  const r = await call((c) =>
+    c.AuthStart({ method, purpose, ...(hint === undefined ? {} : { provider: hint.provider, ...(hint.email === undefined ? {} : { email: hint.email }) }) }),
+  );
   if (!r.ok || shell?.openAuthUrl === undefined) {
     const reason = r.ok ? undefined : (r.error as { reason?: unknown }).reason;
     return (typeof reason === "string" ? START_FAILURE_COPY[reason] : undefined) ?? COPY_START_FAILED;

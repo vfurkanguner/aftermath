@@ -23,22 +23,29 @@ const EMAIL_SHAPE = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\
 const unavailable = (): Response => page(404, "Sign-in unavailable", "<p>Email links are not turned on for this server.</p>");
 const expiredRequest = (): Response => page(400, "Sign-in expired", "<p>This sign-in took too long or did not start here. Start again from Aftermath.</p>");
 
-const formPage = (sealed: string, message = ""): Response =>
+const formPage = (sealed: string, message = "", email = ""): Response =>
   page(
     message === "" ? 200 : 400,
     "Email me a link",
     `${message === "" ? "" : `<p>${escapeHtml(message)}</p>`}
 <form method="post" action="/email/start">
 <input type="hidden" name="request" value="${escapeHtml(sealed)}">
-<input type="email" name="email" required maxlength="${EMAIL_MAX}" autocomplete="email" placeholder="you@example.com" aria-label="Email address">
+<input type="email" name="email" required maxlength="${EMAIL_MAX}" autocomplete="email" placeholder="you@example.com" aria-label="Email address" value="${escapeHtml(email)}">
 <button type="submit">Send the link</button>
 </form>`,
   );
 
-/** The address form for a pending request (`/authorize?provider=email`). */
+/**
+ * `/authorize?provider=email`: the address form for a pending request, or, with a well-formed
+ * `login_hint` (the address the app's sign-in screen took), the link sent at once.
+ */
 export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Response> => {
   if (!offered(ctx.env, "email")) return unavailable();
-  return formPage(await sealRequest(ctx, request));
+  const sealed = await sealRequest(ctx, request);
+  const hint = normalizeEmail(ctx.url.searchParams.get("login_hint") ?? "");
+  if (hint === "") return formPage(sealed);
+  if (hint.length > EMAIL_MAX || !EMAIL_SHAPE.test(hint)) return formPage(sealed, "", hint.slice(0, EMAIL_MAX));
+  return sendLink(ctx, request, hint);
 };
 
 /** `GET /email?request=…` from the sign-in page. */
@@ -65,6 +72,11 @@ export const emailStart = async (ctx: Ctx): Promise<Response> => {
   if (form === null || request === null) return expiredRequest();
   const email = normalizeEmail(form.get("email") ?? "");
   if (email.length > EMAIL_MAX || !EMAIL_SHAPE.test(email)) return formPage(sealed!, "That does not look like an email address.");
+  return sendLink(ctx, request, email);
+};
+
+/** Sends a sign-in link for `request` to `email` (rate limited per address and per client IP). */
+const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<Response> => {
 
   const tooMany = (): Response => page(429, "Too many links", "<p>Too many sign-in links were asked for. Wait a few minutes, then try again.</p>");
   if (ctx.env.EMAIL_IP_LIMITER !== undefined && !(await ctx.env.EMAIL_IP_LIMITER.limit({ key: `email:${clientIp(ctx.request)}` })).success) return tooMany();

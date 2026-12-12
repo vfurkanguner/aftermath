@@ -77,6 +77,8 @@ interface World {
   readonly forms: URLSearchParams[];
   /** Who the next authorize signs in as. */
   next: { sub: string; email: string };
+  /** The discovery's `aftermath_providers` (absent unless a test sets it). */
+  providers?: unknown;
 }
 
 interface Rig {
@@ -139,6 +141,7 @@ const worker = (world: World) =>
         subject_types_supported: ["public"],
         id_token_signing_alg_values_supported: ["ES256"],
         code_challenge_methods_supported: ["S256"],
+        aftermath_providers: world.providers,
       });
     }
     if (url === `${WORKER}/jwks`) return Response.json({ keys: [{ ...keys.publicKey.export({ format: "jwk" }), kid: KID, alg: "ES256", use: "sig" }] });
@@ -256,8 +259,12 @@ const follow = async (rig: Rig, jar: Jar, start: string): Promise<{ status: numb
   throw new Error("no page");
 };
 
-const startUrl = (rig: Rig, method: "account" | "passkey", purpose: "sign-in" | "link-account" = "sign-in") =>
-  Effect.runPromise(rig.auth.start(method, purpose)).then((r) => r.url);
+const startUrl = (
+  rig: Rig,
+  method: "account" | "passkey",
+  purpose: "sign-in" | "link-account" = "sign-in",
+  hint?: { provider?: "apple" | "google" | "email"; email?: string },
+) => Effect.runPromise(rig.auth.start(method, purpose, hint)).then((r) => r.url);
 const startFails = (rig: Rig, method: "account" | "passkey", purpose: "sign-in" | "link-account" = "sign-in") =>
   Effect.runPromise(Effect.flip(rig.auth.start(method, purpose))).then((e) => e.reason);
 const options = (rig: Rig) => Effect.runPromise(rig.auth.options);
@@ -313,6 +320,34 @@ describe("sign-in through the auth Worker", () => {
     expect(rig.posted).toEqual([{ type: "account-token", refreshToken: kept }]);
     // Never on disk: not the refresh token, not the ID token's email claim as a token, nothing.
     expect(onDisk(rig).includes(Buffer.from(kept!))).toBe(false);
+  });
+
+  it("hands the sign-in screen's way in to the Worker: provider, and an email link's address", async () => {
+    rig = await makeRig();
+    const google = await follow(rig, new Jar(), await startUrl(rig, "account", "sign-in", { provider: "google", email: "ignored@example.com" }));
+    expect(google.authorize!.searchParams.get("provider")).toBe("google");
+    expect(google.authorize!.searchParams.has("login_hint")).toBe(false);
+    await Effect.runPromise(rig.auth.signOut);
+
+    const email = await follow(rig, new Jar(), await startUrl(rig, "account", "sign-in", { provider: "email", email: " ada@example.com " }));
+    expect(email.authorize!.searchParams.get("provider")).toBe("email");
+    expect(email.authorize!.searchParams.get("login_hint")).toBe("ada@example.com");
+    await Effect.runPromise(rig.auth.signOut);
+
+    // No way picked (Settings' plain Sign in): the Worker's own page, as before.
+    const plain = await follow(rig, new Jar(), await startUrl(rig, "account"));
+    expect(plain.authorize!.searchParams.has("provider")).toBe(false);
+  });
+
+  it("lists the ways in the Worker's discovery offers, read once", async () => {
+    rig = await makeRig();
+    rig.world.providers = ["google", "email", "magic"];
+    expect((await options(rig)).providers).toBeUndefined();
+    await expect.poll(async () => (await options(rig!)).providers).toEqual(["google", "email"]);
+    const reads = rig.world.calls.filter((c) => c === DISCOVERY).length;
+    await options(rig);
+    await settle();
+    expect(rig.world.calls.filter((c) => c === DISCOVERY).length).toBe(reads);
   });
 
   it("writes this Mac's directory row with a rotated token, and sign-out deletes it and revokes the token", async () => {

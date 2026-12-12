@@ -5,6 +5,7 @@
  */
 import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor-icons/react/lib";
 import { AlarmIcon } from "@phosphor-icons/react/Alarm";
+import { AppleLogoIcon } from "@phosphor-icons/react/AppleLogo";
 import { ArchiveIcon } from "@phosphor-icons/react/Archive";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
@@ -96,6 +97,7 @@ import { ImageIcon } from "@phosphor-icons/react/Image";
 import { ImageSquareIcon } from "@phosphor-icons/react/ImageSquare";
 import { InfoIcon } from "@phosphor-icons/react/Info";
 import { KanbanIcon } from "@phosphor-icons/react/Kanban";
+import { EnvelopeSimpleIcon } from "@phosphor-icons/react/EnvelopeSimple";
 import { KeyIcon } from "@phosphor-icons/react/Key";
 import { LaptopIcon } from "@phosphor-icons/react/Laptop";
 import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
@@ -337,6 +339,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   model: CpuIcon,
   activity: PulseIcon,
   quota: GaugeIcon,
+  apple: AppleLogoIcon,
+  mail: EnvelopeSimpleIcon,
 };
 
 /**

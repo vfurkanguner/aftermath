@@ -211,10 +211,34 @@ test("onboarding-sign-in-fake-worker", async () => {
 
   // Sign in: optional ("Skip for now"), and through the Worker in the browser.
   await expect(page.getByTestId("onboarding-skip")).toHaveText("Skip for now");
-  await expect(page.getByTestId("onboarding-sign-in-state")).toHaveAttribute("data-signed-in", "false");
+  // The sign-in screens: Apple, Google and an email link (the fake Worker lists no ways in: all show).
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start", { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-apple")).toHaveText("Continue with Apple");
+  await expect(page.getByTestId("sign-in-google")).toHaveText("Continue with Google");
+  await expect(page.getByTestId("sign-in-email")).toHaveText("Continue with email");
   await shot(page, "sign-in-step");
+
+  // Email: the address (checked here first), then "Check your email" for it; back out again.
+  await page.getByTestId("sign-in-email").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "email");
+  await page.getByTestId("sign-in-email-input").fill("not-an-address");
+  await page.getByTestId("sign-in-send-link").click();
+  await expect(page.getByTestId("sign-in-email-input")).toHaveAttribute("aria-invalid", "true");
+  await shot(page, "sign-in-email");
+  const beforeEmail = (await capturedUrls(a)).length;
+  await page.getByTestId("sign-in-email-input").fill("ada@example.com");
+  await page.getByTestId("sign-in-send-link").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "check", { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-check-email")).toHaveText("ada@example.com");
+  await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(beforeEmail);
+  await shot(page, "sign-in-check-email");
+  await page.getByTestId("sign-in-other-email").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "email");
+  await page.getByTestId("sign-in-other-way").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
+
   const before = (await capturedUrls(a)).length;
-  await page.getByTestId("onboarding-sign-in").click();
+  await page.getByTestId("sign-in-google").click();
   await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   await expect(page.getByTestId("onboarding-sign-in-pending")).toBeVisible({ timeout: UI_MS });
   issuer.setNextLogin("owner");

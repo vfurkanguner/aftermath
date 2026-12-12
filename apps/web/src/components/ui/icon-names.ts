@@ -180,6 +180,9 @@ export const ICON_NAMES = [
   "model",
   "activity",
   "quota",
+  // Sign-in: the Apple logo (Sign in with Apple) and an email link.
+  "apple",
+  "mail",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

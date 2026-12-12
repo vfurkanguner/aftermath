@@ -51,6 +51,26 @@ describe("email links", () => {
     expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com", email_verified: true });
   });
 
+  it("with the app's login_hint, the link goes out at once; a malformed hint only fills the form", async () => {
+    const w = await setup();
+    const { verifier, challenge } = await pkce();
+    const base = { client_id: "aftermath-desktop", redirect_uri: DESKTOP_REDIRECT, response_type: "code", scope: "openid email", state: "st", code_challenge: challenge, code_challenge_method: "S256", provider: "email" };
+    const odd = await w.call(w.authorizeQuery({ ...base, login_hint: "not-an-address" }));
+    expect(odd.status).toBe(200);
+    expect(await odd.text()).toContain('value="not-an-address"');
+    expect(w.mail).toHaveLength(0);
+
+    const sent = await w.call(w.authorizeQuery({ ...base, login_hint: " Ada@Example.com " }));
+    expect(sent.status).toBe(200);
+    expect(await sent.text()).toContain("Check your inbox");
+    expect(w.mail).toHaveLength(1);
+    expect(w.mail[0]).toMatchObject({ to: "ada@example.com" });
+    const used = await w.form("/email/verify", { token: linkToken(w) });
+    const to = new URL(used.headers.get("location")!);
+    const tokens = (await (await w.exchange(to.searchParams.get("code")!, verifier)).json()) as { id_token: string };
+    expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com" });
+  });
+
   it("work once", async () => {
     const w = await setup();
     const { challenge } = await pkce();

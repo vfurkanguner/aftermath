@@ -195,6 +195,11 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The Google "G" (Continue with Google): its own four colours, the same on every theme. */
+  --brand-google-blue: #4285f4;
+  --brand-google-green: #34a853;
+  --brand-google-yellow: #fbbc05;
+  --brand-google-red: #ea4335;
   /* Account avatars: calm fills, readable under white initials in both schemes. */
   --avatar-1: #3f9d5b;
   --avatar-2: #3b82c4;
@@ -549,6 +554,10 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-brand-google-blue: var(--brand-google-blue);
+  --color-brand-google-green: var(--brand-google-green);
+  --color-brand-google-yellow: var(--brand-google-yellow);
+  --color-brand-google-red: var(--brand-google-red);
   --color-avatar-fg: var(--avatar-fg);
   --color-knob: var(--knob);
   --color-terminal-bg: var(--terminal-bg);

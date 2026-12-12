@@ -12,7 +12,7 @@ export const authHandlersLayer = AuthRpcs.toLayer(
   Effect.gen(function* () {
     const auth = yield* AuthService;
     return {
-      AuthStart: ({ method, purpose }) => auth.start(method, purpose ?? "sign-in").pipe(dbBoundary("AuthStart")),
+      AuthStart: ({ method, purpose, provider, email }) => auth.start(method, purpose ?? "sign-in", { provider, email }).pipe(dbBoundary("AuthStart")),
       AuthCancel: () => auth.cancel.pipe(dbBoundary("AuthCancel")),
       AuthState: () => auth.state.pipe(dbBoundaryStream("AuthState")),
       AuthAttempt: () => auth.attempt.pipe(dbBoundaryStream("AuthAttempt")),

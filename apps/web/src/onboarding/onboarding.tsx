@@ -172,7 +172,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
     ) : step === "project" ? (
       <ProjectStep />
     ) : step === "sign-in" ? (
-      <SignInStep />
+      <SignInStep options={options} />
     ) : (
       <PhoneStep options={options} onSignIn={accountSignIn ? () => go("sign-in") : null} />
     );
