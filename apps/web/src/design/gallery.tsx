@@ -235,10 +235,14 @@ function ColorFoundation() {
           <div key={hue} data-testid={`ds-hue-${hue}`} data-hue={hue} className={`flex items-center gap-2 rounded-lg px-3 py-2 text-ui-sm font-medium ${HUE_TINT[hue]} ${HUE_TEXT[hue]}`}>
             <ColorDot hue={hue} />
             {hue}
-            <Badge hue={hue} className="ml-auto">
-              Label
-            </Badge>
           </div>
+        ))}
+      </div>
+      <div data-testid="ds-hue-badges" className="flex flex-wrap items-center gap-2">
+        {HUES.map((hue) => (
+          <Badge key={hue} hue={hue}>
+            {hue}
+          </Badge>
         ))}
       </div>
       <div data-testid="ds-tinted-icons" className="flex flex-col gap-3">

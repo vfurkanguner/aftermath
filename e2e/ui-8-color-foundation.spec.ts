@@ -42,6 +42,15 @@ test("ds-color-every-theme", async () => {
   const minimum: Record<string, number> = {};
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
+    // A theme switch starts colour transitions (Badge's `transition-[color]`): measure once they end.
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime ?? 0)))
+          .map((a) => a.finished.catch(() => undefined)),
+      ),
+    );
     // Each element's text colour on its own background, as RGB through a canvas (resolves color-mix).
     const pairs = await page.evaluate(() => {
       const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
@@ -60,7 +69,7 @@ test("ds-color-every-theme", async () => {
         });
       return {
         hues: read('[data-testid^="ds-hue-"]', "hue"),
-        badges: read('[data-testid="ds-palette"] [data-slot="badge"]', "badge"),
+        badges: read('[data-testid="ds-hue-badges"] [data-slot="badge"]', "badge"),
         tiles: read('[data-testid="ds-tinted-icons"] [data-slot="tinted-icon"]', "tile"),
         avatars: read('[data-testid="ds-avatars"] [data-slot="avatar"]', "avatar"),
       };

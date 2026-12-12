@@ -289,7 +289,9 @@ describe("token-check: every theme defines the tokens", () => {
         const tint = over(resolveColor(`--hue-${hue}-bg`, vars), surface);
         const onTint = contrast(fg, tint);
         // Text (a badge, an avatar's initials) on the tint; an icon (TintedIcon) needs 3:1, text more.
-        expect(onTint, `${theme.id} ${hue} text on its tint`).toBeGreaterThanOrEqual(4.5);
+        // 4.6, not 4.5: this resolver rounds differently from the browser (mist's orange measured
+        // 4.50 here and 4.4996 in Chromium), so the floor keeps a margin.
+        expect(onTint, `${theme.id} ${hue} text on its tint`).toBeGreaterThanOrEqual(4.6);
         expect(onTint, `${theme.id} ${hue} icon on its tint`).toBeGreaterThanOrEqual(3);
         expect(contrast(fg, surface), `${theme.id} ${hue} on --surface`).toBeGreaterThanOrEqual(4.5);
         // The tint is a tint: visibly apart from the surface, yet quiet.
