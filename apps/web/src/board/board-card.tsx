@@ -1,4 +1,4 @@
-import type { BoardCard as BoardCardData, BoardColumn } from "@aftermath/contracts";
+import { type BoardCard as BoardCardData, type BoardColumn, priorityOf } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { countCardRender, useBoardAutoRounds, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
@@ -246,6 +246,8 @@ export const BoardCard = memo(function BoardCard({
           onOpenChange={setMenuOpen}
           onOpenCard={openFromMenu}
           onClosed={onMenuClosed}
+          priority={priorityOf(card)}
+          type={card.type ?? null}
         />
       </div>
       {/* The card's next step, when it has one: a compact row of its own under the face. */}

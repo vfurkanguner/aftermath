@@ -218,6 +218,28 @@ test("outcomeMetrics: red events and reverts in the window, culprits as fix-forw
   expect(outcomeLines(outcomeMetrics({ since, until, findings: [], events: [], cards: [] }))).toEqual([]);
 });
 
+test("card fields: bug cards of the window, traced to the merges that caused them when known", () => {
+  const since = T("2026-12-11T00:00:00.000Z");
+  const until = T("2026-12-12T23:00:00.000Z");
+  const o = outcomeMetrics({
+    since,
+    until,
+    findings: [],
+    events: [event({ opened: true, mainRedCardId: "red", cardTitle: "main is red", culprits: [{ cardId: "c1", title: "One" }] })],
+    cards: [
+      { cardId: "red", title: "main is red", reverted: false, revertedAt: null, type: "bug", createdAt: "2026-12-12T01:00:00.000Z" },
+      { cardId: "b2", title: "Owner's bug", reverted: false, revertedAt: null, type: "bug", createdAt: "2026-12-12T02:00:00.000Z" },
+      { cardId: "old", title: "Old bug", reverted: false, revertedAt: null, type: "bug", createdAt: "2026-12-01T02:00:00.000Z" },
+      { cardId: "f", title: "Feature", reverted: false, revertedAt: null, type: "feature", createdAt: "2026-12-12T02:00:00.000Z" },
+    ],
+  });
+  expect(o.bugs).toEqual([
+    { cardId: "red", title: "main is red", causedBy: [{ cardId: "c1", title: "One" }] },
+    { cardId: "b2", title: "Owner's bug", causedBy: [] },
+  ]);
+  expect(outcomeLines(o)).toContain("Bugs: 2 bug cards, 1 traced to the merge that caused it: “main is red” ← “One”.");
+});
+
 test("culpritsOf: the merged cards whose merge commit is among the merges", () => {
   const cards = [
     { id: "c1", title: "One", mergedSha: "1".repeat(40) },

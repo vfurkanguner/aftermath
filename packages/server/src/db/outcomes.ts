@@ -176,8 +176,10 @@ export const listMainRed = (projectId: string) =>
       readonly sha: string;
       readonly opened: number;
       readonly cardTitle: string | null;
+      readonly mainRedCardId: string | null;
       readonly culprits: string;
-    }>`SELECT at, source, sha, opened, card_title AS cardTitle, culprits FROM main_red_events WHERE project_id = ${projectId}`;
+    }>`SELECT at, source, sha, opened, card_title AS cardTitle, main_red_card_id AS mainRedCardId, culprits
+      FROM main_red_events WHERE project_id = ${projectId}`;
     return rows.map(
       (r): MainRedEvent => ({
         at: r.at,
@@ -185,6 +187,7 @@ export const listMainRed = (projectId: string) =>
         sha: r.sha,
         opened: Number(r.opened) === 1,
         cardTitle: r.cardTitle,
+        mainRedCardId: r.mainRedCardId,
         culprits: parseCulprits(r.culprits),
       }),
     );

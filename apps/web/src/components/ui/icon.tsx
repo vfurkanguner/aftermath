@@ -27,7 +27,12 @@ import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
 import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
 import { BugIcon } from "@phosphor-icons/react/Bug";
 import { CalendarDotsIcon } from "@phosphor-icons/react/CalendarDots";
+import { BroomIcon } from "@phosphor-icons/react/Broom";
 import { CardsIcon } from "@phosphor-icons/react/Cards";
+import { CellSignalHighIcon } from "@phosphor-icons/react/CellSignalHigh";
+import { CellSignalLowIcon } from "@phosphor-icons/react/CellSignalLow";
+import { CellSignalMediumIcon } from "@phosphor-icons/react/CellSignalMedium";
+import { CellSignalNoneIcon } from "@phosphor-icons/react/CellSignalNone";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
 import { CaretLeftIcon } from "@phosphor-icons/react/CaretLeft";
 import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
@@ -132,6 +137,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react/ShieldCheck";
 import { ShieldWarningIcon } from "@phosphor-icons/react/ShieldWarning";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/SidebarSimple";
 import { SkipForwardIcon } from "@phosphor-icons/react/SkipForward";
+import { SirenIcon } from "@phosphor-icons/react/Siren";
 import { SparkleIcon } from "@phosphor-icons/react/Sparkle";
 import { SquareIcon } from "@phosphor-icons/react/Square";
 import { SquareHalfIcon } from "@phosphor-icons/react/SquareHalf";
@@ -313,6 +319,13 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   web: GlobeIcon,
   bug: BugIcon,
   tool: WrenchIcon,
+  priorityUrgent: SirenIcon,
+  priorityHigh: CellSignalHighIcon,
+  priorityMedium: CellSignalMediumIcon,
+  priorityLow: CellSignalLowIcon,
+  priorityNone: CellSignalNoneIcon,
+  feature: SparkleIcon,
+  chore: BroomIcon,
   mcp: PlugIcon,
   stream: BroadcastIcon,
   computer: LaptopIcon,

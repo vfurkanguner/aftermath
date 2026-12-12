@@ -1,6 +1,7 @@
 import {
   type BoardMetrics,
   type BoardReports,
+  CARD_PRIORITY_LABELS,
   type CardMetrics,
   durationText,
   type MetricsLinkKey,
@@ -181,6 +182,30 @@ export const riskRows = (m: BoardMetrics) =>
       perCard: r.costPerFinishedCardUsd === null ? "—" : usdText(r.costPerFinishedCardUsd),
       spent: usdText(r.costUsd),
     }));
+
+/**
+ * Card fields: cards and time to start per priority (urgent → none), only the priorities that have
+ * cards ("—": none started yet).
+ */
+export const priorityRows = (m: BoardMetrics) =>
+  (m.aggregates.byPriority ?? [])
+    .filter((p) => p.cards > 0)
+    .map((p) => ({
+      priority: p.priority,
+      label: CARD_PRIORITY_LABELS[p.priority],
+      cards: p.cards,
+      started: p.started,
+      median: p.timeToStart.medianMs === null ? "—" : durationText(p.timeToStart.medianMs),
+      p90: p.timeToStart.p90Ms === null ? "—" : durationText(p.timeToStart.p90Ms),
+    }));
+
+/** Card fields: the window's bug cards, each with the merged cards it was traced to (none: not known). */
+export const bugRows = (m: BoardMetrics) =>
+  (m.aggregates.outcomes?.bugs ?? []).map((b) => ({
+    cardId: b.cardId,
+    title: b.title,
+    causedBy: b.causedBy,
+  }));
 
 /** The cards behind a number (`behind[key]`), in that order; a deleted card's row is kept (not openable). */
 export const cardsBehind = (m: BoardMetrics, key: string): CardMetrics[] => {

@@ -1,6 +1,7 @@
 import {
   type BoardOutcomes,
   type BrokeLaterCard,
+  type BugAfterMerge,
   type CardMetrics,
   type FindingOutcome,
   type FindingOutcomeCounts,
@@ -44,6 +45,8 @@ export interface MainRedEvent {
   readonly opened: boolean;
   /** The nightly's "main is red" card's title, when it has one. */
   readonly cardTitle: string | null;
+  /** Card fields: that card's id, when it has one (its bug is traced to `culprits`). Absent: unknown. */
+  readonly mainRedCardId?: string | null;
   readonly culprits: ReadonlyArray<Culprit>;
 }
 
@@ -90,7 +93,9 @@ const tracedBy = (e: MainRedEvent): string =>
 export const outcomeMetrics = (p: {
   readonly findings: ReadonlyArray<FindingRow>;
   readonly events: ReadonlyArray<MainRedEvent>;
-  readonly cards: ReadonlyArray<Pick<CardMetrics, "cardId" | "title" | "reverted" | "revertedAt">>;
+  readonly cards: ReadonlyArray<
+    Pick<CardMetrics, "cardId" | "title" | "reverted" | "revertedAt"> & Partial<Pick<CardMetrics, "type" | "createdAt">>
+  >;
   readonly since: number | null;
   readonly until: number | null;
 }): BoardOutcomes => {
@@ -111,8 +116,30 @@ export const outcomeMetrics = (p: {
     traced: events.filter((e) => e.culprits.length > 0).length,
     brokeLater: [...broke.values()],
     findings: findingCounts(p.findings.filter((f) => inPeriod(f.at, p.since, p.until))),
+    bugs: bugsAfterMerge(p.cards, p.events, p.since, p.until),
   };
 };
+
+/**
+ * Card fields: the bug cards made in the window, each traced to the merged cards that caused it
+ * when known: a "main is red" card to the merges main went red after (its red events' culprits).
+ */
+export const bugsAfterMerge = (
+  cards: ReadonlyArray<Pick<CardMetrics, "cardId" | "title"> & Partial<Pick<CardMetrics, "type" | "createdAt">>>,
+  events: ReadonlyArray<MainRedEvent>,
+  since: number | null,
+  until: number | null,
+): ReadonlyArray<BugAfterMerge> =>
+  cards
+    .filter((c) => c.type === "bug" && inPeriod(c.createdAt ?? null, since, until))
+    .map((c) => {
+      const causedBy = new Map<string, Culprit>();
+      for (const e of events) {
+        if ((e.mainRedCardId ?? null) !== c.cardId) continue;
+        for (const culprit of e.culprits) if (culprit.cardId !== c.cardId) causedBy.set(culprit.cardId, culprit);
+      }
+      return { cardId: c.cardId, title: c.title, causedBy: [...causedBy.values()] };
+    });
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 const NAMED_MAX = 5;
@@ -133,6 +160,16 @@ export const outcomeLines = (o: BoardOutcomes): string[] => {
     const shown = o.brokeLater.slice(0, NAMED_MAX).map((c) => `“${c.title}” (${c.why === "reverted" ? "reverted" : `fix-forward, ${c.by ?? "traced"}`})`);
     const more = o.brokeLater.length > NAMED_MAX ? ` and ${o.brokeLater.length - NAMED_MAX} more` : "";
     lines.push(`Broke later: ${shown.join(", ")}${more}.`);
+  }
+  const bugs = o.bugs ?? [];
+  if (bugs.length > 0) {
+    const traced = bugs.filter((b) => b.causedBy.length > 0);
+    const shown = traced
+      .slice(0, NAMED_MAX)
+      .map((b) => `“${b.title}” ← ${b.causedBy.map((c) => `“${c.title}”`).join(", ")}`);
+    lines.push(
+      `Bugs: ${plural(bugs.length, "bug card")}, ${traced.length} traced to the merge that caused it${shown.length > 0 ? `: ${shown.join("; ")}` : ""}.`,
+    );
   }
   const worked = o.findings.filter((f) => f.raised > 0);
   if (worked.length > 0) {

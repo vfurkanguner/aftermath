@@ -214,3 +214,15 @@ describe("findingRounds: a finding's state across rounds", () => {
     expect(findingRounds(report)).toEqual(["new", "not-fixed", "not-fixed"]);
   });
 });
+
+describe("card fields: Urgent cards sit at the top of Needs you", () => {
+  test("urgent rows first, the rest in board order", () => {
+    const cards = [
+      boardCard({ id: "a", badge: "failed" }),
+      boardCard({ id: "b", badge: "failed", priority: "urgent" }),
+      boardCard({ id: "c", badge: "interrupted" }),
+      boardCard({ id: "d", badge: "interrupted", priority: "urgent" }),
+    ];
+    expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "d", "a", "c"]);
+  });
+});

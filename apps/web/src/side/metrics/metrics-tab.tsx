@@ -18,6 +18,8 @@ import {
   panelNumbers,
   problemRows,
   riskRows,
+  priorityRows,
+  bugRows,
   setReportTaskEnabled,
   stallRows,
 } from "@/data/board-metrics";
@@ -73,6 +75,8 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
   const numbers = panelNumbers(m);
   const stalls = stallRows(m);
   const risks = riskRows(m);
+  const priorities = priorityRows(m);
+  const bugs = bugRows(m);
   const findings = findingRows(m);
   const problems = problemRows(m);
   const opened = open === null ? null : cardsBehind(m, open);
@@ -126,6 +130,53 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
               ))}
             </tbody>
           </table>
+        </section>
+      )}
+      {priorities.length === 0 ? null : (
+        <section aria-label="Time to start by priority" data-testid="metrics-priority" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Time to start by priority</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Priority</th>
+                <th className="px-2 py-1 text-right font-normal">Cards</th>
+                <th className="px-2 py-1 text-right font-normal">Started</th>
+                <th className="px-2 py-1 text-right font-normal">Median wait</th>
+              </tr>
+            </thead>
+            <tbody>
+              {priorities.map((p) => (
+                <tr key={p.priority} data-testid="metrics-priority-row" data-priority={p.priority} title={`p90 ${p.p90}`}>
+                  <td className="px-2 py-1 text-text">{p.label}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.cards}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.started}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.median}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {bugs.length === 0 ? null : (
+        <section aria-label="Bugs" data-testid="metrics-bugs" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Bugs</h3>
+          <ul className="flex flex-col">
+            {bugs.map((b) => (
+              <li key={b.cardId} data-testid="metrics-bug" data-traced={b.causedBy.length > 0 ? "true" : "false"}>
+                <button
+                  type="button"
+                  title="Open the card"
+                  onClick={() => openCardTarget(b.cardId, m.projectId)}
+                  className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left text-ui-sm hover:bg-surface-2"
+                >
+                  <span className="min-w-0 truncate text-text">{b.title}</span>
+                  <span className="text-ui-xs text-text-muted">
+                    {b.causedBy.length === 0 ? "Cause not traced" : `Caused by ${b.causedBy.map((c) => `“${c.title}”`).join(", ")}`}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
       {findings.length === 0 ? null : (

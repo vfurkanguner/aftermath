@@ -193,6 +193,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           yield* engine.changed(projectId);
           return yield* board.cardView(cardId);
         }).pipe(Effect.provideContext(db), dbBoundary("SetCardRisk")),
+      // Card fields (owner only): the card's priority (Urgent included) and type.
+      SetCardFields: ({ cardId, priority, type }) =>
+        board
+          .setFields({ cardId, priority, type, by: "by the owner" })
+          .pipe(Effect.provideContext(db), dbBoundary("SetCardFields")),
       UndoStart: ({ cardId, runId }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => engine.undo(cardId, runId, actor)),

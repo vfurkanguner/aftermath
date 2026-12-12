@@ -158,6 +158,10 @@ export const BOARD_TOOL_NAMES = [
   "board_finding_outcome",
   // 2026-12-12: a card's agent reports a problem with its task or its environment.
   "board_report_problem",
+  // 2026-12-12 (card fields): a card's agent sets its own card's type, and a bug card records the
+  // regression test that proves its fix.
+  "board_set_type",
+  "board_record_bug_test",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -197,6 +201,67 @@ export const FINDING_OUTCOMES = ["fixed", "skipped"] as const;
 export const PROBLEM_TOOL_NAME = "board_report_problem";
 /** Its full tool name, as the approval gate sees it. */
 export const PROBLEM_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROBLEM_TOOL_NAME}`;
+/*
+ * Card fields (owner decisions 2026-12-11): how urgent a card is (`priority`) and what kind of work
+ * it is (`type`). The dispatcher starts ready To do cards by priority, then rank; a card waiting
+ * long enough is raised one level (aging). Only the owner and the harness set Urgent. A bug is done
+ * only with a regression test that fails before its fix and passes after (`BugProof`); a chore is
+ * expected to change no behaviour and may take the risk policy's light path.
+ */
+export const CARD_PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
+export const CardPriority = Schema.Literals(CARD_PRIORITIES);
+export type CardPriority = typeof CardPriority.Type;
+export const CARD_PRIORITY_LABELS: Readonly<Record<CardPriority, string>> = {
+  urgent: "Urgent",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+  none: "No priority",
+};
+/** The default of an owner's or a chat's card (a follow-up card: `low`). */
+export const DEFAULT_CARD_PRIORITY: CardPriority = "medium";
+/** 0 for Urgent … 4 for No priority: lower starts first. */
+export const priorityIndex = (p: CardPriority): number => CARD_PRIORITIES.indexOf(p);
+export const CARD_TYPES = ["bug", "feature", "chore"] as const;
+export const CardType = Schema.Literals(CARD_TYPES);
+export type CardType = typeof CardType.Type;
+export const CARD_TYPE_LABELS: Readonly<Record<CardType, string>> = { bug: "Bug", feature: "Feature", chore: "Chore" };
+/** What each type means (the drawer's hint, the agent's tool). */
+export const CARD_TYPE_COPY: Readonly<Record<CardType, string>> = {
+  bug: "something that should work is broken",
+  feature: "new or changed behaviour",
+  chore: "refactoring, tests, docs or infrastructure: no behaviour change",
+};
+/**
+ * The heading that starts a card run's type section (the type ask, a bug's regression-test rule, a
+ * chore's note): its own last paragraph, after the task.
+ */
+export const CARD_TYPE_HEADING = "Card type:";
+/** An agent may set every priority but this one (the owner and the harness only). */
+export const AGENT_PRIORITY_REFUSED_COPY = "Only the owner sets Urgent: pick high, medium, low or none.";
+/** The card's agent sets its own card's type (`CardType`), whatever "Let agents manage cards" says. */
+export const TYPE_TOOL_NAME = "board_set_type";
+export const TYPE_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${TYPE_TOOL_NAME}`;
+/** A bug card's agent records the regression test that fails before its fix and passes after. */
+export const BUG_TEST_TOOL_NAME = "board_record_bug_test";
+export const BUG_TEST_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${BUG_TEST_TOOL_NAME}`;
+/** Each field of a `BugProof` is cut to this many characters. */
+export const BUG_PROOF_FIELD_MAX = 1_000;
+/**
+ * A bug card's proof (agent output: render as text only): the test (`path` in the card's change,
+ * plus its name), the command that runs it, and what it printed before the fix (failing) and after
+ * (passing).
+ */
+export const BugProof = Schema.Struct({
+  testFile: Schema.String,
+  testName: Schema.String,
+  command: Schema.String,
+  failedBefore: Schema.String,
+  passedAfter: Schema.String,
+  recordedAt: Schema.String,
+});
+export type BugProof = typeof BugProof.Type;
+
 /** What a reported problem is about: the environment's parts, then the task itself. */
 export const PROBLEM_KINDS = ["browser", "mcp", "dependencies", "sandbox", "tool", "network", "environment", "task"] as const;
 export type ProblemKind = (typeof PROBLEM_KINDS)[number];
@@ -1107,9 +1172,25 @@ export const BoardCard = Schema.Struct({
   harnessCard: Schema.optionalKey(Schema.String),
   /** Risk policy: the card's level and why. Absent: never read (no review started) and not raised. */
   risk: Schema.optionalKey(CardRisk),
+  /** Card fields: how urgent the card is. Absent: `DEFAULT_CARD_PRIORITY`. */
+  priority: Schema.optionalKey(CardPriority),
+  /**
+   * Card fields: in To do only, the priority the dispatcher uses when aging raised it (one level
+   * above `priority`, after `PRIORITY_AGING_MS` waiting). Absent: not raised.
+   */
+  agedPriority: Schema.optionalKey(CardPriority),
+  /** Card fields: what kind of work it is. Absent: not set yet (the agent infers it at its first run). */
+  type: Schema.optionalKey(CardType),
+  /** Card fields: a bug card's recorded regression test (`BugProof`). Absent: none recorded. */
+  bugProof: Schema.optionalKey(BugProof),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+/** Card fields: a To do card waiting this long is raised one level by the dispatcher (never to Urgent). */
+export const PRIORITY_AGING_MS = 48 * 60 * 60_000;
+/** The card's priority as the board reads it (absent: the default). */
+export const priorityOf = (card: { readonly priority?: CardPriority | undefined }): CardPriority =>
+  card.priority ?? DEFAULT_CARD_PRIORITY;
 /** `BoardCard.attentionNote`'s longest length, in characters. */
 export const ATTENTION_NOTE_MAX = 300;
 
@@ -1577,10 +1658,19 @@ export const CardMetrics = Schema.Struct({
    * Absent on a row recorded before the risk policy.
    */
   risk: Schema.optionalKey(Schema.NullOr(RiskLevel)),
+  /** Card fields: the card's priority and type (absent on a row recorded before them; no type: not set). */
+  priority: Schema.optionalKey(CardPriority),
+  type: Schema.optionalKey(Schema.NullOr(CardType)),
+  /**
+   * Card fields: from its last entry into To do before its first start (else its creation) to that
+   * start (its first move into In progress); null: never started. Absent on older rows.
+   */
+  timeToStartMs: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** True: the card is gone; this is its last `card_metrics` row (appended when it was deleted). */
   recorded: Schema.Boolean,
 });
 export type CardMetrics = typeof CardMetrics.Type;
+
 
 /** A duration's median and 90th percentile over the cards that have it (null: none has). */
 export const MetricsSpread = Schema.Struct({
@@ -1589,6 +1679,16 @@ export const MetricsSpread = Schema.Struct({
   p90Ms: Schema.NullOr(NonNegativeInt),
 });
 export type MetricsSpread = typeof MetricsSpread.Type;
+
+/** Card fields: one priority's cards and how long they waited to start (Metrics). */
+export const PriorityMetrics = Schema.Struct({
+  priority: CardPriority,
+  cards: NonNegativeInt,
+  /** Of them, the ones that started. */
+  started: NonNegativeInt,
+  timeToStart: MetricsSpread,
+});
+export type PriorityMetrics = typeof PriorityMetrics.Type;
 
 export const StallReasonCount = Schema.Struct({
   reason: Schema.String,
@@ -1646,6 +1746,17 @@ export const BrokeLaterCard = Schema.Struct({
 });
 export type BrokeLaterCard = typeof BrokeLaterCard.Type;
 
+/**
+ * Card fields: a bug card of the window, and the merged cards it was traced to when that is known
+ * (a "main is red" card: the merges main went red after).
+ */
+export const BugAfterMerge = Schema.Struct({
+  cardId: Schema.String,
+  title: Schema.String,
+  causedBy: Schema.Array(Schema.Struct({ cardId: Schema.String, title: Schema.String })),
+});
+export type BugAfterMerge = typeof BugAfterMerge.Type;
+
 export const BoardOutcomes = Schema.Struct({
   /** Nights the whole e2e suite found main red (one per main commit). */
   mainRedNightly: NonNegativeInt,
@@ -1659,6 +1770,8 @@ export const BoardOutcomes = Schema.Struct({
   brokeLater: Schema.Array(BrokeLaterCard),
   /** blocker → nit, every severity (blocker and major never leave an approve: 0). */
   findings: Schema.Array(FindingOutcomeCounts),
+  /** Card fields: the window's bug cards, each traced to the merges that caused it when known. Absent: not read. */
+  bugs: Schema.optionalKey(Schema.Array(BugAfterMerge)),
 });
 export type BoardOutcomes = typeof BoardOutcomes.Type;
 
@@ -1709,6 +1822,8 @@ export const BoardMetricsAggregates = Schema.Struct({
   behind: Schema.Record(Schema.String, Schema.Array(Schema.String)),
   /** Risk policy: first-pass yield and cost split by risk level, light → strict (every level, even with no card). */
   byRisk: Schema.Array(RiskLevelMetrics),
+  /** Card fields: cards and time-to-start per priority, urgent → none (every priority). Absent on older reads. */
+  byPriority: Schema.optionalKey(Schema.Array(PriorityMetrics)),
   /** 2026-12-12: outcomes in the window (what broke after a merge, what findings came to). Absent: not read. */
   outcomes: Schema.optionalKey(BoardOutcomes),
   /** 2026-12-12: problems card agents reported in the window, newest first. Absent: not read. */
@@ -1947,6 +2062,19 @@ export const BoardRpcs = RpcGroup.make(
    */
   Rpc.make("SetCardRisk", {
     payload: { cardId: Schema.String, raised: Schema.NullOr(RiskLevel) },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * Card fields (the owner's only): sets the card's priority and/or type (absent: unchanged; a null
+   * type clears it, for the agent to infer again). The dispatcher reads them at its next pass.
+   */
+  Rpc.make("SetCardFields", {
+    payload: {
+      cardId: Schema.String,
+      priority: Schema.optionalKey(CardPriority),
+      type: Schema.optionalKey(Schema.NullOr(CardType)),
+    },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
   }),

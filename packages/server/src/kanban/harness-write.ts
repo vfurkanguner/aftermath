@@ -26,6 +26,7 @@ import {
   problemRepeated,
 } from "./problem-reports.js";
 import { rankAt } from "./ranks.js";
+import { HARNESS_CARD_FIELDS } from "./card-fields.js";
 
 /**
  * A failure classified `harness` (`harness-failures.ts`), where it happened. A `transient` one
@@ -122,6 +123,8 @@ export const openHarnessCard = (
       model: card.model,
       permissionMode: card.permissionMode,
       accountId: card.accountId,
+      // Card fields: the harness's own cards are urgent bugs.
+      ...HARNESS_CARD_FIELDS,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* CardActivity.add(opened.value.id, p.openedLine);
