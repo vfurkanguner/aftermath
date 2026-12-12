@@ -94,7 +94,11 @@ writeFileSync(join(output, "report.json"), JSON.stringify({ schemaVersion: "repo
 process.exit(ok ? 0 : 1);
 `,
   );
-  execFileSync("git", ["add", "tools/told-report.mjs"], { cwd: e.repo });
+  // Risk policy (2026-12-12): the fixture's implement run writes only `card.txt`, which the
+  // built-in default reads as docs only, i.e. light (Review → Merge, no Test). This test is about
+  // Review → Test, so the project's policy (read at the card's base) makes every path normal.
+  writeFileSync(join(e.repo, ".aftermath-risk.json"), `${JSON.stringify({ default: "normal" })}\n`);
+  execFileSync("git", ["add", "tools/told-report.mjs", ".aftermath-risk.json"], { cwd: e.repo });
   execFileSync("git", ["commit", "-q", "-m", "told-report"], { cwd: e.repo });
   const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: "node tools/told-report.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
