@@ -27,7 +27,7 @@ export class FakeAppServer {
   closed = false;
 
   constructor() {
-    this.on("initialize", () => ({ userAgent: "codex-fake/0.0.0" }));
+    this.on("initialize", () => ({ userAgent: "codex_cli_rs/0.140.1 (Mac OS 26.1; arm64) aftermath" }));
     this.on("thread/start", () => ({ thread: { id: "codex-thread-1" } }));
     this.on("turn/start", () => ({ turn: { id: "codex-turn-1", status: "inProgress" } }));
     this.on("turn/interrupt", () => ({}));

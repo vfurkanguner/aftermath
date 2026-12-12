@@ -306,6 +306,91 @@ describe("Codex adapter against a fake app-server", () => {
   });
 });
 
+describe("Codex adapter: what the gate sees, and the sandbox failing closed", () => {
+  /** A turn that asks to change `changes` (item/started first, or not at all), then completes. */
+  const fileChangeTurn = (server: FakeAppServer, changes: ReadonlyArray<string> | null, decisions: unknown[]) =>
+    server.on("turn/start", () => {
+      later(async () => {
+        const base = { threadId: "codex-thread-1", turnId: "codex-turn-1" };
+        if (changes !== null) {
+          server.notify("item/started", { ...base, item: { type: "fileChange", id: "f1", changes: changes.map((path) => ({ path })) } });
+        }
+        decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1", grantRoot: "/repo" }));
+        server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
+      });
+      return { turn: { id: "codex-turn-1" } };
+    });
+
+  test("a change of several files asks the gate once per path; one refusal declines the change", async () => {
+    const server = new FakeAppServer();
+    const decisions: unknown[] = [];
+    fileChangeTurn(server, ["/repo/src/a.ts", "/home/.zshrc"], decisions);
+    const asks: ToolAsk[] = [];
+    const ctx = ctxOf(
+      {
+        approve: (ask) =>
+          Effect.sync(() => {
+            asks.push(ask);
+            return ((ask.input as { file_path: string }).file_path.startsWith("/repo/") ? "allow" : "deny") as ApproveOutcome;
+          }),
+      },
+      asks,
+    );
+    await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctx));
+    expect(asks.map((a) => [a.toolCallId, a.toolName, (a.input as { file_path: string }).file_path])).toEqual([
+      ["f1", "Edit", "/repo/src/a.ts"],
+      ["f1#1", "Edit", "/home/.zshrc"],
+    ]);
+    expect(decisions).toEqual([{ decision: "decline" }]);
+  });
+
+  test("a change whose paths are unknown is declined without asking (never judged by its grant root)", async () => {
+    const server = new FakeAppServer();
+    const decisions: unknown[] = [];
+    fileChangeTurn(server, null, decisions);
+    const asks: ToolAsk[] = [];
+    await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf({}, asks)));
+    expect(asks).toEqual([]);
+    expect(decisions).toEqual([{ decision: "decline" }]);
+  });
+
+  test("a Codex too old for permission profiles refuses a sandboxed turn, and still runs an unsandboxed one", async () => {
+    for (const userAgent of ["codex_cli_rs/0.137.9 (Mac OS 26.1; arm64)", "no version here"]) {
+      const server = happyTurn(new FakeAppServer()).on("initialize", () => ({ userAgent }));
+      const exit = await Effect.runPromiseExit(
+        Stream.runCollect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf())),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(JSON.stringify(exit)).toContain("sandbox-unavailable");
+      expect(server.requests("thread/start")).toHaveLength(0);
+      expect(server.requests("turn/start")).toHaveLength(0);
+    }
+    const old = happyTurn(new FakeAppServer()).on("initialize", () => ({ userAgent: "codex_cli_rs/0.120.0" }));
+    const events = await collect(makeCodexAdapter({ spawnServer: old.spawn, baseEnv: {} }).startTurn(ctxOf({ sandbox: null })));
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+  });
+
+  test("a thread Codex reports as unconfined (or writable for a read-only turn) is refused before any turn", async () => {
+    for (const [over, sandbox] of [
+      [{}, { type: "dangerFullAccess" }],
+      [{ planMode: true }, { type: "workspaceWrite", writableRoots: ["/repo"] }],
+    ] as const) {
+      const server = happyTurn(new FakeAppServer()).on("thread/start", () => ({ thread: { id: "codex-thread-1" }, sandbox }));
+      const exit = await Effect.runPromiseExit(
+        Stream.runCollect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf(over))),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(JSON.stringify(exit)).toContain("sandbox-unavailable");
+      expect(server.requests("turn/start")).toHaveLength(0);
+      expect(server.closed).toBe(true);
+    }
+    // The sandbox it asked for: runs.
+    const ok = happyTurn(new FakeAppServer()).on("thread/start", () => ({ thread: { id: "codex-thread-1" }, sandbox: { type: "workspaceWrite" } }));
+    const events = await collect(makeCodexAdapter({ spawnServer: ok.spawn, baseEnv: {} }).startTurn(ctxOf()));
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+  });
+});
+
 describe("codexEnv", () => {
   const base = { PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", OPENAI_API_KEY: "sk-leak", CODEX_HOME: "/other" };
 

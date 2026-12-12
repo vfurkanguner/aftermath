@@ -7,6 +7,7 @@ import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { AgentRegistry } from "../agents/registry.js";
 import { makeSealer } from "../auth/sealed.js";
+import * as Accounts from "../db/accounts.js";
 import { dbLayer } from "../db/client.js";
 import { AccountService } from "./account-service.js";
 import { CodexKeys, codexKeysLayer } from "./codex-keys.js";
@@ -63,6 +64,24 @@ describe("CodexKeys: a Codex account's OpenAI API key", () => {
         expect(yield* Effect.promise(() => source()!(codex))).toBe(KEY);
         expect(yield* keys.set("codex-default", "")).toEqual({ set: false });
         expect(yield* Effect.promise(() => source()!(codex))).toBeNull();
+      }),
+    );
+  });
+
+  test("removing the account deletes its sealed key: a removed account keeps no secret", async () => {
+    await withKeys(true, (keys, source) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = new Date().toISOString();
+        yield* sql`INSERT INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+          VALUES ('codex-b', 'codex', 'Codex B', NULL, 0, 0, ${now})`;
+        KINDS["codex-b"] = "codex";
+        yield* keys.set("codex-b", KEY);
+        yield* keys.set("codex-default", KEY);
+        yield* Accounts.markRemoved("codex-b", now);
+        const rows = yield* sql<{ account_id: string }>`SELECT account_id FROM account_api_keys ORDER BY account_id`;
+        expect(rows.map((r) => r.account_id)).toEqual(["codex-default"]);
+        expect(yield* Effect.promise(() => source()!({ id: "codex-b", kind: "codex", configDir: null }))).toBeNull();
       }),
     );
   });

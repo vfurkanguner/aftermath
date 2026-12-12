@@ -30,7 +30,7 @@ import {
   type TurnContext,
 } from "@aftermath/contracts";
 import { Effect, type Schema, Stream } from "effect";
-import { codexPolicy, commandAsk, fileChangeAsk, rateLimitSignals, TurnMapper } from "./map.js";
+import { CODEX_PROFILE, codexPolicy, commandAsk, fileChangeAsk, rateLimitSignals, TurnMapper } from "./map.js";
 import {
   type ApprovalDecision,
   CLIENT_NAME,
@@ -146,6 +146,50 @@ const defaultSpawn = (req: SpawnRequest): CodexChild => {
     },
     ...(child.pid === undefined ? {} : { pid: child.pid }),
   };
+};
+
+/** Permission profiles (a sandboxed turn's confinement, read denies included) need this Codex. */
+export const MIN_PROFILE_VERSION: ReadonlyArray<number> = [0, 138, 0];
+export const CODEX_TOO_OLD_MESSAGE =
+  "This Codex is too old to run a sandboxed turn (it needs 0.138 or later for permission profiles). Update the Codex CLI, or turn the sandbox off for this chat.";
+export const CODEX_SANDBOX_MISMATCH_MESSAGE =
+  "Codex did not apply this turn's sandbox (a sandbox_mode in your Codex config.toml wins over it). Remove sandbox_mode there, or turn the sandbox off for this chat.";
+
+/** `codex_cli_rs/0.140.1 (Mac OS 26.1; arm64) …` → [0, 140, 1]; null when there is no version. */
+export const codexVersionOf = (userAgent: unknown): ReadonlyArray<number> | null => {
+  if (typeof userAgent !== "string") return null;
+  const match = /\/(\d+)\.(\d+)\.(\d+)/.exec(userAgent);
+  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+};
+
+export const versionAtLeast = (version: ReadonlyArray<number> | null, min: ReadonlyArray<number>): boolean => {
+  if (version === null) return false;
+  for (let i = 0; i < min.length; i++) {
+    const a = version[i] ?? 0;
+    const b = min[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return true;
+};
+
+/**
+ * The sandbox Codex says the thread got (`thread/start` / `thread/resume` report it): a sandboxed
+ * turn refuses full access, and a read-only one (plan mode, review) refuses writes. Not reported:
+ * the profile applies (the version check above stands for it).
+ */
+export const assertEffectiveSandbox = (ctx: Pick<TurnContext, "planMode" | "sandbox" | "disallowedTools">, result: unknown): void => {
+  const policy = codexPolicy(ctx);
+  if (policy.profile === undefined || typeof result !== "object" || result === null) return;
+  const sandbox = (result as Record<string, unknown>)["sandbox"];
+  const type =
+    typeof sandbox === "string" ? sandbox : typeof sandbox === "object" && sandbox !== null ? (sandbox as Record<string, unknown>)["type"] : undefined;
+  if (type === undefined) return;
+  const readOnly = (policy.profile["permissions"] as Record<string, { extends?: string }> | undefined)?.[CODEX_PROFILE]?.extends === ":read-only";
+  const full = type === "dangerFullAccess" || type === "danger-full-access";
+  const writes = type === "workspaceWrite" || type === "workspace-write";
+  if (full || (readOnly && writes)) {
+    throw new AgentError({ message: CODEX_SANDBOX_MISMATCH_MESSAGE, reason: "sandbox-unavailable" });
+  }
 };
 
 export const CODEX_MISSING_MESSAGE = "The Codex CLI is not installed (install it in Settings › Accounts).";
@@ -308,9 +352,10 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       child.transport.onClose(() => opts.onChildExited?.(pid));
     }
     const client = new RpcClient(child.transport);
-    await client.request("initialize", {
+    const init = await client.request<{ userAgent?: unknown }>("initialize", {
       clientInfo: { name: CLIENT_NAME, title: CLIENT_TITLE, version: opts.version ?? "0.0.0" },
     });
+    versions.set(client, codexVersionOf(init?.userAgent));
     client.notify("initialized");
     // The picker's catalog: read once, from the first connection that answers (never blocks).
     if (models === null) {
@@ -326,6 +371,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     }
     return client;
   };
+  /** Each connection's Codex version, from `initialize` (null: not reported or not parsable). */
+  const versions = new WeakMap<RpcClient, ReadonlyArray<number> | null>();
   /** `model/list`'s catalog once read; null before (or after a failed read), so the next connection asks. */
   let models: ReadonlyArray<{ id: string; label: string }> | "loading" | null = null;
   /** "Default" (Codex's own choice) first, then the account's catalog. */
@@ -358,8 +405,15 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (method === FILE_CHANGE_APPROVAL) {
         const p = params as unknown as FileChangeApprovalParams;
         const paths = pendingPaths.get(p.itemId) ?? [];
-        const outcome = await Effect.runPromise(turn.ctx.approve(fileChangeAsk(p, paths)));
-        return { decision: decisionOf(outcome) };
+        // Paths unknown (no `item/started` for it yet): nothing the gate could classify. Refused.
+        if (paths.length === 0) return { decision: "decline" satisfies ApprovalDecision };
+        // Every path is the gate's to judge (outside the cwd, a rule or config file): one ask
+        // each, and the change goes through only when all of them are allowed.
+        for (let index = 0; index < paths.length; index++) {
+          const outcome = await Effect.runPromise(turn.ctx.approve(fileChangeAsk(p, paths, index)));
+          if (decisionOf(outcome) !== "accept") return { decision: "decline" satisfies ApprovalDecision };
+        }
+        return { decision: "accept" satisfies ApprovalDecision };
       }
       throw new RpcError(`unsupported request ${method}`, -32601);
     });
@@ -431,19 +485,37 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         wire(ctx.threadId, session);
       }
       const s = session;
+      // C0 §2 fails closed: a sandboxed turn's confinement is its permission profile, which an
+      // older Codex ignores (it would run the commands unconfined). Refused, never run without it.
+      const policy = codexPolicy(ctx);
+      if (policy.profile !== undefined && !versionAtLeast(versions.get(s.client) ?? null, MIN_PROFILE_VERSION)) {
+        closeSession(ctx.threadId);
+        throw new AgentError({ message: CODEX_TOO_OLD_MESSAGE, reason: "sandbox-unavailable" });
+      }
       const bridged = s.bridge === null ? {} : s.bridge.config((ctx.turnToolServers ?? []).map((t) => t.name));
       const params = threadParams(ctx, bridged, key !== null);
       if (s.codexThreadId === null) {
         if (ctx.resumeSessionId !== null) {
           try {
             const resumed = await s.client.request<ThreadStartResult>("thread/resume", { ...params, threadId: ctx.resumeSessionId });
+            assertEffectiveSandbox(ctx, resumed);
             s.codexThreadId = resumed.thread.id;
           } catch (error) {
+            if (error instanceof AgentError) {
+              closeSession(ctx.threadId);
+              throw error;
+            }
             const message = error instanceof Error ? error.message : "resume failed";
             throw new AgentError({ message, ...(RESUME_NOT_FOUND.test(message) ? { resumeNotFound: true } : {}) });
           }
         } else {
           const startedThread = await s.client.request<ThreadStartResult>("thread/start", params);
+          try {
+            assertEffectiveSandbox(ctx, startedThread);
+          } catch (error) {
+            closeSession(ctx.threadId);
+            throw error;
+          }
           s.codexThreadId = startedThread.thread.id;
         }
       }

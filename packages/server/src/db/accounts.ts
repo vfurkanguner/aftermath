@@ -108,10 +108,19 @@ export const rename = (id: string, name: string) =>
     yield* sql`UPDATE accounts SET name = ${name} WHERE id = ${id}`;
   }).pipe(Effect.asVoid);
 
+/**
+ * A soft delete. A Codex account's sealed OpenAI API key (`account_api_keys`, 0068) goes with it
+ * at once, in the same transaction: a removed account keeps no secret.
+ */
 export const markRemoved = (id: string, at: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE accounts SET removed_at = ${at} WHERE id = ${id} AND removed_at IS NULL`;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE accounts SET removed_at = ${at} WHERE id = ${id} AND removed_at IS NULL`;
+        yield* sql`DELETE FROM account_api_keys WHERE account_id = ${id}`;
+      }),
+    );
   }).pipe(Effect.asVoid, Effect.orDie);
 
 /** `credentialWarning` `undefined` leaves the stored flag alone. */

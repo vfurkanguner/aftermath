@@ -101,14 +101,15 @@ export const commandAsk = (params: CommandApprovalParams) => ({
 });
 
 /**
- * A file change approval as the gate reads it: an `Edit` of the first file the item changes (the
- * gate's outside-cwd check reads `file_path`), with every path listed.
+ * One path of a file change approval as the gate reads it: an `Edit` of that file (the gate's
+ * outside-cwd, rule-file and config checks read `file_path`), with every path of the change listed.
+ * A change of several files is asked once per path (`index`); the first ask keeps the item's id.
  */
-export const fileChangeAsk = (params: FileChangeApprovalParams, paths: ReadonlyArray<string>) => ({
-  toolCallId: params.itemId,
+export const fileChangeAsk = (params: FileChangeApprovalParams, paths: ReadonlyArray<string>, index = 0) => ({
+  toolCallId: index === 0 ? params.itemId : `${params.itemId}#${index}`,
   toolName: CODEX_TOOL_NAMES.fileChange,
   input: {
-    file_path: paths[0] ?? params.grantRoot ?? "",
+    file_path: paths[index] ?? "",
     paths: [...paths],
     ...(params.reason === undefined || params.reason === null ? {} : { description: params.reason }),
   } satisfies Json,
