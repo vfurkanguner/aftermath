@@ -50,6 +50,9 @@ import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
+
+/** The host answered a signed request with `Aftermath-Refusal: unpaired`: this pairing is gone (final). */
+class HostUnpaired extends Error {}
 /**
  * Remote final wave I1: set (to the sign-out's ISO time) before a sign-out unpairs this Mac, cleared
  * once every host paired before then is unpaired and its pin and device key deleted. While set, the
@@ -455,7 +458,7 @@ const makeLink = (
   const register = async (): Promise<void> => {
     const { socket, route } = await connect(true, false);
     const body = JSON.stringify(signBinding(deviceKey, row.deviceId, noiseStatic.publicKey));
-    const answer = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const answer = await new Promise<{ status: number; text: string; refusal: unknown }>((resolve, reject) => {
       const req = httpRequest(
         {
           createConnection: (() => socket) as never,
@@ -473,7 +476,7 @@ const makeLink = (
             text += c;
             if (text.length > NOISE_ANSWER_MAX) req.destroy();
           });
-          res.once("end", () => resolve({ status: res.statusCode ?? 0, text }));
+          res.once("end", () => resolve({ status: res.statusCode ?? 0, text, refusal: res.headers[HEADER_REFUSAL.toLowerCase()] }));
           res.once("error", reject);
         },
       );
@@ -481,6 +484,10 @@ const makeLink = (
       req.once("error", reject);
       req.end(body);
     }).finally(() => socket.destroy());
+    // The host ended this device (revoked, or its account): it drew the refusal with this device's own,
+    // ended key. Over Noise the handshake of an ended static is dropped silently, so this signed
+    // registration is where the client learns it (as the plaintext upgrade's `unpaired` did).
+    if (answer.status === HTTP_UNAUTHORIZED && answer.refusal === REFUSAL_UNPAIRED) throw new HostUnpaired();
     if (answer.status !== HTTP_OK) throw new DialError({ reason: "refused" });
     let parsed: { pub?: unknown; sig?: unknown } = {};
     try {
@@ -542,6 +549,7 @@ const makeLink = (
       verified = await dial(true);
     } catch (e) {
       if (e instanceof IdentityChanged) return { kind: "final", state: "identity-changed" };
+      if (e instanceof HostUnpaired) return { kind: "final", state: "removed" };
       if (e instanceof ClockSkew) return { kind: "down", wasOnline: false, skew: true };
       return { kind: "down", wasOnline: false };
     }
