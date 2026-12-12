@@ -1611,7 +1611,15 @@ test("pairing-unreachable-says-why", async () => {
   await expect(help).toContainText("firewall");
   await expect(help).toContainText("client isolation");
   await expect(help).toContainText("Tailscale");
-  await expect(b.page.getByTestId("pairing-open-local-network")).toHaveText(COPY_OPEN_LOCAL_NETWORK);
+  // UI 14: the Local Network check carries its Settings button unless macOS is known to allow it
+  // (`allowed`: ruled out, nothing to open). This Mac's state depends on the run's network.
+  const localNetwork = b.page.locator('[data-testid="pairing-check"][data-check="local-network"]');
+  await expect(localNetwork).toHaveCount(1);
+  if ((await localNetwork.getAttribute("data-status")) === "ok") {
+    await expect(b.page.getByTestId("pairing-open-local-network")).toHaveCount(0);
+  } else {
+    await expect(b.page.getByTestId("pairing-open-local-network")).toHaveText(COPY_OPEN_LOCAL_NETWORK);
+  }
   await screenshot(b.page, t, "b-unreachable");
   evidence(t, { address: `127.0.0.1:${port}`, result: await result.textContent() });
 });
