@@ -13,6 +13,7 @@
  * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's write roots.
  */
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   type AccountContext,
   type AccountRecipe,
@@ -26,7 +27,7 @@ import {
   SANDBOX_ENV_KEYS,
   type TurnContext,
 } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect, type Schema, Stream } from "effect";
 import { codexPolicy, commandAsk, fileChangeAsk, rateLimitSignals, TurnMapper } from "./map.js";
 import {
   type ApprovalDecision,
@@ -45,6 +46,7 @@ import {
   type UserInput,
 } from "./protocol.js";
 import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
+import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
 
 export * from "./map.js";
 export * from "./protocol.js";
@@ -153,6 +155,10 @@ interface Session {
   codexThreadId: string | null;
   /** The running turn: its Codex turn id and how it hears notifications and approvals. */
   turn: ActiveTurn | null;
+  /** The loopback MCP server carrying the turns' in-process tools (`tool-bridge.ts`); null: none. */
+  readonly bridge: ToolBridge | null;
+  /** Codex's `mcpToolCall` items started and not yet asked about, per `server/tool`: the ask's id. */
+  readonly mcpItems: Map<string, string[]>;
 }
 
 interface ActiveTurn {
@@ -221,18 +227,21 @@ export const turnInput = (ctx: Pick<TurnContext, "input">): ReadonlyArray<UserIn
   ];
 };
 
-/** Turn-scoped stdio MCP servers as Codex `mcp_servers` config. */
-const mcpConfig = (ctx: TurnContext): Record<string, unknown> | undefined => {
-  const servers: Record<string, unknown> = {};
+/**
+ * Turn-scoped stdio MCP servers and the bridged in-process tool servers (`bridged`: their
+ * `mcp_servers` entries, from `ToolBridge.config`) as Codex `mcp_servers` config.
+ */
+const mcpConfig = (ctx: TurnContext, bridged: Record<string, unknown>): Record<string, unknown> | undefined => {
+  const servers: Record<string, unknown> = { ...bridged };
   for (const [name, server] of Object.entries(ctx.turnMcpServers ?? {})) {
     servers[name] = { command: server.command, args: [...server.args], env: { ...server.env } };
   }
   return Object.keys(servers).length === 0 ? undefined : { mcp_servers: servers };
 };
 
-export const threadParams = (ctx: TurnContext): ThreadStartParams => {
+export const threadParams = (ctx: TurnContext, bridged: Record<string, unknown> = {}): ThreadStartParams => {
   const policy = codexPolicy(ctx);
-  const config = mcpConfig(ctx);
+  const config = mcpConfig(ctx, bridged);
   const developer = [
     ctx.planMode === true
       ? "You are in plan mode: read and plan only, change nothing, and end with your plan for the user to approve."
@@ -301,6 +310,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     sessions.delete(threadId);
     session.turn?.end();
     session.client.close();
+    session.bridge?.close();
   };
 
   const wire = (threadId: string, session: Session): void => {
@@ -322,8 +332,29 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     });
     session.client.onClose((why) => {
       if (sessions.get(threadId) === session) sessions.delete(threadId);
+      session.bridge?.close();
       session.turn?.end(new AgentError({ message: why === "closed" ? "Codex stopped" : why }));
     });
+  };
+
+  /**
+   * A bridged tool call as the gate reads it (`mcp__<server>__<tool>`, as Claude's): allowed, or
+   * refused with the owner's words. No running turn: refused.
+   */
+  const bridgeGate = async (
+    session: Session | undefined,
+    call: { readonly server: string; readonly tool: string; readonly input: Record<string, unknown> },
+  ): Promise<{ readonly allow: true } | { readonly allow: false; readonly message: string }> => {
+    const turn = session?.turn;
+    if (session === undefined || turn === null || turn === undefined) return { allow: false, message: "No turn is running." };
+    const key = `${call.server}/${call.tool}`;
+    const queue = session.mcpItems.get(key) ?? [];
+    const toolCallId = queue.shift() ?? `bridge-${randomUUID()}`;
+    const outcome = await Effect.runPromise(
+      turn.ctx.approve({ toolCallId, toolName: `mcp__${call.server}__${call.tool}`, input: call.input as Schema.Json }),
+    );
+    if (outcome === "allow" || (typeof outcome === "object" && "answers" in outcome)) return { allow: true };
+    return { allow: false, message: typeof outcome === "object" && "denyMessage" in outcome ? outcome.denyMessage : "The user denied this tool call." };
   };
 
   /** The paths a file change item touches (from its `item/started`), for its approval's ask. */
@@ -343,12 +374,24 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       }
       if (session === undefined) {
         const client = await connect(ctx.account, ctx.cwd, env, ctx.threadId);
-        session = { client, accountId: ctx.account.id, envKey, codexThreadId: null, turn: null };
+        const mcpItems = new Map<string, string[]>();
+        // Every call runs the running turn's tool, after that turn's gate allowed it.
+        let holder: Session | undefined;
+        const bridge =
+          (ctx.turnToolServers ?? []).length === 0
+            ? null
+            : await startToolBridge(
+                () => holder?.turn?.ctx.turnToolServers,
+                (call) => bridgeGate(holder, call),
+              );
+        session = { client, accountId: ctx.account.id, envKey, codexThreadId: null, turn: null, bridge, mcpItems };
+        holder = session;
         sessions.set(ctx.threadId, session);
         wire(ctx.threadId, session);
       }
       const s = session;
-      const params = threadParams(ctx);
+      const bridged = s.bridge === null ? {} : s.bridge.config((ctx.turnToolServers ?? []).map((t) => t.name));
+      const params = threadParams(ctx, bridged);
       if (s.codexThreadId === null) {
         if (ctx.resumeSessionId !== null) {
           try {
@@ -371,6 +414,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         codexTurnId: null,
         interrupted: false,
         push: (method, raw) => {
+          // A bridged tool's call: its item id becomes the id of the gate's ask for it.
+          if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "mcpToolCall") {
+            const item = raw["item"];
+            const key = `${String(item["server"])}/${String(item["tool"])}`;
+            s.mcpItems.set(key, [...(s.mcpItems.get(key) ?? []), String(item["id"])]);
+          }
           if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
             const item = raw["item"];
             const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
