@@ -294,6 +294,17 @@ describe("cloud hosts: usage and spend limits", () => {
     expect((await t.beat(t.controlToken(), {})).status).toBe(400);
   });
 
+  it("the heartbeat answer carries the Claude sign-in switch: off unless CLOUD_SUBSCRIPTION_SIGNIN is on", async () => {
+    const t = await world();
+    await t.create();
+    const off = (await (await t.beat(t.controlToken(), { active: false })).json()) as { subscriptionSignIn: boolean };
+    expect(off.subscriptionSignIn).toBe(false);
+    t.w.env.CLOUD_SUBSCRIPTION_SIGNIN = "yes";
+    expect(((await (await t.beat(t.controlToken(), { active: false })).json()) as { subscriptionSignIn: boolean }).subscriptionSignIn).toBe(false);
+    t.w.env.CLOUD_SUBSCRIPTION_SIGNIN = "on";
+    expect(((await (await t.beat(t.controlToken(), { active: false })).json()) as { subscriptionSignIn: boolean }).subscriptionSignIn).toBe(true);
+  });
+
   it("counts host hours and model spend per host, member and model", async () => {
     const t = await world();
     const { host } = await t.create();

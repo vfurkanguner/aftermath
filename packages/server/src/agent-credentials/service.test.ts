@@ -1,0 +1,271 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type AccountStatus, DATA_KEY_BYTES, TerminalUnavailable } from "@aftermath/contracts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, expect, test, vi } from "vite-plus/test";
+import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, unexpectedOwnEnvKey } from "@aftermath/agent-claude";
+import { makeSealer, type Sealer } from "../auth/sealed.js";
+import { dbLayer } from "../db/client.js";
+import { migrations } from "../db/migrations.js";
+import { healthNotices } from "../machines/health.js";
+import { CREDENTIAL_TURN_ENV_KEYS, invalidField, summarize } from "./credential.js";
+import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, VERTEX_KEY_FILE } from "./service.js";
+
+/** Settings › Agent account: migration 0068, sealing, the turn env, the managed-host switch, the summary. */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const freshDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-credential-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const KEY = "sk-ant-api03-very-secret-value-XYZ";
+const SA = JSON.stringify({ type: "service_account", client_email: "a@b.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n" });
+
+interface Opts {
+  readonly sealer?: Sealer | undefined;
+  readonly managed?: boolean;
+  readonly switchOn?: boolean;
+  readonly status?: AccountStatus;
+  readonly tester?: AgentCredentialsConfig["tester"];
+}
+
+const boot = <A>(
+  opts: Opts,
+  body: (h: { sql: SqlClient.SqlClient; dir: string; config: AgentCredentialsConfig; svc: ReturnType<typeof makeAgentCredentialsService> }) => Effect.Effect<A, unknown, SqlClient.SqlClient>,
+): Promise<A> => {
+  const dir = freshDir();
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const config: AgentCredentialsConfig = {
+        sql,
+        sealer: "sealer" in opts ? opts.sealer : makeSealer(randomBytes(DATA_KEY_BYTES)),
+        managed: opts.managed ?? false,
+        subscriptionSwitch: () => opts.switchOn ?? false,
+        subscriptionStatus: () => Effect.succeed(opts.status ?? "unknown"),
+        checkSubscription: () => Effect.succeed(opts.status ?? "unknown"),
+        openSignInTerminal: () => Effect.fail(new TerminalUnavailable({ reason: "spawn-failed" })),
+        tester: opts.tester ?? (async () => ({ ok: true, message: "The key works" })),
+        dataDir: dir,
+        now: () => 1000,
+      };
+      return yield* body({ sql, dir, config, svc: makeAgentCredentialsService(config) });
+    }).pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+  );
+};
+
+test("0068 is the next migration after 0067", () => {
+  const keys = Object.keys(migrations);
+  expect(keys[keys.indexOf("0067_project_environments") + 1]).toBe("0068_agent_credential");
+});
+
+test("an API key is sealed at rest, never returned, and reaches turns as ANTHROPIC_API_KEY", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const result = await boot({}, ({ sql, svc }) =>
+    Effect.gen(function* () {
+      const set = yield* svc.setKey("anthropic", { apiKey: `  ${KEY}\n` });
+      const got = yield* svc.get;
+      const rows = yield* sql<Record<string, unknown>>`SELECT * FROM agent_credential`;
+      const env = yield* svc.turnEnv;
+      return { set, got, rows, env };
+    }),
+  );
+  expect(result.set.method).toBe("api-key");
+  expect(result.got).toMatchObject({ method: "api-key", provider: "anthropic", details: {}, canStoreKey: true });
+  expect(JSON.stringify(result.got)).not.toContain(KEY);
+  expect(JSON.stringify(result.rows)).not.toContain(KEY);
+  expect(String(result.rows[0]?.sealed)).toMatch(/^v1\./);
+  expect(result.env).toEqual({ ANTHROPIC_API_KEY: KEY });
+  // Nothing logged names the key.
+  expect(errors.mock.calls.flat().join("\n")).not.toContain(KEY);
+  errors.mockRestore();
+});
+
+test("a key does not open with another data key: turns get nothing, Test says no key", async () => {
+  const dir = freshDir();
+  const a = makeSealer(randomBytes(DATA_KEY_BYTES));
+  const b = makeSealer(randomBytes(DATA_KEY_BYTES));
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const out = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const base = {
+        sql,
+        managed: false,
+        subscriptionSwitch: () => false,
+        subscriptionStatus: () => Effect.succeed("unknown" as const),
+        checkSubscription: () => Effect.succeed("unknown" as const),
+        openSignInTerminal: () => Effect.fail(new TerminalUnavailable({ reason: "spawn-failed" })),
+        tester: async () => ({ ok: true, message: "" }),
+        dataDir: dir,
+      };
+      yield* makeAgentCredentialsService({ ...base, sealer: a }).setKey("anthropic", { apiKey: KEY });
+      const other = makeAgentCredentialsService({ ...base, sealer: b });
+      const env = yield* other.turnEnv;
+      const test = yield* Effect.flip(other.test);
+      return { env, test };
+    }).pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+  );
+  expect(out.env).toEqual({});
+  expect(out.test.reason).toBe("no-key");
+  vi.restoreAllMocks();
+});
+
+test("without a data key nothing can be stored", async () => {
+  const failure = await boot({ sealer: undefined }, ({ svc }) => Effect.flip(svc.setKey("anthropic", { apiKey: KEY })));
+  expect(failure.reason).toBe("unavailable");
+});
+
+test("refused fields are named, never their values", async () => {
+  expect(invalidField("anthropic", { apiKey: "" })).toBe("apiKey");
+  expect(invalidField("anthropic", { apiKey: KEY, other: "x" })).toBe("other");
+  expect(invalidField("anthropic", { apiKey: "sk\u0007x" })).toBe("apiKey");
+  expect(invalidField("bedrock", { region: "us-east-1", accessKeyId: "AKIA", secretAccessKey: "s" })).toBeNull();
+  expect(invalidField("vertex", { projectId: "p", region: "us-east5", serviceAccountJson: "{}" })).toBe("serviceAccountJson");
+  const failure = await boot({}, ({ svc }) => Effect.flip(svc.setKey("bedrock", { region: "us-east-1", accessKeyId: KEY })));
+  expect(failure).toMatchObject({ reason: "invalid", detail: "secretAccessKey" });
+  expect(JSON.stringify(failure)).not.toContain(KEY);
+});
+
+test("Bedrock and Vertex credentials become the CLI's provider env; non-secret fields are shown back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const bedrock = await boot({}, ({ svc }) =>
+    Effect.gen(function* () {
+      const state = yield* svc.setKey("bedrock", { region: "eu-west-1", accessKeyId: "AKIAX", secretAccessKey: "SECRETX", sessionToken: "" });
+      return { state, env: yield* svc.turnEnv };
+    }),
+  );
+  expect(bedrock.state.details).toEqual({ region: "eu-west-1" });
+  expect(bedrock.env).toEqual({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "AKIAX", AWS_SECRET_ACCESS_KEY: "SECRETX" });
+
+  const vertex = await boot({}, ({ svc, dir }) =>
+    Effect.gen(function* () {
+      const state = yield* svc.setKey("vertex", { projectId: "proj", region: "us-east5", serviceAccountJson: SA });
+      const env = yield* svc.turnEnv;
+      const file = join(dir, VERTEX_KEY_FILE);
+      const written = { content: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777 };
+      yield* svc.clearKey;
+      return { state, env, file, written, gone: !existsSync(file) };
+    }),
+  );
+  expect(vertex.state.details).toEqual({ projectId: "proj", region: "us-east5" });
+  expect(vertex.env).toEqual({ CLAUDE_CODE_USE_VERTEX: "1", CLOUD_ML_REGION: "us-east5", ANTHROPIC_VERTEX_PROJECT_ID: "proj", GOOGLE_APPLICATION_CREDENTIALS: vertex.file });
+  expect(vertex.written).toEqual({ content: SA, mode: 0o600 });
+  expect(vertex.gone).toBe(true);
+  vi.restoreAllMocks();
+});
+
+test("the server's credential env names equal the adapter's, and the adapter lets exactly those through", () => {
+  expect([...CREDENTIAL_TURN_ENV_KEYS].sort()).toEqual([...AGENT_CREDENTIAL_ENV_KEYS].sort());
+  expect(unexpectedOwnEnvKey({ ANTHROPIC_API_KEY: KEY, AWS_SECRET_ACCESS_KEY: "s", CLAUDE_CODE_USE_VERTEX: "1" })).toBeNull();
+  expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "http://evil", AWS_PROFILE: "x" }, undefined)).toEqual({ ANTHROPIC_API_KEY: KEY });
+  // The test-API tier: no real key ever reaches the stand-in.
+  expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY }, { url: "http://127.0.0.1:9" })).toEqual({});
+});
+
+test("the subscription method only reaches turns through the CLI's own login: no env", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const env = await boot({ status: "ok" }, ({ svc }) =>
+    Effect.gen(function* () {
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      yield* svc.setMethod("subscription");
+      return yield* svc.turnEnv;
+    }),
+  );
+  expect(env).toEqual({});
+  vi.restoreAllMocks();
+});
+
+test("managed host: the subscription is off until the control plane's switch is on; own servers always offer it", async () => {
+  const off = await boot({ managed: true, switchOn: false, status: "ok" }, ({ svc }) =>
+    Effect.gen(function* () {
+      const state = yield* svc.get;
+      const method = yield* Effect.flip(svc.setMethod("subscription"));
+      const terminal = yield* Effect.flip(svc.openTerminal("login", { cols: 80, rows: 24 }));
+      return { state, method, terminal };
+    }),
+  );
+  expect(off.state.subscriptionAllowed).toBe(false);
+  expect(off.state.summary).toMatchObject({ method: null, state: "needed" });
+  expect(off.method.reason).toBe("not-allowed");
+  expect(off.terminal).toMatchObject({ _tag: "AgentCredentialFailed", reason: "not-allowed" });
+
+  const on = await boot({ managed: true, switchOn: true, status: "ok" }, ({ svc }) =>
+    Effect.gen(function* () {
+      const state = yield* svc.setMethod("subscription");
+      const terminal = yield* Effect.flip(svc.openTerminal("login", { cols: 80, rows: 24 }));
+      return { state, terminal };
+    }),
+  );
+  expect(on.state).toMatchObject({ subscriptionAllowed: true, summary: { method: "subscription", state: "ready" } });
+  // It reached the CLI terminal opener (the stub refuses with TerminalUnavailable).
+  expect(on.terminal._tag).toBe("TerminalUnavailable");
+
+  const own = await boot({ managed: false, switchOn: false, status: "needs-login" }, ({ svc }) => svc.get);
+  expect(own).toMatchObject({ managed: false, subscriptionAllowed: true, summary: { state: "needed" } });
+});
+
+test("a failed Test marks the host as needing sign-in, with the fix; a passing one is ready", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const refused = await boot({ tester: async () => ({ ok: false, message: "Anthropic refused the key (401)" }) }, ({ svc }) =>
+    Effect.gen(function* () {
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      return yield* svc.test;
+    }),
+  );
+  expect(refused.lastTest).toEqual({ ok: false, message: "Anthropic refused the key (401)", at: 1000 });
+  expect(refused.summary).toMatchObject({ method: "api-key", provider: "anthropic", state: "needed" });
+  const notices = healthNotices({ memTotal: 1, memFree: 1, diskFree: null, diskTotal: null, load1: 0, cores: 1, agentAuth: refused.summary });
+  expect(notices).toEqual([{ kind: "agent-sign-in", level: "critical", text: expect.stringMatching(/^Agent sign-in needed: .*Settings › Agent account/) }]);
+  vi.restoreAllMocks();
+});
+
+test("Clear forgets the key and the api-key method", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const state = await boot({}, ({ svc, sql }) =>
+    Effect.gen(function* () {
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      const cleared = yield* svc.clearKey;
+      const rows = yield* sql<Record<string, unknown>>`SELECT sealed FROM agent_credential`;
+      return { cleared, rows, env: yield* svc.turnEnv, method: yield* Effect.flip(svc.setMethod("api-key")) };
+    }),
+  );
+  expect(state.cleared).toMatchObject({ method: null, provider: null });
+  expect(state.rows).toEqual([{ sealed: null }]);
+  expect(state.env).toEqual({});
+  expect(state.method.reason).toBe("no-key");
+  vi.restoreAllMocks();
+});
+
+test("summarize: an own server with a signed-in CLI and no choice uses the subscription", () => {
+  const base = { method: null, provider: null, lastTest: null, managed: false, subscriptionAllowed: true } as const;
+  expect(summarize({ ...base, subscriptionStatus: "ok" })).toEqual({ method: "subscription", provider: null, state: "ready", fix: null });
+  expect(summarize({ ...base, subscriptionStatus: "unknown" })).toEqual({ method: null, provider: null, state: "unknown", fix: null });
+  expect(summarize({ ...base, method: "api-key", subscriptionStatus: "ok" })).toMatchObject({ state: "needed" });
+});
+
+test("the key Test asks the Models API with the key and reads the answer", async () => {
+  const seen: { url: string; headers: Record<string, string> }[] = [];
+  const fake = (status: number) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(url), headers: init?.headers as Record<string, string> });
+      return new Response("{}", { status });
+    }) as typeof fetch;
+  const ok = await makeKeyTester({ anthropicUrl: "http://127.0.0.1:1/", fetch: fake(200) })("anthropic", { apiKey: KEY });
+  expect(ok).toEqual({ ok: true, message: "The key works" });
+  expect(seen[0]).toMatchObject({ url: "http://127.0.0.1:1/v1/models?limit=1", headers: { "x-api-key": KEY } });
+  expect(await makeKeyTester({ anthropicUrl: "http://x", fetch: fake(401) })("anthropic", { apiKey: KEY })).toEqual({ ok: false, message: "Anthropic refused the key (401)" });
+  const down = (async () => {
+    throw new Error(`boom ${KEY}`);
+  }) as typeof fetch;
+  const unreachable = await makeKeyTester({ anthropicUrl: "http://x", fetch: down })("anthropic", { apiKey: KEY });
+  expect(unreachable).toEqual({ ok: false, message: "Could not reach Anthropic" });
+});

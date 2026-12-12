@@ -454,6 +454,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     owner,
     members,
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
+    // The host's agents may use the owner's own Claude subscription (off unless switched on).
+    subscriptionSignIn: ctx.env.CLOUD_SUBSCRIPTION_SIGNIN === "on",
   });
 };
 

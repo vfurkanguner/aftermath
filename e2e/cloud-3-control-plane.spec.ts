@@ -285,6 +285,8 @@ test("cloud3-worker-unit-suites", async () => {
     "interrupted creations never leave a host that cannot report in > a create cut off after the volume but before the server is not adopted",
     "interrupted creations never leave a host that cannot report in > a removal while the creation may still be running is refused until the cron has settled it",
     "usage and spend limits > the heartbeat needs the control token; spend of an account that is not the host's counts for its owner",
+    // Agent account: the managed-host Claude sign-in switch, off by default.
+    "usage and spend limits > the heartbeat answer carries the Claude sign-in switch: off unless CLOUD_SUBSCRIPTION_SIGNIN is on",
     // The orphan sweep: only this deployment's servers, on a second sighting; never a volume.
     "lists only its own deployment's servers for the sweep, never another deployment's, never volumes; none without a deployment id",
     "(ids, first boots, orphans) > resources the provider still has for a removed host (a wake still running at removal) are swept by the tick",

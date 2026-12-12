@@ -82,6 +82,8 @@ export {
   isAccountStrippedEnvKey,
   projectEnvFor,
   agentCredentialEnvFor,
+  AGENT_CREDENTIAL_ENV_KEYS,
+  unexpectedOwnEnvKey,
   FAKE_API_KEY,
   childEnvFor,
   childEnvOptionsFor,
