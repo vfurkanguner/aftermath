@@ -83,7 +83,8 @@ test.beforeAll(async () => {
   // Auto mode: the access request must ask anyway.
   threadId = (await threadOf(P(), projectId, "Computer tour", { permissionMode: "auto" })).id;
   // Computer use is for unsandboxed owner chats only (a sandboxed chat never gets the tools).
-  await rpcValue(P(), "SetThreadSandbox", { threadId, sandbox: "off" });
+  const unsandboxed = await rpcValue<{ sandbox: string }>(P(), "SetThreadSandbox", { threadId, sandbox: "off" });
+  expect(unsandboxed.sandbox, "the chat runs unsandboxed (computer use is never offered to a sandboxed one)").toBe("off");
   await openThreadPanel(P(), { id: threadId, title: "Computer tour" });
 });
 
