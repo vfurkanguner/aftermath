@@ -921,6 +921,34 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 13: Settings › Accounts (your Aftermath account, then one card per agent account) and its
+  // Add account flow at the sign-in method step, in every theme.
+  ...DS_THEMES.flatMap((theme) =>
+    (["list", "add"] as const).map(
+      (kind): AuditScreen => ({
+        name: `ui13-accounts-${kind}-${theme.id}`,
+        viewports: ["default"],
+        reach: async ({ page }) => {
+          dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(page, theme);
+          await openSettingsTab(page, "accounts");
+          if (kind === "add") {
+            const panel = page.locator('[data-testid="settings-panel"]');
+            await panel.getByTestId("account-add").click();
+            await panel.getByTestId("account-add-next").click();
+            await panel.getByTestId("account-method-subscription").click();
+            await expect(panel.locator('[data-testid="account-add-panel"][data-step="method"]')).toBeVisible({ timeout: UI_MS });
+          }
+        },
+        leave: async ({ page }) => {
+          await resetScreen(page);
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
+  ),
   // Goals 2: the goals strip (one goal's filter on), Group by goal, and the goal's drawer, in every
   // theme; graphite's strip and lanes at every viewport. The drawer at the default viewport only,
   // as the UI 5 drawer screens (it lies over the toolbar's end). Each screen deletes its goal.
