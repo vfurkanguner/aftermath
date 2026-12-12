@@ -70,10 +70,16 @@ const serverMainPath = (): string => {
   return candidate;
 };
 
+declare const __AFTERMATH_BUILT_AT__: string | undefined;
+/** When this desktop build was made (ISO, baked in by vite.config.ts); "" when unbuilt (tests). */
+const BUILT_AT = typeof __AFTERMATH_BUILT_AT__ === "string" ? __AFTERMATH_BUILT_AT__ : "";
+
 /**
  * The child inherits the full environment (PATH/HOME for spawned CLIs) minus any token and
  * the data dir (the config message carries it). A packaged app strips every `AFTERMATH_*`
  * variable, not a list, so no test switch survives; AFTERMATH_VERSION is set last and wins.
+ * AFTERMATH_BUILT_AT (the build time) lets the server tell a stale build's problem reports
+ * from new ones (`builtBeforeLastFix`).
  */
 const childEnv = (version: string): Record<string, string> => {
   const env: Record<string, string> = {};
@@ -84,7 +90,7 @@ const childEnv = (version: string): Record<string, string> => {
   }
   delete env[TOKEN_ENV];
   delete env[DATA_DIR_ENV];
-  return { ...env, ...selfUpdateEnv(), AFTERMATH_VERSION: version };
+  return { ...env, ...selfUpdateEnv(), AFTERMATH_VERSION: version, ...(BUILT_AT === "" ? {} : { AFTERMATH_BUILT_AT: BUILT_AT }) };
 };
 
 /**

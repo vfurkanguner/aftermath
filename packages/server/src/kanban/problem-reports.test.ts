@@ -16,6 +16,7 @@ import {
   PROBLEM_KIND_INVALID,
   PROBLEM_MESSAGE_EMPTY,
   PROBLEM_REPEAT_WINDOW_MS,
+  builtBeforeLastFix,
   parseProblemInput,
   problemActivityLine,
   problemHarnessTitle,
@@ -207,6 +208,40 @@ test("reports a Done harness card already held do not count again: one new repor
       expect(reopened!.description).not.toContain("(card-2)");
     }),
   );
+});
+
+test("an app built before a Done harness card's fix reopens nothing; a build after it does", async () => {
+  // Harness card -7 (2026-12-12): the installed app, built at 04:53, predated six merged "MCP did
+  // not connect" fixes; its test turns kept failing the same way and reopened the card each round.
+  const t = Date.now() - 60 * MIN;
+  await boot(
+    Effect.gen(function* () {
+      yield* problemReportWrite(yield* card("card-1"), { id: "r1", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t });
+      yield* problemReportWrite(yield* card("card-2"), { id: "r2", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t + MIN });
+      const [first] = yield* harnessCards();
+      yield* Cards.move(first!.id, "done", "z0");
+      const now = Date.now() + MIN;
+      const stale = new Date(t - 60 * MIN).toISOString();
+      yield* problemReportWrite(yield* card("card-3"), { id: "r3", kind: "mcp", message: "stale 1", nowMs: now, builtAt: stale });
+      expect(yield* problemReportWrite(yield* card("card-1"), { id: "r4", kind: "mcp", message: "stale 2", nowMs: now + MIN, builtAt: stale })).toBeNull();
+      expect((yield* harnessCards()).map((c) => c.column)).toEqual(["done"]);
+      // Both reports are still on record (Metrics), only the card stays shut.
+      expect((yield* ProblemReports.listKindSince(projectId, "mcp", new Date(now - MIN).toISOString())).length).toBe(2);
+      // A build made after the fix that still fails: the problem is real, the card opens again.
+      const fresh = new Date(now + MIN).toISOString();
+      expect(yield* problemReportWrite(yield* card("card-2"), { id: "r5", kind: "mcp", message: "fresh", nowMs: now + 2 * MIN, builtAt: fresh })).toBe(
+        problemHarnessTitle("mcp"),
+      );
+    }),
+  );
+});
+
+test("builtBeforeLastFix: only a known build time earlier than a known Done time", () => {
+  expect(builtBeforeLastFix("2026-12-12T01:53:00.000Z", "2026-12-12T10:16:04.000Z")).toBe(true);
+  expect(builtBeforeLastFix("2026-12-12T11:00:00.000Z", "2026-12-12T10:16:04.000Z")).toBe(false);
+  expect(builtBeforeLastFix(null, "2026-12-12T10:16:04.000Z")).toBe(false);
+  expect(builtBeforeLastFix("", "2026-12-12T10:16:04.000Z")).toBe(false);
+  expect(builtBeforeLastFix("2026-12-12T01:53:00.000Z", null)).toBe(false);
 });
 
 test("the task's own problems and reports outside the window open no Harness card", async () => {
