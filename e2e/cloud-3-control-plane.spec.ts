@@ -19,7 +19,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
@@ -31,6 +31,12 @@ import { randomToken, signingKeys, signJwt } from "../infra/auth-worker/src/jose
 import { DIRECTORY_SCOPE, TYP } from "../infra/auth-worker/src/oidc";
 import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
 import { d1 } from "../infra/auth-worker/test/harness";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
+import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
+import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
+import { openSettings } from "./helpers/phase9";
 
 const ROOT = join(import.meta.dirname, "..");
 const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
@@ -329,4 +335,218 @@ test("cloud3-interrupted-create-volume-only-removal-wait-and-departed-spend", as
   const usage = (await (await w.api("/cloud/usage")).json()) as { members: { accountId: string; usd: number }[] };
   expect(usage.members).toEqual([expect.objectContaining({ accountId: w.accountId, usd: 2 })]);
   expect(full.host.state).toBe("waking");
+});
+
+// ---------------------------------------------------------------- the app: Machines and Environment
+
+/*
+ * The desktop app signed in to an account whose control plane (the fake Worker,
+ * `helpers/fake-oidc.ts`) lists cloud hosts. What the person sees: the lifecycle badges, Wake and
+ * Try again, a spend-limit notice, the usage section, one-click Create and Remove; and that a
+ * sleeping host is never dialed (the list, Diagnose and the background links leave it alone) and
+ * never woken by anything but Wake. Then a project's Environment: setup script, variables, a
+ * secret that is never shown, Run setup.
+ */
+
+const DB_FILE = "aftermath.db";
+const SLEEPER = "c-sleepinghost01";
+
+/** A loopback port that counts every connection made to it (a cloud host's endpoint). */
+const countingPort = async (): Promise<{ port: number; connections: () => number; close: () => Promise<void> }> => {
+  let connections = 0;
+  const server = createTcpServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  return { port: (server.address() as AddressInfo).port, connections: () => connections, close: () => new Promise<void>((ok) => server.close(() => ok())) };
+};
+
+/** A cloud host this Mac connected to before (as `ConnectMachine` stores it), at `port`. */
+const seedPairedCloudHost = (dataDir: string, hostId: string, name: string, port: number): void => {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      `INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at, host_noise_pub, machine_kind)
+       VALUES (?, ?, ?, ?, ?, ?, 'owner', ?, ?, 'cloud')`,
+    ).run(
+      hostId,
+      name,
+      Buffer.alloc(32, 9).toString("base64url"),
+      "device-e2e",
+      "not-a-sealed-key",
+      JSON.stringify([{ address: "127.0.0.1", port, kind: "direct" }]),
+      new Date().toISOString(),
+      Buffer.alloc(32, 7).toString("base64url"),
+    );
+  } finally {
+    db.close();
+  }
+};
+
+let instances: Instance[] = [];
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+let hostPort: Awaited<ReturnType<typeof countingPort>> | undefined;
+const p13 = newP13Tracker();
+test.afterEach(async () => {
+  await disposeInstances(instances);
+  instances = [];
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  await hostPort?.close().catch(() => undefined);
+  await disposeP13(p13);
+  browser = undefined;
+  issuer = undefined;
+  hostPort = undefined;
+});
+
+test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
+  test.setTimeout(240_000);
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  hostPort = await countingPort();
+  const a = await launchInstance("A", { env: accountEnv(issuer) });
+  instances.push(a);
+  await signInAccount({ issuer, browser }, a, "owner");
+  seedPairedCloudHost(a.dataDir, SLEEPER, "Team box", hostPort.port);
+  issuer.setCloudHost("owner", {
+    hostId: SLEEPER,
+    name: "Team box",
+    state: "asleep",
+    stateDetail: null,
+    limitsReached: [{ accountId: null, period: "daily", limitUsd: 10, spentUsd: 10.5, resetsAt: Math.floor(Date.UTC(2026, 11, 13) / 1000) }],
+  });
+
+  const panel = await openSettings(a.page, "machines");
+  const section = panel.getByTestId("settings-machines");
+  const row = section.locator(`[data-testid="machine-row"][data-machine-id="${SLEEPER}"]`);
+
+  // Asleep, from the control plane: the badge, the hint (about a minute), Wake and never Open.
+  await expect(row).toHaveAttribute("data-cloud-state", "asleep", { timeout: 30_000 });
+  await expect(row).toHaveAttribute("data-state", "asleep");
+  await expect(row.getByTestId("machine-state")).toHaveText("Asleep");
+  await expect(row.getByTestId("machine-subtitle")).toHaveText("Cloud host · Asleep to save cost. Opening it wakes it (about a minute).");
+  await expect(row.getByTestId("machine-wake")).toHaveText("Wake");
+  await expect(row.getByTestId("machine-open")).toHaveCount(0);
+  // The spend limit reached: a clear notice on the host.
+  await expect(row.getByTestId("machine-limit")).toContainText("Spend limit reached (today: $10.50 of $10.00). New runs wait until");
+  // This month's usage, with disk-only time while asleep.
+  const usage = section.getByTestId("cloud-usage");
+  await expect(usage).toBeVisible({ timeout: UI_MS });
+  await expect(usage.getByTestId("cloud-usage-total")).toHaveText([/Running\s*1\.50 h/, /Asleep \(disk only\)\s*20 h/, /Disk\s*800 GB·h/, /Model spend\s*\$2\.50/]);
+
+  // Diagnose does not dial a sleeping host: it says so and how to wake it.
+  await row.getByTestId("machine-diagnose").click();
+  const diagnosis = a.page.getByTestId("machine-diagnosis");
+  await expect(diagnosis).toBeVisible({ timeout: UI_MS });
+  const network = diagnosis.locator('[data-testid="diagnosis-stage"][data-stage="network"]');
+  await expect(network).toHaveAttribute("data-status", "failed", { timeout: 20_000 });
+  await expect(network).toContainText("It is asleep to save cost; it was not dialed.");
+  await expect(network.getByTestId("diagnosis-fix")).toHaveText("Press Wake to start it.");
+  await diagnosis.getByTestId("diagnosis-close").click();
+
+  // No background wake: the list keeps reading the control plane (never the host), and nothing
+  // but a person's Wake asks to wake it; nothing connects to the host either.
+  const reads = () => issuer!.requests().filter((p) => p === "/cloud/hosts").length;
+  const before = reads();
+  await expect.poll(reads, { timeout: 45_000 }).toBeGreaterThan(before + 1);
+  expect(issuer.cloudWakes()).toEqual([]);
+  expect(hostPort.connections()).toBe(0);
+  await expect(row).toHaveAttribute("data-cloud-state", "asleep");
+
+  // Wake: the control plane is asked once; the badge says it takes about a minute.
+  await row.getByTestId("machine-wake").click();
+  await expect.poll(() => issuer!.cloudWakes(), { timeout: UI_MS }).toEqual([SLEEPER]);
+  await expect(row).toHaveAttribute("data-cloud-state", "waking", { timeout: UI_MS });
+  await expect(row.getByTestId("machine-state")).toHaveText("Waking — about a minute");
+  await expect(row.getByTestId("machine-wake")).toHaveCount(0);
+
+  // It did not wake: the reason, and Try again.
+  issuer.setCloudHost("owner", { hostId: SLEEPER, name: "Team box", state: "wake_failed", stateDetail: "start refused by the provider.", limitsReached: [] });
+  await expect(row).toHaveAttribute("data-cloud-state", "wake_failed", { timeout: 40_000 });
+  await expect(row.getByTestId("machine-state")).toHaveText("Didn't wake");
+  await expect(row.getByTestId("machine-subtitle")).toHaveText("Cloud host · It didn't wake: start refused by the provider.");
+  await expect(row.getByTestId("machine-wake")).toHaveText("Try again");
+  await expect(row.getByTestId("machine-limit")).toHaveCount(0);
+  expect(hostPort.connections()).toBe(0);
+
+  // One click: Add a machine → Cloud host → a name → Create; it shows at once, waking.
+  await section.getByTestId("machines-add").click();
+  const dialog = a.page.getByTestId("add-machine-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-machine-cloud").click();
+  await dialog.getByTestId("add-cloud-name").fill("Night builds");
+  await dialog.getByTestId("add-cloud-create").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  const made = issuer.cloudHosts().find((h) => h.name === "Night builds");
+  expect(made?.state).toBe("waking");
+  const newRow = section.locator(`[data-testid="machine-row"][data-machine-id="${made!.hostId}"]`);
+  await expect(newRow).toHaveAttribute("data-cloud-state", "waking", { timeout: UI_MS });
+  await expect(newRow.getByTestId("machine-name")).toHaveText("Night builds");
+  await expect(newRow.getByTestId("machine-state")).toHaveText("Waking — about a minute");
+
+  // Remove takes a second click ("Remove for good"), then it leaves the list and the control plane.
+  await newRow.getByTestId("machine-remove-cloud").click();
+  await expect(newRow.getByTestId("machine-remove-cloud")).toHaveText("Remove for good");
+  await newRow.getByTestId("machine-remove-cloud").click();
+  await expect(newRow).toHaveCount(0, { timeout: 30_000 });
+  expect(issuer.cloudHosts().map((h) => h.hostId)).toEqual([SLEEPER]);
+});
+
+test("cloud3-app-project-environment", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(p13);
+  await e.page.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-environment-open").click();
+  const env = e.page.getByTestId("board-environment");
+  await expect(env).toBeVisible({ timeout: UI_MS });
+  await expect(env.getByTestId("environment-setup-script")).toBeVisible({ timeout: UI_MS });
+  await expect(env.getByTestId("environment-secrets-empty")).toBeVisible();
+  await expect(env.getByTestId("environment-last-setup-none")).toBeVisible();
+
+  // The API key is a secret, never a plain variable: refused here with the reason, Save off.
+  await env.getByTestId("environment-vars-add").click();
+  const vars = env.getByTestId("environment-vars-row");
+  await vars.nth(0).getByTestId("environment-vars-name").fill("ANTHROPIC_API_KEY");
+  await vars.nth(0).getByTestId("environment-vars-value").fill("sk-not-here");
+  await expect(vars.nth(0).getByTestId("environment-vars-hint")).toHaveText("An API key is a secret: add it under Secrets.");
+  await expect(env.getByTestId("environment-save")).toBeDisabled();
+
+  // A variable and a setup script, saved together.
+  await vars.nth(0).getByTestId("environment-vars-name").fill("LOG_LEVEL");
+  await vars.nth(0).getByTestId("environment-vars-value").fill("debug");
+  await env.getByTestId("environment-setup-script").fill('echo "env-ok $LOG_LEVEL"\necho "key=$ANTHROPIC_API_KEY"');
+  await env.getByTestId("environment-save").click();
+  await expect(env.getByTestId("environment-note")).toHaveText("Saved.", { timeout: UI_MS });
+
+  // The BYOK key as a secret: set once, then only its name is shown, never its value.
+  await env.getByTestId("environment-secret-new-name").fill("ANTHROPIC_API_KEY");
+  await expect(env).toContainText("Your own Anthropic API key (billed to you).");
+  await env.getByTestId("environment-secret-new-value").fill("sk-e2e-secret-value-0001");
+  await env.getByTestId("environment-secret-new-set").click();
+  const secret = env.getByTestId("environment-secret");
+  await expect(secret).toHaveCount(1, { timeout: UI_MS });
+  await expect(secret.getByTestId("environment-secret-name")).toHaveText("ANTHROPIC_API_KEY");
+  await expect(env).toContainText("Stored sealed on this machine.");
+  await expect(env).not.toContainText("sk-e2e-secret-value-0001");
+
+  // Run setup: it ran with the variable and the secret, whose value is masked in the output.
+  await env.getByTestId("environment-run-setup").click();
+  await expect(env.getByTestId("environment-last-setup-status")).toHaveText("Succeeded", { timeout: 60_000 });
+  const output = env.getByTestId("environment-last-setup-output");
+  await expect(output).toContainText("env-ok debug");
+  await expect(output).toContainText("key=••••••");
+  await expect(output).not.toContainText("sk-e2e-secret-value-0001");
+
+  // Reopened: the same, the secret still only a name.
+  await e.page.keyboard.press("Escape");
+  await expect(env).toHaveCount(0, { timeout: UI_MS });
+  await e.page.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-environment-open").click();
+  await expect(env.getByTestId("environment-setup-script")).toHaveValue('echo "env-ok $LOG_LEVEL"\necho "key=$ANTHROPIC_API_KEY"', { timeout: UI_MS });
+  await expect(env.getByTestId("environment-vars-row").nth(0).getByTestId("environment-vars-value")).toHaveValue("debug");
+  await expect(env.getByTestId("environment-secret-name")).toHaveText("ANTHROPIC_API_KEY");
+  await expect(env).not.toContainText("sk-e2e-secret-value-0001");
 });
