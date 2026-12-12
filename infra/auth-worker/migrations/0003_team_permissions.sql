@@ -35,7 +35,9 @@ CREATE TABLE team_invites_v2 (
   -- email is not shown to the team before it accepts).
   by_email INTEGER NOT NULL DEFAULT 1
 );
-CREATE UNIQUE INDEX team_invites_pending ON team_invites_v2(team_id, email) WHERE status = 'pending';
+-- One pending invite per address (invites by account id are keyed by account: their email may be
+-- empty or shared).
+CREATE UNIQUE INDEX team_invites_pending ON team_invites_v2(team_id, email) WHERE status = 'pending' AND by_email = 1;
 CREATE INDEX team_invites_email ON team_invites_v2(email, status);
 
 INSERT INTO team_invites_v2 (id, team_id, email, account_id, permissions, projects_json, status, invited_by, created_at, by_email)

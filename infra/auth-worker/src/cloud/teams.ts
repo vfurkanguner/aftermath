@@ -100,12 +100,28 @@ const requestedPermissions = (body: Record<string, unknown>, fallback?: Permissi
   return fallback ?? "role or permissions is required";
 };
 
-/** The projects a request names, each of one of the team's hosts; a string on error. */
-const requestedProjects = async (db: D1Database, teamId: string, value: unknown): Promise<ProjectRef[] | string> => {
+/**
+ * The projects a request names, each of one of the team's hosts and, unless the caller is an owner
+ * (every permission: every project), one the caller was given itself; a string on error, or a
+ * Response (403) for a project the caller may not give.
+ */
+const requestedProjects = async (
+  db: D1Database,
+  teamId: string,
+  value: unknown,
+  caller: { sub: string; mine: Permission[] },
+): Promise<ProjectRef[] | string | Response> => {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > PROJECTS_PER_GRANT) return `projects is a list (up to ${PROJECTS_PER_GRANT})`;
   const { results } = await db.prepare("SELECT id FROM cloud_hosts WHERE owner_kind = 'team' AND owner_id = ?").bind(teamId).all<{ id: string }>();
   const hosts = new Set(results.map((r) => r.id));
+  const own = isFullOwner(caller.mine)
+    ? null
+    : new Set(
+        (
+          await db.prepare("SELECT host_id, project_id FROM team_grants WHERE team_id = ? AND account_id = ?").bind(teamId, caller.sub).all<{ host_id: string; project_id: string }>()
+        ).results.map((r) => `${r.host_id}\u0000${r.project_id}`),
+      );
   const seen = new Set<string>();
   const out: ProjectRef[] = [];
   for (const p of value as unknown[]) {
@@ -118,6 +134,7 @@ const requestedProjects = async (db: D1Database, teamId: string, value: unknown)
     const key = `${v.hostId}\u0000${v.projectId}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (own !== null && !own.has(key)) return forbidden("you can only give projects you were given");
     out.push({ hostId: v.hostId, projectId: v.projectId, name: (v.name as string).trim() });
   }
   return out;
@@ -313,14 +330,15 @@ const createInvite = async (ctx: Ctx, teamId: string): Promise<Response> => {
   if (typeof permissions === "string") return badRequest(permissions);
   if (permissions.length === 0) return badRequest("an invite gives at least one permission");
   if (!within(permissions, auth.mine)) return forbidden("you can only give permissions you hold");
-  const projects = await requestedProjects(db, teamId, body.projects);
+  const projects = await requestedProjects(db, teamId, body.projects, auth);
+  if (projects instanceof Response) return projects;
   if (typeof projects === "string") return badRequest(projects);
   const member = await db
     .prepare("SELECT m.account_id FROM team_members m JOIN accounts a ON a.id = m.account_id WHERE m.team_id = ? AND a.email = ? AND a.email_verified = 1")
     .bind(teamId, email)
     .first();
   if (member !== null) return json(409, { error: "already_member" });
-  const pending = await db.prepare("SELECT id FROM team_invites WHERE team_id = ? AND email = ? AND status = 'pending'").bind(teamId, email).first<{ id: string }>();
+  const pending = await db.prepare("SELECT id FROM team_invites WHERE team_id = ? AND email = ? AND status = 'pending' AND by_email = 1").bind(teamId, email).first<{ id: string }>();
   if (pending === null && (await memberCount(db, teamId)) >= MEMBERS_PER_TEAM) return json(409, { error: "too_many_members" });
   const id = pending?.id ?? `i-${randomToken(12)}`;
   if (pending === null) {
@@ -455,7 +473,8 @@ export const memberRoute = async (ctx: Ctx): Promise<Response | null> => {
   const permissions = requestedPermissions(body, theirs ?? undefined);
   if (typeof permissions === "string") return badRequest(permissions);
   if (!within(permissions, auth.mine)) return forbidden("you can only give permissions you hold");
-  const projects = body.projects === undefined ? undefined : await requestedProjects(db, teamId, body.projects);
+  const projects = body.projects === undefined ? undefined : await requestedProjects(db, teamId, body.projects, auth);
+  if (projects instanceof Response) return projects;
   if (typeof projects === "string") return badRequest(projects);
 
   if (theirs === null) {

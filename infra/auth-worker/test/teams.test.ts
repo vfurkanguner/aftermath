@@ -153,8 +153,8 @@ describe("invites by email", () => {
 describe("permissions, not roles", () => {
   it("a manager gives only permissions they hold and changes only members who hold no more; a team keeps an owner", async () => {
     const t = await world();
-    const join = async (sub: string, email: string, body: Record<string, unknown>) => {
-      const { invite } = (await (await t.invite(t.ada, { email, ...body })).json()) as { invite: Sent };
+    const join = async (sub: string, email: string, body: Record<string, unknown>, by = t.ada) => {
+      const { invite } = (await (await t.invite(by, { email, ...body })).json()) as { invite: Sent };
       const user = await t.signIn(sub, email);
       expect((await t.api(user, `/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(200);
       return user;
@@ -169,6 +169,10 @@ describe("permissions, not roles", () => {
     expect((await t.invite(ann, { email: "cy@example.com", role: "viewer" })).status).toBe(201);
     expect((await t.api(ann, `/cloud/teams/${t.team}/members/${t.ada.id}`, "PUT", { role: "viewer" })).status).toBe(403);
     expect((await t.api(ann, `/cloud/teams/${t.team}/members/${t.ada.id}`, "DELETE")).status).toBe(403);
+    // An admin with no projects cannot give one; once given it (by the owner), they can.
+    const toApi = { permissions: ["board.manage"], projects: [{ hostId: t.host, projectId: "api", name: "API" }] };
+    expect((await t.api(ann, `/cloud/teams/${t.team}/members/${bob.id}`, "PUT", toApi)).status).toBe(403);
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "PUT", { role: "admin", projects: [{ hostId: t.host, projectId: "api", name: "API" }] })).status).toBe(200);
     // An admin changes a member: custom permissions are stored as such, shown as "custom".
     const res = await t.api(ann, `/cloud/teams/${t.team}/members/${bob.id}`, "PUT", { permissions: ["board.manage"], projects: [{ hostId: t.host, projectId: "api", name: "API" }] });
     expect(res.status).toBe(200);
@@ -186,6 +190,13 @@ describe("permissions, not roles", () => {
     expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "PUT", { role: "owner" })).status).toBe(200);
     expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${t.ada.id}`, "PUT", { role: "admin" })).status).toBe(200);
 
+    // A manager who is not an owner gives only projects they were given themselves.
+    // (ann is an owner by now: ada lowered herself above.)
+    const ann2 = await join("g-ann2", "ann2@example.com", { role: "admin", projects: [{ hostId: t.host, projectId: "web", name: "Web" }] }, ann);
+    expect((await t.invite(ann2, { email: "dee@example.com", role: "viewer", projects: [{ hostId: t.host, projectId: "secret", name: "Secret" }] })).status).toBe(403);
+    expect((await t.api(ann2, `/cloud/teams/${t.team}/members/${ann2.id}`, "PUT", { role: "admin", projects: [{ hostId: t.host, projectId: "secret", name: "Secret" }] })).status).toBe(403);
+    expect((await t.invite(ann2, { email: "dee@example.com", role: "viewer", projects: [{ hostId: t.host, projectId: "web", name: "Web" }] })).status).toBe(201);
+
     // Removing a member takes their project grants with them.
     expect((await t.api(ann, `/cloud/teams/${t.team}/members/${bob.id}`, "DELETE")).status).toBe(204);
     expect((await t.beat()).members.map((m) => m.accountId)).not.toContain(bob.id);
@@ -201,7 +212,8 @@ describe("migration 0003: roles become permissions", () => {
     db.exec(`INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('a', 'a@x.test', 1, 0), ('b', 'b@x.test', 1, 0), ('c', 'c@x.test', 1, 0), ('d', 'd@x.test', 1, 0);
       INSERT INTO teams (id, name, created_at) VALUES ('t-team0001', 'Lab', 0);
       INSERT INTO team_members (team_id, account_id, role, created_at) VALUES ('t-team0001', 'a', 'owner', 0), ('t-team0001', 'b', 'admin', 1), ('t-team0001', 'c', 'viewer', 2);
-      INSERT INTO team_invites (team_id, account_id, role, invited_by, created_at) VALUES ('t-team0001', 'd', 'member', 'a', 3);`);
+      INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('e', NULL, 0, 0), ('f', NULL, 0, 0);
+      INSERT INTO team_invites (team_id, account_id, role, invited_by, created_at) VALUES ('t-team0001', 'd', 'member', 'a', 3), ('t-team0001', 'e', 'viewer', 'a', 4), ('t-team0001', 'f', 'viewer', 'a', 5);`);
     run("0003_team_permissions.sql");
     const members = db.prepare("SELECT account_id, permissions FROM team_members ORDER BY account_id").all();
     expect(members).toEqual([
@@ -210,7 +222,12 @@ describe("migration 0003: roles become permissions", () => {
       { account_id: "c", permissions: "project.read" },
     ]);
     expect(db.prepare("PRAGMA table_info(team_members)").all().map((c) => (c as { name: string }).name)).not.toContain("role");
-    const invites = db.prepare("SELECT account_id, email, permissions, status, by_email FROM team_invites").all();
-    expect(invites).toEqual([{ account_id: "d", email: "d@x.test", permissions: "project.read project.write", status: "pending", by_email: 0 }]);
+    const invites = db.prepare("SELECT account_id, email, permissions, status, by_email FROM team_invites ORDER BY account_id").all();
+    // Accounts without an email (two of them in one team) migrate too.
+    expect(invites).toEqual([
+      { account_id: "d", email: "d@x.test", permissions: "project.read project.write", status: "pending", by_email: 0 },
+      { account_id: "e", email: "", permissions: "project.read", status: "pending", by_email: 0 },
+      { account_id: "f", email: "", permissions: "project.read", status: "pending", by_email: 0 },
+    ]);
   });
 });

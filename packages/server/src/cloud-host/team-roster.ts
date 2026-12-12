@@ -48,7 +48,9 @@ export const makeTeamRoster = (): TeamRoster => {
 export const grantOf = (member: TeamMember): readonly ProjectPermission[] => projectPart(member.permissions);
 
 export interface SyncDeps {
-  readonly registry: Pick<RemoteAccessRegistryShape, "setGrants" | "revokeAccount">;
+  readonly registry: Pick<RemoteAccessRegistryShape, "setGrants">;
+  /** Ends the account's live sessions (streams and sockets) without revoking it: its kind changed. */
+  readonly endSessions: (accountId: string) => Effect.Effect<void>;
   /** Revokes an account for good (its row, its devices, their sockets): the remote service's. */
   readonly revoke: (accountId: string) => Effect.Effect<void, unknown>;
 }
@@ -63,15 +65,16 @@ export interface SyncResult {
 export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const accounts = yield* sql<{ id: string; kind: "owner" | "person"; sub: string }>`
-      SELECT id, kind, google_sub AS sub FROM remote_accounts WHERE team_member = 1 AND google_sub IS NOT NULL AND revoked_at IS NULL`;
+    const accounts = yield* sql<{ id: string; kind: "owner" | "person"; sub: string | null }>`
+      SELECT id, kind, google_sub AS sub FROM remote_accounts WHERE team_member = 1 AND revoked_at IS NULL`;
     const revoked: string[] = [];
     const regranted: string[] = [];
     const rekinded: string[] = [];
     // An empty roster is no answer to act on (a team keeps an owner): never revoke everyone on it.
     if (members.length === 0) return { revoked, regranted, rekinded } satisfies SyncResult;
     for (const account of accounts) {
-      const member = members.find((m) => m.accountId === account.sub);
+      // A team account without its member's id (never made so; defensively) cannot be matched: revoked.
+      const member = account.sub === null ? undefined : members.find((m) => m.accountId === account.sub);
       if (member === undefined) {
         yield* deps.revoke(account.id).pipe(Effect.ignore);
         revoked.push(account.id);
@@ -81,7 +84,7 @@ export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
       if (kind !== account.kind) {
         yield* sql`UPDATE remote_accounts SET kind = ${kind} WHERE id = ${account.id}`;
         if (kind === "owner") yield* sql`DELETE FROM remote_grants WHERE account_id = ${account.id}`;
-        yield* deps.registry.revokeAccount(account.id);
+        yield* deps.endSessions(account.id);
         rekinded.push(account.id);
       }
       if (kind === "person") {

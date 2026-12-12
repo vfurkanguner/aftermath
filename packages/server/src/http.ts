@@ -949,15 +949,21 @@ export const startServer = (
         // Only a roster with permissions (a control plane that has them) is acted on.
         onAnswer: (answer) => {
           if (answer.members.length === 0 || answer.members.some((m) => m.permissions.length === 0)) return;
-          teamRoster.set(answer.members);
           const remoteService = Context.get(remote, RemoteService);
+          // The access table first, then the roster admission reads: a member who left is revoked
+          // before admission stops knowing them, and one whose kind changed is re-kinded before
+          // admission looks for it under its new kind.
           Effect.runFork(
             withDb(
               syncRoster(answer.members, {
                 registry,
                 revoke: (accountId) => remoteService.revokeAccount(accountId),
+                endSessions: (accountId) => remoteService.endAccountSessions(accountId),
               }),
-            ).pipe(Effect.ignore),
+            ).pipe(
+              Effect.ignore,
+              Effect.ensuring(Effect.sync(() => teamRoster.set(answer.members))),
+            ),
           );
         },
       });

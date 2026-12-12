@@ -68,7 +68,14 @@ interface Rows {
 }
 
 /** Runs one admission against a fresh database; what it answered, what was written, who was notified. */
-const admitOnce = async (opts: { token: (issuer: string) => string; connected?: boolean; payload?: (token: string) => unknown; team?: TeamMember[] }) => {
+const admitOnce = async (opts: {
+  token: (issuer: string) => string;
+  connected?: boolean;
+  payload?: (token: string) => unknown;
+  team?: TeamMember[];
+  /** The roster as admission reads it, call by call (overrides `team`). */
+  rosterCalls?: (TeamMember[] | undefined)[];
+}) => {
   const worker = await startWorker();
   const notified: string[] = [];
   const noisePub = x25519Generate().publicKey.toString("base64url");
@@ -87,7 +94,12 @@ const admitOnce = async (opts: { token: (issuer: string) => string; connected?: 
         sealPushKey: (key) => Buffer.from(key).toString("base64"),
         notify: (deviceName, accountName) => Effect.sync(() => notified.push(`${deviceName} / ${accountName}`)),
         log: () => undefined,
-        team: opts.team === undefined ? undefined : (accountId) => opts.team!.find((m) => m.accountId === accountId),
+        team:
+          opts.rosterCalls !== undefined
+            ? (accountId) => opts.rosterCalls!.shift()?.find((m) => m.accountId === accountId)
+            : opts.team === undefined
+              ? undefined
+              : (accountId) => opts.team!.find((m) => m.accountId === accountId),
       });
       for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
       const admitted = yield* admission.admit(noisePub, Buffer.from(JSON.stringify(payload)));
@@ -259,4 +271,12 @@ test("a team member holding every permission is admitted as an owner; someone no
   const eve = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-eve" })), team });
   expect(eve.admitted).toBeUndefined();
   expect(eve.rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
+});
+
+test("a member the roster dropped between reading the request and registering is not admitted", async () => {
+  const bob: TeamMember = { accountId: "acct-bob", permissions: ["project.read"], projects: ["web"] };
+  const { admitted, rows, grants } = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-bob" })), rosterCalls: [[bob], []] });
+  expect(admitted).toBeUndefined();
+  expect(rows.devices).toEqual([]);
+  expect(grants).toEqual([]);
 });

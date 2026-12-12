@@ -55,11 +55,11 @@ test("grants follow the roster; a member who left is revoked; others untouched",
       yield* seed;
       const registry = yield* RemoteAccessRegistry;
       const roster: TeamMember[] = [owner, { accountId: "acct-bob", permissions: expandRole("viewer"), projects: ["web", "api"] }];
-      const result = yield* syncRoster(roster, { registry, revoke: (id) => Effect.sync(() => void revoked.push(id)) });
+      const result = yield* syncRoster(roster, { registry, revoke: (id) => Effect.sync(() => void revoked.push(id)), endSessions: () => Effect.die("never") });
       expect(yield* grantsOf("r-bob")).toEqual(["api", "web"]);
       expect(yield* grantPermissionsOf("r-bob", "web")).toEqual(["project.read"]);
       // Viewer → member: the same grants, now writing.
-      yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("member"), projects: ["api"] }], { registry, revoke: () => Effect.void });
+      yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("member"), projects: ["api"] }], { registry, revoke: () => Effect.void, endSessions: () => Effect.die("never") });
       expect(yield* grantsOf("r-bob")).toEqual(["api"]);
       expect(yield* registry.isGranted("r-bob", false, "api", "project.write")).toBe(true);
       return result;
@@ -70,17 +70,21 @@ test("grants follow the roster; a member who left is revoked; others untouched",
 });
 
 test("a member made owner becomes an owner account; an empty roster changes nothing", async () => {
+  const ended: string[] = [];
   await run(
     Effect.gen(function* () {
       yield* seed;
       const registry = yield* RemoteAccessRegistry;
-      const none = yield* syncRoster([], { registry, revoke: () => Effect.die("never") });
+      const none = yield* syncRoster([], { registry, revoke: () => Effect.die("never"), endSessions: () => Effect.die("never") });
       expect(none).toEqual({ revoked: [], regranted: [], rekinded: [] });
       const result = yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("owner"), projects: null }, { accountId: "acct-cy", permissions: ["project.read"], projects: [] }], {
         registry,
         revoke: () => Effect.die("never"),
+        endSessions: (id) => Effect.sync(() => void ended.push(id)),
       });
       expect(result.rekinded).toEqual(["r-bob"]);
+      // Its open sockets end (they were admitted as a person), without revoking it.
+      expect(ended).toEqual(["r-bob"]);
       const sql = yield* SqlClient.SqlClient;
       expect(yield* sql<{ kind: string }>`SELECT kind FROM remote_accounts WHERE id = 'r-bob'`).toEqual([{ kind: "owner" }]);
       expect(yield* grantsOf("r-bob")).toEqual([]);
@@ -115,4 +119,21 @@ test("the control client hands each answer's roster, with permissions and projec
       { accountId: "acct-bob", role: "viewer", permissions: ["project.read"], projects: ["web"] },
     ],
   ]);
+});
+
+test("a team account without its member's id is revoked", async () => {
+  const revoked: string[] = [];
+  await run(
+    Effect.gen(function* () {
+      yield* seed;
+      yield* sqlRun(`INSERT INTO remote_accounts (id, kind, name, google_sub, created_at, team_member) VALUES ('r-nosub', 'person', 'x', NULL, '2026-01-01T00:00:00Z', 1)`);
+      const registry = yield* RemoteAccessRegistry;
+      yield* syncRoster([owner, { accountId: "acct-bob", permissions: ["project.read"], projects: [] }, { accountId: "acct-cy", permissions: ["project.read"], projects: [] }], {
+        registry,
+        revoke: (id) => Effect.sync(() => void revoked.push(id)),
+        endSessions: () => Effect.die("never"),
+      });
+    }),
+  );
+  expect(revoked).toEqual(["r-nosub"]);
 });

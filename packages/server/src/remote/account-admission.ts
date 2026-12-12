@@ -169,7 +169,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
    * Registers the device on the account in one transaction; its device id and push reply. `member`
    * (Cloud 4): a team member that is not an owner, registered as a person with its project grants.
    */
-  const register = (noisePub: string, request: Request, account: { sub: string; name: string; email: string }, hostId: string, member?: TeamMember) =>
+  const register = (noisePub: string, request: Request, account: { sub: string; name: string; email: string }, hostId: string, teamMember?: TeamMember) =>
     withSql(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -181,9 +181,26 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           WHERE (d.noise_pub = ${noisePub} OR d.device_pub = ${request.devicePub}) AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) LIMIT 1`;
         if (removed.length > 0) return { refused: "removed" as const };
         // The owner's account holding this Worker `sub` (as a QR pairing of the owner finds it), else a new one.
+        // Cloud 4: membership is read again here, inside the transaction that would register it, so a
+        // roster that dropped the member since the request was read admits nobody.
+        let member = teamMember;
+        if (member !== undefined) {
+          const still = deps.team?.(account.sub);
+          if (still === undefined) return { refused: "removed" as const };
+          member = still;
+        }
         const kind = member === undefined || member.projects === null ? "owner" : "person";
-        const live = yield* sql<{ id: string }>`SELECT id FROM remote_accounts
-          WHERE google_sub = ${account.sub} AND kind = ${kind} AND team_member = ${member === undefined ? 0 : 1} AND revoked_at IS NULL LIMIT 1`;
+        // A team member's account is found whatever kind it had (its kind follows the roster).
+        const live =
+          member === undefined
+            ? yield* sql<{ id: string }>`SELECT id FROM remote_accounts
+                WHERE google_sub = ${account.sub} AND kind = 'owner' AND team_member = 0 AND revoked_at IS NULL LIMIT 1`
+            : yield* sql<{ id: string }>`SELECT id FROM remote_accounts
+                WHERE google_sub = ${account.sub} AND team_member = 1 AND revoked_at IS NULL LIMIT 1`;
+        if (member !== undefined && live[0] !== undefined) {
+          yield* sql`UPDATE remote_accounts SET kind = ${kind} WHERE id = ${live[0].id}`;
+          if (kind === "owner") yield* sql`DELETE FROM remote_grants WHERE account_id = ${live[0].id}`;
+        }
         let accountId = live[0]?.id;
         if (accountId === undefined) {
           accountId = randomBytes(ACCOUNT_ID_BYTES).toString(B64URL);

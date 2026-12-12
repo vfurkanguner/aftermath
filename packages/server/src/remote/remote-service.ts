@@ -69,6 +69,9 @@ import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
+
+/** WebSocket "service restart": the client reconnects (not a revocation). */
+const SESSION_RESTART = 1012;
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
@@ -197,6 +200,12 @@ export interface RemoteServiceShape {
   readonly revokeDevice: (deviceId: string) => Effect.Effect<void, NotFound>;
   /** Ends an account and all its devices; their sockets close with `REMOTE_CLOSE.revoked`. */
   readonly revokeAccount: (accountId: string) => Effect.Effect<void, NotFound>;
+  /**
+   * Cloud 4: ends the account's live sessions without revoking anything (its access changed kind):
+   * streams end and sockets close with 1012 (a restart), so its apps reconnect and are admitted as
+   * what they are now.
+   */
+  readonly endAccountSessions: (accountId: string) => Effect.Effect<void>;
   /** Keeps the host id, replaces the key, ends every pairing (`REMOTE_CLOSE.identityReset`); stays on if it was. */
   readonly resetIdentity: Effect.Effect<void, RemoteUnavailable>;
   readonly listAudit: (limit: number) => Effect.Effect<readonly RemoteAuditEntry[]>;
@@ -998,6 +1007,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           yield* tick;
         });
 
+      const endAccountSessions: RemoteServiceShape["endAccountSessions"] = (accountId) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const devices = (yield* sql<{ id: string }>`SELECT id FROM paired_devices WHERE account_id = ${accountId} AND revoked_at IS NULL`).map((d) => d.id);
+          if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
+          for (const deviceId of devices) control?.closeDevice(deviceId, SESSION_RESTART);
+          yield* dropPresence(devices);
+        }).pipe((effect) => withSql(effect), Effect.orDie);
+
       /**
        * The owner's "Reset identity" (Task 10, through Task 4/8's reset path): the host id stays, the
        * key is replaced and every pairing ends. Every remote socket hears `identityReset` first; a host
@@ -1057,6 +1075,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       return {
         revokeDevice,
         revokeAccount,
+        endAccountSessions,
         resetIdentity: resetIdentityNow,
         watchAccounts,
         listAudit: (limit) => withSql(listAudit(limit)),
