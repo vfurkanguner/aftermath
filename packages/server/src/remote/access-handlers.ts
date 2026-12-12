@@ -71,7 +71,7 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
           try: () => listDirectories(path),
           catch: () => new NotFound({ what: DIRECTORY_WHAT, id: path ?? "" }),
         }),
-      SetGrants: ({ accountId, projectIds }) => registry.setGrants(accountId, projectIds).pipe(dbBoundary("SetGrants")),
+      SetGrants: ({ accountId, projectIds, permissions }) => registry.setGrants(accountId, projectIds, permissions).pipe(dbBoundary("SetGrants")),
     };
   }),
 );

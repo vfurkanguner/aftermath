@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 import { AccessRemoved, DbError, NotFound } from "./errors.js";
 import type { AftermathRpcs } from "./rpc.js";
+import { PROJECT_PERMISSIONS } from "./team-permissions.js";
 
 export { AccessRemoved } from "./errors.js";
 
@@ -162,7 +163,15 @@ export const AccessRpcs = RpcGroup.make(
    * account's filtered streams and `WatchRemoteSelf` without a reconnect.
    */
   Rpc.make("SetGrants", {
-    payload: { accountId: Schema.String, projectIds: Schema.Array(Schema.String) },
+    payload: {
+      accountId: Schema.String,
+      projectIds: Schema.Array(Schema.String),
+      /**
+       * Cloud 4: what these grants allow (`team-permissions.ts`; its project part). Omitted: kept
+       * grants keep theirs, new ones allow reading, writing and managing the board.
+       */
+      permissions: Schema.optionalKey(Schema.Array(Schema.Literals(PROJECT_PERMISSIONS))),
+    },
     success: GrantChange,
     error: Schema.Union([NotFound, DbError]),
   }),

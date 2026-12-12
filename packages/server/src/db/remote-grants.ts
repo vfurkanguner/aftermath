@@ -1,3 +1,4 @@
+import { decodePermissions, encodePermissions, LEGACY_GRANT_PERMISSIONS, type ProjectPermission, projectPart } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -7,6 +8,27 @@ import { SqlClient } from "effect/sql";
  * project a thread, card or worktree belongs to, and who uploaded an attachment. Every query is
  * the server's own row: a client-supplied project id is only ever checked against these.
  */
+
+/**
+ * Migration `0068_grant_permissions` (Cloud 4, teams): what each project grant allows, as stored
+ * permissions (`team-permissions.ts`, space-separated), never a role. A grant made before stays as
+ * it was: everything a project grant allowed then (`LEGACY_GRANT_PERMISSIONS`). Idempotent.
+ */
+export const grantPermissionsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`PRAGMA table_info(remote_grants)`;
+  if (columns.some((c) => c.name === "permissions")) return;
+  yield* sql.unsafe(`ALTER TABLE remote_grants ADD COLUMN permissions TEXT NOT NULL DEFAULT '${encodePermissions(LEGACY_GRANT_PERMISSIONS)}'`);
+});
+
+/** What `accountId` may do in `projectId` (nothing when it has no grant there). */
+export const grantPermissionsOf = (accountId: string, projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ permissions: string }>`
+      SELECT permissions FROM remote_grants WHERE account_id = ${accountId} AND project_id = ${projectId}`;
+    return rows[0] === undefined ? [] : decodePermissions(rows[0].permissions);
+  }).pipe(Effect.orDie);
 
 export interface RemoteAccountRow {
   readonly accountId: string;
@@ -44,9 +66,12 @@ export const allProjectIds = Effect.gen(function* () {
 
 /**
  * Replaces `accountId`'s grants with `projectIds` (ids that are not projects are ignored) in one
- * transaction; returns what was added and what was taken away, each sorted.
+ * transaction; returns what was added and what was taken away, each sorted. `permissions` (its
+ * project part, Cloud 4) is what every listed project's grant allows from now on; omitted, a kept
+ * grant keeps its own and a new one allows what grants always did (`LEGACY_GRANT_PERMISSIONS`).
+ * A set without `project.read` grants nothing (every project permission implies it).
  */
-export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<string>) =>
+export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<string>, permissions?: ReadonlyArray<ProjectPermission>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
@@ -54,13 +79,18 @@ export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<strin
         const before = new Set((yield* sql<{ projectId: string }>`
           SELECT project_id AS projectId FROM remote_grants WHERE account_id = ${accountId}`).map((r) => r.projectId));
         const known = new Set((yield* sql<{ id: string }>`SELECT id FROM projects`).map((r) => r.id));
-        const after = new Set(projectIds.filter((id) => known.has(id)));
+        const set = permissions === undefined ? undefined : projectPart(permissions);
+        const after = new Set(set !== undefined && set.length === 0 ? [] : projectIds.filter((id) => known.has(id)));
         const granted = [...after].filter((id) => !before.has(id)).sort();
         const removed = [...before].filter((id) => !after.has(id)).sort();
         const now = new Date().toISOString();
+        const stored = encodePermissions(set ?? LEGACY_GRANT_PERMISSIONS);
         for (const id of removed) yield* sql`DELETE FROM remote_grants WHERE account_id = ${accountId} AND project_id = ${id}`;
         for (const id of granted) {
-          yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at) VALUES (${accountId}, ${id}, ${now})`;
+          yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at, permissions) VALUES (${accountId}, ${id}, ${now}, ${stored})`;
+        }
+        if (set !== undefined) {
+          for (const id of after) if (before.has(id)) yield* sql`UPDATE remote_grants SET permissions = ${stored} WHERE account_id = ${accountId} AND project_id = ${id}`;
         }
         return { granted, removed };
       }),

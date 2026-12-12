@@ -5,6 +5,7 @@ import {
   APP_SCOPE,
   NotFound,
   OWN_UPLOAD_TAGS,
+  projectPermissionFor,
   REMOTE_ACCESS,
 } from "@aftermath/contracts";
 import { Deferred, Duration, Effect, Layer, Option } from "effect";
@@ -29,7 +30,8 @@ import { Caller } from "./caller.js";
  * - `Local`: everything, unchanged;
  * - remote, `host-only`: refused; `owner-remote`: the owner's Macs only; `open`: anyone paired (an
  *   upload by id only by its own account); `project`: the owner's Macs, or a person whose grants
- *   hold the project the payload resolves to; `filtered`: passes (the handler's filter, `filters.ts`,
+ *   hold the project the payload resolves to with the permission the tag needs
+ *   (`projectPermissionFor`: read, write or board management); `filtered`: passes (the handler's filter, `filters.ts`,
  *   narrows what a person sees).
  *
  * Every refusal is a `NotFound`: for a resolved id, exactly the one a missing id gets; for a tag the
@@ -135,8 +137,10 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
             if (resolution.projectId === null) return yield* run(APP_SCOPE, resolution.secondary);
             const projectId = resolution.projectId;
             // The grant first, then the payload's other ids: an ungranted project answers exactly as
-            // a missing one, whatever else the payload names.
-            const granted = registry.isGranted(remote.accountId, false, projectId);
+            // a missing one, whatever else the payload names. Cloud 4: the grant must also hold the
+            // permission this RPC needs (reading, writing or managing the board); one that does not
+            // answers the same way.
+            const granted = registry.isGranted(remote.accountId, false, projectId, projectPermissionFor(tag));
             const check = granted.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
             return yield* run(projectId, check, granted);
           }
