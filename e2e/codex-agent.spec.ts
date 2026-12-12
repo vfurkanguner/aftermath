@@ -10,14 +10,21 @@
 // - a card switched to Codex keeps its Claude account (refused as the wrong kind), or its run
 //   starts on Claude;
 // - with "review with the other agent" on, the review thread runs on the card's own agent, or on
-//   the card's account (a Claude account under Codex).
+//   the card's account (a Claude account under Codex);
+// - the board's Agents dialog does not offer the card agent and reviewer, or a pick is not stored
+//   or not shown again on reopening;
+// - Settings › Accounts still lists Codex as coming soon, offers no sign-in method for it, or a
+//   Codex account's card lacks the API-key field (or shows a key that is not set) or the Install
+//   button while it is not signed in;
+// - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
+//   with an API key).
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { cardDetail, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
-import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
-import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, type P13Env } from "./helpers/phase13";
+import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
 import { PIPELINE_ENV, PIPELINE_TURN_MS, pipelineDetail, setBoardSettings, threadOfCard } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -143,4 +150,124 @@ test("cross-model-review-runs-on-the-other-agent", async () => {
   expect([review?.agent, review?.account_id, review?.model]).toEqual(["codex", "codex-default", "default"]);
   await screenshot(e.page, "cross-model-review-runs-on-the-other-agent", "board");
   evidence("cross-model-review-runs-on-the-other-agent", { cardId: c.id, cardAgent: card?.agent, reviewAgent: review?.agent });
+});
+
+test("board-agents-dialog-sets-card-agent-and-reviewer", async () => {
+  test.setTimeout(TURN_MS * 2);
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+  const dialog = e.page.getByTestId("board-agent-settings");
+  const open = async () => {
+    // UI 7: the board's settings are in the toolbar's `…` menu.
+    await e.page.getByTestId("board-menu").click();
+    await e.page.getByTestId("board-agent-settings-open").click();
+    await expect(dialog).toBeVisible({ timeout: UI_MS });
+  };
+  const defaultAgent = dialog.getByTestId("agent-settings-default-agent");
+  const reviewAgent = dialog.getByTestId("agent-settings-review-agent");
+
+  // Two agents: both choices are offered, Claude and "the card's own agent" by default.
+  await open();
+  await expect(defaultAgent).toContainText("Agent for new cards");
+  await expect(defaultAgent).toContainText("Claude");
+  await expect(defaultAgent).toContainText("Codex");
+  await expect(dialog.getByTestId("agent-settings-default-agent-claude")).toBeChecked({ timeout: UI_MS });
+  await expect(reviewAgent).toContainText("Review with");
+  await expect(reviewAgent).toContainText("The other agent (cross-model review)");
+  await expect(dialog.getByTestId("agent-settings-review-agent-same")).toBeChecked();
+
+  // A pick is stored at once.
+  await dialog.getByTestId("agent-settings-default-agent-codex").click();
+  await expect(dialog.getByTestId("agent-settings-default-agent-codex")).toBeChecked({ timeout: UI_MS });
+  await dialog.getByTestId("agent-settings-review-agent-other").click();
+  await expect(dialog.getByTestId("agent-settings-review-agent-other")).toBeChecked({ timeout: UI_MS });
+  await expect
+    .poll(async () => {
+      const r = await rawRpc(e.page, "GetBoardAgents", { projectId: e.projectId });
+      return r.ok ? r.value : null;
+    }, { timeout: UI_MS, ...POLL })
+    .toEqual({ defaultAgent: "codex", reviewAgent: "other" });
+  await screenshot(e.page, "board-agents-dialog-sets-card-agent-and-reviewer", "picked");
+
+  // Reopened: the stored picks are shown.
+  await e.page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await open();
+  await expect(dialog.getByTestId("agent-settings-default-agent-codex")).toBeChecked({ timeout: UI_MS });
+  await expect(dialog.getByTestId("agent-settings-review-agent-other")).toBeChecked();
+
+  // A new card made with no agent named follows the project's default.
+  const c = await rpcCard(e.page, e.projectId, "echo after default", { column: "backlog" });
+  expect((c as unknown as { agent: string }).agent).toBe("codex");
+  evidence("board-agents-dialog-sets-card-agent-and-reviewer", { defaultAgent: "codex", reviewAgent: "other" });
+});
+
+test("codex-account-in-settings-and-usage", async () => {
+  test.setTimeout(TURN_MS * 2);
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+
+  // The seeded default Codex account, on the CLI's own login.
+  const settings = await openSettings(e.page, "accounts");
+  const card = settings.getByTestId("account-row-codex-default");
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  await expect(card.getByTestId("account-kind-codex-default")).toHaveText("Codex");
+  await expect(card).toHaveAttribute("data-default", "true");
+
+  // Its sign-in: an OpenAI API key (write-only, none set yet) beside the CLI login, and Install
+  // while it is not signed in.
+  const keyBlock = card.getByTestId("account-api-key-codex-default");
+  await expect(keyBlock).toBeVisible();
+  await expect(keyBlock).toContainText("never reads the CLI's credential files");
+  await expect(keyBlock.getByTestId("account-api-key-input-codex-default")).toHaveAttribute("type", "password");
+  await expect(keyBlock.getByTestId("account-api-key-input-codex-default")).toHaveValue("");
+  await expect(keyBlock.getByTestId("account-api-key-save-codex-default")).toBeDisabled();
+  await expect(keyBlock.getByTestId("account-api-key-set-codex-default")).toHaveCount(0);
+  await expect(keyBlock.getByTestId("account-api-key-clear-codex-default")).toHaveCount(0);
+  const state = await rawRpc(e.page, "GetAccountApiKey", { accountId: "codex-default" });
+  expect(state.ok ? state.value : null).toEqual({ set: false });
+  await expect(card.getByTestId("account-install-codex-default")).toHaveText("Install Codex CLI");
+  // A Claude account has neither.
+  const claude = settings.getByTestId("account-row-claude-default");
+  await expect(claude.getByTestId("account-api-key-claude-default")).toHaveCount(0);
+  await expect(claude.getByTestId("account-install-claude-default")).toHaveCount(0);
+  // A key on a Claude account is refused (only Codex takes one).
+  const onClaude = await rawRpc(e.page, "SetAccountApiKey", { accountId: "claude-default", apiKey: "sk-x" });
+  expect(onClaude.ok).toBe(false);
+  await screenshot(e.page, "codex-account-in-settings-and-usage", "accounts");
+
+  // Add account: Codex is a live agent with its two sign-in methods.
+  await settings.getByTestId("account-add").click();
+  await expect(settings.getByTestId("account-provider-codex")).toBeEnabled({ timeout: UI_MS });
+  await expect(settings.getByTestId("account-upcoming-codex")).toHaveCount(0);
+  await settings.getByTestId("account-provider-codex").click();
+  await expect(settings.getByTestId("account-provider-codex")).toHaveAttribute("aria-checked", "true");
+  await settings.getByTestId("account-add-next").click();
+  await expect(settings.getByTestId("account-method-subscription")).toContainText("ChatGPT sign-in");
+  await expect(settings.getByTestId("account-method-api-key")).toContainText("OpenAI API key");
+  await expect(settings.getByTestId("account-add-start")).toBeDisabled();
+  await settings.getByTestId("account-method-api-key").click();
+  await expect(settings.getByTestId("account-add-start")).toHaveText("Open Codex login");
+  await screenshot(e.page, "codex-account-in-settings-and-usage", "add-codex");
+  await settings.getByTestId("account-add-back").click();
+  await settings.getByTestId("account-add-cancel").click();
+  await expect(settings.getByTestId("account-add-panel")).toHaveCount(0);
+  await e.page.keyboard.press("Escape");
+  await expect(e.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
+
+  // Usage › Plan left: a card for the Codex account, saying where its limits come from.
+  await e.page.getByTestId("open-usage").click();
+  await expect(e.page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
+  const plan = e.page.getByTestId("rate-limits-account-codex-default");
+  await expect(plan).toBeVisible({ timeout: UI_MS });
+  await expect(plan.getByTestId("usage-plan-agent-codex-default")).toHaveText("Codex");
+  await expect(plan.getByTestId("usage-plan-empty")).toContainText("Appears after the first Codex turn on this account");
+  await expect(plan.getByTestId("usage-plan-empty")).toContainText("Not available with an API key.");
+  // Claude's card stays first.
+  await expect(e.page.locator('[data-testid^="rate-limits-account-"]').first()).toHaveAttribute(
+    "data-testid",
+    "rate-limits-account-claude-default",
+  );
+  await screenshot(e.page, "codex-account-in-settings-and-usage", "usage");
+  evidence("codex-account-in-settings-and-usage", { keySet: false, codexProviderLive: true });
 });
