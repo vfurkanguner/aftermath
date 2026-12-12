@@ -434,7 +434,9 @@ test("remote-host-proof", async () => {
   const answer = await hello(host.port!, c);
   expect(answer.status).toBe(HTTP_OK);
   expect(answer.json).not.toBeNull();
-  expect(Object.keys(answer.json!).sort()).toEqual(["hostId", "sig"]);
+  // iPhone M1 (ffb3720f) added the contract version ("<major>.<minor>") to `/hello`.
+  expect(Object.keys(answer.json!).sort()).toEqual(["contract", "hostId", "sig"]);
+  expect((answer.json as Record<string, unknown>).contract).toMatch(/^\d+\.\d+$/);
   expect(answer.json!.hostId).toBe(host.hostId);
   expect(hostProofVerifies(host.hostPub!, host.hostId!, c, answer.json!.sig!)).toBe(true);
   // The proof is bound to the challenge: it does not verify for another one.
