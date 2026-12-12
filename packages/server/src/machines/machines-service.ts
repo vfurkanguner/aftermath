@@ -1,6 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import {
+  CloudHostFailed,
   type CloudHostStatus,
   type ConnectError,
   type Diagnosis,
@@ -88,9 +89,26 @@ export interface MachinesDeps {
     readonly directoryMachines: Effect.Effect<readonly DirectoryEntry[] | undefined>;
   };
   /** Cloud 3: the control plane's view of cloud hosts (states, wake); absent: none is known. */
-  readonly cloud?: { readonly gate: CloudGate; readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | undefined> } | undefined;
+  readonly cloud?:
+    | {
+        readonly gate: CloudGate;
+        readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
+        /** Undefined: this Mac is not signed in. */
+        readonly create?: (name: string) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
+        readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
+      }
+    | undefined;
   readonly now?: () => number;
 }
+
+type CloudCallResult<T> = (T extends void ? { readonly ok: true } : { readonly ok: true; readonly host: T }) | { readonly ok: false; readonly status: number; readonly message: string };
+
+/** A control plane refusal as the apps show it. */
+const cloudFailure = (r: { readonly status: number; readonly message: string }): CloudHostFailed =>
+  new CloudHostFailed({
+    reason: r.status === 503 ? "not-set-up" : r.status === 0 || r.status === 401 ? "not-signed-in" : r.status >= 500 ? "provider" : "refused",
+    message: r.message !== "" ? r.message : `the account server answered ${r.status}`,
+  });
 
 const cloudStatusOf = (row: CloudHostRow | undefined): CloudHostStatus | null =>
   row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached] };
@@ -203,6 +221,26 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       };
     });
     const known = new Set([self.hostId, ...rows.map((r) => r.hostId)]);
+    const shown = new Set([...known, ...dir.map((d) => d.hostId)]);
+    // Cloud hosts the control plane lists that have not joined the directory yet (just created, or
+    // never signed in): shown with their lifecycle, so a new host appears at once.
+    const controlOnly = [...cloud.values()]
+      .filter((c) => !shown.has(c.hostId))
+      .map(
+        (c): Machine => ({
+          id: c.hostId,
+          kind: "cloud",
+          name: c.name,
+          state: c.state === "running" ? "unknown" : "asleep",
+          route: null,
+          routes: ["direct"],
+          notices: [],
+          problem: null,
+          lastSeenAt: null,
+          connected: false,
+          cloud: cloudStatusOf(c),
+        }),
+      );
     const listed = dir
       .filter((d) => !known.has(d.hostId))
       .map((d): Machine => {
@@ -222,7 +260,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
           cloud: cloudStatusOf(control),
         };
       });
-    return [mine, ...paired, ...listed];
+    return [mine, ...paired, ...listed, ...controlOnly];
   });
 
   /** The list, at once and on every change; holds the links of Macs and own servers meanwhile. */
@@ -341,6 +379,34 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       deps.cloud.gate.update(woken);
     });
 
+  /** Cloud 3: one click: a new cloud host for this Mac's account. */
+  const createCloud = (name: string) =>
+    Effect.gen(function* () {
+      const create = deps.cloud?.create;
+      const trimmed = name.trim();
+      if (trimmed === "" || trimmed.length > 100) return yield* Effect.fail(new CloudHostFailed({ reason: "refused", message: "a name is needed (up to 100 characters)" }));
+      if (create === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      const result = yield* create(trimmed);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
+      deps.cloud!.gate.update(result.host);
+      if (result.host.state === "failed") return yield* Effect.fail(new CloudHostFailed({ reason: "provider", message: result.host.detail ?? "the provider failed" }));
+      return { machineId: result.host.hostId };
+    });
+
+  /** Cloud 3: removes a cloud host and its disk (the control plane checks the caller may). */
+  const removeCloud = (machineId: string) =>
+    Effect.gen(function* () {
+      const remove = deps.cloud?.remove;
+      if (remove === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      if (!(yield* readCloud(true)).has(machineId)) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
+      const result = yield* remove(machineId);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
+      yield* readCloud(true);
+      directory = undefined;
+    });
+
   const addServer = (text: string) =>
     Effect.gen(function* () {
       const link = parseServerPairLink(text);
@@ -433,7 +499,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId, at, stages: diagnose(probes), identity } satisfies Diagnosis;
     });
 
-  return { watch, snapshot, connect, wake, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { watch, snapshot, connect, wake, createCloud, removeCloud, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

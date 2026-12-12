@@ -40,7 +40,7 @@ const countingPort = async () => {
   return { port: (server.address() as { port: number }).port, connections: () => connections };
 };
 
-const row = (state: CloudHostRow["state"], detail: string | null = null): CloudHostRow => ({ hostId: HOST_ID, state, detail, limitsReached: [] });
+const row = (state: CloudHostRow["state"], detail: string | null = null): CloudHostRow => ({ hostId: HOST_ID, name: "Team box", state, detail, limitsReached: [] });
 
 const setup = async () => {
   const host = await countingPort();
@@ -144,13 +144,84 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
   });
 
   test("the control plane's host rows are read strictly", () => {
-    expect(cloudHostOf({ hostId: HOST_ID, state: "asleep", stateDetail: null, limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }] })).toEqual({
+    expect(cloudHostOf({ hostId: HOST_ID, name: "Team box", state: "asleep", stateDetail: null, limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }] })).toEqual({
       hostId: HOST_ID,
+      name: "Team box",
       state: "asleep",
       detail: null,
       limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }],
     });
     expect(cloudHostOf({ hostId: HOST_ID, state: "hibernating" })).toBeUndefined();
     expect(cloudHostOf({ hostId: HOST_ID, state: "running", limitsReached: [{ period: "hourly" }] })?.limitsReached).toEqual([]);
+  });
+});
+
+describe("Cloud 3: one click makes a cloud host; removing it asks the control plane", () => {
+  const make = async () => {
+    const control = new Map<string, CloudHostRow>();
+    const asked: string[] = [];
+    let refuse: { status: number; message: string } | undefined;
+    const gate = makeCloudGate({ read: async () => [...control.values()] });
+    const dir = mkdtempSync(join(tmpdir(), "cloud-create-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const service = makeMachinesService({
+      sql,
+      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+      sealer: makeSealer(randomBytes(32)),
+      dataDir: dir,
+      self: Effect.succeed({ hostId: null, name: "Studio" }),
+      workspace: () => Stream.empty,
+      localNetwork: Stream.empty,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      cloud: {
+        gate,
+        wake: () => Effect.succeed(undefined),
+        create: (name) =>
+          Effect.sync(() => {
+            asked.push(`create ${name}`);
+            if (refuse !== undefined) return { ok: false as const, ...refuse };
+            const host: CloudHostRow = { hostId: "c-new0000001", name, state: "waking", detail: null, limitsReached: [] };
+            control.set(host.hostId, host);
+            return { ok: true as const, host };
+          }),
+        remove: (hostId) =>
+          Effect.sync(() => {
+            asked.push(`remove ${hostId}`);
+            control.delete(hostId);
+            return { ok: true as const };
+          }),
+      },
+    });
+    return { service, asked, setRefuse: (r: typeof refuse) => (refuse = r) };
+  };
+
+  test("Create makes it and the list shows it at once, waking, before it joined the directory", async () => {
+    const t = await make();
+    expect(await Effect.runPromise(t.service.createCloud("  Team box "))).toEqual({ machineId: "c-new0000001" });
+    expect(t.asked).toEqual(["create Team box"]);
+    const list = await Effect.runPromise(t.service.snapshot);
+    expect(list.find((m) => m.id === "c-new0000001")).toMatchObject({ kind: "cloud", name: "Team box", state: "asleep", connected: false, cloud: { state: "waking" } });
+  });
+
+  test("a refusal comes back in the control plane's words; an empty name is not sent", async () => {
+    const t = await make();
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud(" ")))).toMatchObject({ reason: "refused" });
+    t.setRefuse({ status: 409, message: "At most 3 cloud hosts." });
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud("x")))).toMatchObject({ reason: "refused", message: "At most 3 cloud hosts." });
+    t.setRefuse({ status: 503, message: "Cloud hosts are not set up on this server." });
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud("x")))).toMatchObject({ reason: "not-set-up" });
+    expect(t.asked).toEqual(["create x", "create x"]);
+  });
+
+  test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {
+    const t = await make();
+    await Effect.runPromise(t.service.createCloud("Team box"));
+    expect(await Effect.runPromise(Effect.flip(t.service.removeCloud("c-not-mine00")))).toMatchObject({ _tag: "NotFound" });
+    await Effect.runPromise(t.service.removeCloud("c-new0000001"));
+    expect(t.asked).toEqual(["create Team box", "remove c-new0000001"]);
+    expect((await Effect.runPromise(t.service.snapshot)).some((m) => m.id === "c-new0000001")).toBe(false);
   });
 });

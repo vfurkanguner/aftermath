@@ -893,7 +893,12 @@ export const startServer = (
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
       auth: Context.get(auth, AuthService),
-      cloud: { gate: cloudGate, wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId) },
+      cloud: {
+        gate: cloudGate,
+        wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
+        create: (name) => Context.get(auth, AuthService).createCloudHost(name),
+        remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
+      },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
     // Cloud 3: on a managed cloud host, report health to the control plane about once a minute:

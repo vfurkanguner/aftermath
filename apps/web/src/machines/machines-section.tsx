@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { ConnectDialog } from "@/remote/connect-dialog";
 import { RowNote } from "@/settings/row-note";
-import { limitNotices, machineSubtitle, primaryAction, routeText, stageTone, stateBadge } from "./machine-words";
+import { canRemoveCloud, cloudFailureText, limitNotices, machineSubtitle, primaryAction, routeText, stageTone, stateBadge } from "./machine-words";
 
 /*
  * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, in one list —
@@ -43,6 +43,16 @@ export function MachinesSection() {
     });
   }, []);
   const forget = (m: Machine) => void call((c) => c.ForgetHost({ hostId: m.id }));
+  /** Cloud 3: removing a cloud host takes a second click ("Remove for good"). */
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removeCloud = useCallback((m: Machine) => {
+    setBusy(m.id);
+    void call((c) => c.RemoveCloudHost({ machineId: m.id })).then((r) => {
+      setBusy(null);
+      setRemoving(null);
+      setErrors((e) => ({ ...e, [m.id]: r.ok ? "" : cloudFailureText(r.error, "remove") }));
+    });
+  }, []);
   /** Cloud 3: a person wakes a sleeping cloud host (or retries a failed wake); nothing else does. */
   const wake = useCallback((m: Machine) => {
     setBusy(m.id);
@@ -144,6 +154,18 @@ export function MachinesSection() {
                       {MACHINES_COPY.diagnose}
                     </Button>
                   )}
+                  {canRemoveCloud(m) ? (
+                    <Button
+                      data-testid="machine-remove-cloud"
+                      variant="danger"
+                      size="sm"
+                      disabled={busy === m.id}
+                      title={MACHINES_COPY.removeCloudNote}
+                      onClick={() => (removing === m.id ? removeCloud(m) : setRemoving(m.id))}
+                    >
+                      {removing === m.id ? MACHINES_COPY.removeCloudConfirm : MACHINES_COPY.removeCloud}
+                    </Button>
+                  ) : null}
                   {m.connected && m.kind !== "this-mac" ? (
                     <Button data-testid="machine-forget" variant="danger" size="sm" onClick={() => forget(m)}>
                       {MACHINES_COPY.forget}
@@ -211,9 +233,7 @@ export function AddMachineDialog({ open, onClose, onPairMac }: { readonly open: 
             ))}
           </ul>
         ) : choice === "cloud" ? (
-          <p data-testid="add-machine-cloud-placeholder" className="text-sm text-text-muted">
-            {MACHINES_COPY.cloudPlaceholder}
-          </p>
+          <CreateCloudHost onCreated={onClose} />
         ) : (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs text-text-muted">{MACHINES_COPY.serverLinkLabel}</span>
@@ -326,5 +346,50 @@ export function DiagnosisDialog({ machine, onClose, onForget }: { readonly machi
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Cloud 3: one click (and a name) makes a cloud host for this Mac's account. */
+function CreateCloudHost({ onCreated }: { readonly onCreated: () => void }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const create = () => {
+    setBusy(true);
+    setError(null);
+    void call((c) => c.CreateCloudHost({ name: name.trim() === "" ? MACHINES_COPY.cloudCreate.namePlaceholder : name.trim() })).then((r) => {
+      setBusy(false);
+      if (r.ok) onCreated();
+      else setError(cloudFailureText(r.error));
+    });
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs text-text-muted">{MACHINES_COPY.cloudCreate.nameLabel}</span>
+      <div className="flex gap-2">
+        <Input
+          data-testid="add-cloud-name"
+          value={name}
+          placeholder={MACHINES_COPY.cloudCreate.namePlaceholder}
+          maxLength={100}
+          onChange={(e) => {
+            setName(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !busy) create();
+          }}
+        />
+        <Button type="button" data-testid="add-cloud-create" disabled={busy} onClick={create}>
+          {busy ? MACHINES_COPY.cloudCreate.creating : MACHINES_COPY.cloudCreate.create}
+        </Button>
+      </div>
+      <span className="text-xs text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
+      {error === null ? null : (
+        <span data-testid="add-cloud-error" className="text-xs text-danger">
+          {error}
+        </span>
+      )}
+    </div>
   );
 }

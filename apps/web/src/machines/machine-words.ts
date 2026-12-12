@@ -93,4 +93,20 @@ export const primaryAction = (m: Machine): "open" | "connect" | "pair" | "wake" 
   return m.kind === "mac" ? "pair" : "connect";
 };
 
+/** Why a cloud host was not created or removed, in words (the control plane's own when it gave some). */
+export const cloudFailureText = (error: unknown, action: "create" | "remove" = "create"): string => {
+  const e = error as { reason?: keyof typeof MACHINES_COPY.cloudCreate.failures; message?: string } | undefined;
+  const refusedOrFailed = e?.reason === undefined || e.reason === "refused" || e.reason === "provider";
+  const words =
+    action === "remove" && refusedOrFailed
+      ? MACHINES_COPY.removeCloudFailed
+      : e?.reason === undefined
+        ? MACHINES_COPY.cloudCreate.failures.provider
+        : MACHINES_COPY.cloudCreate.failures[e.reason];
+  return words.replace("{message}", e?.message?.trim() || "the account server did not say why");
+};
+
+/** Cloud hosts can be removed from their row (the control plane checks who may). */
+export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
+
 export const stageTone = (s: StageResult): StatusTone => (s.status === "ok" ? "success" : s.status === "failed" ? "danger" : "neutral");

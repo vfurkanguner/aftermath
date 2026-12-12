@@ -263,6 +263,17 @@ export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFaile
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
 
+/**
+ * Creating or removing a cloud host did not finish: `not-signed-in` (this Mac has no account),
+ * `not-set-up` (the account server has no cloud provider), `refused` (not allowed, or too many
+ * hosts), `provider` (the provider failed; `message` says how, in the control plane's words).
+ */
+export const CLOUD_HOST_FAILURES = ["not-signed-in", "not-set-up", "refused", "provider"] as const;
+export class CloudHostFailed extends Schema.TaggedError<CloudHostFailed>()("CloudHostFailed", {
+  reason: Schema.Literals(CLOUD_HOST_FAILURES),
+  message: Schema.String,
+}) {}
+
 // ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
 
 export const MACHINES_COPY = {
@@ -294,11 +305,28 @@ export const MACHINES_COPY = {
   forget: "Forget",
   notConnectedYet: "Signed in to your account · not connected from this Mac yet",
   addOptions: {
-    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed. Coming with Aftermath Cloud." },
+    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed." },
     server: { label: "Own server", note: "A Linux server running the Aftermath image. Paste the link it printed, or scan its QR code." },
     mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
   },
   cloudPlaceholder: "Cloud hosts are not available yet. When they are, one click here makes one for you.",
+  cloudCreate: {
+    nameLabel: "Name",
+    namePlaceholder: "My cloud host",
+    create: "Create",
+    creating: "Creating…",
+    help: "4 vCPU, 8 GB. It sleeps when nobody uses it (only its disk is kept, and billed) and wakes when you open it, in about a minute. Agents use your own Anthropic API key: add it in a project's Environment.",
+    failures: {
+      "not-signed-in": "Sign in on this Mac first: cloud hosts belong to your account.",
+      "not-set-up": "Cloud hosts are not available on this account server yet.",
+      refused: "It wasn't created: {message}",
+      provider: "It wasn't created: {message}",
+    },
+  },
+  removeCloud: "Remove",
+  removeCloudConfirm: "Remove for good",
+  removeCloudFailed: "It wasn't removed: {message}",
+  removeCloudNote: "Deletes the host and its disk: its projects, chats and secrets. This cannot be undone.",
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
   serverLinkHelp: "Run the server once; it prints this link and a QR code. The server never needs your password: this Mac vouches for it.",
@@ -347,6 +375,10 @@ export const MachineRpcs = RpcGroup.make(
    * person opening it is the only thing that wakes a host; nothing in the background does.
    */
   Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
+  Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
+  Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
   /** Own server: the pasted or scanned pair link; answers the server's host id once this Mac is admitted. */
   Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
   /** Any signed device (`open`): this machine's memory, disk and load. */

@@ -1,6 +1,6 @@
 import type { Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
+import { ago, canRemoveCloud, cloudFailureText, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -99,5 +99,17 @@ describe("machine words", () => {
       expect(member).toMatch(/^A member's spend limit is reached \(this week\)\. Their new runs wait until .+\.$/);
       expect(limitNotices(base)).toEqual([]);
     });
+  });
+
+  it("cloud host create/remove words: the control plane's reason, or what to do", () => {
+    expect(cloudFailureText({ reason: "refused", message: "At most 3 cloud hosts." })).toBe("It wasn't created: At most 3 cloud hosts.");
+    expect(cloudFailureText({ reason: "not-signed-in", message: "" })).toBe("Sign in on this Mac first: cloud hosts belong to your account.");
+    expect(cloudFailureText({ reason: "provider", message: "" })).toBe("It wasn't created: the account server did not say why");
+    expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "asleep", detail: null, limitsReached: [] } })).toBe(true);
+    expect(canRemoveCloud({ ...base, kind: "cloud", cloud: { state: "removing", detail: null, limitsReached: [] } })).toBe(false);
+    expect(canRemoveCloud(base)).toBe(false);
+    expect(cloudFailureText({ reason: "provider", message: "Not removed yet: Hetzner Cloud did not answer. Try again." }, "remove")).toBe(
+      "It wasn't removed: Not removed yet: Hetzner Cloud did not answer. Try again.",
+    );
   });
 });

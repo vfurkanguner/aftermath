@@ -39,6 +39,7 @@ export interface DirectoryRow {
 /** Cloud 3: a cloud host as its control plane lists it (`GET /cloud/hosts`). */
 export interface CloudHostRow {
   readonly hostId: string;
+  readonly name: string;
   readonly state: CloudHostState;
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
@@ -54,6 +55,7 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   const limits = Array.isArray(r.limitsReached) ? r.limitsReached : [];
   return {
     hostId: r.hostId,
+    name: typeof r.name === "string" ? r.name : r.hostId,
     state: r.state as CloudHostState,
     detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
     limitsReached: limits.flatMap((l): CloudLimitReached[] => {
@@ -95,6 +97,13 @@ export interface AccountClient {
   readonly listCloudHosts: () => Promise<readonly CloudHostRow[] | undefined>;
   /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
   readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
+  /**
+   * Cloud 3: creates a cloud host on the control plane, or says why not (`status` 0: no answer or
+   * not signed in; `message`: the control plane's words).
+   */
+  readonly createCloudHost: (name: string) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
+  readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -253,6 +262,28 @@ export const makeAccountClient = (opts: {
       }
       const body = (await response.json().catch(() => null)) as { host?: unknown } | null;
       return cloudHostOf(body?.host);
+    },
+    createCloudHost: async (name) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ name }),
+        }),
+      );
+      const body = (await response?.json().catch(() => null)) as { host?: unknown; error_description?: unknown } | null;
+      const host = response?.ok === true ? cloudHostOf(body?.host) : undefined;
+      if (host !== undefined) return { ok: true as const, host };
+      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+    },
+    removeCloudHost: async (hostId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}`, { method: "DELETE", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok === true) return { ok: true as const };
+      const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
+      const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
+      return { ok: false as const, status: response?.status ?? 0, message };
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));
