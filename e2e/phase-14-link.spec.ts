@@ -1917,6 +1917,13 @@ test("link-test-report-viewer", async () => {
     }) as never;
   });
   const openedUrls = () => r.b.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+  // The host itself hands out the seeded report and serves it (A's own window): a failure past this
+  // point is this Mac's copy through the link.
+  const hostAnswer = await rawRpc(r.a.page, "OpenTestReport", { cardId: reportCard.id });
+  expect(hostAnswer, `the host's OpenTestReport: ${JSON.stringify(hostAnswer)}`).toMatchObject({ ok: true });
+  const hostUrl = new URL((hostAnswer as { value: { url: string } }).value.url, new URL((await windowConfig(r.a.page)).serverUrl).origin.replace(/^ws/, "http"));
+  const hostServed = await fetch(hostUrl);
+  expect(hostServed.status, `the host serves ${hostUrl.pathname}`).toBe(HTTP_OK);
   const board = await openBoardViaKey(remote, r.alpha.id);
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
