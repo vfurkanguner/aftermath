@@ -1,0 +1,158 @@
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DB_FILE, type RemoteHostState, type RemoteLinkState } from "@aftermath/contracts";
+import { Effect, Layer, Option, Stream } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { Socket } from "effect/socket";
+import { afterEach, expect, test } from "vite-plus/test";
+import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
+import { makeSealer } from "../auth/sealed.js";
+import { dbLayer } from "../db/client.js";
+import { LanTcpDialer } from "./dialer.js";
+import type { LanRpcRoute } from "./lan-listener.js";
+import { LinkManager, linkManagerLayer } from "./link-manager.js";
+import { RemoteService, remoteServiceLayer } from "./remote-service.js";
+import { makeTailscale } from "./tailscale.js";
+
+/**
+ * Main is red, part 2: a Mac-kind link (every connection Noise) must reach `online` over the real
+ * LAN listener with `/rpc` mounted, i.e. its control WebSocket upgrade runs over a `NoiseDuplex`.
+ * The `/rpc` here is a minimal stand-in for the RPC server's route: it upgrades and answers
+ * `GetAppInfo` with the client's app version.
+ */
+
+const LOOPBACK = "127.0.0.1";
+const OWNER = 7;
+const WAIT_MS = 5_000;
+const ONLINE_WAIT_MS = 8_000;
+const APP_VERSION = "unit";
+const SH_WORKS = spawnSync("/bin/sh", ["-c", "true"]).status === 0;
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const scratch = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+
+const fakeTailnet = () => {
+  const dir = scratch("noise-rpc-tailnet-");
+  const iface = join(dir, "iface");
+  const cli = join(dir, "tailscale");
+  writeFileSync(cli, ['#!/bin/sh', 'd="$(dirname "$0")"', 'case "$1" in status) f="$d/status.json" ;; whois) f="$d/whois.json" ;; *) exit 2 ;; esac', '[ -f "$f" ] || exit 1', 'cat "$f"', ""].join("\n"));
+  chmodSync(cli, 0o755);
+  writeFileSync(join(dir, "status.json"), JSON.stringify({ Self: { DNSName: "studio.tail-unit.ts.net.", UserID: OWNER } }));
+  writeFileSync(join(dir, "whois.json"), JSON.stringify({ UserProfile: { ID: OWNER } }));
+  writeFileSync(iface, LOOPBACK);
+  return { iface, cli };
+};
+
+const signedIn = {
+  signedIn: Effect.succeed(true),
+  onSignOut: Stream.never,
+  state: Stream.never,
+  owner: Effect.succeed(Option.none()),
+  account: Effect.succeed(undefined),
+} as unknown as AuthServiceShape;
+
+/** `/rpc`: a WebSocket that answers every `GetAppInfo` request with this app version. */
+const rpcRoute: LanRpcRoute = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const socket = yield* request.upgrade;
+  const write = (yield* socket.writer).write;
+  const read = yield* Socket.readerString(socket);
+  for (;;) {
+    const batch = yield* read;
+    for (const text of batch) {
+      let m: { _tag?: string; id?: string; tag?: string } = {};
+      try {
+        m = JSON.parse(text) as typeof m;
+      } catch {
+        continue;
+      }
+      if (m._tag === "Request" && m.tag === "GetAppInfo") {
+        yield* write(JSON.stringify({ _tag: "Exit", requestId: m.id, exit: { _tag: "Success", value: { version: APP_VERSION } } }));
+      }
+    }
+  }
+}).pipe(
+  Effect.catch(() => Effect.void),
+  Effect.as(HttpServerResponse.empty()),
+) as LanRpcRoute;
+
+test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over Noise", async () => {
+  const tn = fakeTailnet();
+  const hostDir = scratch("noise-rpc-host-");
+  const heardFrom: string[] = [];
+  const hostLayer = remoteServiceLayer({
+    sealer: makeSealer(randomBytes(32)),
+    bindHost: LOOPBACK,
+    bonjourType: `_aftermath-unit-${randomBytes(3).toString("hex")}._tcp`,
+    dataDir: hostDir,
+    lanTap: join(scratch("noise-rpc-tap-"), "lan.tap"),
+    tailscale: makeTailscale({ e2e: true, testIface: tn.iface, testCli: tn.cli }),
+    fixedReach: "tailscale-only",
+    rpc: rpcRoute,
+    // As production wires it (iPhone M4): every authenticated socket's bytes are "heard".
+    heard: (deviceId) => heardFrom.push(deviceId),
+  }).pipe(Layer.provide(dbLayer(hostDir)), Layer.provide(Layer.succeed(AuthService, signedIn)));
+
+  const states: RemoteLinkState[] = [];
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const remote = yield* RemoteService;
+      yield* remote.setOn(true);
+      const on: RemoteHostState = yield* remote.watch.pipe(
+        Stream.filter((s) => s.on && s.port !== null && s.hostId !== null && s.problem === null),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+        Effect.timeout(WAIT_MS),
+      );
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const deviceId = `dev-${randomBytes(6).toString("hex")}`;
+      const h = new DatabaseSync(join(hostDir, DB_FILE));
+      const accountId = `acct-${randomBytes(6).toString("hex")}`;
+      const now = new Date().toISOString();
+      h.prepare(`INSERT INTO remote_accounts (id, kind, name, verified, created_at) VALUES (?, 'owner', 'Owner', 0, ?)`).run(accountId, now);
+      h.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, device_kind) VALUES (?, ?, 'Unit', ?, ?, 'mac')`).run(
+        deviceId,
+        accountId,
+        (publicKey.export({ format: "jwk" }) as { x: string }).x,
+        now,
+      );
+      h.close();
+
+      const clientDir = scratch("noise-rpc-client-");
+      const sealer = makeSealer(randomBytes(32));
+      const clientLayer = linkManagerLayer({ sealer, dialer: LanTcpDialer, appVersion: APP_VERSION, discover: async () => [] }).pipe(Layer.provideMerge(dbLayer(clientDir)));
+      yield* Effect.gen(function* () {
+        const c = new DatabaseSync(join(clientDir, DB_FILE));
+        c.prepare(`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at) VALUES (?, 'Host', ?, ?, ?, ?, 'owner', ?)`).run(
+          on.hostId!,
+          on.hostPub!,
+          deviceId,
+          sealer.seal(privateKey.export({ format: "der", type: "pkcs8" })),
+          JSON.stringify([{ address: LOOPBACK, port: on.port!, kind: "tailnet" }]),
+          now,
+        );
+        c.close();
+        const links = yield* LinkManager;
+        const link = yield* links.link(on.hostId!);
+        const release = link.acquire();
+        const unsubscribe = link.subscribe((l) => states.push(l.state));
+        states.push(yield* Effect.promise(() => link.settled(ONLINE_WAIT_MS)));
+        unsubscribe();
+        release();
+      }).pipe(Effect.provide(clientLayer), Effect.scoped);
+      expect(heardFrom).toContain(deviceId);
+    }).pipe(Effect.provide(hostLayer), Effect.scoped, Effect.orDie),
+  );
+  expect(states.at(-1)).toBe("online");
+}, 20_000);
