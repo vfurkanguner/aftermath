@@ -143,10 +143,19 @@ const toolResultOf = (item: ThreadItem): { output: string; isError: boolean } | 
   }
 };
 
-/** `windowDurationMins` → a window name: `5h`, `7d`; the slot name when Codex gives no duration. */
+const FIVE_HOURS_MINS = 300;
+const WEEK_MINS = 10_080;
+
+/**
+ * `windowDurationMins` → a window name. The 5-hour and weekly windows take Claude's names
+ * (`five_hour`, `seven_day`) so the usage view and the sidebar chip read them the same way; any
+ * other length is `<n>d` / `<n>h` / `<n>m`; the slot name when Codex gives no duration.
+ */
 export const windowName = (window: RateLimitWindow, slot: "primary" | "secondary"): string => {
   const mins = num(window.windowDurationMins);
   if (mins === undefined || mins <= 0) return `codex_${slot}`;
+  if (mins === FIVE_HOURS_MINS) return "five_hour";
+  if (mins === WEEK_MINS) return "seven_day";
   if (mins % 1440 === 0) return `${mins / 1440}d`;
   if (mins % 60 === 0) return `${mins / 60}h`;
   return `${mins}m`;

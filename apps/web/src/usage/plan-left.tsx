@@ -1,4 +1,4 @@
-import { type Account, type ExtraUsage, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, type AccountKind, type ExtraUsage, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,7 +22,7 @@ import {
 import { selectedClaudeAccount } from "./selected-account";
 
 /*
- * UI 3: "Plan left", one card per Claude account: the weekly window large, the per-model weekly
+ * UI 3: "Plan left", one card per account (Claude's, then Codex's): the weekly window large, the per-model weekly
  * windows and the 5-hour window under it, each as the share LEFT with its reset in words, then
  * extra usage this month (only when reported). Data: the last turn's rate-limit events, or a
  * "Check now" (the agent's no-turn usage check).
@@ -32,6 +32,15 @@ const REMOVED_ACCOUNT = "Removed account";
 const NO_DATA_TITLE = "No plan limits yet";
 export const NO_DATA_REASON = "Appears after the first Claude turn on this account.";
 export const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this account uses an API key.";
+/** Codex reports its 5-hour and weekly limits for a ChatGPT sign-in; an API key has none. */
+export const CODEX_NO_DATA_REASON =
+  "Appears after the first Codex turn on this account, or Check now. Not available with an API key.";
+export const CODEX_NOT_A_PLAN = "Codex reports plan limits for ChatGPT sign-ins only; with an API key they are not available.";
+/** The empty and no-plan copy of an account's kind. */
+export const planCopy = (kind: AccountKind | undefined): { readonly noData: string; readonly notAPlan: string } =>
+  kind === "codex"
+    ? { noData: CODEX_NO_DATA_REASON, notAPlan: CODEX_NOT_A_PLAN }
+    : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
   warning: "Warning",
@@ -146,13 +155,16 @@ function AccountCard({
   const [check, setCheck] = useState<CheckState>({ kind: "idle" });
   const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountLabel(account);
   const plan = planName(account?.identity?.plan);
-  const apiKey = account?.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
+  const copy = planCopy(account?.kind);
+  const agentLabel = ACCOUNT_KIND_INFO[account?.kind ?? "claude"].label;
+  // Claude names its login (`authMethod`); Codex's API-key state shows only after a check.
+  const apiKey = account?.kind === "claude" && account.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
   const canCheck = account !== undefined && !apiKey;
   const run = (): void => {
     setCheck({ kind: "running" });
     void checkPlanUsage(view.accountId).then((r) => {
       if (r.ok) {
-        setCheck(r.value.available ? { kind: "idle" } : { kind: "note", text: NOT_A_PLAN, failed: false });
+        setCheck(r.value.available ? { kind: "idle" } : { kind: "note", text: copy.notAPlan, failed: false });
         return;
       }
       const message = "message" in r.error && typeof r.error.message === "string" ? r.error.message : "Not connected";
@@ -172,7 +184,9 @@ function AccountCard({
               </StatusBadge>
             ) : null}
           </div>
-          <CardDescription>{plan === null ? "Claude" : `Claude ${plan}`}</CardDescription>
+          <CardDescription data-testid={`usage-plan-agent-${view.accountId}`}>
+            {plan === null ? agentLabel : `${agentLabel} ${plan}`}
+          </CardDescription>
         </div>
         {canCheck && data ? (
           <CardAction>
@@ -186,7 +200,7 @@ function AccountCard({
             data-testid="usage-plan-empty"
             icon="quota"
             title={NO_DATA_TITLE}
-            description={apiKey ? NOT_A_PLAN : NO_DATA_REASON}
+            description={apiKey ? copy.notAPlan : copy.noData}
             action={canCheck ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet={false} /> : undefined}
             className="py-6"
           />
@@ -210,7 +224,7 @@ function AccountCard({
 }
 
 /**
- * The "Plan left" section: a card per live Claude account (only `accountId`'s when the panel is
+ * The "Plan left" section: a card per live account (Claude's, then Codex's) (only `accountId`'s when the panel is
  * filtered), then any removed account that still has windows. Relative times re-render once a
  * minute while the panel is visible.
  */
@@ -232,7 +246,10 @@ export function PlanLeft({
   const now = useMinuteNow(visible);
   const accounts = useAccounts();
   const selectedId = selectedClaudeAccount(accounts)?.id;
-  const live = (accounts ?? []).filter((a) => a.kind === "claude" && (accountId === null || a.id === accountId));
+  // Every agent's accounts: Claude's, then Codex's (Codex reports its windows the same way).
+  const live = (accounts ?? [])
+    .filter((a) => accountId === null || a.id === accountId)
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "claude" ? -1 : 1));
   const views = planAccounts(
     live.map((a) => a.id),
     limits.filter((l) => accountId === null || l.accountId === accountId),

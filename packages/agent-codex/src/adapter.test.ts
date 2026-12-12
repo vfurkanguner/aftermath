@@ -240,8 +240,8 @@ describe("Codex adapter against a fake app-server", () => {
       }));
     const planReport = await Effect.runPromise(makeCodexAdapter({ spawnServer: plan.spawn, baseEnv: {} }).planUsage!(account));
     expect(planReport.windows).toEqual([
-      { window: "5h", usedPct: 12, resetsAt: "2100-01-01T00:00:00.000Z" },
-      { window: "7d", usedPct: 40, resetsAt: null },
+      { window: "five_hour", usedPct: 12, resetsAt: "2100-01-01T00:00:00.000Z" },
+      { window: "seven_day", usedPct: 40, resetsAt: null },
     ]);
     expect(plan.closed).toBe(true);
   });
