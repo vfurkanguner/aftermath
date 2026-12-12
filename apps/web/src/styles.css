@@ -69,6 +69,29 @@
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
 
   /*
+   * UI v2 polish (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1). Every theme
+   * gets it: each value is built from the theme's own --text, so it recolours with the theme, and
+   * the light scheme below swaps the few that must flip (white light on dark, ink on light).
+   * The running-status colour is `--status-running-fg` (above), already set for every theme.
+   *
+   * A selected row: the theme's text, fading left to right over the row (`bg-selected-row`).
+   */
+  --selected-row: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text) 11%, transparent),
+    color-mix(in srgb, var(--text) 4%, transparent)
+  );
+  /* The content surface's top light: a lit top edge and a soft glow down from it (`content-surface`). */
+  --content-top-edge: inset 0 1px 0 color-mix(in srgb, var(--text) 8%, transparent);
+  --content-top-light: linear-gradient(to bottom, color-mix(in srgb, var(--text) 4%, transparent), transparent 160px);
+  /* The lit primary button: white on dark schemes, near-black on light ones (`variant="primary"`). */
+  --primary-lit: #ffffff;
+  --primary-lit-foreground: #0a0a0a;
+  --primary-lit-hover: color-mix(in srgb, var(--primary-lit) 88%, var(--bg));
+  --primary-lit-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 2px rgb(0 0 0 / 0.4),
+    0 0 14px color-mix(in srgb, var(--primary-lit) 16%, transparent);
+
+  /*
    * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
    * uses comes from here; `design/token-check.test.ts` fails on raw colours in `.tsx`.
    *
@@ -385,6 +408,18 @@
   /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
   --status-mix: 10%;
   --brand-claude: #b5532f;
+  /* UI v2 polish on light themes: ink reads where white light would vanish. */
+  --selected-row: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text) 8%, transparent),
+    color-mix(in srgb, var(--text) 3%, transparent)
+  );
+  --content-top-edge: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  --content-top-light: linear-gradient(to bottom, rgb(255 255 255 / 0.7), transparent 160px);
+  --primary-lit: color-mix(in srgb, var(--text) 90%, #000000);
+  --primary-lit-foreground: #ffffff;
+  --primary-lit-hover: color-mix(in srgb, var(--primary-lit) 86%, var(--bg));
+  --primary-lit-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.24);
 }
 :root[data-theme="daylight"] {
   --bg: #ffffff;
@@ -483,7 +518,11 @@
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
   --color-selection: var(--selection);
+  --color-primary-lit: var(--primary-lit);
+  --color-primary-lit-foreground: var(--primary-lit-foreground);
+  --color-primary-lit-hover: var(--primary-lit-hover);
   --shadow-control: var(--control-shadow);
+  --shadow-primary-lit: var(--primary-lit-shadow);
   --font-mono: var(--font-code, Menlo, monospace);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
@@ -557,6 +596,15 @@
   --shadow-sheet: var(--sheet-shadow);
   --shadow-knob: var(--knob-shadow);
   --shadow-menu: var(--menu-shadow);
+}
+
+/* UI v2 polish (the tokens above): utilities for what a colour utility cannot hold. */
+@utility bg-selected-row {
+  background-image: var(--selected-row);
+}
+@utility content-surface {
+  background-image: var(--content-top-light);
+  box-shadow: var(--content-top-edge);
 }
 
 @layer base {

@@ -4,7 +4,20 @@ import { ARBITRARY_BASELINE } from "./arbitrary-baseline";
 import { STATUS_TONES } from "../components/ui/status";
 import { HUES, type Hue } from "../components/ui/hue";
 import { ILLUSTRATION_NAMES, illustrationHue } from "../components/ui/illustration";
-import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComments, themeVars } from "./token-check";
+import {
+  arbitraryLengths,
+  contrast,
+  declarationsOf,
+  over,
+  parseColor,
+  rawColors,
+  resolveColor,
+  RUNTIME_TOKEN,
+  stripComments,
+  substitute,
+  themeVars,
+  tokenRefs,
+} from "./token-check";
 
 /*
  * The design-system guardrail (UI 0). Every `.tsx` under `src/` takes its colours from the theme's
@@ -310,6 +323,79 @@ describe("token-check: every theme defines the tokens", () => {
         const tint = over(resolveColor(`--hue-${hue}-bg`, vars), surface);
         expect(contrast(over(resolveColor("--illo-line", vars), tint), tint), `${theme.id} illustration line on ${hue}`).toBeGreaterThanOrEqual(3);
       }
+    });
+  }
+});
+
+/*
+ * UI v2 polish works in every theme (spec 2026-12-13-ui-v2-board-cards.md, Goal 1): no token a
+ * source reads may be undefined in any theme (`--fail` once was), and the polish itself (selected
+ * row, running status, the content surface's top light, the lit primary button) resolves in each.
+ */
+describe("token-check: no token is undefined in any theme (UI v2 polish)", () => {
+  const walk = (dir: URL): URL[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : e.isFile() ? [new URL(e.name, dir)] : [],
+    );
+  const SRC = new URL("../", import.meta.url);
+  const sources = walk(SRC)
+    .filter((u) => /\.(?:tsx?|css)$/.test(u.pathname) && !/\.test\.tsx?$/.test(u.pathname))
+    .map((u) => [u.pathname.slice(SRC.pathname.length), fs.readFileSync(u, "utf8")] as const);
+  // Tailwind's `@theme inline` names (`--spacing`, `--color-*`) are read by utilities, and resolve too.
+  const themeBlock = declarationsOf(css, "@theme inline");
+
+  test("the scan sees the stylesheets and the sources", () => {
+    const names = sources.map(([path]) => path);
+    expect(names).toContain("styles.css");
+    expect(names).toContain("app.tsx");
+    expect(themeBlock.get("--color-bg")).toBe("var(--bg)");
+  });
+
+  test("the reference scanner reads var() and Tailwind's -(--x), not fallbacks or comments", () => {
+    expect(tokenRefs("a { color: var(--fail); b: var(--x, red) } /* var(--gone) */ <i className='duration-(--motion-fast)'/>")).toEqual([
+      "--fail",
+      "--motion-fast",
+    ]);
+  });
+
+  for (const theme of THEMES) {
+    test(`${theme.id}: every token a source reads, and every token's value, resolves`, () => {
+      const vars = new Map([...themeVars(css, theme.id, theme.scheme), ...themeBlock]);
+      const missing: string[] = [];
+      for (const [path, src] of sources)
+        for (const token of tokenRefs(src)) if (!RUNTIME_TOKEN.test(token) && !vars.has(token)) missing.push(`${path}: ${token}`);
+      expect(missing).toEqual([]);
+      const broken: string[] = [];
+      for (const [name, value] of vars) {
+        try {
+          substitute(value, new Map([...vars, ...[...value.matchAll(/var\(\s*(--[\w-]+)/g)].filter((m) => RUNTIME_TOKEN.test(m[1]!)).map((m) => [m[1]!, "0"] as const)]));
+        } catch (e) {
+          broken.push(`${name}: ${(e as Error).message}`);
+        }
+      }
+      expect(broken).toEqual([]);
+    });
+
+    test(`${theme.id}: the UI v2 polish resolves and reads`, () => {
+      const vars = themeVars(css, theme.id, theme.scheme);
+      for (const token of ["--selected-row", "--content-top-edge", "--content-top-light", "--primary-lit-shadow"]) {
+        expect(() => substitute(`var(${token})`, vars), token).not.toThrow();
+      }
+      // The selected row is the theme's own text, lit over its sidebar: visible, yet quiet.
+      const sidebar = resolveColor("--sidebar", vars);
+      const row = over(parseColor(substitute("color-mix(in srgb, var(--text) 11%, transparent)", vars)), sidebar);
+      expect(contrast(row, sidebar), `${theme.id} selected row`).toBeGreaterThan(1.05);
+      // Running work is the violet status in every theme.
+      expect(resolveColor("--status-running-fg", vars)).toEqual(resolveColor("--hue-violet-fg", vars));
+      // The lit primary: white on a dark scheme, near-black on a light one; its words read (4.5:1).
+      const lit = resolveColor("--primary-lit", vars);
+      const words = resolveColor("--primary-lit-foreground", vars);
+      const hover = over(resolveColor("--primary-lit-hover", vars), resolveColor("--bg", vars));
+      if (theme.scheme === "dark") expect(lit).toEqual([255, 255, 255, 1]);
+      else expect(Math.max(lit[0], lit[1], lit[2]), `${theme.id} near-black`).toBeLessThan(40);
+      expect(contrast(words, lit), `${theme.id} primary words`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(words, hover), `${theme.id} primary words on hover`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(lit, resolveColor("--bg", vars)), `${theme.id} primary stands out`).toBeGreaterThanOrEqual(3);
     });
   }
 });

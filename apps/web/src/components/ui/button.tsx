@@ -10,6 +10,8 @@ const buttonVariants = cva(
       variant: {
         // macOS: the default action is the accent; secondary actions are push buttons.
         default: "bg-tint-fill text-tint-foreground shadow-control hover:bg-tint-fill/90",
+        // UI v2's lit primary: white on dark themes, near-black on light ones (`--primary-lit`).
+        primary: "bg-primary-lit text-primary-lit-foreground shadow-primary-lit hover:bg-primary-lit-hover",
         destructive:
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:hover:bg-destructive/70 dark:focus-visible:ring-destructive/40",
         outline: "bg-control text-text shadow-control hover:bg-control-hover",

@@ -50,6 +50,24 @@ export const ARBITRARY_LENGTH = /\b[a-z][\w-]*-\[[^\]\s"'`]*\d(?:px|rem|em)\b[^\
 
 export const arbitraryLengths = (src: string): Hit[] => hits(src, ARBITRARY_LENGTH);
 
+/**
+ * The custom properties a source reads with no fallback: `var(--x)` in CSS or a class, and
+ * Tailwind's `-(--x)` shorthand (`duration-(--motion-fast)`). Each must be set in every theme.
+ */
+export const tokenRefs = (src: string): string[] => {
+  const code = stripComments(src);
+  const out = new Set<string>();
+  for (const m of code.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) out.add(m[1]!);
+  for (const m of code.matchAll(/-\(\s*(--[\w-]+)\s*\)/g)) out.add(m[1]!);
+  return [...out];
+};
+
+/**
+ * Properties set outside the theme: Radix's positioning variables, Tailwind's internals, Shiki's
+ * per-token colours and the ones the app sets inline at run time (`style={{ "--spread": … }}`).
+ */
+export const RUNTIME_TOKEN = /^--(?:radix-|tw-|shiki-|spread$|side-dock-inset$)/;
+
 // ---------------------------------------------------------------- css token resolver
 
 export type Vars = ReadonlyMap<string, string>;

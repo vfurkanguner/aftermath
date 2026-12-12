@@ -45,7 +45,7 @@ const MARK_TONE: Readonly<Record<EditorGitMark, "warning" | "success" | "danger"
 const indentOf = (depth: number): React.CSSProperties => ({ paddingLeft: `calc(var(--space-2) + ${Math.min(depth, 12)} * var(--space-3))` });
 
 const ROW =
-  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-selection";
+  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-selected-row";
 
 const parentOf = (path: string): string => path.split("/").slice(0, -1).join("/");
 const join = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
