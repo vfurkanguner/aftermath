@@ -17,6 +17,11 @@ describe("computerTierOf", () => {
       expect(computerTierOf(id), id).toBe("read");
     }
   });
+  test("file managers and launchers are read-only: a double-click runs any file", () => {
+    for (const id of ["com.apple.finder", "com.cocoatech.PathFinder", "com.binarynights.ForkLift-3"]) {
+      expect(computerTierOf(id), id).toBe("read");
+    }
+  });
   test("other apps are full, without regard to case", () => {
     expect(computerTierOf("com.linear")).toBe("full");
     expect(computerTierOf("com.stablyai.orca")).toBe("full");

@@ -76,11 +76,16 @@ export interface ComputerToolsTurn {
   readonly caller: TurnCaller;
   readonly cardTurn: boolean;
   readonly unattended: boolean;
+  /**
+   * The chat runs sandboxed. Review: another app can run what a sandboxed agent wrote (Finder opens a
+   * `.command` it double-clicks, outside the sandbox), so a sandboxed chat never gets these tools.
+   */
+  readonly sandboxed: boolean;
 }
 
 /** The owner's own chats only: from this Mac or the owner's remote Mac; never a card, an unattended run or a grantee. */
-export const computerToolsAllowedFor = (turn: Pick<ComputerToolsTurn, "caller" | "cardTurn" | "unattended">): boolean =>
-  turn.caller !== "remote-non-owner" && !turn.cardTurn && !turn.unattended;
+export const computerToolsAllowedFor = (turn: Pick<ComputerToolsTurn, "caller" | "cardTurn" | "unattended" | "sandboxed">): boolean =>
+  turn.caller !== "remote-non-owner" && !turn.cardTurn && !turn.unattended && !turn.sandboxed;
 
 export const computerToolsProvider = (opts: ComputerToolsOptions) => (turn: ComputerToolsTurn): ReadonlyArray<TurnToolServer> => {
   if (!opts.enabled() || !computerToolsAllowedFor(turn)) return [];

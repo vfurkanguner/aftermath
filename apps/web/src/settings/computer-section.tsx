@@ -19,7 +19,7 @@ import { RowNote } from "./row-note";
 /** Card 2026-12-11 copy. */
 const LABEL = "Let Claude use other apps";
 const HINT =
-  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers and script runners stay read-only, and terminals and IDEs left-click only. Card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
+  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers, file managers and script runners stay read-only, and terminals and IDEs left-click only. Sandboxed chats, card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
 const WHY = `Turning this on asks macOS for Screen Recording (screenshots of the apps you approve) and Accessibility (clicks, typing and menus in them) for "${COMPUTER_USE_APP_NAME}", a separate helper app. Aftermath itself never gets these permissions, so no agent's commands (card runs included) can see or control your screen.`;
 const MISSING_SCREEN = `Screen Recording is off for "${COMPUTER_USE_APP_NAME}": Claude cannot see other apps.`;
 const MISSING_AX = `Accessibility is off for "${COMPUTER_USE_APP_NAME}": Claude cannot click or type in other apps.`;

@@ -114,6 +114,17 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
  * button, a shortcut's play button), and the agent can put a program on the clipboard itself.
  */
 export const COMPUTER_SCRIPT_RUNNER_APPS: ReadonlyArray<string> = [
+  // File managers and launchers: a double-click opens (runs) any file or app, a `.command` included.
+  "com.apple.finder",
+  "com.cocoatech.PathFinder*",
+  "com.binarynights.ForkLift*",
+  "com.mac.utility.commander*",
+  "com.marta.Marta*",
+  "com.nuebling.mac.Commander-One*",
+  "com.eltima.cmd1*",
+  "com.apple.dock",
+  "com.apple.Spotlight",
+  "com.apple.launchpad.launcher",
   "com.apple.ScriptEditor2",
   "com.apple.ScriptEditor.id.*",
   "com.apple.Automator",
@@ -138,7 +149,7 @@ export const computerTierOf = (bundleId: string): ComputerTier | null => {
 
 /** What each tier lets Claude do, as the access dialog and the tools say it. */
 export const COMPUTER_TIER_COPY: Readonly<Record<ComputerTier, string>> = {
-  read: "See only (screenshots): a browser or script runner",
+  read: "See only (screenshots): a browser, file manager or script runner",
   click: "See, left-click and scroll (no typing, menus or right-click): a terminal or IDE",
   full: "See, click, right-click, type and use menus",
 };

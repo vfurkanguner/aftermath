@@ -8,7 +8,7 @@ import { auditComputer, computerState, grantComputerApps, grantedTier, revokeCom
 import { type ComputerHelper, HANDSHAKE_PREFIX, handshakeReply, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer } from "./helper.js";
 import { COMPUTER_TOOL_COPY, type ComputerToolsTurn, computerToolsProvider } from "./mcp-tools.js";
 
-const TURN: ComputerToolsTurn = { threadId: "t1", caller: "local", cardTurn: false, unattended: false };
+const TURN: ComputerToolsTurn = { threadId: "t1", caller: "local", cardTurn: false, unattended: false, sandboxed: false };
 
 let dir = "";
 beforeAll(() => {
@@ -51,6 +51,8 @@ describe("computerToolsProvider", () => {
     expect(toolsFor(helper, true, { ...TURN, unattended: true })).toHaveLength(0);
     expect(toolsFor(helper, true, { ...TURN, caller: "remote-non-owner" })).toHaveLength(0);
     expect(toolsFor(helper, true, { ...TURN, caller: "remote-owner" })).toHaveLength(1);
+    // Review: a sandboxed chat never gets them (Finder would run what its agent wrote, unsandboxed).
+    expect(toolsFor(helper, true, { ...TURN, sandboxed: true })).toHaveLength(0);
   });
 });
 

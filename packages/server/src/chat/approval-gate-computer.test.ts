@@ -38,6 +38,7 @@ describe("decide", () => {
   test("a card's turn and a non-owner's turn are refused unasked", () => {
     expect(decide({ ...base, mode: "auto", alwaysAllowed: [], cardTurn: true })).toEqual({ kind: "deny" });
     expect(decide({ ...base, mode: "auto", alwaysAllowed: [], forceAsk: true })).toEqual({ kind: "deny" });
+    expect(decide({ ...base, mode: "auto", alwaysAllowed: [], sandboxed: true })).toEqual({ kind: "deny" });
   });
   test("the adapters' hook always routes it to the gate", () => {
     expect(isOutsideCwd("/p", COMPUTER_ACCESS_TOOL, base.input)).toBe(true);

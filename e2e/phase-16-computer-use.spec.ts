@@ -82,6 +82,8 @@ test.beforeAll(async () => {
   projectId = await addProjectRpc(P(), repo);
   // Auto mode: the access request must ask anyway.
   threadId = (await threadOf(P(), projectId, "Computer tour", { permissionMode: "auto" })).id;
+  // Computer use is for unsandboxed owner chats only (a sandboxed chat never gets the tools).
+  await rpcValue(P(), "SetThreadSandbox", { threadId, sandbox: "off" });
   await openThreadPanel(P(), { id: threadId, title: "Computer tour" });
 });
 

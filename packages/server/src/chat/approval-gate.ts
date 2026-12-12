@@ -661,7 +661,10 @@ export const decide = (d: DecideInput): Decision => {
   // to the owner's apps is the owner's to give, app by app, every time; never remembered. A card's,
   // an unattended or a non-owner's turn never gets the tool; if one calls it anyway, it is refused.
   if (d.toolName === COMPUTER_ACCESS_TOOL) {
-    return d.cardTurn === true || d.forceAsk === true ? { kind: "deny" } : { kind: "ask", reason: "ask-mode", allowAlways: false };
+    // Review: a sandboxed chat is refused too (another app could run what its agent wrote, unsandboxed).
+    return d.cardTurn === true || d.forceAsk === true || d.sandboxed === true
+      ? { kind: "deny" }
+      : { kind: "ask", reason: "ask-mode", allowAlways: false };
   }
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
