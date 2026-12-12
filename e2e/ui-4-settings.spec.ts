@@ -61,6 +61,11 @@ test("ui4-settings-keyboard", async () => {
   // One tab stop: the chosen tab.
   await expect(panel.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
   const tab = (id: SettingsTab) => panel.locator(`[data-testid="settings-tab"][data-tab="${id}"]`);
+  // Every tab, in order: Computer use (after Browser) and Machines (after Accounts) both present.
+  const tabIds = await panel.locator('[data-testid="settings-tab"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-tab")));
+  expect(tabIds).toEqual(TABS.map(([id]) => id));
+  await expect(tab("computer")).toBeVisible();
+  await expect(tab("machines")).toBeVisible();
   await tab("general").focus();
   for (const [id, label] of TABS) {
     await expect(panel).toHaveAttribute("data-tab", id);
