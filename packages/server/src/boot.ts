@@ -92,11 +92,13 @@ export const boot = (
       return yield* Effect.fail(new ServerStartError({ message: "no auth token was provided" }));
     }
     const token = launch.token;
+    // The desktop main's Keychain, or the headless server's secrets folder (Cloud 1).
+    const keeper = shellPort.connected || shellPort.keepsSecrets === true ? shellPort.post : null;
     const secrets: BootSecrets = {
       sealer: yield* sealerOf(launch.dataKey),
-      accountToken: makeAccountTokenStore(launch.accountToken ?? null, shellPort.connected ? shellPort.post : null),
-      // Without the desktop main there is no Keychain: the values last until this server stops.
-      mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, shellPort.connected ? shellPort.post : null),
+      accountToken: makeAccountTokenStore(launch.accountToken ?? null, keeper),
+      // Without a keeper (the standalone dev server) the values last until this server stops.
+      mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, keeper),
     };
     // Before the SQL layer: a packaged server never opens another build's data.
     yield* checkDataDir(config.dataDir, config.profile);

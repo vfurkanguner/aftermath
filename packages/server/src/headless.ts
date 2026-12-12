@@ -1,0 +1,66 @@
+import { spawnSync } from "node:child_process";
+import { runEntry } from "./boot.js";
+import { bwrapWorks } from "./sandbox/suite-sandbox.js";
+import { TOKEN_ENV } from "./config.js";
+import { headlessLaunchOf } from "./headless/launch.js";
+import { loadHeadlessSecrets, makeHeadlessShellPort, SecretsError } from "./headless/secrets-dir.js";
+
+/*
+ * Cloud 1: the production headless entry (a Linux host, a Docker image; no Electron, no screen).
+ * Settings come from the environment (`headless/launch.ts`), secrets from the secrets folder on
+ * the data volume (`headless/secrets-dir.ts`), the token from `AFTERMATH_TOKEN` or that folder.
+ * It runs with the packaged profile: every test switch inert, the data dir's marker checked.
+ * It refuses to start (exit 1, one `failed` line) without a data dir or an access token, or with
+ * a secrets folder others can read. SERVER_READY goes to stdout as one JSON line; logs to stderr.
+ * `GET /healthz` answers `ready` once the boot is done.
+ */
+
+const EXIT_FAILED = 1;
+
+const writeLine = (message: unknown): Promise<void> =>
+  new Promise<void>((resolve) => {
+    process.stdout.write(`${JSON.stringify(message)}\n`, () => resolve());
+  });
+
+const envToken = process.env[TOKEN_ENV];
+delete process.env[TOKEN_ENV];
+
+const refuse = (message: string): void => {
+  void writeLine({ type: "failed", message }).finally(() => process.exit(EXIT_FAILED));
+};
+
+const launch = headlessLaunchOf(process.env);
+if (!launch.ok) {
+  refuse(launch.message);
+} else {
+  let secrets;
+  try {
+    secrets = loadHeadlessSecrets(launch.launch.secretsDir, envToken);
+  } catch (error) {
+    refuse(error instanceof SecretsError ? error.message : "secrets-unreadable: the secrets folder could not be read");
+  }
+  if (secrets !== undefined) {
+    if (secrets.madeDataKey) console.error("[server] secrets: made a new data key (first boot of this volume)");
+    if (process.platform === "linux") {
+      const works = bwrapWorks((file, args) => spawnSync(file, [...args], { stdio: "ignore", timeout: 10_000 }));
+      console.error(
+        works
+          ? "[server] sandbox: bubblewrap ready"
+          : "[server] sandbox: bubblewrap cannot run here (missing, or user namespaces refused); sandboxed card runs will fail",
+      );
+    }
+    runEntry(
+      {
+        token: secrets.token,
+        port: launch.launch.port,
+        dataDir: launch.launch.dataDir,
+        profile: "packaged",
+        dataKey: secrets.dataKey,
+        ...(secrets.accountToken === undefined ? {} : { accountToken: secrets.accountToken }),
+        ...(secrets.mcpSecrets === undefined ? {} : { mcpSecrets: secrets.mcpSecrets }),
+      },
+      writeLine,
+      makeHeadlessShellPort(launch.launch.secretsDir),
+    );
+  }
+}

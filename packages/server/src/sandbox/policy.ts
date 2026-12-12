@@ -26,8 +26,14 @@ const PNPM_HOME_DIR = "Library/pnpm";
  */
 export const PNPM_STORE_EXCEPTION = `${PNPM_HOME_DIR}/store`;
 
+/**
+ * Temp roots every shell command may write: the OS temp dir, and on macOS `/private/tmp` (what
+ * `/tmp` resolves to there). Linux has no `/private` (Cloud 1).
+ */
+export const tempWriteDirsFor = (platform: NodeJS.Platform, osTemp: string): ReadonlyArray<string> =>
+  platform === "darwin" ? [osTemp, "/private/tmp"] : [...new Set([osTemp, "/tmp"])];
 /** Temp roots every shell command may write. */
-export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;
+export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.platform, tmpdir());
 
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
@@ -325,6 +331,18 @@ export const READ_DENIED_HOME_PATHS = [
 ] as const;
 
 /**
+ * Cloud 1: credentials that macOS keeps in the Keychain but Linux keeps in plain files. On Linux
+ * the CLI's login is `~/.claude/.credentials.json` (the default account's config dir is not read
+ * denied as a whole: its skills and plugins are read), and git's `store` helper writes
+ * `~/.git-credentials`. Every other account config dir is read denied whole already.
+ */
+export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials"] as const;
+
+/** `READ_DENIED_HOME_PATHS`, plus the Linux credential files on Linux; macOS is unchanged. */
+export const readDeniedHomePathsFor = (platform: NodeJS.Platform): ReadonlyArray<string> =>
+  platform === "linux" ? [...READ_DENIED_HOME_PATHS, ...LINUX_READ_DENIED_HOME_PATHS] : READ_DENIED_HOME_PATHS;
+
+/**
  * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) a sandboxed Bash must
  * still read. They sit inside a `denyRead` account config dir, so they are re-allowed
  * (`allowRead`). None holds a credential (those are the config dir's own files, which stay denied):
@@ -560,7 +578,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
-    withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+    withRealpaths([...readHomes.flatMap((h) => readDeniedHomePathsFor(process.platform).map((rel) => join(h, rel))), ...forbidden]),
   );
   const turnDir = input.turnConfigDir;
   // Only this thread's own attachment folder, never the attachments dir itself: since any file

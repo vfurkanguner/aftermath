@@ -53,6 +53,7 @@ import { ThreadHub, threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
+import { HEALTH_PATH, healthRoute, makeHealthState } from "./health.js";
 import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandlersLayer } from "./device/device-service.js";
 import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { browserToolsProvider } from "./browser/mcp-tools.js";
@@ -322,6 +323,8 @@ const tokenGuard = (token: string, remoteGate: (request: { url: string; headers:
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
+        // Cloud 1: the health route says only ready/starting, for a container's health check.
+        if (path === HEALTH_PATH) return yield* effect;
         // An HTML render's files: the cap in the path is the capability (`frames/frame-route.ts`).
         if (path.startsWith(`${FRAME_PATH}/`)) return yield* effect;
         // The client proxy (`/remote/<hostId>/…`): loopback Host, the app's Origin, the full token or that host's window token.
@@ -387,6 +390,8 @@ export const startServer = (
   Effect.gen(function* () {
     // The access table must class exactly the served tags (remote access, Task 9).
     yield* checkAccessTable(tagsOf(AftermathRpcs), opts.testDropAccessTag);
+    // Cloud 1: `/healthz` answers `starting` until this boot reaches its end.
+    const health = makeHealthState();
     // The server lives until `close` runs (process shutdown). Resources close in
     // reverse: listener, chat engine (running turns), then the database.
     const scope = Scope.makeUnsafe();
@@ -1040,7 +1045,7 @@ export const startServer = (
     );
     const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy).pipe(
+    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
       Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );
@@ -1161,6 +1166,7 @@ export const startServer = (
       }
     }
     Context.get(auth, AuthService).setPort(port, localhostTaken);
+    health.markReady();
     return { port, close };
   }).pipe(
     Effect.mapError((cause) =>

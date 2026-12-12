@@ -81,6 +81,13 @@ export const developerDirGit = (dir: string | undefined): string | null => {
   return existsSync(git) && isExecutable(git) ? git : null;
 };
 
+/**
+ * Only macOS's `/usr/bin/git` is the Xcode shim (three execs per call, through `xcrun`); on Linux
+ * it is git itself, and there is no `xcode-select` to ask (Cloud 1).
+ */
+export const isXcodeShim = (real: string, platform: NodeJS.Platform = process.platform): boolean =>
+  platform === "darwin" && real === SYSTEM_GIT;
+
 const probe = async (candidate: string, signal: AbortSignal): Promise<Found | null> => {
   if (!isExecutable(candidate)) return null;
   let real: string;
@@ -89,7 +96,7 @@ const probe = async (candidate: string, signal: AbortSignal): Promise<Found | nu
   } catch {
     return null;
   }
-  const path = real === SYSTEM_GIT ? await developerGit(signal) : candidate;
+  const path = isXcodeShim(real) ? await developerGit(signal) : candidate;
   if (path === null) return null;
   const out = await run(path, ["--version"], PROBE_TIMEOUT_MS, signal);
   const m = out === null ? null : VERSION_PATTERN.exec(out);

@@ -36,7 +36,13 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
   readonly cause?: unknown;
 }> {}
 
-const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
+/**
+ * Cloud 1: the headless server's secrets folder in its data dir (`headless/secrets-dir.ts`),
+ * written before the first boot like the desktop's `KEYCHAIN_DIR`, so it is not data either.
+ */
+export const HEADLESS_SECRETS_DIR = "secrets";
+
+const APPLICATION_SUPPORT =join(homedir(), "Library", "Application Support");
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
 export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DATA_DIR_NAME);
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
@@ -50,7 +56,7 @@ export const DATA_DIR_MODE = 0o700;
  * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots), Finder's metadata and the
  * desktop's Keychain ciphertexts (`KEYCHAIN_DIR`, made before the server's first boot).
  */
-const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store", KEYCHAIN_DIR]);
+const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store", KEYCHAIN_DIR, HEADLESS_SECRETS_DIR]);
 const ERRNO_NOT_FOUND = "ENOENT";
 const ERRNO_EXISTS = "EEXIST";
 

@@ -24,7 +24,8 @@ import { userInfo } from "node:os";
 import { delimiter, isAbsolute } from "node:path";
 import { gitBaseEnv } from "./git/env.js";
 
-const DEFAULT_SHELL = "/bin/zsh";
+/** macOS's default login shell; elsewhere (a Linux host with no passwd shell) the POSIX one. */
+const DEFAULT_SHELL = process.platform === "darwin" ? "/bin/zsh" : "/bin/sh";
 const PRINTENV = "/usr/bin/printenv";
 const SHELL_TIMEOUT_MS = 5_000;
 const SHELL_MAX_BYTES = 64 * 1024;

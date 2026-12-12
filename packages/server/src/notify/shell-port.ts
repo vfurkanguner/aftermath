@@ -17,6 +17,12 @@ export interface ParentPortLike {
 export interface ShellPortShape {
   /** False for the standalone server: there is no desktop to show anything, so nothing notifies. */
   readonly connected: boolean;
+  /**
+   * Cloud 1: the port keeps the account token and the MCP secrets (`account-token`, `mcp-secrets`)
+   * though nothing else is connected: the headless server's secrets folder on the data volume.
+   * A connected port (the desktop main's Keychain) always keeps them.
+   */
+  readonly keepsSecrets?: boolean;
   /** Sends one message to the main; an invalid or undeliverable one is dropped (logged by tag). */
   readonly post: (message: SERVER_TO_SHELL) => void;
   /** The main's window-state and click messages. Each subscription holds one listener, released when it ends. */
