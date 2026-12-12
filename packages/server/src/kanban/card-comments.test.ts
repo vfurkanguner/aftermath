@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { commentMentions } from "@aftermath/contracts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, expect, test } from "vite-plus/test";
+import * as CardComments from "../db/card-comments.js";
+import * as Cards from "../db/cards.js";
+import { dbLayer } from "../db/client.js";
+import { migrations } from "../db/migrations.js";
+import * as Projects from "../db/projects.js";
+import {
+  addComment,
+  COMMENT_BAD_COMMIT,
+  COMMENT_EMPTY,
+  COMMENT_NO_PARENT,
+  COMMENTS_HEADING,
+  commentsSection,
+  withComments,
+} from "./card-comments.js";
+
+/** Comments on cards (2026-12-13): migration 0068, the write path and the mention hand-off. */
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const freshDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "card-comments-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const boot = <A>(dataDir: string, body: Effect.Effect<A, never, SqlClient.SqlClient>): Promise<A> =>
+  Effect.runPromise(body.pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie));
+
+const seedCard = (dataDir: string) =>
+  Effect.gen(function* () {
+    const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
+    const card = yield* Cards.insert({
+      id: "card-1",
+      projectId: project.id,
+      column: "in_progress",
+      rank: "a0",
+      title: "t",
+      description: "",
+      agent: "claude",
+      model: "m",
+      permissionMode: "auto",
+      accountId: "claude-default",
+    });
+    return card.id;
+  });
+
+const person = (cardId: string, body: string, parentId: string | null = null) =>
+  addComment({ cardId, agent: "claude", author: { kind: "owner" }, body, parentId, commitSha: null });
+
+test("0068_card_comments is the next migration after 0067", () => {
+  const keys = Object.keys(migrations);
+  expect(keys[keys.indexOf("0067_project_environments") + 1]).toBe("0068_card_comments");
+});
+
+test("mentions: the card's agent by name or @agent, the reviewer, and people; an email is none", () => {
+  expect(commentMentions("@Claude can you look? cc @reviewer and @Furkan.", "Claude")).toEqual([
+    "agent",
+    "reviewer",
+    "person:Furkan",
+  ]);
+  expect(commentMentions("@agent and @claude again", "Claude")).toEqual(["agent"]);
+  expect(commentMentions("mail me at a@b.com", "Claude")).toEqual([]);
+});
+
+test("a comment is written with its mentions; a reply to a reply answers the top comment", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      const top = yield* person(cardId, "  @Claude why does the test flake?  ");
+      if (!("id" in top)) throw new Error("refused");
+      const reply = yield* addComment({
+        cardId,
+        agent: "claude",
+        author: { kind: "agent", agent: "claude", role: "agent" },
+        body: "A race in the fixture; fixed.",
+        parentId: top.id,
+        commitSha: "ABCDEF1",
+      });
+      if (!("id" in reply)) throw new Error("refused");
+      yield* person(cardId, "Thanks", reply.id);
+      return { list: yield* CardComments.list(cardId), top: top.id };
+    }),
+  );
+  expect(out.list.map((c) => [c.body, c.parentId, c.mentions, c.commit])).toEqual([
+    ["@Claude why does the test flake?", null, ["agent"], null],
+    ["A race in the fixture; fixed.", out.top, [], { sha: "abcdef1" }],
+    ["Thanks", out.top, [], null],
+  ]);
+  expect(out.list[1]!.author).toEqual({ kind: "agent", agent: "claude", role: "agent" });
+});
+
+test("refused: empty, an unknown comment to answer, a commit that is no sha", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      const empty = yield* person(cardId, "   ");
+      const orphan = yield* person(cardId, "hi", "no-such-comment");
+      const badSha = yield* addComment({
+        cardId,
+        agent: "claude",
+        author: { kind: "agent", agent: "claude", role: "reviewer" },
+        body: "see",
+        parentId: null,
+        commitSha: "main; rm -rf",
+      });
+      return { empty, orphan, badSha, list: yield* CardComments.list(cardId) };
+    }),
+  );
+  expect(out.empty).toEqual({ refused: COMMENT_EMPTY });
+  expect(out.orphan).toEqual({ refused: COMMENT_NO_PARENT });
+  expect(out.badSha).toEqual({ refused: COMMENT_BAD_COMMIT });
+  expect(out.list).toEqual([]);
+});
+
+test("a mentioned agent gets the comment once: unsent until marked sent, per target", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      yield* person(cardId, "@Claude please rename it");
+      yield* person(cardId, "@reviewer check the copy too");
+      yield* person(cardId, "no mention here, @Furkan");
+      const forAgent = yield* CardComments.unsent(cardId, "agent");
+      const forReviewer = yield* CardComments.unsent(cardId, "reviewer");
+      yield* CardComments.markSent(forAgent.map((c) => c.id), "agent", "2026-12-13T10:00:00.000Z");
+      return {
+        forAgent: forAgent.map((c) => c.body),
+        forReviewer: forReviewer.map((c) => c.body),
+        agentAfter: yield* CardComments.unsent(cardId, "agent"),
+        reviewerAfter: (yield* CardComments.unsent(cardId, "reviewer")).map((c) => c.body),
+      };
+    }),
+  );
+  expect(out.forAgent).toEqual(["@Claude please rename it"]);
+  expect(out.forReviewer).toEqual(["@reviewer check the copy too"]);
+  expect(out.agentAfter).toEqual([]);
+  expect(out.reviewerAfter).toEqual(["@reviewer check the copy too"]);
+});
+
+test("the prompt section: fenced comments under the heading, before the task; none: the task alone", () => {
+  const comment = {
+    id: "c1",
+    parentId: null,
+    author: { kind: "owner" } as const,
+    body: "@Claude use the shared button",
+    commit: null,
+    mentions: ["agent"],
+    at: "2026-12-13T10:00:00.000Z",
+  };
+  const section = commentsSection([comment]);
+  expect(section.startsWith(COMMENTS_HEADING)).toBe(true);
+  expect(section).toContain("The owner, 2026-12-13T10:00:00.000Z (comment id c1):");
+  expect(section).toContain("@Claude use the shared button");
+  expect(withComments("Task", [comment])).toBe(`${section}\n\nTask`);
+  expect(withComments("Task", [])).toBe("Task");
+});
