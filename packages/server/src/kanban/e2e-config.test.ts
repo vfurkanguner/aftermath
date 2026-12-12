@@ -68,6 +68,17 @@ test("an e2e project folder inside the worktree finds the CLI installed at the w
   expect(mcp).toMatchObject({ command: join(root, LOCAL_E2E_BIN), args: ["mcp", "--config", join(dir, "e2e.config.ts")] });
 });
 
+/*
+ * Harness card 2026-12-12 (third report batch): Aftermath's own project has no e2e config but its
+ * card worktrees mirror main's node_modules, so an `e2e` bin can be there. A bin alone must not
+ * attach `e2e mcp`: with no config it has nothing to drive and exits at start.
+ */
+test("a project with an installed e2e CLI but no e2e config gets no e2e MCP server", async () => {
+  const dir = project({ "pnpm-lock.yaml": "" });
+  installE2e(dir);
+  expect(await mcpOf(dir)).toBeNull();
+});
+
 test("a test turn without the server is never told one is attached", () => {
   const card = { title: "T", description: "D" };
   expect(testPrompt(card)).toContain("The e2e MCP server is attached");
