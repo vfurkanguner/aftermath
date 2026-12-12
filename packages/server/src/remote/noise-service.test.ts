@@ -333,7 +333,11 @@ test.skipIf(!SH_WORKS)("the client link registers once, then every connection is
  * the client link does (register, then Noise), and a revoked Mac must still get the bare 401.
  */
 test.skipIf(!SH_WORKS)("the e2e harness's remoteSession reaches a Mac's /rpc over Noise; a revoked Mac is still refused", async () => {
-  const { remoteSession } = await import("../../../../e2e/helpers/remote-rpc");
+  // The e2e helper itself (Playwright's TS, outside this package): loaded by path so the package's
+  // tsc does not compile the harness; its own signature is restated here.
+  type RemoteSessionFn = (o: { port: number; hostId: string; device: { deviceId: string; deviceKey: KeyObject } }) => Promise<unknown>;
+  const helper = new URL("../../../../e2e/helpers/remote-rpc.ts", import.meta.url).href;
+  const { remoteSession } = (await import(/* @vite-ignore */ helper)) as { remoteSession: RemoteSessionFn };
   await withHost(async (host) => {
     const mac = newDevice();
     seed(host, mac);
