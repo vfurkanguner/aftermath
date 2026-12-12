@@ -1,0 +1,341 @@
+import { describe, expect, it } from "vite-plus/test";
+import { cloudTick } from "../src/cloud/hosts.js";
+import { dayOf, periodOf } from "../src/cloud/periods.js";
+import { fakeCloud } from "./fake-cloud.js";
+import { claims, setup } from "./harness.js";
+
+type World = Awaited<ReturnType<typeof setup>>;
+type Host = {
+  hostId: string;
+  state: string;
+  stateDetail: string | null;
+  endpoint: string | null;
+  image: string;
+  updateAvailable: boolean;
+  role: string;
+  limitsReached?: { accountId: string | null; period: string; limitUsd: number; spentUsd: number; resetsAt: number }[];
+};
+
+const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
+
+const world = async () => {
+  const w = await setup({ CLOUD_IMAGE: IMAGE });
+  const fake = fakeCloud();
+  w.cloud.provider = fake.provider;
+  /** A signed-in account; its access token is renewed when the test clock has moved past it. */
+  const signIn = async (sub: string, email: string) => {
+    const mint = async () => ({ token: (await w.tokensFor({ sub, email, email_verified: true })).access_token, at: w.nowS() });
+    let held = await mint();
+    return {
+      id: claims(held.token).sub as string,
+      token: async () => {
+        if (w.nowS() - held.at > 3000) held = await mint();
+        return held.token;
+      },
+    };
+  };
+  type User = Awaited<ReturnType<typeof signIn>>;
+  const ada = await signIn("g-ada", "ada@example.com");
+  const api = async (user: User, path: string, method = "GET", body?: unknown) =>
+    w.call(path, { method, headers: { authorization: `Bearer ${await user.token()}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const create = async (user: User = ada, body: Record<string, unknown> = { name: "Ada's cloud" }) => {
+    const res = await api(user, "/cloud/hosts", "POST", body);
+    return { res, host: ((await res.json()) as { host: Host }).host };
+  };
+  const host = async (id: string, user: User = ada) => ((await (await api(user, `/cloud/hosts/${id}`)).json()) as { host: Host }).host;
+  /** The control token the provider was given for the n-th created machine. */
+  const controlToken = (n = 0) => [...fake.machines.values()][n]!.spec.secret.AFTERMATH_CONTROL_TOKEN!;
+  const beat = (token: string, body: unknown = { active: false }) =>
+    w.call("/cloud/host/heartbeat", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const tick = () => cloudTick(w.env, fake.provider, w.nowS());
+  return { w, fake, ada, signIn, api, create, host, controlToken, beat, tick };
+};
+
+const awake = async (t: Awaited<ReturnType<typeof world>>, n = 0) => expect((await t.beat(t.controlToken(n), { active: true })).status).toBe(200);
+
+describe("cloud hosts: lifecycle", () => {
+  it("without a provider or an image the cloud is not set up: list says so, create is 503", async () => {
+    const w = await setup();
+    const t = await w.tokensFor();
+    const listed = (await (await w.call("/cloud/hosts", { headers: { authorization: `Bearer ${t.access_token}` } })).json()) as { cloud: { setUp: boolean } };
+    expect(listed.cloud.setUp).toBe(false);
+    const res = await w.call("/cloud/hosts", { method: "POST", headers: { authorization: `Bearer ${t.access_token}` }, body: JSON.stringify({ name: "x" }) });
+    expect(res.status).toBe(503);
+    expect((await w.call("/cloud/hosts")).status).toBe(401);
+  });
+
+  it("creates a host in one call: the machine gets its id, kind and a control token as a secret; the token is not stored", async () => {
+    const t = await world();
+    const { res, host } = await t.create();
+    expect(res.status).toBe(201);
+    expect(host).toMatchObject({ state: "waking", endpoint: null, image: IMAGE, updateAvailable: false, role: "owner" });
+    const machine = [...t.fake.machines.values()][0]!;
+    expect(machine.spec.env).toEqual({ AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: host.hostId, AFTERMATH_AUTH_URL: "https://auth.example.test" });
+    expect(machine.spec.region).toBe("fra");
+    expect(machine.spec.size).toEqual({ cpus: 4, memoryMb: 8192, diskGb: 40 });
+    const token = t.controlToken();
+    expect(token.length).toBeGreaterThanOrEqual(40);
+    const stored = JSON.stringify(t.w.sqlite.prepare("SELECT * FROM cloud_hosts").all());
+    expect(stored).not.toContain(token);
+
+    await awake(t);
+    expect(await t.host(host.hostId)).toMatchObject({ state: "running", endpoint: `wss://${host.hostId}.cloud.example.test/noise?kind=cloud` });
+  });
+
+  it("a failed creation shows why and can be removed", async () => {
+    const t = await world();
+    t.fake.failing.add("create");
+    const { host } = await t.create();
+    expect(host).toMatchObject({ state: "failed", stateDetail: "create refused by the provider." });
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(204);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
+  });
+
+  it("sleeps after its idle minutes, keeps its disk, and nothing but opening it wakes it", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    t.w.advance(29 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("running");
+    t.w.advance(60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "asleep", endpoint: null });
+    expect(t.fake.calls.map((c) => c.op)).toEqual(["create", "stop"]);
+    expect(t.fake.machines.size).toBe(1);
+
+    // Listing it, reading it and more ticks never start it.
+    await t.api(t.ada, "/cloud/hosts");
+    await t.host(host.hostId);
+    t.w.advance(3600);
+    await t.tick();
+    expect(t.fake.calls.map((c) => c.op)).toEqual(["create", "stop"]);
+
+    const woken = (await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host };
+    expect(woken.host.state).toBe("waking");
+    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-1" });
+    await awake(t);
+    expect((await t.host(host.hostId)).state).toBe("running");
+  });
+
+  it("activity reported by the host keeps it awake; an idle minutes setting changes when it sleeps", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "PATCH", { idleMinutes: 2 })).status).toBe(400);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "PATCH", { idleMinutes: 10, name: "Renamed" })).status).toBe(200);
+    for (let i = 0; i < 3; i++) {
+      t.w.advance(8 * 60);
+      await t.beat(t.controlToken(), { active: true });
+      await t.tick();
+    }
+    expect((await t.host(host.hostId)).state).toBe("running");
+    t.w.advance(10 * 60);
+    await t.beat(t.controlToken(), { active: false });
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+  });
+
+  it("a wake that fails says why, and trying again wakes it", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    t.fake.failing.add("start");
+    const failed = ((await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host }).host;
+    expect(failed).toMatchObject({ state: "wake_failed", stateDetail: "start refused by the provider." });
+    t.fake.failing.delete("start");
+    expect(((await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host }).host.state).toBe("waking");
+  });
+
+  it("a host that never reports in after waking is marked as a failed wake", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    t.w.advance(9 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("waking");
+    t.w.advance(60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "wake_failed", stateDetail: "It did not start within 10 minutes." });
+  });
+
+  it("a host with a schedule due stays awake for it, and a sleeping one wakes when it is due", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true });
+    t.w.advance(30 * 60);
+    await t.beat(t.controlToken(), { active: false, nextWakeAt: t.w.nowS() + 5 * 60 });
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("running");
+
+    await t.beat(t.controlToken(), { active: false, nextWakeAt: t.w.nowS() + 3 * 3600 });
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    t.w.advance(2 * 3600);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    t.w.advance(3600);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("waking");
+    expect(t.fake.calls.at(-1)?.op).toBe("start");
+  });
+
+  it("a new image: a sleeping host wakes on it, a running one is updated on request", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.create(t.ada, { name: "Second", region: "iad" });
+    await awake(t, 0);
+    await awake(t, 1);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    t.w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.2";
+    expect((await t.host(host.hostId)).updateAvailable).toBe(true);
+
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-1", image: "registry.example.test/aftermath-host:2026.12.2" });
+    expect((await t.host(host.hostId)).updateAvailable).toBe(false);
+
+    const hosts = ((await (await t.api(t.ada, "/cloud/hosts")).json()) as { hosts: Host[] }).hosts;
+    const second = hosts.find((h) => h.hostId !== host.hostId)!;
+    expect(second.updateAvailable).toBe(true);
+    const updated = ((await (await t.api(t.ada, `/cloud/hosts/${second.hostId}/update`, "POST")).json()) as { host: Host }).host;
+    expect(updated).toMatchObject({ state: "waking", updateAvailable: false });
+    expect(t.fake.calls.at(-1)).toEqual({ op: "update", id: "m-2", image: "registry.example.test/aftermath-host:2026.12.2" });
+  });
+
+  it("snapshots its disk and removes it with its volume; a removed host's control token stops working", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    const snap = (await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/snapshot`, "POST")).json()) as { snapshots: unknown[] };
+    expect(snap.snapshots).toHaveLength(1);
+    expect(t.fake.calls.at(-1)).toEqual({ op: "snapshot", id: "v-1" });
+    const token = t.controlToken();
+    t.fake.failing.add("destroy");
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(502);
+    expect((await t.beat(token)).status).toBe(410);
+    t.fake.failing.delete("destroy");
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(204);
+    expect(t.fake.machines.size).toBe(0);
+    expect((await t.beat(token)).status).toBe(401);
+  });
+
+  it("at most 3 hosts per owner; regions are the provider's", async () => {
+    const t = await world();
+    expect((await t.create(t.ada, { name: "x", region: "mars" })).res.status).toBe(400);
+    for (let i = 0; i < 3; i++) expect((await t.create()).res.status).toBe(201);
+    expect((await t.create()).res.status).toBe(409);
+  });
+});
+
+describe("cloud hosts: teams and roles", () => {
+  it("admins manage, members open and sleep, viewers only see, strangers see nothing", async () => {
+    const t = await world();
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const cy = await t.signIn("g-cy", "cy@example.com");
+    const eve = await t.signIn("g-eve", "eve@example.com");
+    const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" })).status).toBe(200);
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${cy.id}`, "PUT", { role: "viewer" })).status).toBe(200);
+    expect((await t.api(bob, `/cloud/teams/${team.teamId}/members/${eve.id}`, "PUT", { role: "member" })).status).toBe(403);
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/nobody-here`, "PUT", { role: "member" })).status).toBe(404);
+
+    expect((await t.create(bob, { name: "Team box", teamId: team.teamId })).res.status).toBe(403);
+    const { host } = await t.create(t.ada, { name: "Team box", teamId: team.teamId });
+    await awake(t);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+
+    expect((await t.api(cy, `/cloud/hosts/${host.hostId}/wake`, "POST")).status).toBe(403);
+    expect((await t.api(eve, `/cloud/hosts/${host.hostId}/wake`, "POST")).status).toBe(404);
+    expect(((await (await t.api(eve, "/cloud/hosts")).json()) as { hosts: Host[] }).hosts).toEqual([]);
+    expect(((await (await t.api(cy, "/cloud/hosts")).json()) as { hosts: Host[] }).hosts.map((h) => h.role)).toEqual(["viewer"]);
+    expect((await t.api(bob, `/cloud/hosts/${host.hostId}/wake`, "POST")).status).toBe(200);
+    expect((await t.api(bob, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(403);
+
+    // The host admits the team's accounts.
+    const beat = (await (await t.beat(t.controlToken(), { active: false })).json()) as { members: { accountId: string; role: string }[] };
+    expect(beat.members.map((m) => m.role)).toEqual(["owner", "member", "viewer"]);
+
+    // A team keeps an owner.
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${t.ada.id}`, "DELETE")).status).toBe(409);
+  });
+});
+
+describe("cloud hosts: usage and spend limits", () => {
+  it("the heartbeat needs the control token and takes spend only for the host's accounts", async () => {
+    const t = await world();
+    await t.create();
+    const stranger = await t.signIn("g-eve", "eve@example.com");
+    expect((await t.beat("not-a-real-control-token-at-all")).status).toBe(401);
+    expect((await t.beat(t.controlToken(), { active: true, spend: [{ accountId: stranger.id, model: "claude-opus-5-5", usd: 1 }] })).status).toBe(400);
+    expect((await t.beat(t.controlToken(), { active: true, spend: [{ accountId: t.ada.id, model: "bad model!", usd: 1 }] })).status).toBe(400);
+    expect((await t.beat(t.controlToken(), {})).status).toBe(400);
+  });
+
+  it("counts host hours and model spend per host, member and model", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true });
+    for (let i = 0; i < 60; i++) {
+      t.w.advance(60);
+      await t.beat(t.controlToken(), { active: true, spend: i < 2 ? [{ accountId: t.ada.id, model: i === 0 ? "claude-opus-5-5" : "claude-sonnet-5-5", usd: 1.25 }] : [] });
+    }
+    // A long silence (the host was down) counts at most 5 minutes.
+    t.w.advance(3600);
+    await t.beat(t.controlToken(), { active: true });
+    const usage = (await (await t.api(t.ada, "/cloud/usage")).json()) as Record<string, unknown>;
+    expect(usage).toMatchObject({
+      total: { hours: 1.08, usd: 2.5 },
+      hosts: [{ hostId: host.hostId, name: "Ada's cloud", hours: 1.08, usd: 2.5 }],
+      members: [{ accountId: t.ada.id, usd: 2.5 }],
+    });
+    expect(usage.models).toEqual(expect.arrayContaining([{ model: "claude-opus-5-5", usd: 1.25 }, { model: "claude-sonnet-5-5", usd: 1.25 }]));
+  });
+
+  it("a reached limit pauses new runs until its period resets; a member limit covers only that member", async () => {
+    const t = await world();
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
+    await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" });
+    const { host } = await t.create(t.ada, { name: "Team box", teamId: team.teamId });
+
+    expect((await t.api(bob, "/cloud/limits", "PUT", { teamId: team.teamId, period: "daily", usd: 1 })).status).toBe(403);
+    expect((await t.api(t.ada, "/cloud/limits", "PUT", { teamId: team.teamId, period: "hourly", usd: 1 })).status).toBe(400);
+    expect((await t.api(t.ada, "/cloud/limits", "PUT", { teamId: team.teamId, period: "daily", usd: 10 })).status).toBe(200);
+    expect((await t.api(t.ada, "/cloud/limits", "PUT", { teamId: team.teamId, accountId: bob.id, period: "weekly", usd: 2 })).status).toBe(200);
+
+    type Beat = { limitsReached: { accountId: string | null; period: string; spentUsd: number; limitUsd: number; resetsAt: number }[] };
+    let beat = (await (await t.beat(t.controlToken(), { active: true, spend: [{ accountId: bob.id, model: "claude-opus-5-5", usd: 2 }] })).json()) as Beat;
+    expect(beat.limitsReached).toEqual([{ accountId: bob.id, period: "weekly", limitUsd: 2, spentUsd: 2, resetsAt: periodOf("weekly", t.w.nowS()).resetsAt }]);
+
+    beat = (await (await t.beat(t.controlToken(), { active: true, spend: [{ accountId: t.ada.id, model: "claude-opus-5-5", usd: 8 }] })).json()) as Beat;
+    expect(beat.limitsReached.map((l) => [l.accountId, l.period])).toEqual([
+      [null, "daily"],
+      [bob.id, "weekly"],
+    ]);
+    const listed = ((await (await t.api(bob, "/cloud/hosts")).json()) as { hosts: Host[] }).hosts;
+    expect(listed[0]!.limitsReached!.map((l) => l.period)).toEqual(["daily", "weekly"]);
+
+    // The next UTC day: the daily limit is no longer reached; Bob's weekly one is (same week).
+    const midnight = periodOf("daily", t.w.nowS()).resetsAt;
+    t.w.advance(midnight - t.w.nowS() + 1);
+    beat = (await (await t.beat(t.controlToken(), { active: true })).json()) as Beat;
+    const sameWeek = periodOf("weekly", t.w.nowS()).from === periodOf("weekly", midnight - 10).from;
+    expect(beat.limitsReached.map((l) => l.period)).toEqual(sameWeek ? ["weekly"] : []);
+
+    // Usage shows each limit with what was spent in its period.
+    const usage = (await (await t.api(bob, `/cloud/usage?teamId=${team.teamId}&from=${dayOf(t.w.nowS() - 86400)}`)).json()) as { limits: unknown[]; total: { usd: number } };
+    expect(usage.total.usd).toBe(10);
+    expect(usage.limits).toHaveLength(2);
+    expect((await t.api(t.ada, "/cloud/limits", "PUT", { teamId: team.teamId, period: "daily", usd: null })).status).toBe(200);
+    void host;
+  });
+
+  it("periods are UTC days, ISO weeks and calendar months", () => {
+    const wed = Date.UTC(2026, 11, 9, 15, 30) / 1000; // Wednesday 2026-12-09
+    expect(periodOf("daily", wed)).toEqual({ from: "2026-12-09", resetsAt: Date.UTC(2026, 11, 10) / 1000 });
+    expect(periodOf("weekly", wed)).toEqual({ from: "2026-12-07", resetsAt: Date.UTC(2026, 11, 14) / 1000 });
+    expect(periodOf("monthly", wed)).toEqual({ from: "2026-12-01", resetsAt: Date.UTC(2027, 0, 1) / 1000 });
+    const sunday = Date.UTC(2026, 11, 13, 23, 59) / 1000;
+    expect(periodOf("weekly", sunday).from).toBe("2026-12-07");
+  });
+});

@@ -1,3 +1,7 @@
+import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
+import { providerFromEnv, type CloudProvider } from "./cloud/provider.js";
+import { createTeam, listTeams, memberRoute } from "./cloud/teams.js";
+import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
 import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./email.js";
@@ -16,6 +20,8 @@ import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./p
 export interface Deps {
   now?: () => number;
   fetch?: typeof fetch;
+  /** The cloud host provider; default: the one the env sets up (none yet). */
+  cloud?: CloudProvider | null;
 }
 
 const MAC_PATH = /^\/directory\/macs\/([^/]+)$/;
@@ -43,6 +49,17 @@ const route = async (ctx: Ctx): Promise<Response> => {
       return json(429, { error: "temporarily_unavailable", error_description: "too many requests" }, { "retry-after": "60" });
     }
     return pathname === "/token" ? token(ctx, nativeApple) : pathname === "/host-token" ? hostToken(ctx) : revoke(ctx);
+  }
+
+  if (pathname.startsWith("/cloud/")) {
+    if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
+    if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
+    if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
+    if (pathname === "/cloud/usage" && get) return usage(ctx);
+    if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);
+    if (pathname === "/cloud/teams" && get) return listTeams(ctx);
+    if (pathname === "/cloud/teams" && method === "POST") return createTeam(ctx);
+    return (await hostRoute(ctx)) ?? (await memberRoute(ctx)) ?? notFound();
   }
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);
@@ -76,7 +93,9 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
     issuer: url.origin,
     nowS: Math.floor((deps.now ?? Date.now)() / 1000),
     fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
+    cloud: null,
   };
+  ctx.cloud = deps.cloud !== undefined ? deps.cloud : providerFromEnv(env, ctx.fetch);
   try {
     return await route(ctx);
   } catch {

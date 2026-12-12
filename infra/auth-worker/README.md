@@ -150,10 +150,49 @@ Client IPs only go to the rate limiter; they are never stored. Tune the limits i
 ## Cleanup
 
 A daily cron (`triggers.crons`) deletes ended email links and refresh tokens, and Macs not refreshed
-for 30 days. Accounts and identities stay.
+for 30 days. Accounts and identities stay. A second cron, every 5 minutes, is the cloud tick
+("Cloud hosts").
+
+## Cloud hosts (control plane)
+
+Phase 3 of `docs/superpowers/specs/2026-12-11-aftermath-cloud-design.md`; credentials and
+provider decisions in `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`.
+Code in `src/cloud/`, tables in `migrations/0002_cloud.sql`. It stores host names, states,
+provider ids, team roles, host time and spend counters; never code, chats, keys or secrets.
+
+| Path | Who | What |
+| --- | --- | --- |
+| `GET /cloud/hosts` | any member | Your hosts and your teams' hosts: `state` (`waking`, `running`, `asleep`, `wake_failed`, `failed`, `removing`), `stateDetail` (why a wake or creation failed), `endpoint` (only while running), `updateAvailable`, `limitsReached`. `cloud.setUp` says whether this deployment has a provider. |
+| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and, as a provider secret, `AFTERMATH_CONTROL_TOKEN` (only its SHA-256 is kept). At most 3 per owner. |
+| `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume. |
+| `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
+| `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
+| `POST /cloud/hosts/<id>/snapshot` | owner/admin | A volume snapshot at the provider. |
+| `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
+| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, spend?: [{ accountId, model, usd }] }` about once a minute. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
+| `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
+| `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
+| `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>` | members / owner, admin | Teams and roles (owner, admin, member, viewer). A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
+
+Sleep and wake: the host reports `active` while a turn, a test or a schedule runs or a person is
+using it. After `idleMinutes` without activity the 5-minute cron (`*/5 * * * *`) stops it, unless
+it has a schedule due within 10 minutes (`nextWakeAt`); a sleeping host with a schedule due is
+started by the cron. Nothing else starts a sleeping host: listing it, reading it or a connection
+attempt never does (the provider adapter must turn the provider's own start-on-traffic off). A
+wake that does not report in within 10 minutes becomes `wake_failed`.
+
+Agent credentials are the user's or team's own API key, stored sealed on their host; model spend
+is what that key spent, as the host reports it. Aftermath does not resell usage.
+
+Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
+`CLOUD_IDLE_MINUTES` (default for new hosts, 30). The provider's API token is a Worker secret
+named by its adapter. **No provider adapter yet**: until one is written and its secret set, the
+cloud routes answer 503 `cloud_not_set_up` and the cron does nothing. Migrate with
+`npm run migrate` (applies `0002_cloud.sql`).
 
 ## Tests
 
 From the repository root: `node_modules/.bin/vp test run infra/auth-worker`. They run the real
-routes and the real migration on an in-memory SQLite database behind D1's API, with fake Google,
-Apple, email and rate-limit bindings. Typecheck: `node_modules/typescript/bin/tsc -p infra/auth-worker/tsconfig.json`.
+routes and the real migrations on an in-memory SQLite database behind D1's API, with fake Google,
+Apple, email and rate-limit bindings and a fake cloud provider (`test/fake-cloud.ts`). Typecheck:
+`node_modules/typescript/bin/tsc -p infra/auth-worker/tsconfig.json`.

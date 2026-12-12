@@ -55,6 +55,10 @@ export interface Env {
   EMAIL_ENABLED?: string;
   /** `signin@example.com` or `Aftermath <signin@example.com>`. */
   EMAIL_FROM?: string;
+  /** Cloud hosts' image (`registry/aftermath-host:<version>`); a new value is rolled out to hosts. */
+  CLOUD_IMAGE?: string;
+  /** Minutes without activity before a new cloud host sleeps (default 30). */
+  CLOUD_IDLE_MINUTES?: string;
 }
 
 const set = (value: string | undefined): value is string => value !== undefined && value.trim() !== "";

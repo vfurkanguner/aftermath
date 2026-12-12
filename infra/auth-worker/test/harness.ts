@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../src/app.js";
+import type { CloudProvider } from "../src/cloud/provider.js";
 import type { D1Database, D1PreparedStatement, D1Result, Env } from "../src/env.js";
 import { b64url, randomToken, sha256b64url, unverifiedPayload } from "../src/jose.js";
 import { APPLE_KEYS, APPLE_TOKEN, FLOW_COOKIE, GOOGLE_TOKEN } from "../src/providers.js";
@@ -51,6 +52,7 @@ export const d1 = (db: DatabaseSync): D1Database => ({
 });
 
 export const ISSUER = "https://auth.example.test";
+export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql"];
 export const DESKTOP_REDIRECT = "http://127.0.0.1:51234/api/auth/oauth2/callback/aftermath";
 export const START_MS = Date.UTC(2026, 11, 11, 12, 0, 0);
 
@@ -83,7 +85,7 @@ export const pkce = async (): Promise<{ verifier: string; challenge: string }> =
 
 export const setup = async (overrides: Partial<Env> = {}) => {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+  for (const migration of MIGRATIONS) sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), "utf8"));
 
   const signing = await crypto.subtle.generateKey(EC, true, ["sign", "verify"]);
   const signingJwk = { ...(await crypto.subtle.exportKey("jwk", signing.privateKey)), kid: `k-${randomToken(6)}` };
@@ -170,10 +172,14 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     ...overrides,
   };
 
+  /** The cloud provider the routes see (none until a test sets one). */
+  const cloud = { provider: null as CloudProvider | null };
+
   const call = (path: string, init: RequestInit = {}): Promise<Response> =>
     handle(new Request(`${ISSUER}${path}`, { ...init, headers: { "cf-connecting-ip": "203.0.113.7", ...(init.headers as Record<string, string> | undefined) } }), env, {
       now: () => nowMs,
       fetch: providerFetch as typeof fetch,
+      cloud: cloud.provider,
     });
 
   const form = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}): Promise<Response> =>
@@ -238,6 +244,7 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     limits,
     limiterKeys,
     signingJwk,
+    cloud,
     advance: (seconds: number) => {
       nowMs += seconds * 1000;
     },

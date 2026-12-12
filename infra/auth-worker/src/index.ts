@@ -1,10 +1,19 @@
 import { cleanup, handle } from "./app.js";
+import { cloudTick } from "./cloud/hosts.js";
+import { providerFromEnv } from "./cloud/provider.js";
 import type { Env } from "./env.js";
 
-/** The Worker: requests go to `app.ts`; the daily cron trigger runs the cleanup. */
+/** The Worker: requests go to `app.ts`; the daily cron runs the cleanup, the 5-minute one the cloud tick. */
 export default {
   fetch: (request: Request, env: Env): Promise<Response> => handle(request, env),
-  scheduled: async (_controller: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> => {
+  scheduled: async (controller: { cron?: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> => {
+    if (controller.cron === CLOUD_CRON) {
+      ctx.waitUntil(cloudTick(env, providerFromEnv(env, (input, init) => fetch(input, init)), Math.floor(Date.now() / 1000)));
+      return;
+    }
     ctx.waitUntil(cleanup(env));
   },
 };
+
+/** wrangler.jsonc `triggers.crons`: idle stop, scheduled wakes and wake timeouts. */
+const CLOUD_CRON = "*/5 * * * *";
