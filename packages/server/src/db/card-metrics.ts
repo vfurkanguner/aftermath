@@ -14,6 +14,7 @@ import {
 import { outcomeMetrics } from "../kanban/outcomes.js";
 import { cardRiskOfRow } from "../kanban/risk-policy.js";
 import * as Outcomes from "./outcomes.js";
+import { STEWARD_STALL_LIKE } from "../kanban/pipeline.js";
 import { PROBLEMS_LISTED_MAX } from "../kanban/problem-reports.js";
 import * as ProblemReports from "./problem-reports.js";
 
@@ -182,6 +183,12 @@ const loadInputs = (scope: Scope) =>
        WHERE ${cond} AND (a.text LIKE '%by the owner%' OR a.text LIKE '%for the owner%')`,
       [param],
     );
+    // 2026-12-12: the steward's automatic actions (`stewardStallOf`), each a stall the owner never acted on.
+    const stewardLines = yield* query(
+      `SELECT a.card_id AS cardId, a.at, a.text FROM card_activity a JOIN cards c ON c.id = a.card_id
+       WHERE ${cond} AND (${STEWARD_STALL_LIKE.map(() => "a.text LIKE ?").join(" OR ")}) ORDER BY a.at`,
+      [param, ...STEWARD_STALL_LIKE],
+    );
 
     const group = <T>(rows: ReadonlyArray<Row>, map: (r: Row) => T) => {
       const out = new Map<string, T[]>();
@@ -225,6 +232,7 @@ const loadInputs = (scope: Scope) =>
       ...(num(r.seeded) === 1 ? { seeded: true } : {}),
     }));
     const ownerOf = group(ownerLines, (r) => ({ at: String(r.at) }));
+    const stewardOf = group(stewardLines, (r) => ({ at: String(r.at), text: String(r.text) }));
     const prechecksOf = group(prechecks, (r): MetricsPrecheck => ({
       id: String(r.id),
       startedAt: String(r.startedAt),
@@ -253,6 +261,7 @@ const loadInputs = (scope: Scope) =>
           transitions: transitionsOf.get(id) ?? [],
           runs: runsOf.get(id) ?? [],
           ownerLines: ownerOf.get(id) ?? [],
+          stewardLines: stewardOf.get(id) ?? [],
           prechecks: prechecksOf.get(id) ?? [],
         },
       ];

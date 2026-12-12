@@ -3,7 +3,7 @@ import { cardSyncReason, type GitRefMoveRow } from "../db/git-ref-moves.js";
 import { isGeneratedPath } from "./generated-paths.js";
 import { mergeTree } from "./merge.js";
 import { moveRef, type RefMoveLog, readHeads, type UndoOutcome } from "./sync.js";
-import { HARNESS_COMMITTER, harnessGit } from "./worktree.js";
+import { commitWorktreeChanges, HARNESS_COMMITTER, harnessGit } from "./worktree.js";
 
 /*
  * 2026-12-07 (card "Pipeline: geri dönen kartın branch'i başlamadan önce main ile güncellensin"):
@@ -18,7 +18,8 @@ import { HARNESS_COMMITTER, harnessGit } from "./worktree.js";
  *   then the card's branch moves onto it with `merge --ff-only` through the sync's own runner
  *   (`moveRef`: written to the ref-move log first as `card-sync:<cardId>`, so "Undo last sync"
  *   can take it back). Uncommitted changes (the harness's `.aftermath/` and generated e2e output
- *   aside: not product changes) leave the branch as it is.
+ *   aside: not product changes) are first saved as a commit of their own (2026-12-12,
+ *   `SAVE_UNCOMMITTED_MESSAGE`); only when that commit cannot be made is the branch left alone.
  * - `cardSyncAction` (pure): what the run does with a conflict. An In progress turn gets it (its
  *   prompt starts with the note to merge main and resolve it); a Review or Test turn does not run:
  *   the card waits for its owner (`main-conflict`).
@@ -62,6 +63,10 @@ export const conflictWaitMessage = (main: string): string =>
   `Move it to In progress: its agent merges ${main} and resolves the conflicts.`;
 
 /** What the run does with the update's result. */
+/** The card's activity line when its agent's leftovers were saved before the update (exact copy). */
+export const savedUncommittedLine = (savedSha: string, files: number): string =>
+  `Saved the worktree's uncommitted changes (${files} ${files === 1 ? "file" : "files"}) as commit ${savedSha.slice(0, 7)} before updating from main`;
+
 export const cardSyncAction = (turn: CardSyncTurn, result: CardSyncResult): CardSyncAction => {
   if (result.kind !== "conflict") return { kind: "go" };
   return turn === "work"
@@ -121,6 +126,28 @@ const AFTERMATH_IDENTITY = [
 const skipped = (reason: string): CardSyncResult => ({ kind: "skipped", reason });
 const sha = (s: string): string | null => (FULL_SHA.test(s.trim()) ? s.trim() : null);
 
+/** Why an update left the branch alone: uncommitted changes that could not be saved. */
+export const UNCOMMITTED_REASON = "uncommitted changes in the card's worktree";
+
+/** The message of the commit that saves an agent's leftovers before the update from main. */
+export const SAVE_UNCOMMITTED_MESSAGE =
+  "Aftermath: save uncommitted changes before updating from main\n\n" +
+  "The card's worktree had changes its agent did not commit. They are kept here, as they were, so the\n" +
+  "branch could take main. Take this commit back with `git reset --soft HEAD~1` to have them uncommitted again.\n";
+
+/**
+ * Commits the worktree's uncommitted changes on the card's branch (`commitWorktreeChanges`: the
+ * same commit Done makes, generated output left out), under the caller's git lock, only while the
+ * branch is still at `head`. The new head, or null when nothing was saved.
+ */
+const saveUncommitted = (path: string, dir: string, cardRef: string, head: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const now = yield* readHeads(dir);
+    if (now.ref !== cardRef || now.head !== head) return null;
+    const saved = sha(yield* commitWorktreeChanges(path, SAVE_UNCOMMITTED_MESSAGE));
+    return saved === head ? null : saved;
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
+
 /** Uncommitted changes that count: the harness's `.aftermath/` and generated e2e output left out. */
 export const countsAsDirty = (porcelainRecord: string): boolean => {
   if (porcelainRecord.length <= 3) return false;
@@ -149,6 +176,8 @@ export interface CardSyncInput {
    * branch that holds main never keeps a stale base.
    */
   readonly onMoved?: (baseSha: string) => Effect.Effect<void>;
+  /** 2026-12-12: the agent's leftovers were saved as commit `sha` (`files` paths) before the update. */
+  readonly onSaved?: (sha: string, files: number) => Effect.Effect<void>;
 }
 
 /** Updates the card's branch from main when it is behind (see the header). Never fails. */
@@ -190,14 +219,24 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
       if (undoneMain === null || undoneMain === mainSha) return skipped("its last update from main was undone");
     }
     const status = yield* git.records(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
-    if (status.some(countsAsDirty)) return skipped("uncommitted changes in the card's worktree");
-    const tree = yield* mergeTree(git, head, mainSha);
+    const dirty = status.filter(countsAsDirty).map((record) => record.slice(3));
+    let base = head;
+    if (dirty.length > 0) {
+      // 2026-12-12: the agent's leftovers are saved as a commit of their own on the card's branch
+      // (Aftermath's identity; recoverable: `git reset --soft HEAD~1` takes it back), then the
+      // branch takes main. Only when that commit cannot be made does the run keep the old base.
+      const saved = yield* input.withGit(saveUncommitted(input.worktree.path, dir, cardRef, head));
+      if (saved === null) return skipped(UNCOMMITTED_REASON);
+      base = saved;
+      if (input.onSaved !== undefined) yield* input.onSaved(saved, dirty.length);
+    }
+    const tree = yield* mergeTree(git, base, mainSha);
     if (tree.kind === "conflict") return { kind: "conflict", main: mainBranch, mainSha } as const;
     if (tree.kind === "error") return skipped(tree.message);
     const merged = sha(
       yield* git.run(
         git.realRoot,
-        [...AFTERMATH_IDENTITY, "commit-tree", tree.tree, "-p", head, "-p", mainSha, "-F", "-"],
+        [...AFTERMATH_IDENTITY, "commit-tree", tree.tree, "-p", base, "-p", mainSha, "-F", "-"],
         { input: `${mergeMainMessage(mainBranch, input.worktree.branch)}\n`, timeoutMs: GIT_TIMEOUT_MS },
       ),
     );
@@ -206,10 +245,10 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
       Effect.gen(function* () {
         // Re-read under the lock: an agent's commit since the merge was made is never dropped.
         const now = yield* readHeads(dir);
-        if (now.ref !== cardRef || now.head !== head) return "changed" as const;
+        if (now.ref !== cardRef || now.head !== base) return "changed" as const;
         const onMoved = input.onMoved ?? (() => Effect.void);
         return yield* moveRef(dir, input.moves, {
-          move: { projectId: input.projectId, ref: cardRef, oldSha: head, newSha: merged, reason: cardSyncReason(input.cardId) },
+          move: { projectId: input.projectId, ref: cardRef, oldSha: base, newSha: merged, reason: cardSyncReason(input.cardId) },
           args: ["merge", "--ff-only", "--no-autostash", "--no-edit", "-q", merged],
         }).pipe(
           Effect.tap((m) => (m === "moved" ? onMoved(mainSha) : Effect.void)),
@@ -220,11 +259,35 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
     if (moved === "changed") return skipped("the card's branch moved meanwhile");
     if (moved === "busy") return skipped("git is busy");
     if (moved === "failed") return skipped("git did not apply the merge");
-    return { kind: "merged", oldSha: head, newSha: merged, baseSha: mainSha, main: mainBranch } as const;
+    return { kind: "merged", oldSha: base, newSha: merged, baseSha: mainSha, main: mainBranch } as const;
   }).pipe(
     // A git failure (typed) leaves the branch as it is; the run goes on with its old base.
     Effect.catch(() => Effect.succeed(skipped("git failed"))),
   );
+
+/**
+ * 2026-12-12: main's commit the card's branch does not hold yet (main moved on since its last
+ * update), or null: it holds main, or it cannot be told (another branch checked out, git failed).
+ * Read only.
+ */
+export const mainAheadOf = (input: {
+  readonly root: string;
+  readonly worktreePath: string;
+  readonly baseRef: string | null;
+}): Effect.Effect<{ readonly main: string; readonly mainSha: string } | null> =>
+  Effect.gen(function* () {
+    const git = yield* harnessGit(input.root);
+    const dir = yield* git.cardDir(input.worktreePath);
+    const main = yield* readHeads(git.realRoot);
+    const mainSha = sha(main.head);
+    if (mainSha === null || !main.ref.startsWith("refs/heads/")) return null;
+    const mainBranch = main.ref.slice("refs/heads/".length);
+    if (input.baseRef !== null && input.baseRef !== mainBranch) return null;
+    const head = sha((yield* readHeads(dir)).head);
+    if (head === null) return null;
+    const contains = yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", mainSha, head]);
+    return contains.ok ? null : { main: mainBranch, mainSha };
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /** The card's activity line for a result, or null when it says nothing new. */
 export const cardSyncActivity = (result: CardSyncResult): string | null => {
@@ -234,8 +297,8 @@ export const cardSyncActivity = (result: CardSyncResult): string | null => {
     case "conflict":
       return `Merging ${result.main} into the card's branch conflicts.`;
     case "skipped":
-      return result.reason === "uncommitted changes in the card's worktree"
-        ? "Not updated from main: the worktree has uncommitted changes; the run uses the old base."
+      return result.reason === UNCOMMITTED_REASON
+        ? "Not updated from main: the worktree has uncommitted changes that could not be saved; the run uses the old base."
         : null;
     default:
       return null;
