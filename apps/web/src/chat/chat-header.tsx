@@ -4,6 +4,8 @@ import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { useThreadMeta } from "@/data/store";
+import { AgentMark } from "@/components/agent-mark";
+import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
@@ -14,6 +16,8 @@ import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask", plan: "Plan" };
 
 const FOLDER_MISSING = "Folder missing";
+/** A header badge (UI v2): one shape for every kind, sentence case, the theme's smallest size. */
+const BADGE = "shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-ui-xs text-text-muted";
 const DIRTY_BASE = "Started from the last commit";
 const DIRTY_BASE_HINT =
   "The project had uncommitted changes; this worktree started from the last commit without them.";
@@ -88,7 +92,7 @@ const DiffStat = memo(function DiffStat({
       onClick={review.onToggle}
       onPointerEnter={() => prefetchReviewPane(true)}
       className={cn(
-        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-[12px] transition-opacity hover:bg-surface-2",
+        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-ui-sm transition-opacity hover:bg-surface-2",
         review.open && "bg-surface-2",
         stale ? "opacity-50" : refreshing && "opacity-70",
       )}
@@ -197,32 +201,32 @@ export const ChatHeader = memo(function ChatHeader({
   return (
     <header
       data-testid="chat-header"
-      className="flex h-9 shrink-0 items-center gap-2 px-4 text-[13px] text-text-muted"
+      className="flex h-9 shrink-0 items-center gap-2 px-4 text-ui-base text-text-muted"
     >
-      <span data-testid="chat-project" title={projectName} className="truncate text-text">
+      <span data-testid="chat-project" title={projectName} className="truncate font-medium text-text">
         {projectName}
       </span>
       {isWorktree ? (
-        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          worktree
+        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className={BADGE}>
+          Worktree
         </span>
       ) : null}
       {meta?.unattended === true ? (
         <span
           data-testid="chat-unattended-badge"
           title={`Opened by scheduled task “${meta.scheduledTask?.title ?? ""}”. It runs unattended, like a card, until you write in it.`}
-          className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+          className={BADGE}
         >
-          scheduled · unattended
+          Scheduled · unattended
         </span>
       ) : meta?.scheduledTask !== undefined ? (
-        <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          scheduled
+        <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className={BADGE}>
+          Scheduled
         </span>
       ) : null}
       {meta?.origin === "terminal" ? (
-        <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          from terminal
+        <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className={BADGE}>
+          From terminal
         </span>
       ) : null}
       {loadingThread ? (
@@ -230,8 +234,11 @@ export const ChatHeader = memo(function ChatHeader({
           …
         </span>
       ) : branch !== null ? (
-        <span data-testid="chat-branch" title={branch} className="min-w-0 truncate">
-          {branch}
+        <span className="flex min-w-0 items-center gap-1">
+          <Icon name="branch" size="sm" />
+          <span data-testid="chat-branch" title={branch} className="min-w-0 truncate">
+            {branch}
+          </span>
         </span>
       ) : null}
       {threadId !== null && review !== null ? (
@@ -246,7 +253,7 @@ export const ChatHeader = memo(function ChatHeader({
         <span
           data-testid="chat-worktree-dirty-base"
           title={DIRTY_BASE_HINT}
-          className="shrink-0 text-[12px] @max-[520px]/panel:hidden"
+          className="shrink-0 text-ui-sm @max-[520px]/panel:hidden"
         >
           {DIRTY_BASE}
         </span>
@@ -263,11 +270,12 @@ export const ChatHeader = memo(function ChatHeader({
       {/* Thread move: hand the chat to another machine, or take a host's chat here. */}
       {meta !== undefined && meta.parentThreadId === null ? <MoveMenu thread={meta} running={running} /> : null}
       {/* The composer names the agent and model too; a narrow panel shows them only there. */}
-      <span aria-hidden className="@max-[420px]/panel:hidden">
-        ·
-      </span>
-      <span data-testid="chat-agent" title={agentText} className="truncate @max-[420px]/panel:hidden">
-        {agentText}
+      <span className="flex min-w-0 items-center gap-1.5 @max-[420px]/panel:hidden">
+        {/* The agent's real logo (UI v2), never a letter tile; the text keeps its name. */}
+        {agent !== undefined ? <AgentMark kind={agent.id} className="size-4 [&_svg]:size-3" /> : null}
+        <span data-testid="chat-agent" title={agentText} className="truncate">
+          {agentText}
+        </span>
       </span>
       {threadId !== null && meta !== undefined ? (
         <>
