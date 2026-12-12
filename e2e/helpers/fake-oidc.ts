@@ -115,7 +115,10 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     issueRefreshToken: async (_ctx, client) => client.grantTypeAllowed("refresh_token"),
     pkce: { required: () => true },
     // `name` is Apple's scope for the name (its ID token carries it here as `name`).
-    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"] },
+    // The app asks for `openid email directory` (`ACCOUNT_SCOPES`, no `profile`), so `name` rides
+    // with the email claims too: the specs tell the fake accounts apart by name ("Deniz Owner",
+    // "Ayşe"). Without it every ID token lacked `name` and the app showed the email's local part.
+    claims: { openid: ["sub"], email: ["email", "email_verified", "name"], profile: ["name"] },
     // The ID token carries the profile claims too (as Google's does).
     conformIdTokenClaims: false,
     features: { devInteractions: { enabled: false }, revocation: { enabled: true } },
