@@ -586,7 +586,7 @@ function AgentSettingsButton({ projectId, signal }: { projectId: string; signal:
             {agents.length > 1 ? (
               <>
                 <fieldset data-testid="agent-settings-default-agent" className="flex flex-col gap-1">
-                  <legend className="mb-1 text-[12px] text-text">{DEFAULT_AGENT_COPY}</legend>
+                  <legend className="mb-1 text-ui-sm text-text">{DEFAULT_AGENT_COPY}</legend>
                   {agents.map((a) => (
                     <label key={a.id} className="flex items-center gap-2">
                       <input
@@ -598,12 +598,12 @@ function AgentSettingsButton({ projectId, signal }: { projectId: string; signal:
                         disabled={boardAgents === null || busy}
                         onChange={() => void saveAgents({ defaultAgent: a.id })}
                       />
-                      <span className="text-[12px] text-text">{a.label}</span>
+                      <span className="text-ui-sm text-text">{a.label}</span>
                     </label>
                   ))}
                 </fieldset>
                 <fieldset data-testid="agent-settings-review-agent" className="flex flex-col gap-1">
-                  <legend className="mb-1 text-[12px] text-text">{REVIEW_AGENT_COPY}</legend>
+                  <legend className="mb-1 text-ui-sm text-text">{REVIEW_AGENT_COPY}</legend>
                   {REVIEW_AGENT_MODES.map((mode) => (
                     <label key={mode} className="flex items-center gap-2">
                       <input
@@ -615,10 +615,10 @@ function AgentSettingsButton({ projectId, signal }: { projectId: string; signal:
                         disabled={boardAgents === null || busy}
                         onChange={() => void saveAgents({ reviewAgent: mode })}
                       />
-                      <span className="text-[12px] text-text">{REVIEW_AGENT_MODE_COPY[mode]}</span>
+                      <span className="text-ui-sm text-text">{REVIEW_AGENT_MODE_COPY[mode]}</span>
                     </label>
                   ))}
-                  <span className="text-[11px] text-text-muted">{REVIEW_AGENT_HINT_COPY}</span>
+                  <span className="text-ui-xs text-text-muted">{REVIEW_AGENT_HINT_COPY}</span>
                 </fieldset>
               </>
             ) : null}
