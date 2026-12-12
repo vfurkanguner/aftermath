@@ -1,5 +1,6 @@
 import type { ScmBranchHeader } from "@aftermath/contracts";
 import type { ReactNode } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
@@ -11,6 +12,8 @@ import { headerText, pushLabel } from "./scm-view";
 /*
  * UI 2 (2026-12-08): the Source Control panel's header. The branch picker, ahead/behind chips,
  * Fetch / Pull / Push as icon buttons (tooltips with their keys), and Undo of the newest action.
+ * UI 11: the branch in violet (as in the branch list and the history's chips), ahead in blue and
+ * behind in amber, each with its arrow.
  * The keys work while focus is inside the panel (`scmKeyAction`).
  */
 
@@ -111,7 +114,7 @@ export function ScmToolbar({
   const unpublished = header.branch !== null && header.oid !== null && (header.upstream === null || header.upstreamGone);
   const publish = pushLabel(header) === "Publish";
   return (
-    <Toolbar aria-label="Source Control">
+    <Toolbar aria-label="Source Control" className="px-3">
       <ToolbarGroup className="min-w-0">
         <span data-testid="scm-header" className="sr-only">
           {headerText(header)}
@@ -126,31 +129,32 @@ export function ScmToolbar({
               onClick={onBranch}
               className="min-w-0 text-text"
             >
-              <Icon name="branch" />
+              <Icon name="branch" className="text-hue-violet" />
               <span className="min-w-0 truncate font-mono">{branch}</span>
               <Icon name="chevronDown" size="sm" className="text-text-muted" />
             </ToolbarButton>
           </Tip>
         ) : (
           <span className="flex min-w-0 items-center gap-1.5 px-2 text-ui-base text-text">
-            <Icon name="branch" className="text-text-muted" />
+            <Icon name="branch" className="text-hue-violet" />
             <span className="min-w-0 truncate font-mono">{branch}</span>
           </span>
         )}
         {header.ahead > 0 && !unpublished ? (
-          <StatusBadge data-testid="scm-ahead" tone="info" aria-label={`${header.ahead} to push`} className="tabular-nums">
-            <Icon name="arrowUp" />
+          <Badge data-testid="scm-ahead" hue="blue" aria-label={`${header.ahead} to push`} className="h-5 text-ui-xs tabular-nums">
+            <Icon name="arrowUp" size="sm" />
             {header.ahead}
-          </StatusBadge>
+          </Badge>
         ) : null}
         {header.behind > 0 && !unpublished ? (
-          <StatusBadge data-testid="scm-behind" tone="warning" aria-label={`${header.behind} to pull`} className="tabular-nums">
-            <Icon name="arrowDown" />
+          <Badge data-testid="scm-behind" hue="amber" aria-label={`${header.behind} to pull`} className="h-5 text-ui-xs tabular-nums">
+            <Icon name="arrowDown" size="sm" />
             {header.behind}
-          </StatusBadge>
+          </Badge>
         ) : null}
         {unpublished ? (
-          <StatusBadge data-testid="scm-unpublished" tone="neutral">
+          <StatusBadge data-testid="scm-unpublished" tone={header.upstreamGone ? "warning" : "neutral"}>
+            <Icon name={header.upstreamGone ? "cloudOff" : "cloud"} />
             {header.upstreamGone ? "Upstream gone" : "Not published"}
           </StatusBadge>
         ) : null}

@@ -11,6 +11,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import type { Hue } from "@/components/ui/hue";
+import { TintedIcon } from "@/components/ui/tinted-icon";
 import { call } from "@/data/connection";
 import { errorText } from "./scm-view";
 import { canCreatePr, type CheckOutcome, checkOutcome, checksSummary, checksText, prStateText, prStateTone } from "./scm-part2-view";
@@ -21,6 +23,15 @@ import { canCreatePr, type CheckOutcome, checkOutcome, checksSummary, checksText
  * status icons, and Open on GitHub. Re-read every SCM_PR_POLL_MS while shown and whenever `nonce`
  * changes (after a push). A missing or signed-out `gh` is a quiet hint; nothing else waits for it.
  */
+
+/** UI 11: the PR's icon tile by state: open blue, approved and merged green, changes requested amber, closed red, draft violet. */
+const PR_HUE: Readonly<Record<ReturnType<typeof prStateTone>, Hue>> = {
+  info: "blue",
+  success: "green",
+  warning: "amber",
+  danger: "red",
+  neutral: "violet",
+};
 
 const CHECK_ICON: Readonly<Record<CheckOutcome, { readonly icon: IconName; readonly className: string; readonly label: string }>> = {
   pass: { icon: "success", className: "text-status-success", label: "Passed" },
@@ -85,7 +96,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       <EmptyState
         data-testid="scm-pr"
         data-state="load-failed"
-        icon="pullRequest"
+        illustration="error"
         title="Could not read the pull request"
         description={
           <span data-testid="scm-pr-load-error" className="whitespace-pre-wrap">
@@ -155,7 +166,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
     return (
       <Card data-testid="scm-pr" data-state={pr.state}>
         <CardHeader>
-          <Icon name="newPullRequest" className="mt-0.5 text-text-muted" />
+          <TintedIcon name="newPullRequest" hue="blue" />
           <div className="flex min-w-0 flex-col gap-0.5">
             <CardTitle>New pull request</CardTitle>
             <CardDescription>
@@ -210,7 +221,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
   return (
     <Card data-testid="scm-pr" data-state={pr.state}>
       <CardHeader>
-        <Icon name="pullRequest" className="mt-0.5 text-text-muted" />
+        <TintedIcon data-testid="scm-pr-icon" name={pr.prState === "MERGED" ? "merge" : "pullRequest"} hue={PR_HUE[prStateTone(pr)]} />
         <div className="flex min-w-0 flex-col gap-0.5">
           <CardTitle className="truncate">
             <a data-testid="scm-pr-link" href={pr.url} target="_blank" rel="noreferrer" className="hover:underline">
@@ -230,11 +241,20 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       <CardBody>
         <div className="flex items-center justify-between gap-2">
           <span className="text-ui-sm font-medium text-text">Checks</span>
-          <span
-            data-testid="scm-pr-checks"
-            className={summary.fail > 0 ? "text-ui-sm text-status-danger" : summary.pending > 0 ? "text-ui-sm text-status-warning" : "text-ui-sm text-text-muted"}
-          >
-            {checksText(summary)}
+          <span className="flex items-center gap-1.5">
+            {pr.checks.length > 0 ? (
+              <Icon
+                name={CHECK_ICON[summary.fail > 0 ? "fail" : summary.pending > 0 ? "pending" : "pass"].icon}
+                size="sm"
+                className={CHECK_ICON[summary.fail > 0 ? "fail" : summary.pending > 0 ? "pending" : "pass"].className}
+              />
+            ) : null}
+            <span
+              data-testid="scm-pr-checks"
+              className={summary.fail > 0 ? "text-ui-sm text-status-danger" : summary.pending > 0 ? "text-ui-sm text-status-warning" : "text-ui-sm text-text-muted"}
+            >
+              {checksText(summary)}
+            </span>
           </span>
         </div>
         {pr.checks.length > 0 ? (

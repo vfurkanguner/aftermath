@@ -134,8 +134,9 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     mcp: () => <McpServersSection />,
     accounts: () => (
       <>
-        <AccountsSection accounts={accounts} />
+        {/* UI 13: who owns this Mac first, then the agents' own logins. */}
         <SignInSection />
+        <AccountsSection accounts={accounts} />
       </>
     ),
     machines: () => <MachinesSection />,

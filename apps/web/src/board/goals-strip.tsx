@@ -1,6 +1,7 @@
 import { CARD_TITLE_MAX } from "@aftermath/contracts";
 import { type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { HUE_TEXT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Meter } from "@/components/ui/progress";
@@ -11,6 +12,7 @@ import { useBoardActions } from "./board-context";
 import { setGoalFilter, toggleGoalFilter, useGoalFilter, useNewGoalRequest } from "./board-ui-store";
 import {
   doneGoalsText,
+  goalHue,
   goalNeedsYou,
   goalProgressOf,
   goalProgressText,
@@ -83,7 +85,7 @@ const GoalChip = memo(function GoalChip({ projectId, goalId, active }: { project
         onClick={() => toggleGoalFilter(projectId, goalId)}
         className="flex h-full min-w-0 items-center gap-2 rounded-full pr-2 pl-2.5 outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
       >
-        <Icon name="goal" size="sm" weight={active ? "fill" : "regular"} className="shrink-0 text-text-muted" aria-hidden="true" />
+        <Icon name="goal" size="sm" weight={active ? "fill" : "regular"} data-hue={goalHue(goalId)} className={cn("shrink-0", HUE_TEXT[goalHue(goalId)])} aria-hidden="true" />
         <span data-testid="goal-chip-title" className="min-w-0 truncate text-text">
           {goal.title}
         </span>

@@ -1,4 +1,5 @@
 import type { ScmBranchHeader, ScmEntry } from "@aftermath/contracts";
+import { changeOfLetter, type FileChange } from "./git-status";
 
 /*
  * Git panel §8 (pure): the Source Control panel's groups, row letters and copy. A file can sit in
@@ -46,23 +47,14 @@ export const groupsOf = (entries: ReadonlyArray<ScmEntry>): ReadonlyArray<ScmGro
   }));
 };
 
-/** A row's status badge: one letter, its tone and the word a screen reader hears. */
-export type RowBadge = { readonly letter: string; readonly tone: "success" | "warning" | "danger" | "info" | "neutral"; readonly label: string };
-
-const LETTER_BADGE: Readonly<Record<string, Omit<RowBadge, "letter">>> = {
-  M: { tone: "warning", label: "Modified" },
-  T: { tone: "warning", label: "Type changed" },
-  A: { tone: "success", label: "Added" },
-  D: { tone: "danger", label: "Deleted" },
-  R: { tone: "info", label: "Renamed" },
-  C: { tone: "info", label: "Copied" },
-};
-
-/** UI 2: M/A/D/R as git says them; an untracked file is U (new), a conflicted one ! (needs a merge). */
-export const rowBadge = (row: ScmRow): RowBadge => {
-  if (row.group === "untracked") return { letter: "U", tone: "success", label: "Untracked" };
-  if (row.group === "conflicts") return { letter: "!", tone: "danger", label: "Conflict" };
-  return { letter: row.letter, ...(LETTER_BADGE[row.letter] ?? { tone: "neutral", label: "Changed" }) };
+/**
+ * A row's change (UI 11: its letter, word and hue are `CHANGE_LOOK`'s): M/A/D/R/C/T as git says
+ * them; an untracked file is U (new), a conflicted one ! (needs a merge).
+ */
+export const rowChange = (row: ScmRow): FileChange => {
+  if (row.group === "untracked") return "untracked";
+  if (row.group === "conflicts") return "conflicted";
+  return changeOfLetter(row.letter);
 };
 
 /** A path split for display: the folder (dimmed, with its trailing slash) and the file's name. */
