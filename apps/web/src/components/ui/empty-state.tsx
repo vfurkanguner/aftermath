@@ -13,7 +13,7 @@ import { Illustration, type IllustrationName, type IllustrationSize } from "./il
 function EmptyState({
   icon,
   illustration,
-  illustrationSize = "md",
+  illustrationSize = "sm",
   title,
   description,
   action,
@@ -21,7 +21,9 @@ function EmptyState({
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   readonly icon?: IconName;
+  /** A UI 8 drawing in place of the icon (a clean tree, a first run, an error): wins over `icon`. */
   readonly illustration?: IllustrationName;
+  /** `sm` (default: columns, side panels) or larger where the empty state is the whole screen. */
   readonly illustrationSize?: IllustrationSize;
   readonly title: React.ReactNode;
   readonly description?: React.ReactNode;

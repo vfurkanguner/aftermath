@@ -24,11 +24,13 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { TintedIcon } from "@/components/ui/tinted-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useBoard } from "@/data/board";
 import { call } from "@/data/connection";
 import { refreshProjectGit } from "@/data/project-git";
-import { fileIconOf } from "./file-icon";
+import { ChangeBadge, FileIcon, FilePath } from "./git-file";
+import { changeOfDiffStatus } from "./git-status";
 import { PrCard } from "./pr-card";
 import { ScmBranchMenu } from "./scm-branch-menu";
 import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
@@ -44,7 +46,6 @@ import {
   discardConfirmText,
   errorText,
   groupsOf,
-  splitPath,
   stagedCount,
   switchConfirmText,
 } from "./scm-view";
@@ -430,9 +431,10 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
       {/* The panel's own heading: its sections' and cards' titles (h3) sit under it. */}
       <h2 className="sr-only">Source Control</h2>
       {/* Header */}
-      <div className="flex flex-col border-b border-border">
+      {/* UI 11: one rhythm in the header: every block 12 px from the edges, 8 px apart, 12 px above the line. */}
+      <div className="flex flex-col gap-2 border-b border-border pb-3">
         {targets.length > 0 ? (
-          <div className="px-3 pt-2">
+          <div className="px-3 pt-3">
             <Select value={targetValue(target)} onValueChange={(v) => setTarget(targetOf(v))}>
               <SelectTrigger data-testid="scm-target" aria-label="Repository" size="sm" className="w-full max-w-sm text-ui-base">
                 <SelectValue />
@@ -466,7 +468,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         {ok !== null && project ? <ScmSyncLine projectId={projectId} git={boardGit} onUndone={() => void refresh()} /> : null}
         {branchesOpen && project && ok !== null ? <ScmBranchMenu branches={branches} busy={busy !== null} onSwitch={requestSwitch} /> : null}
         {ok !== null ? (
-          <div className="px-3 pb-3">
+          <div className="px-3">
             <SegmentedControl aria-label="View" value={shownView} onValueChange={(v) => setView(v as View)} className="w-full">
               <SegmentedControlItem value="changes" data-testid="scm-tab-changes">
                 Changes
@@ -488,7 +490,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             data-testid="scm-notice"
             data-kind={notice.kind}
             role="status"
-            className={`flex items-start gap-2 px-3 pb-3 text-ui-sm ${notice.kind === "error" ? "text-status-danger" : "text-text-muted"}`}
+            className={`flex items-start gap-2 px-3 text-ui-sm ${notice.kind === "error" ? "text-status-danger" : "text-status-success"}`}
           >
             <Icon name={notice.kind === "error" ? "failed" : "check"} size="sm" className="mt-0.5" />
             <span className="min-w-0 whitespace-pre-wrap break-words">{notice.text}</span>
@@ -505,7 +507,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
         <EmptyState
           data-testid="scm-unavailable"
           className="flex-1"
-          icon={status.state === "unsafe-repo" ? "unsafe" : "folderMissing"}
+          illustration={status.state === "no-git" ? "noResults" : "error"}
           title={status.state === "missing" ? "The folder is gone" : status.state === "unsafe-repo" ? "This repository is not trusted" : "Not a git repository"}
           description={
             status.state === "missing"
@@ -603,7 +605,7 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 className="flex flex-col gap-2 rounded-xl border border-status-danger-border bg-status-danger-bg p-3"
               >
                 <div className="flex items-center gap-2 text-ui-base font-medium text-status-danger">
-                  <Icon name="warning" />
+                  <TintedIcon name="warning" hue="orange" size="sm" />
                   <span className="min-w-0 flex-1">
                     {conflicts.operation === null ? "Conflicts" : `${conflicts.operation[0]?.toUpperCase()}${conflicts.operation.slice(1)}`}
                     {conflicts.otherLabel !== null ? `: ${conflicts.otherLabel}` : ""} · {conflicts.files.length} conflicted file
@@ -612,18 +614,12 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
                 </div>
                 <ul className="flex flex-col">
                   {conflicts.files.map((f) => {
-                    const { dir, name } = splitPath(f.path);
                     return (
                       <li key={f.path} className="flex items-center gap-2">
                         <ListItem
-                          className="px-0 py-1"
-                          icon={<Icon name={fileIconOf(f.path)} />}
-                          title={
-                            <span title={f.path}>
-                              <span className="font-medium">{name}</span>
-                              {dir !== "" ? <span className="pl-1.5 text-ui-sm text-text-muted">{dir}</span> : null}
-                            </span>
-                          }
+                          className="px-0 py-1.5"
+                          icon={<FileIcon path={f.path} />}
+                          title={<FilePath path={f.path} />}
                           trailing={
                             <Button
                               type="button"
@@ -654,7 +650,6 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
               <EmptyState
                 data-testid="scm-clean"
                 illustration="noChanges"
-                illustrationSize="sm"
                 title="No changes"
                 description={`The working tree matches ${ok.header.branch ?? "HEAD"}.`}
                 className="py-6"
@@ -692,10 +687,16 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
 
           {selected !== null && diff !== null ? (
             <div data-testid="scm-diff" data-path={diff.file.path} className="border-t border-border @2xl:min-h-0 @2xl:flex-1 @2xl:overflow-auto @2xl:border-t-0">
-              <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-bg px-3 py-2 text-ui-sm">
-                <Icon name={fileIconOf(diff.file.path)} size="sm" className="text-text-muted" />
-                <span className="min-w-0 truncate font-mono text-text">{diff.file.path}</span>
-                <span className="shrink-0 text-text-muted">{selected.side === "staged" ? "Staged" : "Working tree"}</span>
+              <div className="sticky top-0 z-10 flex h-9 items-center gap-2 border-b border-border bg-bg px-3 text-ui-sm">
+                <FileIcon path={diff.file.path} size="sm" />
+                <span className="min-w-0 flex-1 truncate font-mono text-text" title={diff.file.path}>
+                  {diff.file.path}
+                </span>
+                <span data-testid="scm-diff-side" className="flex shrink-0 items-center gap-1.5 text-text-muted">
+                  <Icon name={selected.side === "staged" ? "check" : "fileEdit"} size="sm" className={selected.side === "staged" ? "text-hue-green" : "text-hue-amber"} />
+                  {selected.side === "staged" ? "Staged" : "Working tree"}
+                </span>
+                <ChangeBadge change={changeOfDiffStatus(diff.file.status)} />
               </div>
               <ScmDiffView
                 file={diff.file}

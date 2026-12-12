@@ -9,11 +9,12 @@ import {
   initialOf,
   pathsOf,
   pushLabel,
-  rowBadge,
+  rowChange,
   splitPath,
   stagedCount,
   switchConfirmText,
 } from "./scm-view";
+import { CHANGE_LOOK, changeOfDiffStatus, dirGroupsOf, dirLabel } from "./git-status";
 
 /** Git panel §8: the panel's groups and copy (pure). */
 
@@ -69,18 +70,43 @@ test("UI 2: the merge-changes group keeps its id; its title says what it is", ()
   expect(g?.title).toBe("Merge changes");
 });
 
-test("UI 2: a row's badge: git's letter and tone; untracked is U, a conflict !", () => {
+test("UI 11: a row's change: git's letter and its palette hue; untracked is U, a conflict !", () => {
   const groups = groupsOf([e("m.ts", "M", "D"), e("n.ts", "?", "?", "untracked"), e("c.ts", "U", "U", "unmerged"), e("r.ts", "R", ".", "renamed", "o.ts"), e("a.ts", "A", ".")]);
-  const badges = groups.flatMap((g) => g.rows.map((r) => `${g.id}:${r.entry.path}:${rowBadge(r).letter}:${rowBadge(r).tone}`));
+  const badges = groups.flatMap((g) =>
+    g.rows.map((r) => {
+      const look = CHANGE_LOOK[rowChange(r)];
+      return `${g.id}:${r.entry.path}:${look.letter}:${look.hue}`;
+    }),
+  );
   expect(badges).toEqual([
-    "conflicts:c.ts:!:danger",
-    "staged:a.ts:A:success",
-    "staged:m.ts:M:warning",
-    "staged:r.ts:R:info",
-    "changes:m.ts:D:danger",
-    "untracked:n.ts:U:success",
+    "conflicts:c.ts:!:orange",
+    "staged:a.ts:A:green",
+    "staged:m.ts:M:amber",
+    "staged:r.ts:R:blue",
+    "changes:m.ts:D:red",
+    "untracked:n.ts:U:teal",
   ]);
-  expect(rowBadge(groups[0]!.rows[0]!).label).toBe("Conflict");
+  expect(CHANGE_LOOK[rowChange(groups[0]!.rows[0]!)].label).toBe("Conflict");
+});
+
+test("UI 11: every change has its own hue, and a diff's status maps onto the same changes", () => {
+  const hues = Object.values(CHANGE_LOOK).map((l) => l.hue);
+  expect(new Set(hues).size).toBe(hues.length);
+  expect(changeOfDiffStatus("added")).toBe("added");
+  expect(changeOfDiffStatus("type-changed")).toBe("typeChanged");
+  expect(changeOfDiffStatus("unmerged")).toBe("conflicted");
+  expect(changeOfDiffStatus("modified")).toBe("modified");
+});
+
+test("UI 11: a file list groups by folder, root files first, each folder once with its files in order", () => {
+  const paths = ["src/b.ts", "README.md", "docs/x.md", "src/a.ts", "a.json"];
+  const groups = dirGroupsOf(paths, (p) => splitPath(p).dir);
+  expect(groups.map((g) => [g.dir, g.items])).toEqual([
+    ["", ["README.md", "a.json"]],
+    ["docs/", ["docs/x.md"]],
+    ["src/", ["src/b.ts", "src/a.ts"]],
+  ]);
+  expect(dirLabel("src/scm/")).toBe("src/scm");
 });
 
 test("UI 2: a path splits into its dimmed folder and its name", () => {

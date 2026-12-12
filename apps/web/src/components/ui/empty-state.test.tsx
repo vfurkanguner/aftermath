@@ -25,7 +25,7 @@ describe("EmptyState", () => {
     expect(html).toContain("<svg");
   });
 
-  test("defaults to the md illustration", () => {
-    expect(renderToStaticMarkup(<EmptyState illustration="emptyBoard" title="No cards yet" />)).toContain('data-size="md"');
+  test("defaults to the sm illustration", () => {
+    expect(renderToStaticMarkup(<EmptyState illustration="emptyBoard" title="No cards yet" />)).toContain('data-size="sm"');
   });
 });

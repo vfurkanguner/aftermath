@@ -6,7 +6,7 @@ import {
   flakyBadgeTitle,
 } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
-import { Fragment, memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -19,7 +19,10 @@ import {
   useColumnIds,
   useDropIndicator,
   useFollowUpIds,
+  useGoalIds,
 } from "@/data/board";
+import { goalsInColumn, parentMatches } from "./goal-view";
+import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
@@ -126,12 +129,28 @@ export const BoardColumn = memo(function BoardColumn({
   const shown = useBoardSelect(projectId, (lists, card) =>
     shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId),
   );
-  const anyShown = shown > 0;
-  // UI 9: the whole board is empty (loaded, no card in any column): Backlog shows the empty board.
+  // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
+  // (left out of its count: a goal is no card of its own column). One string, so the column
+  // re-renders only when that set changes.
+  const goals = useGoalIds(projectId);
+  const parentKey = useBoardSelect(projectId, (_lists, card) => goalsInColumn(goals, column, card).join("\n"));
+  const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
+  const parentShown = useBoardSelect(projectId, (lists, card) =>
+    parents.some((id) => {
+      const g = card(id);
+      if (g === undefined) return false;
+      // The subtasks' titles count only while a text filter is typed (the parent card's own rule).
+      const childTitles =
+        query.trim() === "" ? [] : BOARD_COLUMNS.flatMap((c) => lists[c].filter((k) => card(k)?.parentId === id).map((k) => card(k)?.title ?? ""));
+      return parentMatches(id, g.title, childTitles, query, goal);
+    }),
+  );
+  const anyShown = shown > 0 || parentShown;
+  // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
   const loaded = useBoard(projectId, false).state === "ready";
   const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
   const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
-  const boardEmpty = column === "backlog" && loaded && noCards && parked === 0;
+  const boardEmpty = column === "backlog" && loaded && noCards && parked === 0 && goals.length === 0;
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
   let lineShown = false;
@@ -200,6 +219,9 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           </div>
         ) : null}
+        {parents.map((id) => (
+          <ParentCard key={id} projectId={projectId} goalId={id} />
+        ))}
         {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {
           const isSource = indicator !== null && id === indicator.cardId;
           const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
