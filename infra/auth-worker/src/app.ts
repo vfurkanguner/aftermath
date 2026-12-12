@@ -23,6 +23,13 @@ export interface Deps {
   fetch?: typeof fetch;
   /** The cloud host provider; default: the one the env sets up (none yet). */
   cloud?: CloudProvider | null;
+  /**
+   * Work that goes on after the answer (the Worker's `ctx.waitUntil`): provider calls take longer
+   * than a client waits. Absent: the work still runs, unawaited.
+   */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Tests: deferred work as thunks, run (or dropped, as a cancelled run) by the caller. */
+  deferWork?: (work: () => Promise<unknown>) => void;
 }
 
 const MAC_PATH = /^\/directory\/macs\/([^/]+)$/;
@@ -95,6 +102,13 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
     nowS: Math.floor((deps.now ?? Date.now)() / 1000),
     fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
     cloud: null,
+    defer: (work) => {
+      if (deps.deferWork !== undefined) return deps.deferWork(work);
+      const settled = Promise.resolve()
+        .then(work)
+        .catch(() => undefined);
+      if (deps.waitUntil !== undefined) deps.waitUntil(settled);
+    },
   };
   ctx.cloud = deps.cloud !== undefined ? deps.cloud : providerFromEnv(env, ctx.fetch);
   try {

@@ -159,4 +159,21 @@ describe("the boot script", () => {
     expect(script).not.toContain("control-token");
     expect(script.startsWith("#!/bin/bash\n")).toBe(true);
   });
+
+  it("mounts the volume at every boot and starts Docker only once it is mounted", () => {
+    const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {} });
+    expect(script).toContain('echo "$DEV $MNT ext4 discard,nofail,defaults 0 2" >> /etc/fstab');
+    expect(script).toContain("RequiresMountsFor=/mnt/aftermath");
+    const unit = script.indexOf("RequiresMountsFor");
+    expect(unit).toBeGreaterThan(-1);
+    expect(unit).toBeLessThan(script.indexOf("docker run -d --name aftermath"));
+  });
+
+  it("keeps the containers away from the metadata service (it serves the first-boot script with the control token)", () => {
+    const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: {}, secret: { AFTERMATH_CONTROL_TOKEN: "t0ken" } });
+    const rule = "iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP";
+    // On every Docker start (the drop-in) and now, before the first container runs.
+    expect(script).toContain(`ExecStartPost=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP 2>/dev/null || ${rule}'`);
+    expect(script.lastIndexOf(rule)).toBeLessThan(script.indexOf("docker run -d --name aftermath"));
+  });
 });

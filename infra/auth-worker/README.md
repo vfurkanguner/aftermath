@@ -163,7 +163,7 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | Path | Who | What |
 | --- | --- | --- |
 | `GET /cloud/hosts` | any member | Your hosts and your teams' hosts: `state` (`waking`, `running`, `asleep`, `wake_failed`, `failed`, `removing`), `stateDetail` (why a wake or creation failed), `endpoint` (only while running), `updateAvailable`, `limitsReached`. `cloud.setUp` says whether this deployment has a provider. |
-| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and, as a provider secret, `AFTERMATH_CONTROL_TOKEN` (only its SHA-256 is kept). At most 3 per owner. |
+| `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
 | `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume. |
 | `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
@@ -221,6 +221,18 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
   same address: clients see the same host.
 - **Update**: a new server on the new image (a server's boot script cannot change).
 - **Remove**: servers, volume (detached first), address (unassigned first) and snapshots.
+- Create, wake, sleep, update and remove answer at once (202) and do the provider's work after the
+  answer (`waitUntil`): the apps' requests time out after 10 s and the work takes longer. When the
+  runtime cuts that work off, the cron finishes or undoes it: a removal is tried again; a host whose
+  creation never stored its volume is matched by label after 5 minutes (at once if it already
+  reports in) — adopted when the volume exists, else its leftovers are deleted and it is marked not
+  created; a wake whose server never reports in has every server of the host deleted (by label,
+  whether or not its id was stored).
+- At every boot the volume is mounted from fstab (`nofail`) and Docker starts only once it is
+  (`RequiresMountsFor`), so the containers never run on an empty system-disk directory. Each Docker
+  start also inserts a `DOCKER-USER` rule dropping traffic to 169.254.169.254: the metadata service
+  serves the first boot's script (with the control token) for the server's life, and no container
+  (agents included) may read it.
 - Every step looks for what an interrupted earlier attempt made (by label) before making anything,
   so retries never duplicate; a failed creation removes everything it made; a failed wake removes
   its half-made server and keeps the volume. `locked`, `conflict`, `rate_limit_exceeded` and 5xx are

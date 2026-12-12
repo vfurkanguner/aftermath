@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { cloudTick } from "../src/cloud/hosts.js";
 import { dayOf, periodOf } from "../src/cloud/periods.js";
+import { SIZES } from "../src/cloud/provider.js";
 import { fakeCloud } from "./fake-cloud.js";
 import { claims, setup } from "./harness.js";
 
@@ -71,7 +72,8 @@ describe("cloud hosts: lifecycle", () => {
   it("creates a host in one call: the machine gets its id, kind and a control token as a secret; the token is not stored", async () => {
     const t = await world();
     const { res, host } = await t.create();
-    expect(res.status).toBe(201);
+    // The answer comes at once (the provider's work goes on after it).
+    expect(res.status).toBe(202);
     expect(host).toMatchObject({ state: "waking", endpoint: null, image: IMAGE, updateAvailable: false, role: "owner" });
     const machine = { spec: t.fake.specs()[0]! };
     expect(machine.spec.env).toEqual({ AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: host.hostId, AFTERMATH_AUTH_URL: "https://auth.example.test" });
@@ -90,8 +92,9 @@ describe("cloud hosts: lifecycle", () => {
     const t = await world();
     t.fake.failing.add("create");
     const { host } = await t.create();
-    expect(host).toMatchObject({ state: "failed", stateDetail: "create refused by the provider." });
-    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(204);
+    expect(host.state).toBe("waking");
+    expect(await t.host(host.hostId)).toMatchObject({ state: "failed", stateDetail: "create refused by the provider." });
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
   });
 
@@ -149,8 +152,10 @@ describe("cloud hosts: lifecycle", () => {
     await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
     expect((await t.host(host.hostId)).state).toBe("asleep");
     t.fake.failing.add("start");
-    const failed = ((await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host }).host;
-    expect(failed).toMatchObject({ state: "wake_failed", stateDetail: "start refused by the provider." });
+    const answered = ((await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host }).host;
+    // The answer says it is waking; the provider's refusal lands right after.
+    expect(answered.state).toBe("waking");
+    expect(await t.host(host.hostId)).toMatchObject({ state: "wake_failed", stateDetail: "start refused by the provider." });
     t.fake.failing.delete("start");
     expect(((await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host }).host.state).toBe("waking");
   });
@@ -217,10 +222,12 @@ describe("cloud hosts: lifecycle", () => {
     expect(t.fake.calls.at(-1)).toEqual({ op: "snapshot", id: "v-1" });
     const token = t.controlToken();
     t.fake.failing.add("destroy");
-    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(502);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+    expect(await t.host(host.hostId)).toMatchObject({ state: "removing", stateDetail: "Not removed yet: destroy refused by the provider. It is tried again in a few minutes." });
     expect((await t.beat(token)).status).toBe(410);
+    // The cron tries again.
     t.fake.failing.delete("destroy");
-    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(204);
+    await t.tick();
     expect(t.fake.servers.size).toBe(0);
     expect(t.fake.volumes.size).toBe(0);
     expect((await t.beat(token)).status).toBe(401);
@@ -229,7 +236,7 @@ describe("cloud hosts: lifecycle", () => {
   it("at most 3 hosts per owner; regions are the provider's", async () => {
     const t = await world();
     expect((await t.create(t.ada, { name: "x", region: "mars" })).res.status).toBe(400);
-    for (let i = 0; i < 3; i++) expect((await t.create()).res.status).toBe(201);
+    for (let i = 0; i < 3; i++) expect((await t.create()).res.status).toBe(202);
     expect((await t.create()).res.status).toBe(409);
   });
 });
@@ -487,5 +494,75 @@ describe("cloud hosts: what a sleeping host costs", () => {
     // Try again: a new server on the same volume.
     await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
     expect(t.fake.servers.size).toBe(1);
+  });
+});
+
+describe("cloud hosts: a run the client cuts off", () => {
+  it("a create cut off after the provider made the host: the host reports in and the tick adopts it, so it sleeps", async () => {
+    const t = await world();
+    t.w.deferred.cutOff = true;
+    const { res, host } = await t.create();
+    expect(res.status).toBe(202);
+    // The runtime cancelled the rest: the provider made it, the control plane never stored its ids.
+    t.w.deferred.cutOff = false;
+    await t.fake.provider.create({ hostId: host.hostId, region: "fra", size: SIZES.standard!, image: IMAGE, env: {}, secret: { AFTERMATH_CONTROL_TOKEN: "lost-with-the-request-0000000000000" } });
+    expect(await t.host(host.hostId)).toMatchObject({ state: "waking" });
+    // Its heartbeat would come with the token it booted with; after the grace the tick adopts it
+    // regardless (a host already running is adopted at the next tick).
+    t.w.advance(5 * 60);
+    await t.tick();
+    const row = t.w.sqlite.prepare("SELECT volume_id, machine_id FROM cloud_hosts WHERE id = ?").get(host.hostId) as { volume_id: string | null; machine_id: string | null };
+    expect(row.volume_id).not.toBeNull();
+    expect(row.machine_id).not.toBeNull();
+    // Now it can sleep: no server billed after its idle minutes.
+    t.w.sqlite.prepare("UPDATE cloud_hosts SET state = 'running', last_active_at = 0 WHERE id = ?").run(host.hostId);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    expect(t.fake.servers.size).toBe(0);
+  });
+
+  it("a create cut off before the provider made anything: after the grace it is marked not created, and leftovers are deleted", async () => {
+    const t = await world();
+    t.w.deferred.cutOff = true;
+    const { host } = await t.create();
+    t.w.deferred.cutOff = false;
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("waking");
+    t.w.advance(5 * 60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "failed", stateDetail: "It was not created (the request was cut off). Remove it and try again." });
+    expect(t.fake.calls.at(-1)).toMatchObject({ op: "destroy", id: host.hostId });
+  });
+
+  it("a wake cut off after the provider made a server that never boots: the wake timeout removes that server", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true });
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    expect(t.fake.servers.size).toBe(0);
+    t.w.deferred.cutOff = true;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    t.w.deferred.cutOff = false;
+    // The provider made the server; its id never reached the control plane.
+    const row = t.w.sqlite.prepare("SELECT * FROM cloud_hosts WHERE id = ?").get(host.hostId) as Record<string, unknown>;
+    await t.fake.provider.start({ hostId: host.hostId, region: "fra", size: SIZES.standard!, machineId: null, volumeId: String(row.volume_id), env: {} }, IMAGE);
+    expect(row.machine_id).toBeNull();
+    expect(t.fake.servers.size).toBe(1);
+    t.w.advance(11 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("wake_failed");
+    expect(t.fake.servers.size).toBe(0);
+  });
+
+  it("a removal cut off is finished by the tick", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    t.w.deferred.cutOff = true;
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+    t.w.deferred.cutOff = false;
+    expect((await t.host(host.hostId)).state).toBe("removing");
+    await t.tick();
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
+    expect(t.fake.volumes.size).toBe(0);
   });
 });

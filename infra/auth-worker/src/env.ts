@@ -65,11 +65,13 @@ export interface Env {
   HETZNER_SERVER_TYPES?: string;
   /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
   HETZNER_LOCATIONS?: string;
-  /** The servers' OS image (default ubuntu-24.04); the Aftermath image runs on it in Docker. */
+  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker); the Aftermath image runs on it in Docker. */
   HETZNER_OS_IMAGE?: string;
   /**
-   * The suffix of hosts' public names: `<host id>.<suffix>` must resolve to the host's IP (a DNS
-   * record made outside the Worker). Unset: clients dial the IP itself.
+   * The suffix of hosts' public names: `<ip with dashes>.<suffix>` (e.g. `203-0-113-10.sslip.io`),
+   * which must resolve to that IP — `sslip.io` does so by itself, or a wildcard record of your own.
+   * Caddy then gets a public certificate for it. Unset: clients dial the IP itself (Caddy's own
+   * certificate; clients pin the host's Noise key either way).
    */
   CLOUD_HOST_DOMAIN?: string;
 }

@@ -73,6 +73,11 @@ export interface CloudProvider {
   update(host: HostRef, image: string): Promise<Woken>;
   /** A point-in-time copy at the provider. */
   snapshot(host: HostRef): Promise<{ snapshotId: string }>;
+  /**
+   * What the provider has for a host id (found by its label, not by stored ids): for a creation
+   * or wake whose answer never reached the control plane.
+   */
+  find(hostId: string): Promise<{ machineId: string | null; volumeId: string | null; publicHost: string | null }>;
   /** Deletes everything the host has there: server, volume, address, snapshots. Idempotent. */
   destroy(host: HostRef): Promise<void>;
 }

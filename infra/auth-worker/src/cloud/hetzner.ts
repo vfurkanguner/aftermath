@@ -123,7 +123,24 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     'for i in $(seq 90); do [ -e "$DEV" ] && break; sleep 2; done',
     // A new volume has no filesystem yet: make one (never on a volume that has one).
     'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"',
-    'mkdir -p "$MNT" && mount -o discard,defaults "$DEV" "$MNT"',
+    // Mounted at every boot (fstab), not only this once; `nofail` lets the server boot without it.
+    'mkdir -p "$MNT"',
+    'grep -q "^$DEV " /etc/fstab || echo "$DEV $MNT ext4 discard,nofail,defaults 0 2" >> /etc/fstab',
+    'mountpoint -q "$MNT" || mount "$MNT"',
+    // Docker (and so both containers) starts only once the volume is mounted: never on an empty
+    // directory of the system disk (a new identity, no control token, data lost at the next sleep).
+    // Each start also keeps the containers away from the metadata service (169.254.169.254), which
+    // serves this server's first-boot script, the control token in it, for the server's life.
+    "mkdir -p /etc/systemd/system/docker.service.d",
+    "cat > /etc/systemd/system/docker.service.d/aftermath.conf <<'UNIT'",
+    "[Unit]",
+    "RequiresMountsFor=/mnt/aftermath",
+    "[Service]",
+    "ExecStartPost=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP'",
+    "UNIT",
+    "systemctl daemon-reload",
+    // Docker is already running on this first boot: the rule now (before any container starts).
+    "iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254/32 -j DROP",
     'mkdir -p "$MNT/home" "$MNT/caddy" && chown 1000:1000 "$MNT/home"',
     'SECRETS="$MNT/home/.aftermath/secrets"',
     'install -d -m 700 -o 1000 -g 1000 "$MNT/home/.aftermath" "$SECRETS"',
@@ -359,6 +376,18 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
           labels: labels(host.hostId),
         });
         return { snapshotId: String(made.image.id) };
+      }),
+
+    find: (hostId: string) =>
+      wrap(async () => {
+        const [server] = await find<Server>("servers", hostId);
+        const [volume] = await find<Volume>("volumes", hostId);
+        const [ip] = await find<PrimaryIp>("primary_ips", hostId);
+        return {
+          machineId: server === undefined ? null : String(server.id),
+          volumeId: volume === undefined ? null : String(volume.id),
+          publicHost: ip === undefined ? null : publicHostOf(ip.ip),
+        };
       }),
 
     destroy: (host: HostRef): Promise<void> => wrap(() => removeAll(host.hostId)),

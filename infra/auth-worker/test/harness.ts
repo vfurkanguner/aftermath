@@ -175,12 +175,25 @@ export const setup = async (overrides: Partial<Env> = {}) => {
   /** The cloud provider the routes see (none until a test sets one). */
   const cloud = { provider: null as CloudProvider | null };
 
-  const call = (path: string, init: RequestInit = {}): Promise<Response> =>
-    handle(new Request(`${ISSUER}${path}`, { ...init, headers: { "cf-connecting-ip": "203.0.113.7", ...(init.headers as Record<string, string> | undefined) } }), env, {
+  /**
+   * Work deferred past the answer (`waitUntil`). By default each call waits for it before it
+   * returns (a run that finished); with `cutOff` it is dropped, as when the client disconnects and
+   * the runtime cancels it.
+   */
+  const deferred = { cutOff: false, pending: [] as (() => Promise<unknown>)[] };
+
+  const call = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const response = await handle(new Request(`${ISSUER}${path}`, { ...init, headers: { "cf-connecting-ip": "203.0.113.7", ...(init.headers as Record<string, string> | undefined) } }), env, {
       now: () => nowMs,
       fetch: providerFetch as typeof fetch,
       cloud: cloud.provider,
+      deferWork: (work) => void deferred.pending.push(work),
     });
+    const pending = deferred.pending.splice(0);
+    // Cut off: the runtime cancelled the work before it ran (it never starts).
+    if (!deferred.cutOff) for (const work of pending) await work().catch(() => undefined);
+    return response;
+  };
 
   const form = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}): Promise<Response> =>
     call(path, { method: "POST", body: new URLSearchParams(fields).toString(), headers: { "content-type": "application/x-www-form-urlencoded", ...headers } });
@@ -245,6 +258,7 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     limiterKeys,
     signingJwk,
     cloud,
+    deferred,
     advance: (seconds: number) => {
       nowMs += seconds * 1000;
     },

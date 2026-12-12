@@ -14,6 +14,11 @@ export interface Ctx {
   fetch: typeof fetch;
   /** The cloud host provider, or null when this deployment has none (cloud routes answer 503). */
   cloud: CloudProvider | null;
+  /**
+   * Runs `promise` past the answer (`waitUntil`). Provider work goes here: the answer says it
+   * started, the cron finishes or undoes whatever a cut-off run left.
+   */
+  defer: (work: () => Promise<unknown>) => void;
 }
 
 /** A pending authorization request, carried signed through the sign-in pages and providers. */

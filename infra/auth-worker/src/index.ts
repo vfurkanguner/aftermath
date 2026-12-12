@@ -5,7 +5,8 @@ import type { Env } from "./env.js";
 
 /** The Worker: requests go to `app.ts`; the daily cron runs the cleanup, the 5-minute one the cloud tick. */
 export default {
-  fetch: (request: Request, env: Env): Promise<Response> => handle(request, env),
+  fetch: (request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> =>
+    handle(request, env, { waitUntil: (promise) => ctx.waitUntil(promise) }),
   scheduled: async (controller: { cron?: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<void> => {
     if (controller.cron === CLOUD_CRON) {
       ctx.waitUntil(cloudTick(env, providerFromEnv(env, (input, init) => fetch(input, init)), Math.floor(Date.now() / 1000)));

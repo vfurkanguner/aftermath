@@ -61,6 +61,10 @@ export const fakeCloud = () => {
       calls.push({ op: "snapshot", id: host.volumeId });
       return { snapshotId: `snap-${calls.length}` };
     },
+    find: async (hostId) => {
+      const volume = [...volumes].find(([, v]) => v.hostId === hostId)?.[0] ?? null;
+      return { machineId: serverOf(hostId) ?? null, volumeId: volume, publicHost: volume === null ? null : `${hostId}.cloud.example.test` };
+    },
     destroy: async (host) => {
       check("destroy");
       for (const [id, s] of servers) if (s.hostId === host.hostId) servers.delete(id);
