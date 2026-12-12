@@ -638,6 +638,12 @@ export interface ChatServiceShape {
    */
   readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
   /**
+   * Internal (Settings › Agent account): the host's agent credential env every turn gets
+   * (`TurnContext.agentCredentialEnv`, asked on each attempt; empty when the host uses the CLI's
+   * own login). Set once by the server; none before.
+   */
+  readonly setAgentCredentialEnv: (provider: Effect.Effect<Readonly<Record<string, string>>>) => void;
+  /**
    * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
    * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
    */
@@ -800,6 +806,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
+    let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
     let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
@@ -1398,6 +1405,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
             // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
             const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
+            // Settings › Agent account: the host's key, for every turn on it (its owner pays for them).
+            const agentCredentialEnv = agentCredentialEnvOf === null ? {} : yield* agentCredentialEnvOf;
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1432,6 +1441,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               agentEnv: E2E_TELEMETRY_ENV,
               ...(agentEnvAllow === undefined ? {} : { agentEnvAllow }),
               ...(Object.keys(projectEnv).length === 0 ? {} : { projectEnv }),
+              ...(Object.keys(agentCredentialEnv).length === 0 ? {} : { agentCredentialEnv }),
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...(Object.keys(managedMcp).length === 0 ? {} : { projectMcpServers: managedMcp }),
               ...turnTools,
@@ -2271,6 +2281,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       setProjectEnv: (provider) => {
         projectEnvOf = provider;
+      },
+      setAgentCredentialEnv: (provider) => {
+        agentCredentialEnvOf = provider;
       },
       setCloudSpend: (o) => {
         cloudSpend = o;

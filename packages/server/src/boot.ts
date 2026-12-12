@@ -138,6 +138,7 @@ export const boot = (
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,
+      testAnthropicUrl: config.testAnthropicUrl,
       testDeviceSet: config.testDeviceSet,
       testDeviceHelper: config.testDeviceHelper,
       testComputerHelper: config.testComputerHelper,

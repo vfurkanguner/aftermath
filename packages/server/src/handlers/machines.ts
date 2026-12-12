@@ -1,4 +1,4 @@
-import { MachineRpcs } from "@aftermath/contracts";
+import { type AgentAuthSummary, MachineRpcs } from "@aftermath/contracts";
 import { Context, Effect } from "effect";
 import { measureHealth } from "../machines/health.js";
 import type { MachinesService } from "../machines/machines-service.js";
@@ -12,7 +12,7 @@ export class Machines extends Context.Service<Machines, MachinesService>()("afte
  * `host-only`: this Mac's own renderer); `GetHostHealth` is `open` to any signed device, so a client
  * can show this machine's health notices.
  */
-export const machineHandlersLayer = (dataDir: string) =>
+export const machineHandlersLayer = (dataDir: string, agentAuth?: () => Promise<AgentAuthSummary | undefined>) =>
   MachineRpcs.toLayer(
     Effect.gen(function* () {
       const machines = yield* Machines;
@@ -26,7 +26,8 @@ export const machineHandlersLayer = (dataDir: string) =>
         SetCloudLimit: ({ period, usd }) => machines.setCloudLimit(period, usd).pipe(dbBoundary("SetCloudLimit")),
         WakeMachine: ({ machineId }) => machines.wake(machineId).pipe(dbBoundary("WakeMachine")),
         AddServer: ({ link }) => machines.addServer(link).pipe(dbBoundary("AddServer")),
-        GetHostHealth: () => Effect.promise(() => measureHealth(dataDir)).pipe(dbBoundary("GetHostHealth")),
+        // Settings › Agent account: the method and whether it works (never a key or an email).
+        GetHostHealth: () => Effect.promise(() => measureHealth(dataDir, agentAuth)).pipe(dbBoundary("GetHostHealth")),
       };
     }),
   );

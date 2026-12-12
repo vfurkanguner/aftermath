@@ -42,6 +42,12 @@ export interface ControlAnswer {
   readonly idleMinutes: number;
   readonly members: readonly { readonly accountId: string; readonly role: string }[];
   readonly limitsReached: readonly LimitReached[];
+  /**
+   * The control plane's switch for "Sign in with your Claude account" on managed hosts (off by
+   * default; turned on only once Anthropic approved that use: see the research doc). Anything but
+   * `true` is off.
+   */
+  readonly subscriptionSignIn: boolean;
 }
 
 export interface Activity {
@@ -91,7 +97,7 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
         return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as LimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
       })
     : [];
-  return { idleMinutes: b.idleMinutes, members, limitsReached };
+  return { idleMinutes: b.idleMinutes, members, limitsReached, subscriptionSignIn: b.subscriptionSignIn === true };
 };
 
 export const makeControlClient = (opts: {

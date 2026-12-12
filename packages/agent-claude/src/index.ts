@@ -44,6 +44,7 @@ import {
   claudeAccountRecipe,
   isLoopbackTestApi,
   projectEnvFor,
+  agentCredentialEnvFor,
   unexpectedOwnEnvKey,
   unexpectedSpawnEnvKey,
   withoutPrivateEnv,
@@ -80,6 +81,7 @@ export {
   SDK_SET_ENV_KEYS,
   isAccountStrippedEnvKey,
   projectEnvFor,
+  agentCredentialEnvFor,
   FAKE_API_KEY,
   childEnvFor,
   childEnvOptionsFor,
@@ -984,8 +986,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Plus the project environment's vars and secrets (cloud spec UX 2): set by the owner, so
       // past the allowlist; stripped names dropped again (`projectEnvFor`).
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
+      // Plus the host's agent credential (Settings › Agent account: an API key, or Bedrock / Vertex
+      // credentials), before the project's own env, whose `ANTHROPIC_API_KEY` wins.
       const env: Options["env"] = {
         ...childEnvFor(ctx.account, opts.testApi, childEnvOptionsFor(ctx.agentEnvAllow)),
+        ...agentCredentialEnvFor(ctx.agentCredentialEnv, opts.testApi),
         ...projectEnvFor(ctx.projectEnv, opts.testApi),
         ...ctx.agentEnv,
       };
@@ -1085,7 +1090,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             threadId: ctx.threadId,
             turnId: ctx.turnId,
             accountId: ctx.account.id,
-            notOwnLogin: notOwnLogin && ctx.account.configDir !== null,
+            // The host's own API key (Settings › Agent account) is the owner's chosen credential.
+            notOwnLogin: notOwnLogin && ctx.account.configDir !== null && ctx.agentCredentialEnv === undefined,
           });
         } catch {
           // A failing report never fails the turn.

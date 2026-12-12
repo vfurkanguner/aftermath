@@ -138,10 +138,29 @@ export const SDK_SET_ENV_KEYS = [
  */
 export const SDK_FIXED_ENV: Readonly<Record<string, string>> = { BUN_ENABLE_CRASH_REPORTING: "0" };
 
+/**
+ * The host's agent credential (Settings › Agent account): the only other stripped names a turn's
+ * env may hold, set by Aftermath from the owner's sealed key (`agentCredentialEnvFor`), never
+ * inherited. Equals the server's `CREDENTIAL_TURN_ENV_KEYS`.
+ */
+export const AGENT_CREDENTIAL_ENV_KEYS = [
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "AWS_REGION",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLOUD_ML_REGION",
+  "ANTHROPIC_VERTEX_PROJECT_ID",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+
 /** What the adapter's own `options.env` may hold with a stripped name. */
 const OWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
   ...ADAPTER_SET_ENV_KEYS,
   ...PASS_THROUGH_ENV_KEYS,
+  ...AGENT_CREDENTIAL_ENV_KEYS,
 ]);
 /** What the spawned child's env may hold with a stripped name: the above plus the SDK's own. */
 const SPAWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
@@ -205,6 +224,20 @@ export const claudeAccountRecipe: AccountRecipe = {
   authArgv: (action) => [AUTH_COMMAND, action],
   sharedEntries: SHARED_SETUP_ENTRIES,
 };
+
+/**
+ * A turn's `agentCredentialEnv` as the child gets it: only `AGENT_CREDENTIAL_ENV_KEYS`, and nothing
+ * on the test-API tier (its fake key must stay the only one, so no real key reaches the stand-in).
+ */
+export const agentCredentialEnvFor = (
+  credentialEnv: Readonly<Record<string, string>> | undefined,
+  testApi: TestApi | undefined,
+): Record<string, string> =>
+  testApi !== undefined
+    ? {}
+    : Object.fromEntries(
+        Object.entries(credentialEnv ?? {}).filter(([key]) => (AGENT_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)),
+      );
 
 /** The one stripped name a project environment may set: the BYOK key. */
 const PROJECT_BYOK_KEY = "ANTHROPIC_API_KEY";

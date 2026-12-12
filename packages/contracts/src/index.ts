@@ -38,4 +38,5 @@ export * from "./mcp-servers.js";
 export * from "./thread-move.js";
 export * from "./needs-you.js";
 export * from "./environments.js";
+export * from "./agent-credentials.js";
 export * from "./editor.js";

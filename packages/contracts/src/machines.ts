@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AgentAuthSummary } from "./agent-credentials.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -59,7 +60,8 @@ export const DIRECT_WS_MAX_PAYLOAD = 128 * 1024;
 
 // ---------------------------------------------------------------- health
 
-export const HEALTH_NOTICE_KINDS = ["memory", "disk", "overload"] as const;
+/** `agent-sign-in`: the host's agents cannot sign in (Settings › Agent account); its text says the fix. */
+export const HEALTH_NOTICE_KINDS = ["memory", "disk", "overload", "agent-sign-in"] as const;
 export const HealthNoticeKind = Schema.Literals(HEALTH_NOTICE_KINDS);
 export type HealthNoticeKind = typeof HealthNoticeKind.Type;
 export const HealthNotice = Schema.Struct({
@@ -80,6 +82,8 @@ export const HostHealth = Schema.Struct({
   /** 1-minute load average and the core count. */
   load1: Schema.Number,
   cores: Schema.Number,
+  /** How the host's agents sign in (Settings › Agent account); absent from an older host. */
+  agentAuth: Schema.optionalKey(AgentAuthSummary),
 });
 export type HostHealth = typeof HostHealth.Type;
 
@@ -143,6 +147,8 @@ export const Machine = Schema.Struct({
   /** Every route this Mac knows for it, in the order they are tried. */
   routes: Schema.Array(MachineRoute),
   notices: Schema.Array(HealthNotice),
+  /** A reached host's agent sign-in (its method and whether it works); absent when not known. */
+  agentAuth: Schema.optionalKey(AgentAuthSummary),
   problem: Schema.NullOr(MachineProblem),
   /** When it was last reached from here (ISO); null: never. */
   lastSeenAt: Schema.NullOr(Schema.String),
