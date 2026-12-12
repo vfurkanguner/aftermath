@@ -34,7 +34,8 @@ export interface ThreadStartParams {
   readonly model?: string;
   readonly cwd: string;
   readonly approvalPolicy: ApprovalPolicy;
-  readonly sandbox: SandboxMode;
+  /** The older sandbox setting; absent when a permission profile (in `config`) applies. */
+  readonly sandbox?: SandboxMode;
   readonly developerInstructions?: string;
   /** `config.toml` overrides as a JSON object (e.g. `mcp_servers`). */
   readonly config?: Readonly<Record<string, unknown>>;
@@ -62,7 +63,8 @@ export interface TurnStartParams {
   readonly input: ReadonlyArray<UserInput>;
   readonly cwd: string;
   readonly approvalPolicy: ApprovalPolicy;
-  readonly sandboxPolicy: SandboxPolicy;
+  /** Absent when the thread's permission profile applies. */
+  readonly sandboxPolicy?: SandboxPolicy;
   readonly model?: string;
 }
 

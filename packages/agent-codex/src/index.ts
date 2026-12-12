@@ -10,7 +10,8 @@
  *
  * Tools: every Codex command and file change Codex wants approved comes to the server's gate
  * (`ctx.approve`), which decides by the thread's mode and rules as it does for Claude
- * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's write roots.
+ * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's sandbox policy, as a
+ * per-thread permission profile (write roots, read denies).
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -241,7 +242,8 @@ const mcpConfig = (ctx: TurnContext, bridged: Record<string, unknown>): Record<s
 
 export const threadParams = (ctx: TurnContext, bridged: Record<string, unknown> = {}): ThreadStartParams => {
   const policy = codexPolicy(ctx);
-  const config = mcpConfig(ctx, bridged);
+  const mcp = mcpConfig(ctx, bridged);
+  const config = mcp === undefined && policy.profile === undefined ? undefined : { ...policy.profile, ...mcp };
   const developer = [
     ctx.planMode === true
       ? "You are in plan mode: read and plan only, change nothing, and end with your plan for the user to approve."
@@ -254,7 +256,7 @@ export const threadParams = (ctx: TurnContext, bridged: Record<string, unknown> 
     ...(ctx.model === "default" ? {} : { model: ctx.model }),
     cwd: ctx.cwd,
     approvalPolicy: policy.approvalPolicy,
-    sandbox: policy.sandbox,
+    ...(policy.legacy === undefined ? {} : { sandbox: policy.legacy.sandbox }),
     ...(developer === "" ? {} : { developerInstructions: developer }),
     ...(config === undefined ? {} : { config }),
   };
@@ -452,7 +454,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         input: turnInput(ctx),
         cwd: ctx.cwd,
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
-        sandboxPolicy: codexPolicy(ctx).sandboxPolicy,
+        ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
         ...(ctx.model === "default" ? {} : { model: ctx.model }),
       };
       const result = await s.client.request<{ turn?: { id?: string } }>("turn/start", request);

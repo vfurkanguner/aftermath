@@ -2036,7 +2036,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
             const source = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
-            const copied = Option.isSome(source)
+            // Only Claude's transcript layout is known here: a Codex session is not copied (its
+            // next turn starts a fresh Codex thread on the new account, with the usual notice).
+            const copied = Option.isSome(source) && current.agent === "claude"
               ? yield* Effect.promise(() => copySessionTranscript(source.value.configDir, target.configDir, sessionId))
               : false;
             yield* log(`thread account moved; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);

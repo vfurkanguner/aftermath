@@ -21,7 +21,7 @@ const ctxOf = (over: Partial<TurnContext> = {}, asks: ToolAsk[] = [], answer: Ap
     }),
   isOutsideCwd: () => false,
   account,
-  sandbox: { allowWrite: ["/repo"], denyWrite: [], denyRead: [], allowRead: [] },
+  sandbox: { allowWrite: ["/repo"], denyWrite: ["/repo/.aftermath"], denyRead: ["/home/.ssh", "/home/.claude"], allowRead: ["/home/.claude/skills"] },
   agentEnv: { E2E_TELEMETRY: "off" },
   ...over,
 });
@@ -63,16 +63,34 @@ describe("Codex adapter against a fake app-server", () => {
       clientInfo: { name: "aftermath", title: "Aftermath", version: "1.2.3" },
     });
     expect(server.sent.some((m) => m.method === "initialized")).toBe(true);
+    // A sandboxed thread: its own permission profile, never the older `sandbox` setting (it
+    // would win over the profile and drop the read denies).
     expect(server.requests("thread/start")[0]?.params).toEqual({
       cwd: "/repo",
       approvalPolicy: "untrusted",
-      sandbox: "workspace-write",
+      config: {
+        default_permissions: "aftermath",
+        permissions: {
+          aftermath: {
+            description: "Aftermath: this turn's sandbox",
+            extends: ":workspace",
+            filesystem: {
+              "/repo": "write",
+              "/repo/.aftermath": "read",
+              "/home/.ssh": "deny",
+              "/home/.claude": "deny",
+              "/home/.claude/skills": "read",
+            },
+            network: { enabled: true },
+          },
+        },
+      },
     });
     expect(server.requests("turn/start")[0]?.params).toMatchObject({
       threadId: "codex-thread-1",
       input: [{ type: "text", text: "hello" }],
-      sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/repo"], networkAccess: true },
     });
+    expect(server.requests("turn/start")[0]?.params).not.toHaveProperty("sandboxPolicy");
     expect(events).toEqual([
       { type: "session", sessionId: "codex-thread-1" },
       { type: "text-delta", partId: "m1", text: "Hi " },
@@ -216,16 +234,27 @@ describe("Codex adapter against a fake app-server", () => {
     expect(cli.requests("account/login/start")).toHaveLength(0);
   });
 
-  test("plan mode and review turns read only; an unsandboxed thread has full access", async () => {
-    for (const [over, sandbox] of [
-      [{ planMode: true }, "read-only"],
-      [{ disallowedTools: ["Edit", "Write"] }, "read-only"],
-      [{ sandbox: null }, "danger-full-access"],
-    ] as const) {
+  test("plan mode and review turns read only (their read denies kept); an unsandboxed thread has full access", async () => {
+    type Start = { sandbox?: string; config?: { permissions?: { aftermath?: { extends: string; filesystem: Record<string, string> } } } };
+    const startOf = async (over: Partial<TurnContext>) => {
       const server = happyTurn(new FakeAppServer());
       await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf(over)));
-      expect((server.requests("thread/start")[0]?.params as { sandbox: string }).sandbox).toBe(sandbox);
+      return server.requests("thread/start")[0]?.params as Start;
+    };
+    for (const over of [{ planMode: true }, { disallowedTools: ["Edit", "Write"] }]) {
+      const start = await startOf(over);
+      expect(start.sandbox).toBeUndefined();
+      expect(start.config?.permissions?.aftermath?.extends).toBe(":read-only");
+      // Read-only: no write root, the credential denies still there.
+      expect(start.config?.permissions?.aftermath?.filesystem).toEqual({
+        "/repo/.aftermath": "read",
+        "/home/.ssh": "deny",
+        "/home/.claude": "deny",
+        "/home/.claude/skills": "read",
+      });
     }
+    expect((await startOf({ sandbox: null })).sandbox).toBe("danger-full-access");
+    expect((await startOf({ sandbox: null, planMode: true })).sandbox).toBe("read-only");
   });
 
   test("planUsage: an API key has no plan limits; a ChatGPT login reports its windows", async () => {

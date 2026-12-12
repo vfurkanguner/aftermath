@@ -31,33 +31,62 @@ export const CODEX_TOOL_NAMES = { command: "Bash", fileChange: "Edit", webSearch
 
 const WRITE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 
+/** The per-thread permission profile Aftermath defines for a sandboxed turn. */
+export const CODEX_PROFILE = "aftermath";
+
 export interface CodexPolicy {
-  readonly sandbox: SandboxMode;
-  readonly sandboxPolicy: SandboxPolicy;
   readonly approvalPolicy: ApprovalPolicy;
+  /**
+   * The older sandbox settings (`sandbox` / `sandboxPolicy`), for a turn with no read denies (an
+   * unsandboxed thread). Absent on a sandboxed turn: those settings would win over its profile.
+   */
+  readonly legacy?: { readonly sandbox: SandboxMode; readonly sandboxPolicy: SandboxPolicy };
+  /** A sandboxed turn's config overrides: `default_permissions` and its `[permissions]` profile. */
+  readonly profile?: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * A sandboxed thread's `SandboxPolicy` as a Codex permission profile (Codex 0.138+): extends
+ * `:workspace` (or `:read-only`), `allowWrite` writable, `denyWrite` read-only, `denyRead` denied
+ * (credential locations: C0 §2), `allowRead` readable again inside them; network on, as for
+ * Claude's sandboxed turns. Codex refuses a command its platform sandbox cannot enforce.
+ */
+export const permissionProfile = (sandbox: NonNullable<TurnContext["sandbox"]>, readOnly: boolean): Record<string, unknown> => {
+  const filesystem: Record<string, string> = {};
+  if (!readOnly) for (const path of sandbox.allowWrite) filesystem[path] = "write";
+  for (const path of sandbox.denyWrite) filesystem[path] = "read";
+  for (const path of sandbox.denyRead) filesystem[path] = "deny";
+  for (const path of sandbox.allowRead) if (filesystem[path] === undefined) filesystem[path] = "read";
+  return {
+    default_permissions: CODEX_PROFILE,
+    permissions: {
+      [CODEX_PROFILE]: {
+        description: "Aftermath: this turn's sandbox",
+        extends: readOnly ? ":read-only" : ":workspace",
+        filesystem,
+        network: { enabled: true },
+      },
+    },
+  };
+};
 
 /**
  * How a turn runs under Codex. Aftermath's ApprovalGate stays the one authority: Codex runs with
  * `untrusted`, so every command it does not itself know to be read-only and every file change
  * comes to the gate (`ctx.approve`), which allows by policy (auto mode inside the cwd) or asks the
- * owner, exactly as for Claude's tool calls. Sandbox: a plan-mode or read-only (review) turn reads
- * only; a sandboxed thread writes only to its `allowWrite` roots; an unsandboxed thread is not
- * sandboxed (as Claude's is not).
+ * owner, exactly as for Claude's tool calls. Sandbox: a sandboxed thread runs under its own
+ * permission profile (`permissionProfile`: its write roots, its read denies), read-only for a
+ * plan-mode or review turn; an unsandboxed thread is not sandboxed (as Claude's is not), and reads
+ * only in plan mode or review.
  */
 export const codexPolicy = (ctx: Pick<TurnContext, "planMode" | "sandbox" | "disallowedTools">): CodexPolicy => {
   const readOnly =
     ctx.planMode === true ||
     (ctx.disallowedTools !== undefined && ctx.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool)));
-  if (readOnly) return { sandbox: "read-only", sandboxPolicy: { type: "readOnly" }, approvalPolicy: "untrusted" };
-  if (ctx.sandbox === null) {
-    return { sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "untrusted" };
-  }
-  return {
-    sandbox: "workspace-write",
-    sandboxPolicy: { type: "workspaceWrite", writableRoots: [...ctx.sandbox.allowWrite], networkAccess: true },
-    approvalPolicy: "untrusted",
-  };
+  if (ctx.sandbox !== null) return { approvalPolicy: "untrusted", profile: permissionProfile(ctx.sandbox, readOnly) };
+  return readOnly
+    ? { approvalPolicy: "untrusted", legacy: { sandbox: "read-only", sandboxPolicy: { type: "readOnly" } } }
+    : { approvalPolicy: "untrusted", legacy: { sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } } };
 };
 
 /** A command approval as the gate reads it: a `Bash` call. */
