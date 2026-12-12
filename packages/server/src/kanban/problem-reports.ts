@@ -41,6 +41,18 @@ export const isHarnessKind = (kind: ProblemKind): boolean => kind !== "task";
 /** Whether `count` reports of `kind` (this one included) in the window open or update the harness card. */
 export const problemRepeated = (kind: ProblemKind, count: number): boolean => isHarnessKind(kind) && count >= HARNESS_REPEAT_LIMIT;
 
+/**
+ * Where the repeat count of a kind starts: the window's start, or the moment the last "Harness:
+ * agents report …" card of that kind reached Done when that is later. Reports a finished harness
+ * card already held never count again: without this, the first report after its merge reopened it
+ * at once with every old report ("reported 12 times", harness card -6, 2026-12-12).
+ */
+export const problemCountSince = (nowMs: number, lastDoneAt: string | null): string => {
+  const windowStart = nowMs - PROBLEM_REPEAT_WINDOW_MS;
+  const done = lastDoneAt === null ? Number.NaN : Date.parse(lastDoneAt);
+  return new Date(Number.isNaN(done) ? windowStart : Math.max(windowStart, done)).toISOString();
+};
+
 /** The card's activity line (exact copy). */
 export const problemActivityLine = (kind: ProblemKind, message: string): string =>
   `Agent reported a problem (${kind}: ${PROBLEM_KIND_COPY[kind]}): ${clip(message, 300)}`;
