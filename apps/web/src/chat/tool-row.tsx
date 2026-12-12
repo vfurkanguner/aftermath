@@ -5,6 +5,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { type ReactNode, useState } from "react";
 import { toolSummary } from "./tool-summary";
 import { Icon } from "@/components/ui/icon";
+import { StepMark } from "@/components/ui/step-mark";
+import { STEP_STATE_TONE, type StepState, toolIcon } from "./tool-step";
 
 export type ToolPart = Extract<PartView, { kind: "tool" }>;
 type RowState = "running" | "done" | "error";
@@ -61,6 +63,7 @@ export function ToolRow({ part, grouped = false }: { part: ToolPart; grouped?: b
           prompt={command !== undefined}
           label={description}
           state={HEADER_STATE[state]}
+          mark={<StepMark name={toolIcon(part.name)} tone={STEP_STATE_TONE[state]} size="xs" pulse={state === "running"} />}
         />
         <ToolContent>
           <ToolInput input={part.input as never} command={command} />
@@ -83,9 +86,11 @@ export function CommandGroup({ parts }: { parts: ToolPart[] }) {
   const failed = parts.filter((p) => p.output !== null && p.isError).length;
   const n = parts.length;
   const heading = `${running ? "Running" : "Ran"} ${n} commands`;
+  const groupState: StepState = running ? "running" : failed > 0 ? "error" : "done";
   return (
     <Collapsible defaultOpen data-testid="command-group" className="group/commands not-prose mb-2 w-full">
       <CollapsibleTrigger className="-mx-1 mb-1.5 flex items-center gap-1.5 rounded-sm px-1 text-[13px] text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring">
+        <StepMark name="terminal" tone={STEP_STATE_TONE[groupState]} size="xs" pulse={running} />
         <span>{heading}</span>
         {failed > 0 ? <span className="text-danger">· {failed} failed</span> : null}
         <Icon
@@ -151,7 +156,7 @@ export function SubagentGroup({
         data-testid="subagent-toggle"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] outline-none hover:bg-surface focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       >
-        <Icon name="agent" aria-hidden className="shrink-0 text-text-muted" />
+        <StepMark name="agent" tone={STEP_STATE_TONE[state]} size="xs" pulse={state === "running"} />
         <span data-testid="subagent-title" className="min-w-0 truncate text-text" title={description}>
           {description}
         </span>
