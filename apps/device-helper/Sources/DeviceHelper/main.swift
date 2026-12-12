@@ -1,3 +1,5 @@
+import ApplicationServices
+import CoreGraphics
 import Darwin
 import Foundation
 import IOSurface
@@ -9,7 +11,8 @@ import IOSurface
 //                                           stream that booted simulator over stdio (Protocol.swift);
 //                                           --set names a non-default device set (simctl --set)
 //   aftermath-device-helper --speech        on-device dictation over stdio (Speech.swift)
-//   aftermath-device-helper --computer      one computer-use request on stdin, one JSON answer (Computer.swift)
+//   aftermath-device-helper --tcc-probe     one JSON line {screenRecording, accessibility}: what THIS process
+//                                           (a plain child of Aftermath, as an agent's Bash is) may do; never asks
 //   aftermath-device-helper --speech-file <path> [--locale <id>]
 //                                           transcribe one audio file and print it (a manual check)
 //
@@ -235,9 +238,11 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--probe") {
     runProbe()
 }
-// Computer use (Computer.swift): one request on stdin, one answer, then exit.
-if arguments.first == "--computer" {
-    runComputer()
+// Computer use lives in its own app ("Aftermath Computer Use", Sources/ComputerUse) with its own
+// macOS permissions; this probe proves a child of Aftermath never gains them (e2e).
+if arguments.first == "--tcc-probe" {
+    print("{\"screenRecording\":\(CGPreflightScreenCaptureAccess()),\"accessibility\":\(AXIsProcessTrusted())}")
+    exit(ExitCode.ok)
 }
 // Dictation (Speech.swift): its own mode, nothing of the device stream runs.
 if arguments.first == "--speech" {
@@ -255,5 +260,5 @@ if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
    !arguments[setIndex + 1].isEmpty, !arguments[setIndex + 1].hasPrefix("--") {
     runStream(udid: arguments[index + 1], deviceSetPath: arguments[setIndex + 1])
 }
-log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>] | --computer")
+log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path> | --speech | --speech-file <path> [--locale <id>] | --tcc-probe")
 exit(ExitCode.usage)

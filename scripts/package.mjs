@@ -36,6 +36,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serverRuntimeChunks } from "./check-externals.mjs";
 import { codesignArg, LOCAL_IDENTITY_NAME, resolveSigningIdentity, SIGN_IDENTITY_ENV, signatureOf } from "./signing.mjs";
+import { bundleComputerUse, COMPUTER_USE_APP, COMPUTER_USE_BUNDLE_ID } from "./bundle-computer-use.mjs";
 
 export const STAGE_DIR = "apps/desktop/.stage";
 export const RELEASE_DIR = "apps/desktop/release";
@@ -380,6 +381,25 @@ const stageDeviceHelper = async (signing) => {
   return to;
 };
 
+/**
+ * Computer use (owner decision 2026-12-12): "Aftermath Computer Use.app" into the extra-resources dir,
+ * signed with the app's identity under its own identifier (local.aftermath.computer-use) and the
+ * hardened runtime, no entitlements. macOS grants Screen Recording and Accessibility to it, never to
+ * Aftermath. electron-builder leaves it alone (`signIgnore`).
+ */
+const stageComputerUse = async (signing) => {
+  const { EXTRA_RESOURCES_DIR, COMPUTER_USE_APP_NAME } = await import(pathToFileURL(BUILDER_CONFIG).href);
+  if (COMPUTER_USE_APP_NAME !== COMPUTER_USE_APP) fail(`electron-builder config ships ${COMPUTER_USE_APP_NAME}, expected ${COMPUTER_USE_APP}`);
+  mkdirSync(EXTRA_RESOURCES_DIR, { recursive: true });
+  const built = bundleComputerUse();
+  const to = join(EXTRA_RESOURCES_DIR, COMPUTER_USE_APP);
+  rmSync(to, { recursive: true, force: true });
+  cpSync(built, to, { recursive: true });
+  run("codesign", ["--force", "--sign", codesignArg(signing), "--identifier", COMPUTER_USE_BUNDLE_ID, "--options", "runtime", "--timestamp=none", to]);
+  ok("stage computer use", `${relative(ROOT, built)} → ${relative(ROOT, to)} (${COMPUTER_USE_BUNDLE_ID})`);
+  return to;
+};
+
 const writeStageManifest = (stage, chunks, helper) => {
   const { version } = JSON.parse(readFileSync(DESKTOP_MANIFEST, "utf8"));
   const aftermathBuild = {
@@ -717,6 +737,7 @@ const main = async () => {
   const stage = abs(STAGE_DIR);
   const chunks = stagePayload(stage);
   const helper = await stageDeviceHelper(signing);
+  await stageComputerUse(signing);
   const stamp = writeStageManifest(stage, chunks, helper);
   deployExternals(stage);
   run(process.execPath, [join(ROOT, "scripts/node-pty-helper.mjs"), join(stage, "packages/server/node_modules")]);

@@ -5,13 +5,16 @@ import Foundation
 import ImageIO
 import ScreenCaptureKit
 
-// Computer use (card 2026-12-11): `aftermath-device-helper --computer` reads ONE JSON request on
-// stdin, does it, prints ONE JSON line and exits. The server decides who may do what (the chat's
-// grants, each app's tier); this mode only acts on the app the request names, and refuses a click
-// that lands on a link. Events go to that app's process (`postToPid`): the owner's cursor and front
-// app do not change. macOS attributes the permissions to Aftermath (the responsible app).
+// Computer use (card 2026-12-11): `aftermath-computer-use --serve` (main.swift) reads ONE JSON
+// request on stdin, does it, prints ONE JSON line and exits. The server decides who may do what
+// (the chat's grants, each app's tier); this only acts on the app the request names, and refuses a
+// click that lands on a link. Events go to that app's process (`postToPid`): the owner's cursor and
+// front app do not change. macOS charges the permissions to "Aftermath Computer Use" (this bundle,
+// its own responsible process), never to Aftermath.
 //
-// Requests (`op`): permissions | apps | windows | screenshot | click | scroll | type | key | menu.
+// Requests (`op`): permissions | request-permissions | apps | windows | screenshot | click | scroll
+// | type | key | menu. `request-permissions` (the owner turned the feature on) shows macOS's prompts
+// for this bundle; `permissions` only reads.
 // Answers: {"ok":true,...} or {"ok":false,"error":<code>,"detail":...}; codes: screen-recording,
 // accessibility, not-running, no-window, link, unchecked (Accessibility cannot tell what a click or
 // Return would hit: refused, never guessed), no-menu, bad-request, failed.
@@ -350,6 +353,11 @@ private func handle(_ request: [String: Any]) throws -> [String: Any] {
     switch op {
     case "permissions":
         return ["ok": true, "screenRecording": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
+    case "request-permissions":
+        // Shown for "Aftermath Computer Use"; a grant takes effect on its next run (each run is a new process).
+        let accessibility = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        let screenRecording = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+        return ["ok": true, "screenRecording": screenRecording, "accessibility": accessibility]
     case "apps":
         let apps = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0.bundleIdentifier != nil }
@@ -387,6 +395,9 @@ private func handle(_ request: [String: Any]) throws -> [String: Any] {
     case "type":
         try requireAccessibility()
         guard let text = request["text"] as? String, !text.isEmpty else { throw ComputerFailure("bad-request", "text") }
+        // Tab and Return would move focus onto a link and follow it past the focus check below:
+        // they go through `key`, which checks the focus before each press.
+        if text.unicodeScalars.contains(where: { $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\u{2028}" || $0 == "\u{2029}" }) { throw ComputerFailure("bad-request", "tab or newline") }
         // Text (a newline is Return) never goes to a focused link, or to a focus that cannot be checked.
         try refuseLink(linkFocused(pid: pid))
         try typeText(text, pid: pid)
