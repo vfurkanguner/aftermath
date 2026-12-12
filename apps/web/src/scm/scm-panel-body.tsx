@@ -653,7 +653,8 @@ export function ScmPanelBody({ projectId, visible }: { projectId: string; visibl
             {groups.length === 0 ? (
               <EmptyState
                 data-testid="scm-clean"
-                icon="success"
+                illustration="noChanges"
+                illustrationSize="sm"
                 title="No changes"
                 description={`The working tree matches ${ok.header.branch ?? "HEAD"}.`}
                 className="py-6"

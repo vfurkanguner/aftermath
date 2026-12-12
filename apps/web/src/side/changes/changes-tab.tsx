@@ -404,13 +404,13 @@ function ChangesBody({
           Computing changes…
         </div>
       ) : state === "failed" && error !== null ? (
-        <EmptyState className="h-full" icon="warning" title="Could not compute the diff" description={FAILURE_COPY[error]} />
+        <EmptyState className="h-full" illustration="error" illustrationSize="sm" title="Could not compute the diff" description={FAILURE_COPY[error]} />
       ) : state === "no-git" ? (
         <EmptyState className="h-full" icon="sourceControl" title="Not a git repository" description="There is no history to compare this folder with." />
       ) : state === "missing" ? (
         <EmptyState className="h-full" icon="warning" title="Folder missing" description="This chat's checkout could not be found." />
       ) : files.length === 0 ? (
-        <EmptyState data-testid="changes-empty" className="h-full" icon="check" title="No changes" description={emptyText(base, worktree)} />
+        <EmptyState data-testid="changes-empty" className="h-full" illustration="noChanges" illustrationSize="sm" title="No changes" description={emptyText(base, worktree)} />
       ) : (
         <>
           <ul data-testid="changes-files" aria-label="Changed files" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-border p-1">
