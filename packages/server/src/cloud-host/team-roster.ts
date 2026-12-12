@@ -44,6 +44,16 @@ export const makeTeamRoster = (): TeamRoster => {
   };
 };
 
+/**
+ * The roster an answer carries, or undefined when it carries none (an older control plane: the
+ * access table is left alone). A member holding no permission at all is left out, so it is
+ * treated as one who left (revoked), never as a reason to stop enforcing the roster.
+ */
+export const rosterOf = (answer: {
+  readonly hasRoster: boolean;
+  readonly members: readonly TeamMember[];
+}): readonly TeamMember[] | undefined => (answer.hasRoster ? answer.members.filter((m) => m.permissions.length > 0) : undefined);
+
 /** What a member's grants allow here: the project part of its permissions. */
 export const grantOf = (member: TeamMember): readonly ProjectPermission[] => projectPart(member.permissions);
 

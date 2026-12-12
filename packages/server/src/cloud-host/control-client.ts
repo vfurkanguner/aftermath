@@ -54,6 +54,11 @@ export interface ControlAnswer {
     readonly projects: readonly string[] | null;
   }[];
   readonly limitsReached: readonly LimitReached[];
+  /**
+   * Cloud 4: the control plane sent a roster (every member carries `permissions` and `projects`,
+   * possibly empty). False for an older control plane: the host then leaves its access table alone.
+   */
+  readonly hasRoster: boolean;
 }
 
 export interface Activity {
@@ -106,7 +111,11 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
         return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as LimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
       })
     : [];
-  return { idleMinutes: b.idleMinutes, members, limitsReached };
+  const hasRoster =
+    Array.isArray(b.members) &&
+    b.members.length > 0 &&
+    b.members.every((m) => m !== null && typeof m === "object" && Array.isArray((m as Record<string, unknown>).permissions) && "projects" in (m as object));
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster };
 };
 
 export const makeControlClient = (opts: {

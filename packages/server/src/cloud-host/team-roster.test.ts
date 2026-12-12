@@ -9,7 +9,7 @@ import { dbLayer } from "../db/client.js";
 import { grantPermissionsOf, grantsOf } from "../db/remote-grants.js";
 import { RemoteAccessRegistry, remoteAccessRegistryLayer } from "../remote/registry.js";
 import { makeControlClient } from "./control-client.js";
-import { syncRoster, type TeamMember } from "./team-roster.js";
+import { rosterOf, syncRoster, type TeamMember } from "./team-roster.js";
 
 /*
  * Cloud 4: a team's cloud host keeps its access table in line with the control plane's roster: a
@@ -136,4 +136,34 @@ test("a team account without its member's id is revoked", async () => {
     }),
   );
   expect(revoked).toEqual(["r-nosub"]);
+});
+
+test("a member with no permission does not stop the roster: it is left out (revoked); an old control plane's answer is no roster", async () => {
+  const answer = (members: unknown[]) =>
+    makeControlClient({
+      authUrl: "https://auth.test",
+      token: "t",
+      activity: () => ({ active: false, nextWakeAt: null }),
+      fetch: async () => new Response(JSON.stringify({ idleMinutes: 30, members, limitsReached: [] }), { status: 200 }),
+    });
+  const withEmpty = answer([
+    { accountId: "acct-ada", role: "owner", permissions: expandRole("owner"), projects: null },
+    { accountId: "acct-bob", role: "custom", permissions: [], projects: [] },
+  ]);
+  await withEmpty.beat();
+  expect(rosterOf(withEmpty.last()!)?.map((m) => m.accountId)).toEqual(["acct-ada"]);
+  const old = answer([{ accountId: "acct-ada", role: "owner" }]);
+  await old.beat();
+  expect(rosterOf(old.last()!)).toBeUndefined();
+
+  // The left-out member's account is revoked by the sync.
+  const revoked: string[] = [];
+  await run(
+    Effect.gen(function* () {
+      yield* seed;
+      const registry = yield* RemoteAccessRegistry;
+      yield* syncRoster(rosterOf(withEmpty.last()!)!, { registry, revoke: (id) => Effect.sync(() => void revoked.push(id)), endSessions: () => Effect.void });
+    }),
+  );
+  expect(revoked.sort()).toEqual(["r-bob", "r-cy"]);
 });

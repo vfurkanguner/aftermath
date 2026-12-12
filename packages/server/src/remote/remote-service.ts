@@ -69,13 +69,13 @@ import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
-
-/** WebSocket "service restart": the client reconnects (not a revocation). */
-const SESSION_RESTART = 1012;
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
+
+/** WebSocket "service restart": the client reconnects (not a revocation). */
+const SESSION_RESTART = 1012;
 
 /*
  * Remote access on the host (remote-access spec, "Host identity and the LAN listener"). Off by

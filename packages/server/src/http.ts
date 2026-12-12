@@ -29,7 +29,7 @@ import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
 import { makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
-import { makeTeamRoster, syncRoster } from "./cloud-host/team-roster.js";
+import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
@@ -948,21 +948,24 @@ export const startServer = (
         // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
         // Only a roster with permissions (a control plane that has them) is acted on.
         onAnswer: (answer) => {
-          if (answer.members.length === 0 || answer.members.some((m) => m.permissions.length === 0)) return;
+          // An old control plane sends no roster: leave the access table alone. A member holding no
+          // permission at all is no member here (it is revoked like one who left).
+          const members = rosterOf(answer);
+          if (members === undefined) return;
           const remoteService = Context.get(remote, RemoteService);
           // The access table first, then the roster admission reads: a member who left is revoked
           // before admission stops knowing them, and one whose kind changed is re-kinded before
           // admission looks for it under its new kind.
           Effect.runFork(
             withDb(
-              syncRoster(answer.members, {
+              syncRoster(members, {
                 registry,
                 revoke: (accountId) => remoteService.revokeAccount(accountId),
                 endSessions: (accountId) => remoteService.endAccountSessions(accountId),
               }),
             ).pipe(
               Effect.ignore,
-              Effect.ensuring(Effect.sync(() => teamRoster.set(answer.members))),
+              Effect.ensuring(Effect.sync(() => teamRoster.set(members))),
             ),
           );
         },

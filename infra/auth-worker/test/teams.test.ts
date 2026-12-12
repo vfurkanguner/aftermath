@@ -231,3 +231,50 @@ describe("migration 0003: roles become permissions", () => {
     ]);
   });
 });
+
+describe("review round 1", () => {
+  it("a member cannot be set to no permission at all (remove them instead)", async () => {
+    const t = await world();
+    const { invite } = (await (await t.invite(t.ada, { email: "bob@example.com", role: "member" })).json()) as { invite: Sent };
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    await t.api(bob, `/cloud/invites/${invite.inviteId}/accept`, "POST");
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${bob.id}`, "PUT", { permissions: [] })).status).toBe(400);
+    expect((await t.beat()).members.find((m) => m.accountId === bob.id)!.permissions).toEqual(["project.read", "project.write"]);
+  });
+
+  it("a manager who is not an owner replaces only the grants they hold; the member keeps the rest", async () => {
+    const t = await world();
+    const p = (projectId: string) => ({ hostId: t.host, projectId, name: projectId });
+    const join = async (sub: string, email: string, body: Record<string, unknown>) => {
+      const { invite } = (await (await t.invite(t.ada, { email, ...body })).json()) as { invite: Sent };
+      const user = await t.signIn(sub, email);
+      expect((await t.api(user, `/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(200);
+      return user;
+    };
+    const ann = await join("g-ann", "ann@example.com", { role: "admin", projects: [p("p1")] });
+    const bob = await join("g-bob", "bob@example.com", { role: "member", projects: [p("p1"), p("p2"), p("p3")] });
+    expect((await t.api(ann, `/cloud/teams/${t.team}/members/${bob.id}`, "PUT", { role: "viewer", projects: [] })).status).toBe(200);
+    expect((await t.beat()).members.find((m) => m.accountId === bob.id)!.projects).toEqual(["p2", "p3"]);
+    // An owner replaces all of them.
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${bob.id}`, "PUT", { role: "viewer", projects: [p("p1")] })).status).toBe(200);
+    expect((await t.beat()).members.find((m) => m.accountId === bob.id)!.projects).toEqual(["p1"]);
+  });
+
+  it("an existing member accepting another invite changes nothing: the only owner stays owner", async () => {
+    const t = await world();
+    const ann = await t.signIn("g-ann", "ann@example.com");
+    // A viewer invite to ann's address waits while ann joins another way, as an owner.
+    const { invite: viewer } = (await (await t.invite(t.ada, { email: "ann@example.com", role: "viewer" })).json()) as { invite: Sent };
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "PUT", { role: "owner" })).status).toBe(202);
+    const byAccount = ((await (await t.api(ann, "/cloud/teams")).json()) as Teams).invites.find((i) => i.role === "owner")!;
+    expect((await t.api(ann, `/cloud/invites/${byAccount.inviteId}/accept`, "POST")).status).toBe(200);
+    // ada steps down: ann is the only owner.
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${t.ada.id}`, "PUT", { role: "admin" })).status).toBe(200);
+    // Accepting the old viewer invite changes nothing.
+    const res = await t.api(ann, `/cloud/invites/${viewer.inviteId}/accept`, "POST");
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("already_member");
+    expect((await t.beat()).members.find((m) => m.accountId === ann.id)!.role).toBe("owner");
+    expect(((await (await t.api(ann, "/cloud/teams")).json()) as Teams).invites).toEqual([]);
+  });
+});

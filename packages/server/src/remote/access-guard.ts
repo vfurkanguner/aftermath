@@ -70,7 +70,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
       uploaderOf: (attachmentId) => store.uploaderOf(attachmentId),
       chatOfDeviceSession: (deviceSessionId) => devices.chatOfSession(deviceSessionId),
       deviceSessionGrantee: (deviceSessionId) => devices.grantedToOf(deviceSessionId),
-      granted: (caller, projectId) => registry.isGranted(caller.accountId, caller.isOwner, projectId),
+      granted: (caller, projectId, need) => registry.isGranted(caller.accountId, caller.isOwner, projectId, need),
     };
 
     return AccessGuard.of((effect, { rpc, payload }) =>

@@ -100,6 +100,16 @@ const requestedPermissions = (body: Record<string, unknown>, fallback?: Permissi
   return fallback ?? "role or permissions is required";
 };
 
+/** The projects (`hostId\u0000projectId`) a caller may give: null for an owner (every project). */
+const ownProjects = async (db: D1Database, teamId: string, caller: { sub: string; mine: Permission[] }): Promise<Set<string> | null> =>
+  isFullOwner(caller.mine)
+    ? null
+    : new Set(
+        (
+          await db.prepare("SELECT host_id, project_id FROM team_grants WHERE team_id = ? AND account_id = ?").bind(teamId, caller.sub).all<{ host_id: string; project_id: string }>()
+        ).results.map((r) => `${r.host_id}\u0000${r.project_id}`),
+      );
+
 /**
  * The projects a request names, each of one of the team's hosts and, unless the caller is an owner
  * (every permission: every project), one the caller was given itself; a string on error, or a
@@ -115,13 +125,7 @@ const requestedProjects = async (
   if (!Array.isArray(value) || value.length > PROJECTS_PER_GRANT) return `projects is a list (up to ${PROJECTS_PER_GRANT})`;
   const { results } = await db.prepare("SELECT id FROM cloud_hosts WHERE owner_kind = 'team' AND owner_id = ?").bind(teamId).all<{ id: string }>();
   const hosts = new Set(results.map((r) => r.id));
-  const own = isFullOwner(caller.mine)
-    ? null
-    : new Set(
-        (
-          await db.prepare("SELECT host_id, project_id FROM team_grants WHERE team_id = ? AND account_id = ?").bind(teamId, caller.sub).all<{ host_id: string; project_id: string }>()
-        ).results.map((r) => `${r.host_id}\u0000${r.project_id}`),
-      );
+  const own = await ownProjects(db, teamId, caller);
   const seen = new Set<string>();
   const out: ProjectRef[] = [];
   for (const p of value as unknown[]) {
@@ -165,8 +169,18 @@ const memberCount = async (db: D1Database, teamId: string): Promise<number> =>
       .first<{ n: number }>()
   )?.n ?? 0;
 
-const grantStatements = (db: D1Database, teamId: string, accountId: string, projects: ProjectRef[], nowS: number) => [
-  db.prepare("DELETE FROM team_grants WHERE team_id = ? AND account_id = ?").bind(teamId, accountId),
+/**
+ * Replaces a member's project grants with `projects`. `scope` (a manager who is not an owner: the
+ * projects they hold) limits what is replaced: grants outside it, which that manager could never
+ * give, are kept.
+ */
+const grantStatements = (db: D1Database, teamId: string, accountId: string, projects: ProjectRef[], nowS: number, scope: Set<string> | null = null) => [
+  ...(scope === null
+    ? [db.prepare("DELETE FROM team_grants WHERE team_id = ? AND account_id = ?").bind(teamId, accountId)]
+    : [...scope].map((key) => {
+        const [hostId, projectId] = key.split("\u0000") as [string, string];
+        return db.prepare("DELETE FROM team_grants WHERE team_id = ? AND account_id = ? AND host_id = ? AND project_id = ?").bind(teamId, accountId, hostId, projectId);
+      })),
   ...projects.map((p) =>
     db
       .prepare("INSERT INTO team_grants (team_id, account_id, host_id, project_id, name, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -381,6 +395,14 @@ const inviteAction = async (ctx: Ctx, teamId: string, inviteId: string, resend: 
 /** Makes the invitee a member with the invite's permissions and projects. */
 const accept = async (ctx: Ctx, row: InviteRow, accountId: string): Promise<Response> => {
   const db = ctx.env.DB;
+  // Already a member (invited again, e.g. at an address verified later): accepting changes nothing,
+  // so an invite can never lower a member, nor leave the team without an owner. Their access is
+  // changed by a member manager, with its checks.
+  const current = await permissionsIn(db, accountId, { kind: "team", id: row.team_id });
+  if (current !== null) {
+    await db.prepare("UPDATE team_invites SET status = 'accepted', account_id = ?, decided_at = ? WHERE id = ?").bind(accountId, ctx.nowS, row.id).run();
+    return json(409, { error: "already_member", member: { teamId: row.team_id, accountId, role: roleOf(current), permissions: current } });
+  }
   const permissions = decodePermissions(row.permissions);
   await db.batch([
     db
@@ -472,6 +494,8 @@ export const memberRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (body instanceof Response) return body;
   const permissions = requestedPermissions(body, theirs ?? undefined);
   if (typeof permissions === "string") return badRequest(permissions);
+  // No permission at all is no membership: remove the member (DELETE) instead.
+  if (permissions.length === 0) return badRequest("a member holds at least one permission (remove them instead)");
   if (!within(permissions, auth.mine)) return forbidden("you can only give permissions you hold");
   const projects = body.projects === undefined ? undefined : await requestedProjects(db, teamId, body.projects, auth);
   if (projects instanceof Response) return projects;
@@ -502,7 +526,7 @@ export const memberRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (isFullOwner(theirs) && !isFullOwner(permissions) && (await fullOwners(db, teamId)) <= 1) return lastOwner();
   await db.batch([
     db.prepare("UPDATE team_members SET permissions = ? WHERE team_id = ? AND account_id = ?").bind(encodePermissions(permissions), teamId, accountId),
-    ...(projects === undefined ? [] : grantStatements(db, teamId, accountId, projects, ctx.nowS)),
+    ...(projects === undefined ? [] : grantStatements(db, teamId, accountId, projects, ctx.nowS, await ownProjects(db, teamId, auth))),
   ]);
   return json(200, { member: { accountId, role: roleOf(permissions), permissions } });
 };
