@@ -180,6 +180,11 @@ export const ICON_NAMES = [
   "model",
   "activity",
   "quota",
+  // The rail (Sidebar rail v2): every project, the needs-you bell, Skills and Plugins.
+  "allProjects",
+  "notifications",
+  "skills",
+  "plugins",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

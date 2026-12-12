@@ -136,7 +136,7 @@ test("side-toggles-persist", async () => {
   const xBefore = await xOf(toggle);
 
   // Control: open, both sides take focus; the left toggle's x is sampled through the transition.
-  expect(await canFocus(e.page, "open-spotlight")).toBe(true);
+  expect(await canFocus(e.page, "new-chat")).toBe(true);
   await e.page.evaluate(() => {
     const w = window as unknown as { __samples: { x: number; w: number }[]; __sampler: number };
     w.__samples = [];
@@ -157,7 +157,7 @@ test("side-toggles-persist", async () => {
   for (const s of samples) expect(Math.abs(s.x - xBefore)).toBeLessThanOrEqual(PX_TOLERANCE);
   // Closed: inert, refuses focus, and no Tab stop lands inside it.
   await expect(sidebarOf(e)).toHaveAttribute("inert", "");
-  expect(await canFocus(e.page, "open-spotlight")).toBe(false);
+  expect(await canFocus(e.page, "new-chat")).toBe(false);
   await toggle.focus();
   const sidebarWalk = await tabWalk(e.page, TAB_WALK_STEPS);
   expect(sidebarWalk.some((f) => f.insideSidebar)).toBe(false);

@@ -19,18 +19,13 @@ import {
   closeThreadPanels,
   openBoard,
   openDraft,
-  openSettings,
   openThread,
   openFromTerminal,
-  openScheduled,
   openUsage,
   useDockState,
 } from "@/dock/dock-store";
-import { formatShortcut } from "@/dock/shortcuts";
 import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
-import { openSpotlight } from "@/spotlight/spotlight-host";
-import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -77,16 +72,16 @@ import {
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
-import { useOutsideLists, useScheduledLists } from "./global-lists";
-import { outsideCount, scheduledCount } from "./global-list-words";
+import { useOutsideLists } from "./global-lists";
+import { outsideCount } from "./global-list-words";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
-import { openSettingsTab } from "@/settings/settings-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
+import { useRailProject, visibleProjects } from "./rail-store";
 import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
 
 /**
@@ -1064,26 +1059,10 @@ function ActivitySummary({
  * RPCs are owner-only (decisions 2026-12-06).
  */
 function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
-  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
+  // Scheduled and Machines moved to the rail (Sidebar rail v2); From terminal stays here.
   const sessions = outsideCount(useOutsideLists(projectIds, true));
   return (
     <>
-      <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <RowMark name="scheduled" hue="teal" />
-        Scheduled
-        {scheduled > 0 ? (
-          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className={ROW_COUNT}>
-            {scheduled}
-          </span>
-        ) : null}
-      </Button>
-      {/* Cloud 2: every machine this Mac can use (Settings → Machines). This Mac's window only. */}
-      {isRemoteWindow() ? null : (
-        <Button data-testid="open-machines" onClick={() => openSettingsTab("machines")} variant="ghost" className={GLOBAL_ROW}>
-          <RowMark name="computer" hue="blue" />
-          Machines
-        </Button>
-      )}
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
         <RowMark name="fromTerminal" hue="amber" />
         From terminal
@@ -1105,13 +1084,16 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
-  const projects = workspace?.projects ?? [];
+  const allProjects = workspace?.projects ?? [];
+  // The rail's pick (Sidebar rail v2): All, or one project's chats only.
+  const railProject = useRailProject();
+  const projects = visibleProjects(allProjects, railProject);
   const collapsedProjects = useCollapsedProjects();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
-  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
+  const projectIds = useMemo(() => allProjects.map(({ project }) => project.id), [allProjects]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -1137,16 +1119,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
-        <Button
-          data-testid="open-spotlight"
-          onClick={() => openSpotlight()}
-          variant="ghost"
-          className={GLOBAL_ROW}
-        >
-          <RowMark name="search" />
-          Search
-          <span className="ml-auto text-ui-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
-        </Button>
+        {/* Search, Scheduled, Machines and Settings live in the rail (rail.tsx, Sidebar rail v2). */}
         <div className="flex items-center">
           <Button
             data-testid="new-chat"
@@ -1392,21 +1365,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           ) : null}
         </Tooltip>
         <KeepAwakeMark />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-settings"
-              variant="ghost"
-              size="icon"
-              aria-label="Settings"
-              onClick={openSettings}
-              className="size-8 shrink-0 text-text-muted"
-            >
-              <Icon name="settings" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">Settings ⌘,</TooltipContent>
-        </Tooltip>
       </div>
       </div>
     </aside>
