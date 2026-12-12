@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import {
   CloudHostFailed,
   type CloudHostStatus,
+  CloudUsage,
   type ConnectError,
   type Diagnosis,
   type HostHealth,
@@ -18,7 +19,7 @@ import {
   REMOTE_DIAL_TIMEOUT_MS,
   type Workspace,
 } from "@aftermath/contracts";
-import { Effect, Option, Queue, Stream } from "effect";
+import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import type { CloudHostRow } from "../auth/account-client.js";
 import type { Sealer } from "../auth/sealed.js";
@@ -96,6 +97,8 @@ export interface MachinesDeps {
         /** Undefined: this Mac is not signed in. */
         readonly create?: (name: string) => Effect.Effect<CloudCallResult<CloudHostRow> | undefined>;
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
+        readonly usage?: Effect.Effect<unknown>;
+        readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
       }
     | undefined;
   readonly now?: () => number;
@@ -407,6 +410,24 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       directory = undefined;
     });
 
+  /** Cloud 3: this month's usage and the limits (null: not signed in, not set up, unreadable). */
+  const cloudUsage = Effect.gen(function* () {
+    const read = deps.cloud?.usage;
+    if (read === undefined) return null;
+    return Option.getOrNull(Schema.decodeUnknownOption(CloudUsage)(yield* read));
+  });
+
+  /** Cloud 3: sets or removes one of this account's spend limits. */
+  const setCloudLimit = (period: "daily" | "weekly" | "monthly", usd: number | null) =>
+    Effect.gen(function* () {
+      const set = deps.cloud?.setLimit;
+      if (set === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-set-up", message: "" }));
+      if (usd !== null && (!Number.isFinite(usd) || usd < 0)) return yield* Effect.fail(new CloudHostFailed({ reason: "refused", message: "a limit is a positive amount" }));
+      const result = yield* set(period, usd);
+      if (result === undefined) return yield* Effect.fail(new CloudHostFailed({ reason: "not-signed-in", message: "" }));
+      if (!result.ok) return yield* Effect.fail(cloudFailure(result));
+    });
+
   const addServer = (text: string) =>
     Effect.gen(function* () {
       const link = parseServerPairLink(text);
@@ -499,7 +520,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId, at, stages: diagnose(probes), identity } satisfies Diagnosis;
     });
 
-  return { watch, snapshot, connect, wake, createCloud, removeCloud, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

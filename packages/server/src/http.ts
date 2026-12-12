@@ -898,6 +898,8 @@ export const startServer = (
         wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
         create: (name) => Context.get(auth, AuthService).createCloudHost(name),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
+        usage: Context.get(auth, AuthService).cloudUsage,
+        setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));

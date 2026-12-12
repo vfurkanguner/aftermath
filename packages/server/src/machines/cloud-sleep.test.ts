@@ -225,3 +225,55 @@ describe("Cloud 3: one click makes a cloud host; removing it asks the control pl
     expect((await Effect.runPromise(t.service.snapshot)).some((m) => m.id === "c-new0000001")).toBe(false);
   });
 });
+
+describe("Cloud 3: usage and limits through the Mac", () => {
+  const make = async (usage: unknown, setLimit?: (period: string, usd: number | null) => { ok: true } | { ok: false; status: number; message: string }) => {
+    const dir = mkdtempSync(join(tmpdir(), "cloud-usage-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    return makeMachinesService({
+      sql,
+      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+      sealer: makeSealer(randomBytes(32)),
+      dataDir: dir,
+      self: Effect.succeed({ hostId: null, name: "Studio" }),
+      workspace: () => Stream.empty,
+      localNetwork: Stream.empty,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      cloud: {
+        gate: makeCloudGate({ read: async () => [] }),
+        wake: () => Effect.succeed(undefined),
+        usage: Effect.succeed(usage),
+        ...(setLimit === undefined ? {} : { setLimit: (p, usd) => Effect.sync(() => setLimit(p, usd)) }),
+      },
+    });
+  };
+  const WORKER_ANSWER = {
+    from: "2026-12-01",
+    to: "2026-12-12",
+    owner: { kind: "account", id: "ada" },
+    total: { hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 },
+    hosts: [{ hostId: "c-1", name: "Box", hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 }],
+    members: [{ accountId: "ada", usd: 2.5, models: [{ model: "claude-opus-5-5", usd: 2.5 }] }],
+    models: [{ model: "claude-opus-5-5", usd: 2.5 }],
+    limits: [{ accountId: null, period: "daily", limitUsd: 10, spentUsd: 2.5, resetsAt: 1, reached: false }],
+  };
+
+  test("the Worker's usage answer is read as is; anything else is no usage", async () => {
+    expect(await Effect.runPromise((await make(WORKER_ANSWER)).cloudUsage)).toMatchObject({ total: { hours: 1.5, storageGbHours: 800 }, limits: [{ period: "daily", reached: false }] });
+    expect(await Effect.runPromise((await make({ total: "x" })).cloudUsage)).toBeNull();
+    expect(await Effect.runPromise((await make(undefined)).cloudUsage)).toBeNull();
+  });
+
+  test("a limit is set through the control plane; a negative one is not sent; a refusal says why", async () => {
+    const sent: unknown[] = [];
+    const svc = await make(WORKER_ANSWER, (period, usd) => (sent.push([period, usd]), usd === 7 ? { ok: false, status: 400, message: "nope" } : { ok: true }));
+    await Effect.runPromise(svc.setCloudLimit("daily", 10));
+    await Effect.runPromise(svc.setCloudLimit("weekly", null));
+    expect(await Effect.runPromise(Effect.flip(svc.setCloudLimit("daily", -1)))).toMatchObject({ reason: "refused" });
+    expect(await Effect.runPromise(Effect.flip(svc.setCloudLimit("daily", 7)))).toMatchObject({ reason: "refused", message: "nope" });
+    expect(sent).toEqual([["daily", 10], ["weekly", null], ["daily", 7]]);
+  });
+});

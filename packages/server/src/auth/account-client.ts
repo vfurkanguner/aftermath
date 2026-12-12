@@ -1,5 +1,7 @@
 import {
   ACCOUNT_CLOUD_HOSTS_PATH,
+  ACCOUNT_CLOUD_LIMITS_PATH,
+  ACCOUNT_CLOUD_USAGE_PATH,
   ACCOUNT_DESKTOP_CLIENT,
   ACCOUNT_DIRECTORY_PATH,
   ACCOUNT_DISCOVERY_PATH,
@@ -104,6 +106,10 @@ export interface AccountClient {
   readonly createCloudHost: (name: string) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
+  readonly cloudUsage: () => Promise<unknown>;
+  /** Cloud 3: sets or removes one of this account's spend limits. */
+  readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -284,6 +290,22 @@ export const makeAccountClient = (opts: {
       const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
       const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
       return { ok: false as const, status: response?.status ?? 0, message };
+    },
+    cloudUsage: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
+    },
+    setCloudLimit: async (period, usd) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_LIMITS_PATH}`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ period, usd }),
+        }),
+      );
+      if (response?.ok === true) return { ok: true as const };
+      const body = (await response?.json().catch(() => null)) as { error_description?: unknown } | null;
+      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));

@@ -22,6 +22,8 @@ export const machineHandlersLayer = (dataDir: string) =>
         ConnectMachine: ({ machineId }) => machines.connect(machineId).pipe(dbBoundary("ConnectMachine")),
         CreateCloudHost: ({ name }) => machines.createCloud(name).pipe(dbBoundary("CreateCloudHost")),
         RemoveCloudHost: ({ machineId }) => machines.removeCloud(machineId).pipe(dbBoundary("RemoveCloudHost")),
+        GetCloudUsage: () => machines.cloudUsage.pipe(dbBoundary("GetCloudUsage")),
+        SetCloudLimit: ({ period, usd }) => machines.setCloudLimit(period, usd).pipe(dbBoundary("SetCloudLimit")),
         WakeMachine: ({ machineId }) => machines.wake(machineId).pipe(dbBoundary("WakeMachine")),
         AddServer: ({ link }) => machines.addServer(link).pipe(dbBoundary("AddServer")),
         GetHostHealth: () => Effect.promise(() => measureHealth(dataDir)).pipe(dbBoundary("GetHostHealth")),

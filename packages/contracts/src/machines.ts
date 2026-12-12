@@ -274,6 +274,27 @@ export class CloudHostFailed extends Schema.TaggedError<CloudHostFailed>()("Clou
   message: Schema.String,
 }) {}
 
+/** Cloud 3: what the account's (or a team's) cloud hosts used since `from` (`GET /cloud/usage`). */
+export const CloudUsage = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  total: Schema.Struct({ hours: Schema.Number, asleepHours: Schema.Number, storageGbHours: Schema.Number, usd: Schema.Number }),
+  hosts: Schema.Array(Schema.Struct({ hostId: Schema.String, name: Schema.String, hours: Schema.Number, asleepHours: Schema.Number, storageGbHours: Schema.Number, usd: Schema.Number })),
+  members: Schema.Array(Schema.Struct({ accountId: Schema.String, usd: Schema.Number, models: Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })) })),
+  models: Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })),
+  limits: Schema.Array(
+    Schema.Struct({
+      accountId: Schema.NullOr(Schema.String),
+      period: Schema.Literals(["daily", "weekly", "monthly"]),
+      limitUsd: Schema.Number,
+      spentUsd: Schema.Number,
+      resetsAt: Schema.Number,
+      reached: Schema.Boolean,
+    }),
+  ),
+});
+export type CloudUsage = typeof CloudUsage.Type;
+
 // ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
 
 export const MACHINES_COPY = {
@@ -326,6 +347,24 @@ export const MACHINES_COPY = {
   removeCloud: "Remove",
   removeCloudConfirm: "Remove for good",
   removeCloudFailed: "It wasn't removed: {message}",
+  usage: {
+    title: "Cloud usage",
+    note: "This month, for your account's cloud hosts. Model spend is what your own API key spent.",
+    running: "Running",
+    asleep: "Asleep (disk only)",
+    storage: "Disk",
+    spend: "Model spend",
+    hours: "{n} h",
+    gbHours: "{n} GB·h",
+    limitsTitle: "Spend limits",
+    limitsNote: "When one is reached, new runs wait until it resets (UTC). Runs already going finish.",
+    periods: { daily: "Per day", weekly: "Per week", monthly: "Per month" },
+    noLimit: "No limit",
+    save: "Save",
+    reached: "Reached",
+    spentOf: "${spent} of ${limit}",
+    unavailable: "Usage is not available (sign in, or cloud hosts are not set up).",
+  },
   removeCloudNote: "Deletes the host and its disk: its projects, chats and secrets. This cannot be undone.",
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
@@ -379,6 +418,13 @@ export const MachineRpcs = RpcGroup.make(
   Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
   /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
   Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
+  /** Cloud 3: this account's cloud usage this month and its spend limits; null when not available. */
+  Rpc.make("GetCloudUsage", { payload: {}, success: Schema.NullOr(CloudUsage), error: DbError }),
+  /** Cloud 3: sets (or, with null, removes) one of this account's spend limits. */
+  Rpc.make("SetCloudLimit", {
+    payload: { period: Schema.Literals(["daily", "weekly", "monthly"]), usd: Schema.NullOr(Schema.Number) },
+    error: Schema.Union([CloudHostFailed, DbError]),
+  }),
   /** Own server: the pasted or scanned pair link; answers the server's host id once this Mac is admitted. */
   Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
   /** Any signed device (`open`): this machine's memory, disk and load. */

@@ -1,4 +1,4 @@
-import { type Machine, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import { type CloudUsage, type Machine, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -110,3 +110,29 @@ export const cloudFailureText = (error: unknown, action: "create" | "remove" = "
 export const canRemoveCloud = (m: Machine): boolean => m.kind === "cloud" && m.cloud != null && m.cloud.state !== "removing";
 
 export const stageTone = (s: StageResult): StatusTone => (s.status === "ok" ? "success" : s.status === "failed" ? "danger" : "neutral");
+
+const fmt = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(n < 10 ? 2 : 1));
+const usd = (n: number): string => `$${n.toFixed(2)}`;
+
+/** The usage view's four totals, in words. */
+export const usageTotals = (u: CloudUsage): { readonly label: string; readonly value: string }[] => {
+  const c = MACHINES_COPY.usage;
+  return [
+    { label: c.running, value: c.hours.replace("{n}", fmt(u.total.hours)) },
+    { label: c.asleep, value: c.hours.replace("{n}", fmt(u.total.asleepHours)) },
+    { label: c.storage, value: c.gbHours.replace("{n}", fmt(u.total.storageGbHours)) },
+    { label: c.spend, value: usd(u.total.usd) },
+  ];
+};
+
+/** A whole-account limit's state, in words ("$2.50 of $10.00", "Reached"). */
+export const limitText = (l: CloudUsage["limits"][number]): string =>
+  `${MACHINES_COPY.usage.spentOf.replace("{spent}", l.spentUsd.toFixed(2)).replace("{limit}", l.limitUsd.toFixed(2))}${l.reached ? ` · ${MACHINES_COPY.usage.reached}` : ""}`;
+
+/** A typed limit: a positive amount, empty for none (`null`), or `undefined` when it is not a number. */
+export const parseLimit = (text: string): number | null | undefined => {
+  const t = text.trim().replace(/^\$/, "");
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 && n <= 1_000_000 ? Math.round(n * 100) / 100 : undefined;
+};

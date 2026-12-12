@@ -1,6 +1,6 @@
 import type { Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, canRemoveCloud, cloudFailureText, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
+import { ago, canRemoveCloud, limitText, parseLimit, usageTotals, cloudFailureText, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -111,5 +111,23 @@ describe("machine words", () => {
     expect(cloudFailureText({ reason: "provider", message: "Not removed yet: Hetzner Cloud did not answer. Try again." }, "remove")).toBe(
       "It wasn't removed: Not removed yet: Hetzner Cloud did not answer. Try again.",
     );
+  });
+
+  it("cloud usage reads as hours, disk GB-hours and dollars; limits parse leniently and refuse nonsense", () => {
+    const usage = {
+      from: "2026-12-01",
+      to: "2026-12-12",
+      total: { hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 },
+      hosts: [],
+      members: [],
+      models: [],
+      limits: [{ accountId: null, period: "daily" as const, limitUsd: 10, spentUsd: 10.25, resetsAt: 1, reached: true }],
+    };
+    expect(usageTotals(usage).map((t) => t.value)).toEqual(["1.50 h", "20 h", "800 GB·h", "$2.50"]);
+    expect(limitText(usage.limits[0]!)).toBe("$10.25 of $10.00 · Reached");
+    expect(parseLimit("")).toBeNull();
+    expect(parseLimit(" $12.345 ")).toBe(12.35);
+    expect(parseLimit("-1")).toBeUndefined();
+    expect(parseLimit("ten")).toBeUndefined();
   });
 });
