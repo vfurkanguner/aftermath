@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { lstat, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
+import { plainRm } from "./plain-rm.js";
 import { childEnv } from "./test-run.js";
 
 /*
@@ -185,7 +186,7 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       if (real !== join(mergePath, dir)) return card(SYMLINKED_PACKAGE_REASON);
     }
     const wipe = Effect.promise(() =>
-      Promise.all(dirs.map((dir) => rm(join(mergePath, dir, "node_modules"), { recursive: true, force: true }))),
+      Promise.all(dirs.map((dir) => plainRm(join(mergePath, dir, "node_modules")))),
     );
     yield* wipe;
 

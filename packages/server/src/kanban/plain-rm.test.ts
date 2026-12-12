@@ -18,17 +18,27 @@ import { plainRm } from "./plain-rm.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = join(here, "../../../../apps/desktop/package.json");
 
-/** The Electron binary and its `default_app.asar`, from the desktop app's install; null when not installed. */
-const electron = (() => {
+/** Whether the desktop app has the `electron` package at all (skipped only when it has not). */
+const electronInstalled = (() => {
   try {
-    const binary = createRequire(desktop)("electron") as unknown;
-    if (typeof binary !== "string" || !existsSync(binary)) return null;
-    const asar = join(dirname(binary), "../Resources/default_app.asar");
-    return existsSync(asar) ? { binary, asar } : null;
+    createRequire(desktop).resolve("electron/package.json");
+    return true;
   } catch {
-    return null;
+    return false;
   }
 })();
+
+/**
+ * The Electron binary and its `default_app.asar`. Called only when the package is installed: a
+ * missing binary or asar then fails the test (never a silent skip of the regression test).
+ */
+const electron = () => {
+  const binary = createRequire(desktop)("electron") as unknown;
+  if (typeof binary !== "string" || !existsSync(binary)) throw new Error(`the electron package has no binary (${String(binary)})`);
+  const asar = join(dirname(binary), "../Resources/default_app.asar");
+  if (!existsSync(asar)) throw new Error(`Electron has no default_app.asar at ${asar}`);
+  return { binary, asar };
+};
 
 const scratch = mkdtempSync(join(tmpdir(), "plain-rm-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -51,8 +61,8 @@ describe("plainRm", () => {
     await expect(plainRm(pnpm)).resolves.toBeUndefined();
   });
 
-  test.skipIf(electron === null)("in Electron, removes a folder holding an .asar file (Electron's own package)", () => {
-    const { binary, asar } = electron!;
+  test.skipIf(!electronInstalled)("in Electron, removes a folder holding an .asar file (Electron's own package)", () => {
+    const { binary, asar } = electron();
     const pnpm = leftover("electron", asar);
     const script = [
       `const { plainRm } = await import(${JSON.stringify(pathToFileURL(join(here, "plain-rm.ts")).href)});`,
