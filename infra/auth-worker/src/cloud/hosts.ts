@@ -5,7 +5,7 @@ import { randomToken, sha256b64url } from "../jose.js";
 import { bearer, unauthorized } from "../oidc.js";
 import { allows, badRequest, forbidden, membersOf, ownerFor, readBody, roleIn, validName, type Action, type Owner, type Role } from "./access.js";
 import { dayOf } from "./periods.js";
-import { DEFAULT_SIZE, ProviderError, SIZES, type CloudProvider } from "./provider.js";
+import { DEFAULT_SIZE, ProviderError, SIZES, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
 /*
@@ -44,6 +44,8 @@ export interface HostRow {
   last_seen_at: number | null;
   wake_at: number | null;
   control_hash: string;
+  auth_url: string;
+  asleep_counted_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -91,6 +93,15 @@ export const view = (row: HostRow, env: Env, role: Role) => ({
 const setState = (db: D1Database, id: string, state: HostState, detail: string | null, nowS: number, extra = "", values: unknown[] = []) =>
   db.prepare(`UPDATE cloud_hosts SET state = ?, state_detail = ?, state_at = ?${extra} WHERE id = ?`).bind(state, detail, nowS, ...values, id).run();
 
+/** The host's environment (a server made at wake gets it again). Never a secret. */
+const hostEnv = (id: string, authUrl: string): Record<string, string> => ({ AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: id, AFTERMATH_AUTH_URL: authUrl });
+
+/** What the provider needs to act on a host; null before it has a volume. */
+const refOf = (row: HostRow): HostRef | null =>
+  row.volume_id === null
+    ? null
+    : { hostId: row.id, region: row.region, size: SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!, machineId: row.machine_id, volumeId: row.volume_id, env: hostEnv(row.id, row.auth_url) };
+
 const hostById = (db: D1Database, id: string) => db.prepare("SELECT * FROM cloud_hosts WHERE id = ?").bind(id).first<HostRow>();
 
 /** `GET /cloud/hosts`: the caller's own hosts and their teams' hosts, each with the limits reached. */
@@ -136,10 +147,10 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   const idleMinutes = Number.isInteger(idle) && idle >= IDLE_MINUTES_MIN && idle <= IDLE_MINUTES_MAX ? idle : DEFAULT_IDLE_MINUTES;
   await db
     .prepare(
-      `INSERT INTO cloud_hosts (id, owner_kind, owner_id, name, region, size, state, state_at, image, idle_minutes, last_active_at, control_hash, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'waking', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO cloud_hosts (id, owner_kind, owner_id, name, region, size, state, state_at, image, idle_minutes, last_active_at, control_hash, auth_url, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'waking', ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, owner.kind, owner.id, name, region, DEFAULT_SIZE, ctx.nowS, img, idleMinutes, ctx.nowS, await sha256b64url(controlToken), who.sub, ctx.nowS)
+    .bind(id, owner.kind, owner.id, name, region, DEFAULT_SIZE, ctx.nowS, img, idleMinutes, ctx.nowS, await sha256b64url(controlToken), ctx.issuer, who.sub, ctx.nowS)
     .run();
   try {
     const made = await provider.create({
@@ -147,7 +158,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
       region,
       size: SIZES[DEFAULT_SIZE]!,
       image: img,
-      env: { AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: id, AFTERMATH_AUTH_URL: ctx.issuer },
+      env: hostEnv(id, ctx.issuer),
       secret: { AFTERMATH_CONTROL_TOKEN: controlToken },
     });
     await setState(db, id, "waking", null, ctx.nowS, ", machine_id = ?, volume_id = ?, public_host = ?", [made.machineId, made.volumeId, made.publicHost]);
@@ -168,30 +179,56 @@ const authorized = async (ctx: Ctx, id: string, action: Action): Promise<{ row: 
   return { row, role };
 };
 
-/** Starts a sleeping (or failed-to-wake) machine, on the current image. */
+/**
+ * Wakes a sleeping (or failed-to-wake) host on the current image: the provider makes a server on
+ * its volume (at Hetzner a new one: about a minute). Its storage-only time is counted up to now.
+ */
 const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promise<void> => {
   const db = ctx.env.DB;
-  if (row.machine_id === null) return;
+  const ref = refOf(row);
+  if (ref === null) return;
   const img = image(ctx.env) ?? row.image;
-  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?", [ctx.nowS]);
+  await countAsleep(db, row, ctx.nowS);
+  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL", [ctx.nowS]);
   try {
-    await provider.start(row.machine_id, img === row.image ? {} : { image: img });
-    if (img !== row.image) await db.prepare("UPDATE cloud_hosts SET image = ? WHERE id = ?").bind(img, row.id).run();
+    const woken = await provider.start(ref, img);
+    await db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, image = ? WHERE id = ?").bind(woken.machineId, woken.publicHost, img, row.id).run();
   } catch (error) {
     await setState(db, row.id, "wake_failed", providerMessage(error), ctx.nowS);
   }
 };
 
 const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promise<boolean> => {
-  if (row.machine_id === null) return false;
+  const ref = refOf(row);
+  if (ref === null) return false;
+  let kept: string | null;
   try {
-    await provider.stop(row.machine_id);
+    kept = (await provider.stop(ref)).machineId;
   } catch (error) {
     await ctx.env.DB.prepare("UPDATE cloud_hosts SET state_detail = ? WHERE id = ?").bind(`Could not put it to sleep: ${providerMessage(error)}`, row.id).run();
     return false;
   }
-  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS);
+  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, ctx.nowS]);
   return true;
+};
+
+/** Asleep time is storage only (the volume); counted per UTC day, at most a tick's worth at once. */
+export const ASLEEP_GAP_MAX_S = 15 * 60;
+const countAsleep = async (db: D1Database, row: HostRow, nowS: number): Promise<void> => {
+  if (row.state !== "asleep" && row.state !== "wake_failed") return;
+  const from = row.asleep_counted_at ?? row.state_at;
+  const seconds = Math.max(0, Math.min(nowS - from, ASLEEP_GAP_MAX_S));
+  if (seconds === 0) return;
+  const disk = (SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!).diskGb;
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO cloud_host_time (owner_kind, owner_id, host_id, host_name, day, seconds, asleep_seconds, disk_gb) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT (host_id, day) DO UPDATE SET asleep_seconds = asleep_seconds + excluded.asleep_seconds, disk_gb = excluded.disk_gb, host_name = excluded.host_name`,
+      )
+      .bind(row.owner_kind, row.owner_id, row.id, row.name, dayOf(nowS), seconds, disk),
+    db.prepare("UPDATE cloud_hosts SET asleep_counted_at = ? WHERE id = ?").bind(nowS, row.id),
+  ]);
 };
 
 /** `/cloud/hosts/<id>[/wake|/sleep|/snapshot|/update]`. */
@@ -230,9 +267,12 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     if (auth instanceof Response) return auth;
     if (provider === null) return notSetUp();
     await setState(db, id, "removing", null, ctx.nowS);
-    if (auth.row.machine_id !== null && auth.row.volume_id !== null) {
+    // A host whose creation never got a volume may still have half-made resources there: the
+    // provider's destroy finds them by the host id.
+    const ref = refOf(auth.row) ?? { hostId: id, region: auth.row.region, size: SIZES[auth.row.size] ?? SIZES[DEFAULT_SIZE]!, machineId: auth.row.machine_id, volumeId: "", env: {} };
+    {
       try {
-        await provider.destroy(auth.row.machine_id, auth.row.volume_id);
+        await provider.destroy(ref);
       } catch (error) {
         await setState(db, id, "removing", `Not removed yet: ${providerMessage(error)} Try again.`, ctx.nowS);
         return reply(auth.role, 502);
@@ -261,9 +301,10 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (auth instanceof Response) return auth;
   const { row } = auth;
   if (verb === "snapshot") {
-    if (row.volume_id === null) return json(409, { error: "not_ready", error_description: "This host has no disk yet." });
+    const ref = refOf(row);
+    if (ref === null) return json(409, { error: "not_ready", error_description: "This host has no disk yet." });
     try {
-      const { snapshotId } = await provider.snapshot(row.volume_id);
+      const { snapshotId } = await provider.snapshot(ref);
       await db.prepare("INSERT INTO cloud_snapshots (id, host_id, provider_id, created_at) VALUES (?, ?, ?, ?)").bind(`s-${randomToken(9)}`, id, snapshotId, ctx.nowS).run();
     } catch (error) {
       return json(502, { error: "provider_error", error_description: providerMessage(error) });
@@ -274,13 +315,15 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   // update: a running host restarts on the current image now; a sleeping one gets it when it wakes.
   const img = image(ctx.env);
   if (img === null) return notSetUp();
-  if (row.state === "running" && row.machine_id !== null && img !== row.image) {
+  const ref = refOf(row);
+  if (row.state === "running" && ref !== null && img !== row.image) {
+    let woken;
     try {
-      await provider.update(row.machine_id, img);
+      woken = await provider.update(ref, img);
     } catch (error) {
       return json(502, { error: "provider_error", error_description: providerMessage(error) });
     }
-    await setState(db, id, "waking", null, ctx.nowS, ", image = ?", [img]);
+    await setState(db, id, "waking", null, ctx.nowS, ", image = ?, machine_id = ?, public_host = ?", [img, woken.machineId, woken.publicHost]);
   }
   return reply(auth.role);
 };
@@ -404,8 +447,20 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     .all<HostRow>();
   for (const row of due) await wakeRow(ctx, row, provider);
 
-  await db
-    .prepare("UPDATE cloud_hosts SET state = 'wake_failed', state_detail = ?, state_at = ? WHERE state = 'waking' AND machine_id IS NOT NULL AND state_at <= ?")
-    .bind("It did not start within 10 minutes.", nowS, nowS - WAKE_TIMEOUT_S)
-    .run();
+  // A wake that never reported in: its server (if one was made) is removed, so a host that cannot
+  // boot does not run and bill; the volume is kept and the apps offer a retry.
+  const { results: stuck } = await db
+    .prepare("SELECT * FROM cloud_hosts WHERE state = 'waking' AND volume_id IS NOT NULL AND state_at <= ?")
+    .bind(nowS - WAKE_TIMEOUT_S)
+    .all<HostRow>();
+  for (const row of stuck) {
+    const ref = refOf(row);
+    let kept = row.machine_id;
+    if (ref !== null && row.machine_id !== null) kept = await provider.stop(ref).then((r) => r.machineId, () => row.machine_id);
+    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, nowS]);
+  }
+
+  // Storage while asleep (or after a failed wake): only the volume is kept, and billed.
+  const { results: sleeping } = await db.prepare("SELECT * FROM cloud_hosts WHERE state IN ('asleep', 'wake_failed')").all<HostRow>();
+  for (const row of sleeping) await countAsleep(db, row, nowS);
 };

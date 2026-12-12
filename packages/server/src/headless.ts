@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { runEntry } from "./boot.js";
 import { bwrapWorks } from "./sandbox/suite-sandbox.js";
 import { TOKEN_ENV } from "./config.js";
-import { takeControlToken } from "./cloud-host/control-token.js";
+import { CONTROL_TOKEN_ENV, CONTROL_TOKEN_FILE, takeControlToken } from "./cloud-host/control-token.js";
 import { headlessLaunchOf } from "./headless/launch.js";
-import { loadHeadlessSecrets, makeHeadlessShellPort, SecretsError } from "./headless/secrets-dir.js";
+import { loadHeadlessSecrets, makeHeadlessShellPort, readSecret, SecretsError } from "./headless/secrets-dir.js";
 
 /*
  * Cloud 1: the production headless entry (a Linux host, a Docker image; no Electron, no screen).
@@ -25,8 +25,10 @@ const writeLine = (message: unknown): Promise<void> =>
 
 const envToken = process.env[TOKEN_ENV];
 delete process.env[TOKEN_ENV];
-// Cloud 3: a managed host's control token, out of the environment before anything starts.
-takeControlToken(process.env);
+// Cloud 3: a managed host's control token, out of the environment before anything starts (read
+// from the secrets folder below when the host's first boot wrote it there).
+const controlEnv: NodeJS.ProcessEnv = { [CONTROL_TOKEN_ENV]: process.env[CONTROL_TOKEN_ENV] };
+delete process.env[CONTROL_TOKEN_ENV];
 
 const refuse = (message: string): void => {
   void writeLine({ type: "failed", message }).finally(() => process.exit(EXIT_FAILED));
@@ -43,6 +45,15 @@ if (!launch.ok) {
     refuse(error instanceof SecretsError ? error.message : "secrets-unreadable: the secrets folder could not be read");
   }
   if (secrets !== undefined) {
+    takeControlToken(controlEnv, () => {
+      try {
+        return readSecret(launch.launch.secretsDir, CONTROL_TOKEN_FILE);
+      } catch (error) {
+        // A control token others could read is not used (no heartbeat: the host never sleeps).
+        console.error(`[server] cloud: control token not used (${error instanceof SecretsError ? error.message : "unreadable"})`);
+        return undefined;
+      }
+    });
     if (secrets.madeDataKey) console.error("[server] secrets: made a new data key (first boot of this volume)");
     if (process.platform === "linux") {
       const works = bwrapWorks((file, args) => spawnSync(file, [...args], { stdio: "ignore", timeout: 10_000 }));

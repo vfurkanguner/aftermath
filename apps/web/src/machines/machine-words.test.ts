@@ -36,7 +36,7 @@ describe("machine words", () => {
     expect(machineSubtitle(base, NOW)).toBe("Own server · Never reached from here");
     expect(machineSubtitle({ ...base, lastSeenAt: "2026-12-12T09:00:00Z" }, NOW)).toBe("Own server · Last seen 3 h ago");
     expect(machineSubtitle({ ...base, problem: "identity-changed" }, NOW)).toBe("Own server · Its identity changed");
-    expect(machineSubtitle({ ...base, kind: "cloud", state: "asleep" }, NOW)).toBe("Cloud host · Asleep to save cost. Opening it wakes it.");
+    expect(machineSubtitle({ ...base, kind: "cloud", state: "asleep" }, NOW)).toBe("Cloud host · Asleep to save cost. Opening it wakes it (about a minute).");
     expect(machineSubtitle({ ...base, connected: false }, NOW)).toContain("not connected from this Mac yet");
     expect(machineSubtitle({ ...base, route: "lan", kind: "mac" }, NOW)).toBe("Mac");
   });
@@ -73,13 +73,13 @@ describe("machine words", () => {
     });
 
     it("the badge names the lifecycle between states; the subtitle says why a wake failed", () => {
-      expect(stateBadge(cloud("waking"))).toEqual({ text: "Waking…", tone: "running" });
+      expect(stateBadge(cloud("waking"))).toEqual({ text: "Waking — about a minute", tone: "running" });
       expect(stateBadge(cloud("wake_failed"))).toEqual({ text: "Didn't wake", tone: "danger" });
       expect(stateBadge(cloud("asleep"))).toEqual({ text: "Asleep", tone: "neutral" });
       expect(stateBadge(cloud("running"))).toEqual({ text: "Done", tone: "success" });
       expect(machineSubtitle(cloud("wake_failed", "start refused by the provider."), NOW)).toBe("Cloud host · It didn't wake: start refused by the provider.");
-      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Asleep to save cost. Opening it wakes it.");
-      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Waking…");
+      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Asleep to save cost. Opening it wakes it (about a minute).");
+      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Waking — about a minute");
     });
 
     it("a reached spend limit is a clear notice: who it covers, how much, until when", () => {

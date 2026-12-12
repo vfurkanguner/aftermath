@@ -1,0 +1,366 @@
+import { ProviderError, type CloudProvider, type CreateSpec, type Created, type HostRef, type Woken } from "./provider.js";
+
+/*
+ * Hetzner Cloud (the owner's choice, 2026-12-12), over its REST API with the Worker's
+ * `HETZNER_TOKEN`. Hetzner bills a stopped server in full, so a host is:
+ *
+ * - a **Volume** (`am-<host id>`): the data dir — code, chats, the host's Noise identity, its
+ *   secrets and control token. Kept while asleep (only it is billed then).
+ * - a **Primary IPv4** (`auto_delete: false`): the public address, kept across wakes, so clients
+ *   dial the same name. Billed whether assigned or not (about €0.50 a month).
+ * - while awake, a **Server** on the OS image, booted by cloud-init (`cloudInit`): mounts the
+ *   volume, runs the Aftermath image in Docker with its data dir there, and Caddy for TLS.
+ *
+ * Sleep shuts the server down and deletes it (the volume and address detach and stay). Wake makes a
+ * new server on them: about a minute. Every resource carries the label `aftermath-host=<id>`, so
+ * each step first looks for what an earlier, interrupted attempt made (idempotent retries), and a
+ * failed creation or wake deletes what it half made.
+ *
+ * Hetzner has no volume snapshots: `snapshot` images the running server (its system disk, not the
+ * volume's data). Backups of the volume are the host's own job (spec phase 5).
+ */
+
+export const HETZNER_API = "https://api.hetzner.cloud/v1";
+export const HOST_LABEL = "aftermath-host";
+/** 4 vCPU / 8 GB x86, in order: AMD (every location), then Intel/AMD cost-optimized (EU). */
+export const DEFAULT_SERVER_TYPES = ["cpx32", "cx33"];
+/** EU first (the default is the first), then US. */
+export const DEFAULT_LOCATIONS = ["fsn1", "nbg1", "hel1", "ash", "hil"];
+/** Ubuntu with Docker preinstalled (a Hetzner app image). */
+export const DEFAULT_OS_IMAGE = "docker-ce";
+/** Errors that mean "this server type is not available here now": try the next type. */
+const UNAVAILABLE = new Set(["resource_unavailable", "placement_error", "server_type_unavailable"]);
+/** Errors worth retrying as they are. */
+const TRANSIENT = new Set(["locked", "conflict", "rate_limit_exceeded", "unavailable", "timeout"]);
+const TRIES = 4;
+const ACTION_WAIT_MS = 60_000;
+const SHUTDOWN_WAIT_MS = 30_000;
+
+export interface HetznerOptions {
+  token: string;
+  fetch: typeof fetch;
+  /** Comma-separated (`HETZNER_SERVER_TYPES`). */
+  serverTypes?: string | undefined;
+  /** Comma-separated (`HETZNER_LOCATIONS`). */
+  locations?: string | undefined;
+  osImage?: string | undefined;
+  /** `CLOUD_HOST_DOMAIN`: public names are `<ip with dashes>.<domain>` (e.g. sslip.io). */
+  hostDomain?: string | undefined;
+  /** Waits between polls and retries (tests pass a no-op). */
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** A Hetzner API error: its `code` decides retry, fallback or failure. */
+export class HetznerError extends ProviderError {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface Action {
+  id: number;
+  status: "running" | "success" | "error";
+  error?: { code: string; message: string } | null;
+}
+interface Volume {
+  id: number;
+  /** Deprecated in favour of `assignee`; read both. */
+  server?: number | null;
+  assignee?: { id: number } | null;
+}
+const attachedTo = (v: Volume): number | null => v.assignee?.id ?? v.server ?? null;
+interface PrimaryIp {
+  id: number;
+  ip: string;
+  assignee_id: number | null;
+}
+interface Server {
+  id: number;
+  status: string;
+  public_net?: { ipv4?: { ip: string } | null } | null;
+}
+
+const list = (value: string | undefined, fallback: string[]): string[] => {
+  const items = (value ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+  return items.length > 0 ? items : fallback;
+};
+
+/** Single-quoted for a shell; the values are ours (ids, URLs, image refs) but quoted all the same. */
+const sq = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * The server's cloud-init script. `secret` is given only on the host's first boot: it is written
+ * to the volume (the container's secrets dir, 0600, owned by its user) and never again; a server
+ * made at a later wake reads it there. Nothing secret goes into the container's environment.
+ */
+export const cloudInit = (o: { volumeId: string; image: string; publicHost: string; env: Record<string, string>; secret?: Record<string, string> }): string => {
+  const envFlags = Object.entries({ ...o.env, AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: o.publicHost, AFTERMATH_DIRECT_TRUST_PROXY: "1" })
+    .filter(([k]) => ENV_NAME.test(k))
+    .map(([k, v]) => `-e ${k}=${sq(v)}`)
+    .join(" ");
+  const secrets = Object.entries(o.secret ?? {})
+    .filter(([k]) => ENV_NAME.test(k))
+    .map(([k, v]) => {
+      const file = `$SECRETS/${k.toLowerCase().replace(/^aftermath_/, "").replace(/_/g, "-")}`;
+      return `[ -e ${file} ] || { umask 077; printf %s ${sq(v)} > ${file}; chown 1000:1000 ${file}; chmod 600 ${file}; }`;
+    });
+  return [
+    "#!/bin/bash",
+    "# Aftermath cloud host (Cloud 3): written by the control plane; runs once per server.",
+    "set -euo pipefail",
+    `DEV=/dev/disk/by-id/scsi-0HC_Volume_${o.volumeId}`,
+    "MNT=/mnt/aftermath",
+    'for i in $(seq 90); do [ -e "$DEV" ] && break; sleep 2; done',
+    // A new volume has no filesystem yet: make one (never on a volume that has one).
+    'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"',
+    'mkdir -p "$MNT" && mount -o discard,defaults "$DEV" "$MNT"',
+    'mkdir -p "$MNT/home" "$MNT/caddy" && chown 1000:1000 "$MNT/home"',
+    'SECRETS="$MNT/home/.aftermath/secrets"',
+    'install -d -m 700 -o 1000 -g 1000 "$MNT/home/.aftermath" "$SECRETS"',
+    ...secrets,
+    // The server's own access token (the headless entry needs one): made once, kept on the volume.
+    '[ -e "$SECRETS/token" ] || { umask 077; openssl rand -hex 32 > "$SECRETS/token"; chown 1000:1000 "$SECRETS/token"; chmod 600 "$SECRETS/token"; }',
+    "docker network create aftermath >/dev/null 2>&1 || true",
+    `docker pull ${sq(o.image)}`,
+    `docker run -d --name aftermath --restart unless-stopped --network aftermath -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
+    // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
+    // A bare IP gets no public certificate: Caddy's own then (clients pin the host's Noise key anyway).
+    `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""}`,
+    "",
+  ].join("\n");
+};
+
+export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
+  const serverTypes = list(opts.serverTypes, DEFAULT_SERVER_TYPES);
+  const locations = list(opts.locations, DEFAULT_LOCATIONS);
+  const osImage = opts.osImage?.trim() || DEFAULT_OS_IMAGE;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+
+  /** One API call; transient errors are retried with backoff. 404 on a DELETE is success. */
+  const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+    for (let attempt = 1; ; attempt++) {
+      let response: Response;
+      try {
+        response = await opts.fetch(`${HETZNER_API}${path}`, {
+          method,
+          headers: { authorization: `Bearer ${opts.token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      } catch {
+        if (attempt < TRIES) {
+          await sleep(1000 * attempt);
+          continue;
+        }
+        throw new HetznerError(0, "network", "Hetzner Cloud did not answer.");
+      }
+      if (response.status === 204 || (method === "DELETE" && response.status === 404)) return undefined as T;
+      const parsed = (await response.json().catch(() => null)) as ({ error?: { code?: string; message?: string } } & Record<string, unknown>) | null;
+      if (response.ok) return parsed as T;
+      const code = parsed?.error?.code ?? `http_${response.status}`;
+      if ((TRANSIENT.has(code) || response.status >= 500) && attempt < TRIES) {
+        await sleep(1000 * attempt);
+        continue;
+      }
+      // Hetzner's messages name the resource and the reason; never the token.
+      throw new HetznerError(response.status, code, `Hetzner Cloud: ${parsed?.error?.message ?? `HTTP ${response.status}`} (${code}).`);
+    }
+  };
+
+  /** Waits for an action to end; an action that failed is an error. */
+  const settle = async (action: Action | null | undefined, waitMs = ACTION_WAIT_MS): Promise<void> => {
+    if (action == null) return;
+    const deadline = now() + waitMs;
+    let current = action;
+    while (current.status === "running") {
+      if (now() >= deadline) throw new ProviderError("Hetzner Cloud is still working on it; try again in a minute.");
+      await sleep(1000);
+      current = (await api<{ action: Action }>("GET", `/actions/${current.id}`)).action;
+    }
+    if (current.status === "error") throw new HetznerError(422, current.error?.code ?? "action_failed", `Hetzner Cloud: ${current.error?.message ?? "the action failed"}.`);
+  };
+
+  const selector = (hostId: string) => `label_selector=${encodeURIComponent(`${HOST_LABEL}==${hostId}`)}`;
+  const find = async <T>(kind: "servers" | "volumes" | "primary_ips" | "images", hostId: string, extra = ""): Promise<T[]> =>
+    (await api<Record<string, T[]>>("GET", `/${kind}?${selector(hostId)}${extra}`))[kind] ?? [];
+  const labels = (hostId: string) => ({ [HOST_LABEL]: hostId });
+  const name = (hostId: string) => `am-${hostId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 63);
+  const publicHostOf = (ip: string): string => (opts.hostDomain?.trim() ? `${ip.replace(/[.:]/g, "-")}.${opts.hostDomain.trim()}` : ip);
+
+  const ensureVolume = async (hostId: string, location: string, sizeGb: number): Promise<Volume> => {
+    const [had] = await find<Volume>("volumes", hostId);
+    if (had !== undefined) return had;
+    const made = await api<{ volume: Volume; action: Action }>("POST", "/volumes", { name: name(hostId), size: sizeGb, location, labels: labels(hostId), automount: false });
+    await settle(made.action);
+    return made.volume;
+  };
+
+  const ensureIp = async (hostId: string, location: string): Promise<PrimaryIp> => {
+    const [had] = await find<PrimaryIp>("primary_ips", hostId);
+    if (had !== undefined) return had;
+    return (
+      await api<{ primary_ip: PrimaryIp }>("POST", "/primary_ips", {
+        name: name(hostId),
+        type: "ipv4",
+        location,
+        assignee_type: "server",
+        auto_delete: false,
+        labels: labels(hostId),
+      })
+    ).primary_ip;
+  };
+
+  /** A server on the host's volume and address; an earlier attempt's server is reused. */
+  const ensureServer = async (
+    hostId: string,
+    location: string,
+    volume: Volume,
+    ip: PrimaryIp,
+    image: string,
+    env: Record<string, string>,
+    secret?: Record<string, string>,
+  ): Promise<Woken> => {
+    const publicHost = publicHostOf(ip.ip);
+    const [had] = await find<Server>("servers", hostId);
+    if (had !== undefined) return { machineId: String(had.id), publicHost };
+    const userData = cloudInit({ volumeId: String(volume.id), image, publicHost, env, ...(secret === undefined ? {} : { secret }) });
+    let lastUnavailable: HetznerError | undefined;
+    for (const serverType of serverTypes) {
+      try {
+        const made = await api<{ server: Server; action: Action }>("POST", "/servers", {
+          name: name(hostId),
+          server_type: serverType,
+          image: osImage,
+          location,
+          volumes: [volume.id],
+          automount: false,
+          user_data: userData,
+          labels: labels(hostId),
+          public_net: { enable_ipv4: true, enable_ipv6: false, ipv4: ip.id },
+          start_after_create: true,
+        });
+        await settle(made.action);
+        return { machineId: String(made.server.id), publicHost };
+      } catch (error) {
+        if (error instanceof HetznerError && UNAVAILABLE.has(error.code)) {
+          lastUnavailable = error;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new ProviderError(
+      `No server of the sizes ${serverTypes.join(", ")} is available in ${location} right now (${lastUnavailable?.code ?? "unavailable"}). Try again later.`,
+    );
+  };
+
+  /** Shuts every server of the host down (briefly) and deletes it; volume and address stay. */
+  const removeServers = async (hostId: string): Promise<void> => {
+    for (const server of await find<Server>("servers", hostId)) {
+      if (server.status === "running") {
+        // A clean shutdown first (the volume's filesystem), bounded: then the delete powers it off.
+        const shut = await api<{ action: Action }>("POST", `/servers/${server.id}/actions/shutdown`).catch(() => null);
+        if (shut !== null) await settle(shut.action, SHUTDOWN_WAIT_MS).catch(() => undefined);
+        const deadline = now() + SHUTDOWN_WAIT_MS;
+        while (now() < deadline) {
+          const current = await api<{ server: Server }>("GET", `/servers/${server.id}`).catch(() => null);
+          if (current === null || current.server.status === "off") break;
+          await sleep(2000);
+        }
+      }
+      const deleted = await api<{ action: Action } | undefined>("DELETE", `/servers/${server.id}`);
+      await settle(deleted?.action);
+    }
+  };
+
+  /** Deletes everything the host has (servers, volume, address, snapshots); what is gone is skipped. */
+  const removeAll = async (hostId: string): Promise<void> => {
+    await removeServers(hostId);
+    for (const volume of await find<Volume>("volumes", hostId)) {
+      if (attachedTo(volume) !== null) await settle((await api<{ action: Action }>("POST", `/volumes/${volume.id}/actions/detach`)).action);
+      await api("DELETE", `/volumes/${volume.id}`);
+    }
+    for (const ip of await find<PrimaryIp>("primary_ips", hostId)) {
+      if (ip.assignee_id !== null) await settle((await api<{ action: Action }>("POST", `/primary_ips/${ip.id}/actions/unassign`)).action);
+      await api("DELETE", `/primary_ips/${ip.id}`);
+    }
+    for (const image of await find<{ id: number }>("images", hostId, "&type=snapshot")) await api("DELETE", `/images/${image.id}`);
+  };
+
+  const wrap = <T>(work: () => Promise<T>): Promise<T> =>
+    work().catch((error: unknown) => {
+      throw error instanceof ProviderError ? error : new ProviderError("Hetzner Cloud could not do that.");
+    });
+
+  return {
+    name: "hetzner",
+    regions: locations,
+
+    create: (spec: CreateSpec): Promise<Created> =>
+      wrap(async () => {
+        try {
+          const volume = await ensureVolume(spec.hostId, spec.region, spec.size.diskGb);
+          const ip = await ensureIp(spec.hostId, spec.region);
+          const server = await ensureServer(spec.hostId, spec.region, volume, ip, spec.image, spec.env, spec.secret);
+          return { machineId: server.machineId, volumeId: String(volume.id), publicHost: server.publicHost };
+        } catch (error) {
+          // Nothing half-made is left behind (and billed): the host is created again from scratch.
+          await removeAll(spec.hostId).catch(() => undefined);
+          throw error;
+        }
+      }),
+
+    start: (host: HostRef, image: string): Promise<Woken> =>
+      wrap(async () => {
+        const [volume] = await find<Volume>("volumes", host.hostId);
+        if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
+        const ip = await ensureIp(host.hostId, host.region);
+        try {
+          return await ensureServer(host.hostId, host.region, volume, ip, image, host.env);
+        } catch (error) {
+          // A server that was half made is removed; the volume and address stay for the retry.
+          await removeServers(host.hostId).catch(() => undefined);
+          throw error;
+        }
+      }),
+
+    stop: (host: HostRef): Promise<{ machineId: string | null }> =>
+      wrap(async () => {
+        await removeServers(host.hostId);
+        return { machineId: null };
+      }),
+
+    update: (host: HostRef, image: string): Promise<Woken> =>
+      wrap(async () => {
+        // A server's boot script cannot change: a new image is a new server on the same volume.
+        await removeServers(host.hostId);
+        const [volume] = await find<Volume>("volumes", host.hostId);
+        if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
+        return ensureServer(host.hostId, host.region, volume, await ensureIp(host.hostId, host.region), image, host.env);
+      }),
+
+    snapshot: (host: HostRef): Promise<{ snapshotId: string }> =>
+      wrap(async () => {
+        const [server] = await find<Server>("servers", host.hostId);
+        if (server === undefined) throw new ProviderError("Wake it first: Hetzner Cloud snapshots a running server.");
+        const made = await api<{ image: { id: number }; action: Action }>("POST", `/servers/${server.id}/actions/create_image`, {
+          type: "snapshot",
+          description: `${name(host.hostId)} ${new Date(now()).toISOString()}`,
+          labels: labels(host.hostId),
+        });
+        return { snapshotId: String(made.image.id) };
+      }),
+
+    destroy: (host: HostRef): Promise<void> => wrap(() => removeAll(host.hostId)),
+  };
+};

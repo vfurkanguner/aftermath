@@ -54,6 +54,10 @@ CREATE TABLE cloud_hosts (
   control_hash TEXT NOT NULL,
   -- The `seq` of the last heartbeat whose spend was counted (a resent one is not counted again).
   spend_seq INTEGER NOT NULL DEFAULT 0,
+  -- The auth Worker's URL the host was made with (a server made at wake gets it again).
+  auth_url TEXT NOT NULL DEFAULT '',
+  -- Until when its asleep (storage-only) time has been counted.
+  asleep_counted_at INTEGER,
   created_by TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
@@ -70,8 +74,10 @@ CREATE TABLE cloud_snapshots (
 );
 CREATE INDEX cloud_snapshots_host ON cloud_snapshots(host_id, created_at);
 
--- Host time, per host and UTC day (`YYYY-MM-DD`), counted from the host's own heartbeats. The
--- owner is copied in, so a removed host's time still counts toward its owner's usage.
+-- Host time, per host and UTC day (`YYYY-MM-DD`): `seconds` running (a server exists and reports),
+-- counted from the host's own heartbeats; `asleep_seconds` asleep (only its volume is kept and
+-- billed), counted by the tick. The owner is copied in, so a removed host's time still counts
+-- toward its owner's usage.
 CREATE TABLE cloud_host_time (
   owner_kind TEXT NOT NULL,
   owner_id TEXT NOT NULL,
@@ -79,6 +85,9 @@ CREATE TABLE cloud_host_time (
   host_name TEXT NOT NULL,
   day TEXT NOT NULL,
   seconds INTEGER NOT NULL,
+  asleep_seconds INTEGER NOT NULL DEFAULT 0,
+  -- The data volume's size, for storage GB-hours.
+  disk_gb INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (host_id, day)
 );
 CREATE INDEX cloud_host_time_owner ON cloud_host_time(owner_kind, owner_id, day);

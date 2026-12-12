@@ -121,6 +121,11 @@ describe("Cloud 3: the host's control client", () => {
     expect(env).toEqual({ PATH: "/bin" });
     takeControlToken({});
     expect(controlToken()).toBeUndefined();
+    // A managed host's first boot wrote it to the secrets folder: read from there.
+    takeControlToken({}, () => " from-file ");
+    expect(controlToken()).toBe("from-file");
+    takeControlToken({ AFTERMATH_CONTROL_TOKEN: "env-wins" }, () => "from-file");
+    expect(controlToken()).toBe("env-wins");
   });
 
   test("activity that cannot be read counts as active (never sleep a host by mistake)", async () => {

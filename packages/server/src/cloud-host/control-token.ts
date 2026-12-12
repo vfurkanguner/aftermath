@@ -9,11 +9,18 @@ export const CONTROL_TOKEN_ENV = "AFTERMATH_CONTROL_TOKEN";
 
 let held: string | undefined;
 
-/** Moves the token out of `env` (headless entry only). */
-export const takeControlToken = (env: NodeJS.ProcessEnv): void => {
+/** The file in the secrets folder a managed host's first boot writes it to (cloud-init, 0600). */
+export const CONTROL_TOKEN_FILE = "control-token";
+
+/**
+ * Moves the token out of `env` (headless entry only); without it there, `fromFile` (the secrets
+ * folder's `control-token`, read with the folder's permission checks) is asked.
+ */
+export const takeControlToken = (env: NodeJS.ProcessEnv, fromFile?: () => string | undefined): void => {
   const value = env[CONTROL_TOKEN_ENV]?.trim();
   delete env[CONTROL_TOKEN_ENV];
-  held = value === undefined || value === "" ? undefined : value;
+  const chosen = value === undefined || value === "" ? fromFile?.()?.trim() : value;
+  held = chosen === undefined || chosen === "" ? undefined : chosen;
 };
 
 export const controlToken = (): string | undefined => held;

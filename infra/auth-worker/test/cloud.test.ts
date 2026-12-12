@@ -44,7 +44,7 @@ const world = async () => {
   };
   const host = async (id: string, user: User = ada) => ((await (await api(user, `/cloud/hosts/${id}`)).json()) as { host: Host }).host;
   /** The control token the provider was given for the n-th created machine. */
-  const controlToken = (n = 0) => [...fake.machines.values()][n]!.spec.secret.AFTERMATH_CONTROL_TOKEN!;
+  const controlToken = (n = 0) => fake.specs()[n]!.secret.AFTERMATH_CONTROL_TOKEN!;
   /** A heartbeat; one carrying spend gets the next `seq` unless the test gives one. */
   let seq = 0;
   const beat = (token: string, body: Record<string, unknown> = { active: false }) => {
@@ -73,7 +73,7 @@ describe("cloud hosts: lifecycle", () => {
     const { res, host } = await t.create();
     expect(res.status).toBe(201);
     expect(host).toMatchObject({ state: "waking", endpoint: null, image: IMAGE, updateAvailable: false, role: "owner" });
-    const machine = [...t.fake.machines.values()][0]!;
+    const machine = { spec: t.fake.specs()[0]! };
     expect(machine.spec.env).toEqual({ AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: host.hostId, AFTERMATH_AUTH_URL: "https://auth.example.test" });
     expect(machine.spec.region).toBe("fra");
     expect(machine.spec.size).toEqual({ cpus: 4, memoryMb: 8192, diskGb: 40 });
@@ -106,7 +106,9 @@ describe("cloud hosts: lifecycle", () => {
     await t.tick();
     expect(await t.host(host.hostId)).toMatchObject({ state: "asleep", endpoint: null });
     expect(t.fake.calls.map((c) => c.op)).toEqual(["create", "stop"]);
-    expect(t.fake.machines.size).toBe(1);
+    // Asleep: the server is gone, the volume (its disk) is kept.
+    expect(t.fake.servers.size).toBe(0);
+    expect(t.fake.volumes.size).toBe(1);
 
     // Listing it, reading it and more ticks never start it.
     await t.api(t.ada, "/cloud/hosts");
@@ -117,7 +119,7 @@ describe("cloud hosts: lifecycle", () => {
 
     const woken = (await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST")).json()) as { host: Host };
     expect(woken.host.state).toBe("waking");
-    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-1" });
+    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-2", image: IMAGE });
     await awake(t);
     expect((await t.host(host.hostId)).state).toBe("running");
   });
@@ -196,7 +198,7 @@ describe("cloud hosts: lifecycle", () => {
     expect((await t.host(host.hostId)).updateAvailable).toBe(true);
 
     await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
-    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-1", image: "registry.example.test/aftermath-host:2026.12.2" });
+    expect(t.fake.calls.at(-1)).toEqual({ op: "start", id: "m-3", image: "registry.example.test/aftermath-host:2026.12.2" });
     expect((await t.host(host.hostId)).updateAvailable).toBe(false);
 
     const hosts = ((await (await t.api(t.ada, "/cloud/hosts")).json()) as { hosts: Host[] }).hosts;
@@ -204,7 +206,7 @@ describe("cloud hosts: lifecycle", () => {
     expect(second.updateAvailable).toBe(true);
     const updated = ((await (await t.api(t.ada, `/cloud/hosts/${second.hostId}/update`, "POST")).json()) as { host: Host }).host;
     expect(updated).toMatchObject({ state: "waking", updateAvailable: false });
-    expect(t.fake.calls.at(-1)).toEqual({ op: "update", id: "m-2", image: "registry.example.test/aftermath-host:2026.12.2" });
+    expect(t.fake.calls.at(-1)).toEqual({ op: "update", id: "m-4", image: "registry.example.test/aftermath-host:2026.12.2" });
   });
 
   it("snapshots its disk and removes it with its volume; a removed host's control token stops working", async () => {
@@ -219,7 +221,8 @@ describe("cloud hosts: lifecycle", () => {
     expect((await t.beat(token)).status).toBe(410);
     t.fake.failing.delete("destroy");
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(204);
-    expect(t.fake.machines.size).toBe(0);
+    expect(t.fake.servers.size).toBe(0);
+    expect(t.fake.volumes.size).toBe(0);
     expect((await t.beat(token)).status).toBe(401);
   });
 
@@ -443,5 +446,46 @@ describe("cloud teams: consent", () => {
     await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "admin" });
     expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "DELETE")).status).toBe(204);
     expect((await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(404);
+  });
+});
+
+describe("cloud hosts: what a sleeping host costs", () => {
+  it("usage counts running hours and, while asleep, storage only (volume GB-hours)", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true });
+    for (let i = 0; i < 30; i++) {
+      t.w.advance(60);
+      await t.beat(t.controlToken(), { active: true });
+    }
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    for (let i = 0; i < 24; i++) {
+      t.w.advance(5 * 60);
+      await t.tick();
+    }
+    type Usage = { total: { hours: number; asleepHours: number; storageGbHours: number }; hosts: { asleepHours: number; storageGbHours: number }[] };
+    const usage = (await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 86400)}`)).json()) as Usage;
+    expect(usage.total.hours).toBe(0.5);
+    expect(usage.total.asleepHours).toBe(2);
+    expect(usage.total.storageGbHours).toBe(80);
+    // Waking ends the storage-only time.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    t.w.advance(5 * 60);
+    await t.tick();
+    expect(((await (await t.api(t.ada, `/cloud/usage?from=${dayOf(t.w.nowS() - 86400)}`)).json()) as Usage).total.asleepHours).toBe(2);
+  });
+
+  it("a wake that never reports in has its server removed (no billing for a host that cannot boot)", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    expect(t.fake.servers.size).toBe(1);
+    t.w.advance(11 * 60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "wake_failed", stateDetail: "It did not start within 10 minutes." });
+    expect(t.fake.servers.size).toBe(0);
+    expect(t.fake.volumes.size).toBe(1);
+    // Try again: a new server on the same volume.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    expect(t.fake.servers.size).toBe(1);
   });
 });

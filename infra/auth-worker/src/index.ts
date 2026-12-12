@@ -1,6 +1,6 @@
 import { cleanup, handle } from "./app.js";
 import { cloudTick } from "./cloud/hosts.js";
-import { providerFromEnv } from "./cloud/provider.js";
+import { providerFromEnv } from "./cloud/setup.js";
 import type { Env } from "./env.js";
 
 /** The Worker: requests go to `app.ts`; the daily cron runs the cleanup, the 5-minute one the cloud tick. */

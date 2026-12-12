@@ -273,7 +273,7 @@ export const MACHINES_COPY = {
   kinds: { "this-mac": "This Mac", mac: "Mac", cloud: "Cloud host", server: "Own server" },
   states: { working: "Working", waiting: "Waiting for you", done: "Done", asleep: "Asleep", offline: "Offline", unknown: "Unknown" },
   stateHints: {
-    asleep: "Asleep to save cost. Opening it wakes it.",
+    asleep: "Asleep to save cost. Opening it wakes it (about a minute).",
     unknown: "Not reached from here yet.",
     offline: "Reached before, not reachable now.",
   },
@@ -314,7 +314,7 @@ export const MACHINES_COPY = {
   cloud: {
     wake: "Wake",
     retry: "Try again",
-    states: { waking: "Waking…", running: "Awake", asleep: "Asleep", wake_failed: "Didn't wake", failed: "Not created", removing: "Being removed" },
+    states: { waking: "Waking — about a minute", running: "Awake", asleep: "Asleep", wake_failed: "Didn't wake", failed: "Not created", removing: "Being removed" },
     wakeFailed: "It didn't wake: {detail}",
     limitAll: "Spend limit reached ({period}: ${spent} of ${limit}). New runs wait until {resets}.",
     limitMember: "A member's spend limit is reached ({period}). Their new runs wait until {resets}.",

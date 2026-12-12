@@ -167,7 +167,7 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume. |
 | `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
-| `POST /cloud/hosts/<id>/snapshot` | owner/admin | A volume snapshot at the provider. |
+| `POST /cloud/hosts/<id>/snapshot` | owner/admin | A snapshot at the provider (Hetzner: an image of the running server's system disk; Hetzner has no volume snapshots). |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
 | `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
 | `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
@@ -195,10 +195,78 @@ Agent credentials are the user's or team's own API key, stored sealed on their h
 is what that key spent, as the host reports it. Aftermath does not resell usage.
 
 Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host),
-`CLOUD_IDLE_MINUTES` (default for new hosts, 30). The provider's API token is a Worker secret
-named by its adapter. **No provider adapter yet**: until one is written and its secret set, the
-cloud routes answer 503 `cloud_not_set_up` and the cron does nothing. Migrate with
-`npm run migrate` (applies `0002_cloud.sql`).
+`CLOUD_IDLE_MINUTES` (default for new hosts, 30). Without a provider token the cloud routes answer
+503 `cloud_not_set_up` and the cron does nothing. Migrate with `npm run migrate` (applies
+`0002_cloud.sql`).
+
+### Hetzner Cloud (the provider)
+
+The owner chose Hetzner Cloud (2026-12-12; `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`).
+Hetzner bills a stopped server in full, so **asleep means no server**: `src/cloud/hetzner.ts`.
+
+| Resource | Name / label | Lives | Billed |
+| --- | --- | --- | --- |
+| Volume (40 GB, ext4 made on first boot) | `am-<host id>`, `aftermath-host=<host id>` | from creation to removal | always (per GB-month) |
+| Primary IPv4 (`auto_delete: false`) | same | from creation to removal | always (about €0.50 a month) |
+| Server (`cpx32`, else `cx33`) on `docker-ce` | same | while awake | per hour |
+| Snapshot images | same label | until the host is removed | per GB-month |
+
+- **Create**: volume, address, then a server on them. Its cloud-init script mounts the volume as the
+  container's home (data dir, Noise identity, secrets), writes the control token there once (first
+  boot only: it is never in the container's environment), makes the server's access token once, and
+  runs the Aftermath image plus Caddy for TLS (its certificates on the volume too).
+- **Sleep**: shut the server down (bounded), delete it. The volume and address detach and stay.
+- **Wake** (about a minute): a new server on the same volume and address, on the current
+  `CLOUD_IMAGE`, without the control token (it is on the volume). Same host id, same Noise key,
+  same address: clients see the same host.
+- **Update**: a new server on the new image (a server's boot script cannot change).
+- **Remove**: servers, volume (detached first), address (unassigned first) and snapshots.
+- Every step looks for what an interrupted earlier attempt made (by label) before making anything,
+  so retries never duplicate; a failed creation removes everything it made; a failed wake removes
+  its half-made server and keeps the volume. `locked`, `conflict`, `rate_limit_exceeded` and 5xx are
+  retried (4 tries, backoff). A sold-out server type (`resource_unavailable`, `placement_error`)
+  falls to the next type; none left: "No server of the sizes … is available in fsn1 right now".
+- A wake that never reports in within 10 minutes has its server removed by the cron (a host that
+  cannot boot does not bill), and the apps offer Try again.
+- Usage counts running hours (servers) and, while asleep, storage only: `asleepHours` and
+  `storageGbHours` (volume size × asleep hours) in `GET /cloud/usage`.
+
+| Name | Kind | What |
+| --- | --- | --- |
+| `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. |
+| `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
+| `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
+| `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |
+| `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate. Unset: clients dial the IP and Caddy uses its own certificate (clients pin the host's Noise key either way). |
+| `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
+
+**Exercising the real API by hand** (the unit tests use a fake Hetzner API, `test/fake-hetzner.ts`;
+neither they nor the card runs create real resources). Use a separate Hetzner project; each step
+creates billed resources until the last one removes them.
+
+```sh
+export HCLOUD=https://api.hetzner.cloud/v1 HETZNER_TOKEN=<a token of a throwaway project>
+# 1. Is a 4 vCPU / 8 GB type orderable in fsn1 now?
+curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/server_types?name=cpx32" | jq '.server_types[0].prices[].location'
+# 2. Deploy the Worker with the token and the image, then create a host from a signed-in app
+#    (Settings → Machines) or with an access token:
+npx wrangler secret put HETZNER_TOKEN
+curl -s -X POST -H "Authorization: Bearer <access token>" -H 'content-type: application/json' \
+  -d '{"name":"smoke"}' https://<auth host>/cloud/hosts | jq .host
+# 3. Watch it: a volume, a primary IP and a server labelled with the host id.
+curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/servers?label_selector=aftermath-host" | jq '.servers[] | {id, status, server_type: .server_type.name}'
+# 4. Within a few minutes the host's heartbeat makes it "running"; then sleep, check the server is
+#    gone and the volume kept, wake (about a minute), and remove it.
+curl -s -X POST -H "Authorization: Bearer <access token>" https://<auth host>/cloud/hosts/<id>/sleep | jq .host.state
+curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/volumes?label_selector=aftermath-host" | jq '.volumes[] | {id, server}'
+curl -s -X POST -H "Authorization: Bearer <access token>" https://<auth host>/cloud/hosts/<id>/wake | jq .host.state
+curl -s -X DELETE -H "Authorization: Bearer <access token>" https://<auth host>/cloud/hosts/<id> -o /dev/null -w '%{http_code}\n'
+# 5. Nothing is left (all three lists empty):
+for k in servers volumes primary_ips; do curl -s -H "Authorization: Bearer $HETZNER_TOKEN" "$HCLOUD/$k?label_selector=aftermath-host" | jq ".$k | length"; done
+```
+
+Not yet exercised against the real API: no Hetzner token was available to the card that built it.
+Record the date and the outcome here when it has been.
 
 ## Tests
 

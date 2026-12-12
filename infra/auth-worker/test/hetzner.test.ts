@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vite-plus/test";
+import { cloudInit, hetznerProvider } from "../src/cloud/hetzner.js";
+import { ProviderError, SIZES, type HostRef } from "../src/cloud/provider.js";
+import { providerFromEnv } from "../src/cloud/setup.js";
+import type { Env } from "../src/env.js";
+import { fakeHetzner, TOKEN } from "./fake-hetzner.js";
+
+const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
+const CONTROL = "control-token-abcdefghijklmnopqrstuvwxyz0123";
+const ENV = { AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_HOST_ID: "c-Host_0001", AFTERMATH_AUTH_URL: "https://auth.example.test" };
+
+const setup = (o: { hostDomain?: string; serverTypes?: string } = {}) => {
+  const api = fakeHetzner();
+  let clock = 0;
+  const provider = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async (ms) => void (clock += ms), now: () => clock, ...o });
+  const spec = { hostId: "c-Host_0001", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: { AFTERMATH_CONTROL_TOKEN: CONTROL } };
+  const ref = (machineId: string | null, volumeId: string): HostRef => ({ hostId: spec.hostId, region: "fsn1", size: SIZES.standard!, machineId, volumeId, env: ENV });
+  return { api, provider, spec, ref };
+};
+
+describe("Hetzner Cloud: a host is a volume, an address and (while awake) a server", () => {
+  it("creates a volume, a kept primary IPv4 and a server on them; the control token only goes to the first boot", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    const volume = [...t.api.volumes.values()][0]!;
+    const ip = [...t.api.ips.values()][0]!;
+    const server = [...t.api.servers.values()][0]!;
+    expect(volume).toMatchObject({ size: 40, location: "fsn1", labels: { "aftermath-host": "c-Host_0001" }, server: server.id });
+    expect(ip).toMatchObject({ auto_delete: false, location: "fsn1", assignee_id: server.id });
+    expect(server).toMatchObject({ server_type: "cpx32", location: "fsn1", volumes: [volume.id], name: "am-c-host-0001" });
+    expect(made).toEqual({ machineId: String(server.id), volumeId: String(volume.id), publicHost: ip.ip });
+    expect(server.user_data).toContain(`scsi-0HC_Volume_${volume.id}`);
+    expect(server.user_data).toContain(`printf %s '${CONTROL}' > $SECRETS/control-token`);
+    // Never in the container's environment.
+    expect(server.user_data).not.toMatch(new RegExp(`-e [A-Z_]+='${CONTROL}'`));
+    // The token is sent to Hetzner only as the bearer: never in a body.
+    expect(JSON.stringify(t.api.requests)).not.toContain(TOKEN);
+  });
+
+  it("names the host <ip with dashes>.<domain> when a domain is set, and Caddy gets a public certificate for it", async () => {
+    const t = setup({ hostDomain: "sslip.io" });
+    const made = await t.provider.create(t.spec);
+    expect(made.publicHost).toMatch(/^203-0-113-\d+\.sslip\.io$/);
+    const server = [...t.api.servers.values()][0]!;
+    expect(server.user_data).toContain(`--from '${made.publicHost}' --to aftermath:8443\n`);
+    // A bare IP: Caddy's internal certificate.
+    const bare = setup();
+    await bare.provider.create(bare.spec);
+    expect([...bare.api.servers.values()][0]!.user_data).toContain("--internal-certs");
+  });
+
+  it("falls back to the next server type when one is sold out; none left: a clear error and nothing left behind", async () => {
+    const t = setup();
+    t.api.unavailable.add("cpx32@fsn1");
+    await t.provider.create(t.spec);
+    expect([...t.api.servers.values()][0]!.server_type).toBe("cx33");
+
+    const u = setup();
+    u.api.unavailable.add("cpx32@fsn1").add("cx33@fsn1");
+    const failed = await u.provider.create(u.spec).catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(ProviderError);
+    expect((failed as Error).message).toBe("No server of the sizes cpx32, cx33 is available in fsn1 right now (resource_unavailable). Try again later.");
+    expect([u.api.servers.size, u.api.volumes.size, u.api.ips.size]).toEqual([0, 0, 0]);
+  });
+
+  it("transient errors (locked, rate limit, 5xx) are retried; a create retried after a lost answer makes nothing twice", async () => {
+    const t = setup();
+    t.api.failNext.push({ method: "POST", path: "/volumes", status: 423, code: "locked" }, { method: "POST", path: "/servers", status: 429, code: "rate_limit_exceeded" });
+    const first = await t.provider.create(t.spec);
+    const again = await t.provider.create(t.spec);
+    expect(again).toEqual(first);
+    expect([t.api.servers.size, t.api.volumes.size, t.api.ips.size]).toEqual([1, 1, 1]);
+  });
+
+  it("a creation that fails half-way removes what it made", async () => {
+    const t = setup();
+    t.api.failNext.push({ method: "POST", path: "/servers", status: 422, code: "invalid_input" });
+    await expect(t.provider.create(t.spec)).rejects.toBeInstanceOf(ProviderError);
+    expect([t.api.servers.size, t.api.volumes.size, t.api.ips.size]).toEqual([0, 0, 0]);
+  });
+
+  it("sleep shuts the server down and deletes it; the volume and the address stay (only they are billed)", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    expect(await t.provider.stop(t.ref(made.machineId, made.volumeId))).toEqual({ machineId: null });
+    expect(t.api.servers.size).toBe(0);
+    expect([...t.api.volumes.values()][0]!.server).toBeNull();
+    expect([...t.api.ips.values()][0]!.assignee_id).toBeNull();
+    expect(t.api.requests.map((r) => `${r.method} ${r.path}`)).toContain(`POST /servers/${made.machineId}/actions/shutdown`);
+    // Asleep twice is fine.
+    expect(await t.provider.stop(t.ref(null, made.volumeId))).toEqual({ machineId: null });
+  });
+
+  it("wake makes a new server on the same volume and address, without the control token; a failed wake leaves no server", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    await t.provider.stop(t.ref(made.machineId, made.volumeId));
+    const woken = await t.provider.start(t.ref(null, made.volumeId), `${IMAGE}-next`);
+    const server = [...t.api.servers.values()][0]!;
+    expect(woken).toEqual({ machineId: String(server.id), publicHost: made.publicHost });
+    expect(woken.machineId).not.toBe(made.machineId);
+    expect(server.volumes).toEqual([Number(made.volumeId)]);
+    expect(server.user_data).toContain(`docker pull '${IMAGE}-next'`);
+    expect(server.user_data).not.toContain(CONTROL);
+    // Woken already (a retried wake): the same server.
+    expect(await t.provider.start(t.ref(woken.machineId, made.volumeId), IMAGE)).toEqual(woken);
+
+    await t.provider.stop(t.ref(woken.machineId, made.volumeId));
+    t.api.unavailable.add("cpx32@fsn1").add("cx33@fsn1");
+    await expect(t.provider.start(t.ref(null, made.volumeId), IMAGE)).rejects.toThrow("No server of the sizes");
+    expect(t.api.servers.size).toBe(0);
+    expect(t.api.volumes.size).toBe(1);
+  });
+
+  it("an update is a new server on the new image (a boot script cannot change)", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    const updated = await t.provider.update(t.ref(made.machineId, made.volumeId), `${IMAGE}-2`);
+    expect(t.api.servers.size).toBe(1);
+    expect(updated.machineId).not.toBe(made.machineId);
+    expect([...t.api.servers.values()][0]!.user_data).toContain(`docker pull '${IMAGE}-2'`);
+  });
+
+  it("a snapshot images the running server (Hetzner has no volume snapshots); asleep it asks to wake first", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    const snap = await t.provider.snapshot(t.ref(made.machineId, made.volumeId));
+    expect(t.api.images.get(Number(snap.snapshotId))).toMatchObject({ type: "snapshot", labels: { "aftermath-host": "c-Host_0001" } });
+    await t.provider.stop(t.ref(made.machineId, made.volumeId));
+    await expect(t.provider.snapshot(t.ref(null, made.volumeId))).rejects.toThrow("Wake it first");
+  });
+
+  it("destroy removes server, volume, address and snapshots, and can run again", async () => {
+    const t = setup();
+    const made = await t.provider.create(t.spec);
+    await t.provider.snapshot(t.ref(made.machineId, made.volumeId));
+    await t.provider.destroy(t.ref(made.machineId, made.volumeId));
+    expect([t.api.servers.size, t.api.volumes.size, t.api.ips.size, t.api.images.size]).toEqual([0, 0, 0, 0]);
+    await t.provider.destroy(t.ref(null, made.volumeId));
+  });
+
+  it("is set up from the Worker's env only when HETZNER_TOKEN is set; locations and types come from env", () => {
+    const fetchFn = (() => Promise.reject(new Error("no network"))) as typeof fetch;
+    expect(providerFromEnv({} as Env, fetchFn)).toBeNull();
+    expect(providerFromEnv({ HETZNER_TOKEN: " " } as Env, fetchFn)).toBeNull();
+    const p = providerFromEnv({ HETZNER_TOKEN: "t", HETZNER_LOCATIONS: "nbg1, ash" } as Env, fetchFn)!;
+    expect(p.name).toBe("hetzner");
+    expect(p.regions).toEqual(["nbg1", "ash"]);
+    expect(providerFromEnv({ HETZNER_TOKEN: "t" } as Env, fetchFn)!.regions).toEqual(["fsn1", "nbg1", "hel1", "ash", "hil"]);
+  });
+});
+
+describe("the boot script", () => {
+  it("quotes every value; only well-formed names become env; a filesystem is made only on an empty volume", () => {
+    const script = cloudInit({ volumeId: "42", image: "img:1", publicHost: "h.example", env: { AFTERMATH_HOST_ID: "x'; rm -rf / #", "bad name": "v" } });
+    expect(script).toContain(`-e AFTERMATH_HOST_ID='x'\\''; rm -rf / #'`);
+    expect(script).not.toContain("bad name");
+    expect(script).toContain('blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"');
+    expect(script).not.toContain("control-token");
+    expect(script.startsWith("#!/bin/bash\n")).toBe(true);
+  });
+});

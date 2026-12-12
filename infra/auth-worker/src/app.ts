@@ -1,5 +1,6 @@
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
-import { providerFromEnv, type CloudProvider } from "./cloud/provider.js";
+import type { CloudProvider } from "./cloud/provider.js";
+import { providerFromEnv } from "./cloud/setup.js";
 import { createTeam, joinRoute, listTeams, memberRoute } from "./cloud/teams.js";
 import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";

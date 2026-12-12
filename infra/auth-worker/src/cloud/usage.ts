@@ -70,9 +70,12 @@ export const usage = async (ctx: Ctx): Promise<Response> => {
   const db = ctx.env.DB;
 
   const hosts = await db
-    .prepare("SELECT host_id, MAX(host_name) AS name, SUM(seconds) AS seconds FROM cloud_host_time WHERE owner_kind = ? AND owner_id = ? AND day >= ? GROUP BY host_id ORDER BY host_id")
+    .prepare(
+      `SELECT host_id, MAX(host_name) AS name, SUM(seconds) AS seconds, SUM(asleep_seconds) AS asleep, SUM(asleep_seconds * disk_gb) AS gb_seconds
+       FROM cloud_host_time WHERE owner_kind = ? AND owner_id = ? AND day >= ? GROUP BY host_id ORDER BY host_id`,
+    )
     .bind(owner.kind, owner.id, from)
-    .all<{ host_id: string; name: string; seconds: number }>();
+    .all<{ host_id: string; name: string; seconds: number; asleep: number; gb_seconds: number }>();
   const spend = await db
     .prepare("SELECT host_id, account_id, model, SUM(micro_usd) AS micro FROM cloud_spend WHERE owner_kind = ? AND owner_id = ? AND day >= ? GROUP BY host_id, account_id, model")
     .bind(owner.kind, owner.id, from)
@@ -93,8 +96,22 @@ export const usage = async (ctx: Ctx): Promise<Response> => {
     from,
     to: dayOf(ctx.nowS),
     owner,
-    total: { hours: hours(hosts.results.reduce((n, h) => n + Number(h.seconds), 0)), usd: sum(spend.results) },
-    hosts: hosts.results.map((h) => ({ hostId: h.host_id, name: h.name, hours: hours(h.seconds), usd: sum(byHost.get(h.host_id) ?? []) })),
+    // `hours`: a server ran (billed per hour); `asleepHours`: only the volume was kept;
+    // `storageGbHours`: that volume's size times its asleep hours (billed per GB-month).
+    total: {
+      hours: hours(hosts.results.reduce((n, h) => n + Number(h.seconds), 0)),
+      asleepHours: hours(hosts.results.reduce((n, h) => n + Number(h.asleep), 0)),
+      storageGbHours: hours(hosts.results.reduce((n, h) => n + Number(h.gb_seconds), 0)),
+      usd: sum(spend.results),
+    },
+    hosts: hosts.results.map((h) => ({
+      hostId: h.host_id,
+      name: h.name,
+      hours: hours(h.seconds),
+      asleepHours: hours(h.asleep),
+      storageGbHours: hours(h.gb_seconds),
+      usd: sum(byHost.get(h.host_id) ?? []),
+    })),
     members: [...byMember].map(([accountId, rows]) => ({
       accountId,
       usd: sum(rows),

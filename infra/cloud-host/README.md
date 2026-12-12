@@ -116,8 +116,10 @@ login above is for an own server only.
 
 ## Control plane (managed hosts, Cloud 3)
 
-A managed host gets `AFTERMATH_CONTROL_TOKEN` from the control plane (a provider secret). The
-entry takes it out of the environment at once (nothing it starts inherits it) and, with
+A managed host gets its control token from the control plane. At Hetzner, the first boot of a
+host writes it to `<secrets>/control-token` on the data volume (0600, the container's user), and a
+server made at a later wake reads it there; `AFTERMATH_CONTROL_TOKEN` in the environment also works
+and wins. The entry takes it out of the environment at once (nothing it starts inherits it) and, with
 `AFTERMATH_AUTH_URL` set, reports to `POST /cloud/host/heartbeat` about once a minute: whether a
 turn or card run is running here or a person is using it (a remote call is live, e.g. an
 open window's watch streams, or one ended in the last 5 minutes), and the next scheduled task's

@@ -59,6 +59,19 @@ export interface Env {
   CLOUD_IMAGE?: string;
   /** Minutes without activity before a new cloud host sleeps (default 30). */
   CLOUD_IDLE_MINUTES?: string;
+  /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
+  HETZNER_TOKEN?: string;
+  /** Server types to try in order (comma-separated; a sold-out one falls to the next). */
+  HETZNER_SERVER_TYPES?: string;
+  /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
+  HETZNER_LOCATIONS?: string;
+  /** The servers' OS image (default ubuntu-24.04); the Aftermath image runs on it in Docker. */
+  HETZNER_OS_IMAGE?: string;
+  /**
+   * The suffix of hosts' public names: `<host id>.<suffix>` must resolve to the host's IP (a DNS
+   * record made outside the Worker). Unset: clients dial the IP itself.
+   */
+  CLOUD_HOST_DOMAIN?: string;
 }
 
 const set = (value: string | undefined): value is string => value !== undefined && value.trim() !== "";
