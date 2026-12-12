@@ -97,3 +97,9 @@ export const timeLeft = (closesAt: number, now: number): string => {
   const s = Math.max(0, Math.ceil((closesAt - now) / MS_PER_SECOND));
   return `${Math.floor(s / SECONDS_PER_MINUTE)}:${String(s % SECONDS_PER_MINUTE).padStart(2, "0")}`;
 };
+
+/** The window event a finished Mac pairing sends, so "Other Macs" reads its list again. */
+export const PAIRED_HOSTS_CHANGED = "aftermath:paired-hosts-changed";
+export const announcePairedHostsChanged = (): void => {
+  window.dispatchEvent(new Event(PAIRED_HOSTS_CHANGED));
+};

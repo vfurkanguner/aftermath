@@ -69,6 +69,8 @@ import {
   UI_MS,
 } from "./helpers/phase14";
 import { addProjectRpc, openSettings } from "./helpers/phase9";
+import { openAddMac } from "./helpers/phase14-pairing";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -290,12 +292,8 @@ const openWindow = async (a: Instance): Promise<{ closesAt: number; openedAt: nu
 /** B: Settings → Other Macs → the Connect dialog. */
 const connectDialog = async (inst: Instance): Promise<Locator> => {
   const panel = await openSettings(inst.page, "remote");
-  const section = panel.getByTestId("settings-paired-hosts");
-  await expect(section).toBeVisible({ timeout: UI_MS });
-  await section.getByTestId("remote-add-mac").click();
-  const dialog = inst.page.getByTestId("connect-dialog");
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
-  return dialog;
+  await expect(panel.getByTestId("settings-paired-hosts")).toBeVisible({ timeout: UI_MS });
+  return openAddMac(inst.page, panel);
 };
 
 /**
@@ -339,6 +337,9 @@ const reachCode = async (
   await expect(screen.getByTestId("pairing-match")).toHaveText(COPY_CODES_MATCH);
   const code = (await screen.getByTestId("pairing-code").textContent())?.replace(/\s/g, "") ?? "";
   expect(code).toMatch(CODE);
+  // UI 14: the Add a device stepper follows the pairing (Get it ready, Pick the Mac done).
+  await expect(dialog).toHaveAttribute("data-step", "confirm");
+  await expect(dialog.locator('[data-slot="stepper-step"][data-state="done"]')).toHaveCount(2);
   await screenshot(client.page, t, `${client.name.toLowerCase()}-code`);
   return { screen, code };
 };
@@ -507,7 +508,7 @@ test("discovery-manual-address", async () => {
   await expect(dialog.getByTestId("discovered-host")).toHaveCount(0);
   await expect(dialog.getByTestId("connect-discovered-empty")).toBeVisible();
   await screenshot(b.page, t, "b-nothing-discovered");
-  await dialog.getByTestId("connect-close").click();
+  await dialog.getByTestId("add-device-close").click();
   const result = await pairOwnerMac(t, a, b, host, "address");
   const listed = await rawRpc(b.page, "ListPairedHosts", {});
   evidence(t, { address: `127.0.0.1:${host.port}`, codes: { A: result.codeA, B: result.codeB }, listed });
@@ -553,7 +554,7 @@ test("pairing-owner-mac", async () => {
   expect(result.windowAfter).toBeNull();
 
   // B lists A as paired.
-  await b.page.getByTestId("connect-close").click();
+  await b.page.getByTestId("add-device-close").click();
   const paired = b.page.locator(`[data-testid="paired-host-row"][data-host-id="${host.hostId}"]`);
   await expect(paired).toBeVisible({ timeout: UI_MS });
   await expect(paired.getByTestId("paired-host-name")).toHaveText(host.hostName);
@@ -778,7 +779,7 @@ test("pairing-revoked-owner-stays-dead", async () => {
   await signInOwner(b);
   const host = await turnOn(a);
   await pairOwnerMac(t, a, b, host, "address");
-  await b.page.getByTestId("connect-close").click();
+  await b.page.getByTestId("add-device-close").click();
   const oldDevice = deviceKeyOf(b, host.hostId);
   const probe = (device: { deviceId: string; deviceKey: KeyObject }) =>
     lanRequest(host.port, SIGNED_PROBE_PATH, { headers: signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH }) }).then((r) => r.status);
@@ -827,7 +828,7 @@ test("pairing-identity-changed-refused", async () => {
   await signInOwner(b);
   const host = await turnOn(a);
   await pairOwnerMac(t, a, b, host, "address");
-  await b.page.getByTestId("connect-close").click();
+  await b.page.getByTestId("add-device-close").click();
   const pinSql = `SELECT host_id AS hostId, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed FROM paired_hosts`;
   const pinBefore = query(join(b.dataDir, DB_FILE), pinSql);
 
@@ -1148,7 +1149,7 @@ test("pairing-person-ayse", async () => {
   // Ayşe pairs a second time: the verified `sub` matches her account, so no choice; her grant shows
   // ticked (already granted) and the new device lands on the same account. Her first device holds
   // an open stream meanwhile: the grant this pairing adds reaches it as `access-changed` (review M6).
-  await c.page.getByTestId("connect-close").click();
+  await c.page.getByTestId("add-device-close").click();
   const firstDevice = deviceKeyOf(c, host.hostId);
   const session = await remoteSession({ port: host.port, hostId: host.hostId, device: firstDevice });
   const self = session.stream("WatchRemoteSelf", {});
@@ -1324,7 +1325,7 @@ test("pairing-deny-and-timeout", async () => {
   await expect(prompt).toBeHidden({ timeout: UI_MS });
   await screenshot(c.page, t, "c-denied");
   const afterDeny = { pinsOnC: pinsOf(c), devicesOnA: query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`), accountsOnA: query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`) };
-  await c.page.getByTestId("connect-close").click();
+  await c.page.getByTestId("add-device-close").click();
   await rawRpc(a.page, "ClosePairingWindow", {});
   await remoteHost(a.page, (h) => h.pairing === null);
 
@@ -1602,6 +1603,77 @@ test("pairing-unreachable-says-why", async () => {
   await expect(b.page.getByTestId("pairing-open-local-network")).toHaveText(COPY_OPEN_LOCAL_NETWORK);
   await screenshot(b.page, t, "b-unreachable");
   evidence(t, { address: `127.0.0.1:${port}`, result: await result.textContent() });
+});
+
+// ---------------------------------------------------------------- UI 14: one guided flow, staged fixes
+
+test("ui14-unreachable-host-staged-fixes", async () => {
+  // UI 14: an unreachable Mac shows the staged checks, most likely cause first (refused: remote access
+  // on the other Mac), each with its fix; Try again dials again; "Type an address" goes back to the
+  // address field. Screenshots in every theme.
+  const t = "ui14-unreachable-host-staged-fixes";
+  await startAuth();
+  const b = await launch("B", testType());
+  await signInOwner(b);
+  const port = await closedPort();
+  const dialog = await connectDialog(b);
+  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
+  await dialog.getByTestId("connect-address").fill(`127.0.0.1:${port}`);
+  await dialog.getByTestId("connect-address-go").click();
+  const screen = b.page.getByTestId("pairing-screen");
+  await expect(screen).toHaveAttribute("data-phase", "failed", { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "find");
+  const checks = dialog.getByTestId("pairing-check");
+  await expect(checks).toHaveCount(5);
+  await expect(checks.first()).toHaveAttribute("data-check", "remote-on");
+  await expect(checks.first()).toHaveAttribute("data-status", "fail");
+  expect(await checks.evaluateAll((els) => els.map((e) => e.getAttribute("data-check")))).toEqual(["remote-on", "firewall", "local-network", "wifi", "tailscale"]);
+  await expect(dialog.getByTestId("pairing-check-fix")).toHaveCount(5);
+  await expect(dialog.getByTestId("pairing-result")).not.toContainText(COPY_ACCEPTING);
+  for (const theme of DS_THEMES) {
+    await applyTheme(b.page, theme);
+    await screenshot(b.page, t, `b-unreachable-${theme.id}`);
+  }
+  await applyTheme(b.page, DS_THEMES[0]);
+  // Try again: a fresh attempt at the same address (it fails the same way).
+  await dialog.getByTestId("pairing-retry").click();
+  await expect(screen).toHaveAttribute("data-phase", "failed", { timeout: UI_MS });
+  // Type an address: back to the field.
+  await dialog.getByTestId("pairing-type-address").click();
+  await expect(dialog.getByTestId("connect-address")).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("ui14-fake-host-not-waiting-says-how-to-open", async () => {
+  // UI 14: a Mac (here a scripted host) that is on but not waiting for a pairing says so by name, and
+  // how to open its "Pair a device" window — never a generic "not accepting pairings".
+  const t = "ui14-fake-host-not-waiting-says-how-to-open";
+  await startAuth();
+  const b = await launch("B", testType());
+  await signInOwner(b);
+  const fake = new WebSocketServer({ host: "127.0.0.1", port: 0, path: PAIR_PATH });
+  await new Promise<void>((resolve) => fake.once("listening", () => resolve()));
+  fake.on("connection", (ws) => ws.once("message", () => ws.send(JSON.stringify({ refused: "closed" }), () => ws.close())));
+  try {
+    const port = (fake.address() as AddressInfo).port;
+    const dialog = await connectDialog(b);
+    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${port}`);
+    await dialog.getByTestId("connect-address-go").click();
+    await expect(b.page.getByTestId("pairing-screen")).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+    const result = b.page.getByTestId("pairing-result");
+    await expect(result).toHaveAttribute("data-reason", "closed");
+    await expect(result).toContainText(`127.0.0.1:${port} isn't waiting for a pairing`);
+    await expect(b.page.getByTestId("pairing-closed-fix")).toContainText("Pair a device");
+    await expect(dialog.getByTestId("pairing-retry")).toBeVisible();
+    for (const theme of DS_THEMES) {
+      await applyTheme(b.page, theme);
+      await screenshot(b.page, t, `b-not-waiting-${theme.id}`);
+    }
+    await applyTheme(b.page, DS_THEMES[0]);
+  } finally {
+    await new Promise<void>((resolve) => fake.close(() => resolve()));
+  }
 });
 
 test("pairing-incompatible-version", async () => {

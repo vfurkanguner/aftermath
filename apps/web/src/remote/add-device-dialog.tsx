@@ -23,7 +23,7 @@ import type { Hue } from "@/components/ui/hue";
 import { call, onConnected } from "@/data/connection";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
-import { DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, type StepState, stepAt, timeLeft } from "./add-device-model";
+import { announcePairedHostsChanged, DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, type StepState, stepAt, timeLeft } from "./add-device-model";
 import { formatCode, PairingScreen } from "./pairing-screen";
 
 /*
@@ -337,7 +337,7 @@ function MacFlow({ onStep, onPaired }: { readonly onStep: (s: StepState) => void
       port={target.port}
       hostName={target.name}
       onPhase={setPhase}
-      onPaired={() => onPaired?.()}
+      onPaired={() => (announcePairedHostsChanged(), onPaired?.())}
       onRetry={() => (setPhase(null), setAttempt((n) => n + 1))}
       onTypeAddress={() => (setPhase(null), setTarget(null))}
     />
@@ -432,7 +432,7 @@ export function AddDeviceDialog({
     setPath(next);
   };
   return (
-    <Dialog open={open} onOpenChange={(o) => (o ? undefined : onClose())}>
+    <Dialog open={open} onOpenChange={(o) => (o ? undefined : (announcePairedHostsChanged(), onClose()))}>
       <DialogContent data-testid="add-device-dialog" data-path={path ?? "choose"} data-step={step?.current ?? "choose"} showCloseButton={false} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{path === null ? ADD_DEVICE_COPY.title : `${ADD_DEVICE_COPY.title} · ${ADD_DEVICE_COPY.choices[path].label}`}</DialogTitle>
@@ -450,7 +450,12 @@ export function AddDeviceDialog({
               {ADD_DEVICE_COPY.back}
             </Button>
           ) : null}
-          <Button type="button" variant={step?.current === "done" ? "default" : "outline"} data-testid="add-device-close" onClick={onClose}>
+          <Button
+            type="button"
+            variant={step?.current === "done" ? "default" : "outline"}
+            data-testid="add-device-close"
+            onClick={() => (announcePairedHostsChanged(), onClose())}
+          >
             {step?.current === "done" ? ADD_DEVICE_COPY.done : ADD_DEVICE_COPY.close}
           </Button>
         </DialogFooter>

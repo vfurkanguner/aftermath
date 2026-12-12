@@ -28,6 +28,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { rpcCard, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
 import { closeSettings, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -167,14 +168,24 @@ const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Pro
   const pairPhone = section.getByTestId("remote-pair-phone");
   await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
   await pairPhone.click();
+  // UI 14: "Pair a phone" opens the Add a device flow on the phone path; its window opens at once.
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "open");
   const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
-  const qr = section.getByTestId("remote-phone-pairing");
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  const qr = dialog.getByTestId("remote-phone-pairing");
   await expect(qr).toBeVisible({ timeout: UI_MS });
   await expect(qr.getByTestId("remote-phone-qr")).toBeVisible();
   await expect(qr.getByTestId("remote-phone-qr")).toHaveAttribute("aria-label", COPY_PHONE_TITLE);
   await expect(qr.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
-  await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
+  await expect(dialog.getByTestId("add-device-countdown")).toBeVisible();
   await screenshot(a.page, t, "a-phone-qr");
+  // The window stays open with its countdown once the dialog is closed.
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
   const raw = host.pairing!.phoneUrl!;
   expect(raw.startsWith(PHONE_URL_PREFIX)).toBe(true);
   return { a, section, url: new URL(raw), host };
@@ -325,6 +336,92 @@ test("phone-pairing-qr-owner", async () => {
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key)).status).toBe(HTTP_NOT_FOUND);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, phone.key, true)).status).toBe(HTTP_UNAUTHORIZED);
   expect((await signedProbe(host.port!, host.hostId!, deviceId, makePhone().key)).status).toBe(HTTP_UNAUTHORIZED);
+});
+
+test("ui14-phone-guided-flow", async () => {
+  // UI 14: Remote access › Add a device › Phone walks Open the app → Scan or sign in → Confirm the
+  // code → Done. The account path is offered first when signed in (the QR stays as the fallback);
+  // the host's prompt shows the same steps, a countdown and who is asking (name, device, short key
+  // fingerprint); the paired phone is listed with its phone icon and Remove. Every theme screenshotted.
+  const t = "ui14-phone-guided-flow";
+  const a = await launchHost();
+  await signInOwner(a);
+  const section = await remoteSection(a.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await remoteHost(a.page, (h) => h.on);
+
+  await section.getByTestId("remote-add-device").click();
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "choose", { timeout: UI_MS });
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `choose-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+  await dialog.getByTestId("add-device-phone").click();
+  await expect(dialog).toHaveAttribute("data-step", "open", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-stepper").locator('[data-slot="stepper-step"]')).toHaveCount(4);
+  await expect(dialog.locator('[data-slot="illustration"][data-illustration="phonePairing"]')).toBeVisible();
+  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  // Signed in with an account: the account path comes before the QR code.
+  const accountPath = dialog.getByTestId("add-device-account-path");
+  if ((await accountPath.count()) > 0) {
+    const order = await dialog.evaluate((el) => {
+      const ids = Array.from(el.querySelectorAll("[data-testid]")).map((n) => n.getAttribute("data-testid"));
+      return [ids.indexOf("add-device-account-path"), ids.indexOf("remote-phone-qr")];
+    });
+    expect(order[0]).toBeLessThan(order[1]!);
+  }
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("add-device-countdown")).toHaveText(/\d:\d\d/);
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `scan-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+
+  const url = new URL(host.pairing!.phoneUrl!);
+  const q = url.searchParams;
+  const phone = makePhone();
+  const { socket, code } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
+  await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
+  await expect(prompt.getByTestId("pairing-prompt-fingerprint")).toHaveText(/^Key [A-Z2-7]{4} [A-Z2-7]{4}$/);
+  // Behind the prompt, the dialog is at the same step with the same code.
+  await expect(dialog).toHaveAttribute("data-step", "confirm", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `prompt-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+  socket.send({ confirm: "match" });
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  expect(await socket.next()).toMatchObject({ paired: true, pairedAs: "owner" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-done")).toBeVisible();
+  await screenshot(a.page, t, "done");
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+
+  // The paired phone: its phone icon, last seen, Remove.
+  const row = section.getByTestId("remote-device").filter({ hasText: PHONE_NAME });
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await expect(row.locator('[data-slot="tinted-icon"]').first()).toBeVisible();
+  await expect(row.getByTestId("remote-device-last-seen")).toBeVisible();
+  await expect(row.getByTestId("remote-device-revoke")).toHaveText("Remove");
+  await screenshot(a.page, t, "paired-list");
 });
 
 /** QR scanned, codes match, the owner approves: the phone's device id. */

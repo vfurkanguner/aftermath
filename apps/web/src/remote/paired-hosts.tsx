@@ -7,6 +7,7 @@ import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
 import { call, onConnected } from "@/data/connection";
 import { RowNote } from "@/settings/row-note";
+import { PAIRED_HOSTS_CHANGED } from "./add-device-model";
 
 /**
  * Settings → Other Macs (the client side): the hosts this Mac is paired with, each with Connect
@@ -22,6 +23,11 @@ export function PairedHostsSection() {
     });
   }, []);
   useEffect(refresh, [refresh]);
+  // UI 14: a Mac paired from the Add a device dialog (or the dialog closed) reads the list again.
+  useEffect(() => {
+    window.addEventListener(PAIRED_HOSTS_CHANGED, refresh);
+    return () => window.removeEventListener(PAIRED_HOSTS_CHANGED, refresh);
+  }, [refresh]);
   // Pairing follows the account (Task 10): a sign-out deletes every pairing once each host was told
   // (at most `UNPAIR_TIMEOUT_MS`), so the list is read again on every sign-in change and after that.
   useEffect(
