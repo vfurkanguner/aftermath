@@ -1077,10 +1077,12 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
             }
             const nextAgent = p.agent ?? card.agent;
-            // A new account, or a new agent under the kept one: the pair is checked again.
+            // A new account, or a new agent under the kept one: the pair is checked again. A new
+            // agent with no account named moves to that agent's default (the kept account is of
+            // the other kind: Claude → Codex).
             const accountId =
               accountChanges || nextAgent !== card.agent
-                ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
+                ? yield* cardAccount(nextAgent, p.accountId ?? (nextAgent === card.agent ? card.accountId : undefined))
                 : undefined;
             // The same list again (order aside) changes nothing: no write, no dispatch (as agent-tools).
             const dependsOn = p.dependsOn !== undefined && !sameIds(p.dependsOn, card.dependsOn) ? p.dependsOn : undefined;
