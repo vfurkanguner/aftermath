@@ -17,7 +17,7 @@
 //   Codex account's card lacks the API-key field (or shows a key that is not set) or the Install
 //   button while it is not signed in;
 // - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
-//   with an API key).
+//   with an API key); the sidebar chip's tooltip leaves the Codex account out.
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
@@ -269,5 +269,19 @@ test("codex-account-in-settings-and-usage", async () => {
     "rate-limits-account-claude-default",
   );
   await screenshot(e.page, "codex-account-in-settings-and-usage", "usage");
+
+  // The sidebar chip reads the selected Claude account; its tooltip adds the Codex account and
+  // why it has no reading yet (and that a key has none).
+  await e.page.mouse.move(0, 0);
+  await e.page.getByTestId("usage-plan-chip").hover();
+  const tip = e.page.locator('[data-slot="tooltip-content"]').getByTestId("usage-plan-chip-tooltip");
+  await expect(tip).toBeVisible({ timeout: UI_MS });
+  await expect(tip.getByTestId("usage-plan-chip-agent")).toContainText("Claude");
+  const codexLine = tip.getByTestId("usage-plan-chip-other");
+  await expect(codexLine).toHaveAttribute("data-account-id", "codex-default");
+  await expect(codexLine).toHaveAttribute("data-has-data", "false");
+  await expect(codexLine).toContainText("Codex");
+  await expect(codexLine).toContainText("Not available with an API key.");
+  await screenshot(e.page, "codex-account-in-settings-and-usage", "chip");
   evidence("codex-account-in-settings-and-usage", { keySet: false, codexProviderLive: true });
 });
