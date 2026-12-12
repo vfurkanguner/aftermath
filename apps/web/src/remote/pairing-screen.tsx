@@ -3,9 +3,13 @@ import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { Button } from "@/components/ui/button";
-import { Illustration } from "@/components/ui/illustration";
+import { Illustration, type IllustrationName } from "@/components/ui/illustration";
 import { StatusBadge } from "@/components/ui/status";
 import { type CheckId, unreachableChecks } from "./add-device-model";
+
+/** UI 9: pairing two Macs shows the machines; done shows the ticked list; an end that failed, the cut cloud. */
+const phaseIllustration = (phase: View["phase"]): IllustrationName =>
+  phase === "paired" ? "allDone" : phase === "refused" || phase === "failed" || phase === "error" ? "error" : phase === "browser" ? "signIn" : "machines";
 
 /** The code as shown: two groups of three ("123 456"). */
 const CODE_GROUP = 3;
@@ -95,7 +99,6 @@ function PairingFailed({ view, name, onTypeAddress }: { readonly view: Extract<P
   return (
     <div className="flex w-full flex-col items-center gap-3">
       <div data-testid="pairing-result" data-failure={view.reason} data-error={error} className="flex flex-col items-center gap-1">
-        <Illustration name="error" size="sm" />
         <p className="text-ui-base font-medium text-status-danger">{title}</p>
         <p data-testid="pairing-os-error" className="text-ui-sm text-text">
           {pairingCopy(PAIRING_COPY.connectErrors[error], { detail })}
@@ -110,7 +113,6 @@ function PairingFailed({ view, name, onTypeAddress }: { readonly view: Extract<P
 function ClosedRefusal({ name }: { readonly name: string }) {
   return (
     <div data-testid="pairing-result" data-reason="closed" className="flex flex-col items-center gap-2">
-      <Illustration name="machines" size="sm" />
       <p className="text-ui-base font-medium text-text">{pairingCopy(ADD_DEVICE_COPY.closedTitle, { hostName: name })}</p>
       <p data-testid="pairing-closed-fix" className="max-w-sm text-ui-sm text-text-muted">
         {pairingCopy(ADD_DEVICE_COPY.closedFix, { hostName: name })}
@@ -183,6 +185,8 @@ export function PairingScreen({
   const name = named ?? `${address}:${port}`;
   return (
     <div data-testid="pairing-screen" data-phase={view.phase} className="flex flex-col items-center gap-3 py-4 text-center">
+      {/* UI 9: one illustration slot for every phase (same size, so a phase change never shifts). */}
+      <Illustration data-testid="pairing-illustration" name={phaseIllustration(view.phase)} size="sm" />
       {view.phase === "connecting" ? <p className="text-ui-sm text-text-muted">{PAIRING_COPY.connecting}</p> : null}
       {view.phase === "browser" ? (
         <>
@@ -227,7 +231,6 @@ export function PairingScreen({
       ) : null}
       {view.phase === "paired" ? (
         <>
-          <Illustration name="allDone" size="md" />
           <p data-testid="pairing-result" className="text-ui-md font-medium text-text">
             {pairingCopy(PAIRING_COPY.pairedWith, { hostName: name })}
           </p>

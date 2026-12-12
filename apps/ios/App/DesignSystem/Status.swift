@@ -76,9 +76,11 @@ struct Meter: View {
     }
 }
 
-/// Nothing here yet, and the action that fills it: a duotone illustration icon, a title, a line.
+/// Nothing here yet, and the action that fills it: an illustration (UI 9: the desktop's set, for
+/// the moments people start, wait or find nothing) or a duotone icon, a title, a line, one action.
 struct EmptyState<Action: View>: View {
-    let icon: IconName
+    var icon: IconName?
+    var illustration: Illustration.Name?
     let title: String
     var message: String?
     let action: Action
@@ -90,10 +92,22 @@ struct EmptyState<Action: View>: View {
         self.action = action()
     }
 
+    init(illustration: Illustration.Name, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
+        self.illustration = illustration
+        self.title = title
+        self.message = message
+        self.action = action()
+    }
+
     var body: some View {
         VStack(spacing: Theme.Space.s3) {
-            Icon(icon, size: .illustration, weight: .duotone)
-                .foregroundStyle(Theme.textMuted)
+            if let illustration {
+                Illustration(illustration, size: .md)
+                    .accessibilityIdentifier("empty-illustration-\(illustration.rawValue)")
+            } else if let icon {
+                Icon(icon, size: .illustration, weight: .duotone)
+                    .foregroundStyle(Theme.textMuted)
+            }
             Text(title)
                 .font(Theme.Typeface.title)
                 .foregroundStyle(Theme.text)

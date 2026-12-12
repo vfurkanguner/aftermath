@@ -114,10 +114,12 @@ struct OnboardingView: View {
 
 // MARK: steps
 
-/// A step's layout: a big icon (or the mark), a title, a line of text, then its actions at the bottom.
+/// A step's layout: an illustration (UI 9), a big icon or the mark, a title, a line of text, then
+/// its actions at the bottom.
 private struct StepLayout<Content: View, Actions: View>: View {
     let title: String
     let message: String
+    var illustration: Illustration.Name?
     var icon: IconName?
     var tone: StatusTone?
     @ViewBuilder let content: Content
@@ -127,7 +129,10 @@ private struct StepLayout<Content: View, Actions: View>: View {
         VStack(spacing: Theme.Space.s6) {
             Spacer(minLength: Theme.Space.s4)
             VStack(spacing: Theme.Space.s3) {
-                if let icon {
+                if let illustration {
+                    Illustration(illustration, size: .lg)
+                        .accessibilityIdentifier("onboarding-illustration-\(illustration.rawValue)")
+                } else if let icon {
                     Icon(icon, size: .illustration, weight: .duotone)
                         .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.tint)
                 } else {
@@ -157,7 +162,7 @@ private struct WelcomeStep: View {
     let next: () -> Void
 
     var body: some View {
-        StepLayout(title: "Aftermath on your iPhone", message: "Follow your Mac's chats and boards, answer approvals and start new work from anywhere.") {
+        StepLayout(title: "Aftermath on your iPhone", message: "Follow your Mac's chats and boards, answer approvals and start new work from anywhere.", illustration: .welcome) {
             EmptyView()
         } actions: {
             PrimaryButton("Get started", fullWidth: true, action: next)
@@ -181,7 +186,7 @@ private struct SignInStep: View {
             message: account.available
                 ? (account.signedIn ? "Signed in as \(account.email ?? "your account"). Your Macs are next." : "Use the same account as on your Mac. Its Macs show up here, ready to connect.")
                 : "This build of Aftermath has no account sign-in. Pair with your Mac's QR code instead.",
-            icon: .account
+            illustration: .signIn
         ) {
             if let failure {
                 InlineNotice(text: failure) { self.failure = nil }
@@ -283,7 +288,7 @@ private struct ChooseMacStep: View {
                         HStack { Spacer(); Spinner(tone: .running); Spacer() }
                             .padding(.top, Theme.Space.s8)
                     } else {
-                        EmptyState(icon: .computer, title: "No Mac on this account yet", message: "On your Mac, open Aftermath → Settings → Sign-in and sign in with the same account. Then pull down to refresh.")
+                        EmptyState(illustration: .machines, title: "No Mac on this account yet", message: "On your Mac, open Aftermath → Settings → Sign-in and sign in with the same account. Then pull down to refresh.")
                     }
                 } else {
                     ForEach(entries) { entry in
@@ -341,8 +346,7 @@ private struct NoAnswerStep: View {
         StepLayout(
             title: "Is Tailscale on, on both devices?",
             message: "\(mac.name) didn't answer. Away from its network, this iPhone reaches it over Tailscale: open Tailscale on this iPhone and on the Mac, check both are connected, then try again.",
-            icon: .remote,
-            tone: .warning
+            illustration: .error
         ) {
             if let failure {
                 InlineNotice(text: failure) { self.failure = nil }
