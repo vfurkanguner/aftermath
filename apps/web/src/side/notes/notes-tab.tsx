@@ -147,7 +147,7 @@ function NoteList({
   const now = Date.now();
   if (load !== "done" && notes.length === 0) {
     return load === "failed" ? (
-      <EmptyState className="h-full" icon="warning" title="Could not load the notes" description="Check the connection to Aftermath, then reopen this tab." />
+      <EmptyState className="h-full" illustration="error" illustrationSize="sm" title="Could not load the notes" description="Check the connection to Aftermath, then reopen this tab." />
     ) : (
       <div data-testid="notes-loading" className="flex items-center gap-2 p-4 text-ui-sm text-text-muted">
         <Spinner className="size-icon-sm" />

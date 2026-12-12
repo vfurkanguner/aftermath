@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
@@ -24,6 +25,10 @@ const failureText = (error: unknown): string => {
   const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
   return reason === undefined ? MACHINES_COPY.connectFailures.unreachable : MACHINES_COPY.connectFailures[reason];
 };
+
+/** UI 9: no machine but this Mac yet. */
+const MACHINES_EMPTY_TITLE = "Only this Mac so far";
+const MACHINES_EMPTY_LINE = "Add another Mac, your own server or a cloud host to run agents there.";
 
 export function MachinesSection() {
   const [machines, setMachines] = useState<readonly Machine[] | null>(null);
@@ -135,6 +140,23 @@ export function MachinesSection() {
           );
         })
       )}
+      {machines !== null && machines.every((m) => m.kind === "this-mac") ? (
+        // UI 9: only this Mac so far: the machines illustration and the way to add one.
+        <EmptyState
+          data-testid="machines-empty"
+          illustration="machines"
+          illustrationSize="sm"
+          className="py-6"
+          title={MACHINES_EMPTY_TITLE}
+          description={MACHINES_EMPTY_LINE}
+          action={
+            <Button data-testid="machines-empty-add" variant="default" size="sm" onClick={() => setAdding(true)}>
+              <Icon name="add" size="sm" />
+              {MACHINES_COPY.add}
+            </Button>
+          }
+        />
+      ) : null}
       <AddMachineDialog open={adding} onClose={() => setAdding(false)} onPairMac={() => (setAdding(false), setPairing(true))} />
       <ConnectDialog open={pairing} onClose={() => setPairing(false)} onPaired={() => setPairing(false)} />
       <DiagnosisDialog machine={diagnosing} onClose={() => setDiagnosing(null)} onForget={(m) => (forget(m), setDiagnosing(null))} />
