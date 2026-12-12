@@ -1,0 +1,154 @@
+/*
+ * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
+ * Only on a managed host (`AFTERMATH_CONTROL_TOKEN` set by the control plane as a provider secret).
+ *
+ * About once a minute it says whether anything is happening (a turn, a test, a schedule, a person
+ * using it) and when the next schedule is due, so the control plane can let it sleep when idle and
+ * wake it for that schedule; and what its agents spent per account and model (the agents' own cost
+ * figures, billed to the user's own API key). Health only: never code, chats or keys.
+ *
+ * Spend is reported exactly once: a report keeps its `seq` until the control plane acknowledged it,
+ * and a resent report with the same `seq` adds nothing there. The answer says which spend limits are
+ * reached: `blockedFor(accountId)` tells the run starter not to start new runs for that account until
+ * the period resets (runs already going finish).
+ */
+
+export interface SpendEntry {
+  readonly accountId: string;
+  readonly model: string;
+  readonly usd: number;
+}
+
+export interface LimitReached {
+  readonly accountId: string | null;
+  readonly period: "daily" | "weekly" | "monthly";
+  readonly limitUsd: number;
+  readonly spentUsd: number;
+  readonly resetsAt: number;
+}
+
+export interface ControlAnswer {
+  readonly idleMinutes: number;
+  readonly members: readonly { readonly accountId: string; readonly role: string }[];
+  readonly limitsReached: readonly LimitReached[];
+}
+
+export type ControlFetch = (input: string, init: RequestInit) => Promise<Response>;
+
+export const HEARTBEAT_EVERY_MS = 60 * 1000;
+const TIMEOUT_MS = 10 * 1000;
+const HTTP_GONE = 410;
+
+export interface ControlClient {
+  /** Adds what a finished turn spent; sent with the next heartbeat. */
+  readonly addSpend: (entry: SpendEntry) => void;
+  /** One heartbeat now: true when the control plane answered. */
+  readonly beat: () => Promise<boolean>;
+  /** The reached limit that holds back new runs for `accountId` (or every account), if any. */
+  readonly blockedFor: (accountId: string | null) => LimitReached | undefined;
+  /** The last answer (undefined before the first). */
+  readonly last: () => ControlAnswer | undefined;
+  /** True once the control plane said this host was removed (410): it stops reporting. */
+  readonly removed: () => boolean;
+}
+
+const answerOf = (body: unknown): ControlAnswer | undefined => {
+  const b = body as Record<string, unknown> | null;
+  if (b === null || typeof b !== "object" || typeof b.idleMinutes !== "number") return undefined;
+  const members = Array.isArray(b.members)
+    ? b.members.flatMap((m) => {
+        const v = m as Record<string, unknown> | null;
+        return v !== null && typeof v.accountId === "string" && typeof v.role === "string" ? [{ accountId: v.accountId, role: v.role }] : [];
+      })
+    : [];
+  const limitsReached = Array.isArray(b.limitsReached)
+    ? b.limitsReached.flatMap((l): LimitReached[] => {
+        const v = l as Record<string, unknown> | null;
+        if (v === null || !["daily", "weekly", "monthly"].includes(v.period as string)) return [];
+        if (typeof v.limitUsd !== "number" || typeof v.spentUsd !== "number" || typeof v.resetsAt !== "number") return [];
+        return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as LimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
+      })
+    : [];
+  return { idleMinutes: b.idleMinutes, members, limitsReached };
+};
+
+export const makeControlClient = (opts: {
+  /** The auth Worker (`AFTERMATH_AUTH_URL`). */
+  readonly authUrl: string;
+  /** `AFTERMATH_CONTROL_TOKEN`. */
+  readonly token: string;
+  /** Whether anything is happening now, and the next schedule's time (Unix s) if one is set. */
+  readonly activity: () => { readonly active: boolean; readonly nextWakeAt: number | null };
+  readonly fetch?: ControlFetch;
+  readonly now?: () => number;
+  readonly log?: (line: string) => void;
+}): ControlClient => {
+  const doFetch: ControlFetch = opts.fetch ?? ((input, init) => fetch(input, init));
+  const now = opts.now ?? Date.now;
+  /** Spend not yet in a report. */
+  let fresh = new Map<string, SpendEntry>();
+  /** The report in flight or unacknowledged: resent as is (same seq) until the control plane answers. */
+  let pending: { seq: number; spend: SpendEntry[] } | undefined;
+  let lastSeq = 0;
+  let answer: ControlAnswer | undefined;
+  let gone = false;
+
+  const addSpend = (e: SpendEntry) => {
+    if (!(e.usd > 0) || !Number.isFinite(e.usd)) return;
+    const key = `${e.accountId}\u0000${e.model}`;
+    const had = fresh.get(key);
+    fresh.set(key, { ...e, usd: (had?.usd ?? 0) + e.usd });
+  };
+
+  const beat = async (): Promise<boolean> => {
+    if (gone) return false;
+    if (pending === undefined && fresh.size > 0) {
+      // Growing across restarts too: the wall clock, never below the last one used.
+      lastSeq = Math.max(lastSeq + 1, now());
+      pending = { seq: lastSeq, spend: [...fresh.values()] };
+      fresh = new Map();
+    }
+    const { active, nextWakeAt } = opts.activity();
+    const body = { active, nextWakeAt, ...(pending === undefined ? {} : { seq: pending.seq, spend: pending.spend }) };
+    let response: Response;
+    try {
+      response = await doFetch(`${opts.authUrl}/cloud/host/heartbeat`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${opts.token}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch {
+      opts.log?.("[cloud] the control plane did not answer");
+      return false;
+    }
+    if (response.status === HTTP_GONE) {
+      gone = true;
+      opts.log?.("[cloud] the control plane says this host was removed");
+      return false;
+    }
+    if (!response.ok) {
+      // A refused report (400) would be refused again: drop its spend rather than block every heartbeat.
+      if (response.status === 400) pending = undefined;
+      opts.log?.(`[cloud] heartbeat refused (${response.status})`);
+      return false;
+    }
+    pending = undefined;
+    answer = answerOf(await response.json().catch(() => null)) ?? answer;
+    return true;
+  };
+
+  const blockedFor = (accountId: string | null): LimitReached | undefined => {
+    const nowS = Math.floor(now() / 1000);
+    return answer?.limitsReached.find((l) => l.resetsAt > nowS && (l.accountId === null || (accountId !== null && l.accountId === accountId)));
+  };
+
+  return { addSpend, beat, blockedFor, last: () => answer, removed: () => gone };
+};
+
+/** The words a held-back run shows (the card's or chat's notice). */
+export const limitNotice = (l: LimitReached): string => {
+  const period = l.period === "daily" ? "today's" : l.period === "weekly" ? "this week's" : "this month's";
+  const until = new Date(l.resetsAt * 1000).toISOString().replace("T", " ").slice(0, 16);
+  return `${l.accountId === null ? "The" : "Your"} spend limit for ${period} runs is reached ($${l.spentUsd.toFixed(2)} of $${l.limitUsd.toFixed(2)}). New runs start again at ${until} UTC.`;
+};

@@ -1,0 +1,93 @@
+import { describe, expect, test } from "vite-plus/test";
+import { limitNotice, makeControlClient } from "./control-client.js";
+
+const START = Date.UTC(2026, 11, 12, 10, 0, 0);
+
+/** A fake control plane: records each heartbeat body and answers what the test sets. */
+const world = () => {
+  let clock = START;
+  const seen: Record<string, unknown>[] = [];
+  let reply: () => Response | Promise<Response> = () => Response.json({ idleMinutes: 30, members: [{ accountId: "ada", role: "owner" }], limitsReached: [] });
+  const activity = { active: false, nextWakeAt: null as number | null };
+  const client = makeControlClient({
+    authUrl: "https://auth.example.test",
+    token: "control-token-0123456789abcdef",
+    activity: () => activity,
+    now: () => clock,
+    fetch: async (url, init) => {
+      expect(url).toBe("https://auth.example.test/cloud/host/heartbeat");
+      expect((init.headers as Record<string, string>).authorization).toBe("Bearer control-token-0123456789abcdef");
+      seen.push(JSON.parse(init.body as string) as Record<string, unknown>);
+      return reply();
+    },
+  });
+  return { client, seen, activity, setReply: (r: typeof reply) => (reply = r), advance: (ms: number) => (clock += ms) };
+};
+
+describe("Cloud 3: the host's control client", () => {
+  test("reports activity and the next schedule; spend is summed per account and model", async () => {
+    const t = world();
+    t.activity.active = true;
+    t.activity.nextWakeAt = 1_800_000_000;
+    t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: 1 });
+    t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: 0.5 });
+    t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: -3 });
+    expect(await t.client.beat()).toBe(true);
+    expect(t.seen[0]).toEqual({ active: true, nextWakeAt: 1_800_000_000, seq: START, spend: [{ accountId: "ada", model: "claude-opus-5-5", usd: 1.5 }] });
+    expect(await t.client.beat()).toBe(true);
+    expect(t.seen[1]).toEqual({ active: true, nextWakeAt: 1_800_000_000 });
+    expect(t.client.last()?.members).toEqual([{ accountId: "ada", role: "owner" }]);
+  });
+
+  test("a report the control plane did not acknowledge is resent with the same seq; new spend waits for the next one", async () => {
+    const t = world();
+    t.client.addSpend({ accountId: "ada", model: "m", usd: 2 });
+    t.setReply(() => Promise.reject(new Error("offline")));
+    expect(await t.client.beat()).toBe(false);
+    t.client.addSpend({ accountId: "ada", model: "m", usd: 1 });
+    t.setReply(() => new Response("{}", { status: 502 }));
+    expect(await t.client.beat()).toBe(false);
+    t.setReply(() => Response.json({ idleMinutes: 30, members: [], limitsReached: [] }));
+    t.advance(1000);
+    expect(await t.client.beat()).toBe(true);
+    expect(await t.client.beat()).toBe(true);
+    expect(t.seen.map((b) => [b.seq, (b.spend as { usd: number }[] | undefined)?.map((s) => s.usd)])).toEqual([
+      [START, [2]],
+      [START, [2]],
+      [START, [2]],
+      [START + 1000, [1]],
+    ]);
+  });
+
+  test("a reached limit holds back new runs for whom it covers until it resets, with a clear notice", async () => {
+    const t = world();
+    const resetsAt = Math.floor(START / 1000) + 3600;
+    t.setReply(() =>
+      Response.json({
+        idleMinutes: 30,
+        members: [],
+        limitsReached: [{ accountId: "bob", period: "weekly", limitUsd: 2, spentUsd: 2.5, resetsAt }],
+      }),
+    );
+    await t.client.beat();
+    expect(t.client.blockedFor("bob")).toMatchObject({ period: "weekly" });
+    expect(t.client.blockedFor("ada")).toBeUndefined();
+    expect(limitNotice(t.client.blockedFor("bob")!)).toBe("Your spend limit for this week's runs is reached ($2.50 of $2.00). New runs start again at 2026-12-12 11:00 UTC.");
+    t.advance(3600 * 1000);
+    expect(t.client.blockedFor("bob")).toBeUndefined();
+
+    t.setReply(() => Response.json({ idleMinutes: 30, members: [], limitsReached: [{ accountId: null, period: "daily", limitUsd: 10, spentUsd: 10, resetsAt: resetsAt + 7200 }] }));
+    await t.client.beat();
+    expect(t.client.blockedFor("ada")).toMatchObject({ accountId: null });
+    expect(t.client.blockedFor(null)).toMatchObject({ accountId: null });
+  });
+
+  test("a removed host (410) stops reporting", async () => {
+    const t = world();
+    t.setReply(() => new Response("{}", { status: 410 }));
+    expect(await t.client.beat()).toBe(false);
+    expect(t.client.removed()).toBe(true);
+    expect(await t.client.beat()).toBe(false);
+    expect(t.seen).toHaveLength(1);
+  });
+});
