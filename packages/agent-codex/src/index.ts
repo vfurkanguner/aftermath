@@ -153,7 +153,7 @@ export const MIN_PROFILE_VERSION: ReadonlyArray<number> = [0, 138, 0];
 export const CODEX_TOO_OLD_MESSAGE =
   "This Codex is too old to run a sandboxed turn (it needs 0.138 or later for permission profiles). Update the Codex CLI, or turn the sandbox off for this chat.";
 export const CODEX_SANDBOX_MISMATCH_MESSAGE =
-  "Codex did not apply this turn's sandbox (a sandbox_mode in your Codex config.toml wins over it). Remove sandbox_mode there, or turn the sandbox off for this chat.";
+  "Codex did not apply this turn's sandbox (for example, a sandbox_mode in your Codex config.toml wins over it). Remove sandbox_mode there, or turn the sandbox off for this chat.";
 
 /** `codex_cli_rs/0.140.1 (Mac OS 26.1; arm64) …` → [0, 140, 1]; null when there is no version. */
 export const codexVersionOf = (userAgent: unknown): ReadonlyArray<number> | null => {
@@ -173,21 +173,18 @@ export const versionAtLeast = (version: ReadonlyArray<number> | null, min: Reado
 };
 
 /**
- * The sandbox Codex says the thread got (`thread/start` / `thread/resume` report it): a sandboxed
- * turn refuses full access, and a read-only one (plan mode, review) refuses writes. Not reported:
- * the profile applies (the version check above stands for it).
+ * The profile Codex says the thread runs under (`activePermissionProfile`, an experimental field:
+ * the adapter declares `experimentalApi`). A sandboxed turn names Aftermath's profile
+ * (`permissions`) and runs only when Codex reports that very profile: a legacy `sandbox_mode` in
+ * the owner's config.toml (reported as no profile), a built-in profile, or a Codex that ignored the
+ * request is refused. Seen on codex-cli 0.177.3: legacy modes report `activePermissionProfile: null`,
+ * a named profile reports its id. Unsandboxed turns are not checked (they ask for no profile).
  */
 export const assertEffectiveSandbox = (ctx: Pick<TurnContext, "planMode" | "sandbox" | "disallowedTools">, result: unknown): void => {
-  const policy = codexPolicy(ctx);
-  if (policy.profile === undefined || typeof result !== "object" || result === null) return;
-  const sandbox = (result as Record<string, unknown>)["sandbox"];
-  const type =
-    typeof sandbox === "string" ? sandbox : typeof sandbox === "object" && sandbox !== null ? (sandbox as Record<string, unknown>)["type"] : undefined;
-  if (type === undefined) return;
-  const readOnly = (policy.profile["permissions"] as Record<string, { extends?: string }> | undefined)?.[CODEX_PROFILE]?.extends === ":read-only";
-  const full = type === "dangerFullAccess" || type === "danger-full-access";
-  const writes = type === "workspaceWrite" || type === "workspace-write";
-  if (full || (readOnly && writes)) {
+  if (codexPolicy(ctx).profile === undefined) return;
+  const active = typeof result === "object" && result !== null ? (result as Record<string, unknown>)["activePermissionProfile"] : undefined;
+  const id = typeof active === "object" && active !== null ? (active as Record<string, unknown>)["id"] : undefined;
+  if (id !== CODEX_PROFILE) {
     throw new AgentError({ message: CODEX_SANDBOX_MISMATCH_MESSAGE, reason: "sandbox-unavailable" });
   }
 };
@@ -333,7 +330,9 @@ export const threadParams = (
     ...(ctx.model === "default" ? {} : { model: ctx.model }),
     cwd: ctx.cwd,
     approvalPolicy: policy.approvalPolicy,
-    ...(policy.legacy === undefined ? {} : { sandbox: policy.legacy.sandbox }),
+    // A sandboxed turn names its profile (defined in `config`); the older `sandbox` setting cannot
+    // be combined with it, and is sent only for an unsandboxed turn.
+    ...(policy.legacy === undefined ? { permissions: CODEX_PROFILE } : { sandbox: policy.legacy.sandbox }),
     ...(developer === "" ? {} : { developerInstructions: developer }),
     ...(config === undefined ? {} : { config }),
   };
@@ -354,6 +353,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     const client = new RpcClient(child.transport);
     const init = await client.request<{ userAgent?: unknown }>("initialize", {
       clientInfo: { name: CLIENT_NAME, title: CLIENT_TITLE, version: opts.version ?? "0.0.0" },
+      // `permissions` on thread start/resume and `activePermissionProfile` in their answer are
+      // experimental API: needed to name the turn's profile and to check that it applied.
+      capabilities: { experimentalApi: true },
     });
     versions.set(client, codexVersionOf(init?.userAgent));
     client.notify("initialized");
@@ -648,6 +650,7 @@ export const listCodexModels = async (client: RpcClient): Promise<ReadonlyArray<
   for (let page = 0; page < 10; page++) {
     const result = await client.request<ModelListResult>("model/list", cursor === undefined || cursor === null ? {} : { cursor });
     for (const model of result?.data ?? []) {
+      if (model.hidden === true) continue;
       const id = model.model ?? model.id;
       models.push({ id, label: model.displayName ?? id });
     }

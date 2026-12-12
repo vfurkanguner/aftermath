@@ -1,11 +1,11 @@
 /*
  * The subset of the `codex app-server` protocol (v2, JSON-RPC 2.0 over stdio, one JSON object per
- * line) this adapter speaks. Hand-written from the published protocol
- * (https://developers.openai.com/codex/app-server) because the card's run had no `codex` CLI to
- * run `codex app-server generate-json-schema`; regenerate `src/_generated` from that command and
- * swap these for the generated types when the CLI is available (see the package README note in
- * the card's progress). Every field the adapter reads is optional or checked at runtime, so a
- * newer server that adds fields never breaks the mapping.
+ * line) this adapter speaks, as narrow types over the generated schema:
+ * `src/_generated/app-server.schema.json` comes from `codex app-server generate-json-schema
+ * --experimental` (`scripts/generate-schema.mjs`), and `protocol.test.ts` checks every method name,
+ * request field and read field below against it, so a Codex that renames one fails a unit test.
+ * Every field the adapter reads is optional or checked at runtime, so a newer server that adds
+ * fields never breaks the mapping.
  */
 
 /** The `initialize` request's client info; the name is what OpenAI attributes the traffic to. */
@@ -36,6 +36,8 @@ export interface ThreadStartParams {
   readonly approvalPolicy: ApprovalPolicy;
   /** The older sandbox setting; absent when a permission profile (in `config`) applies. */
   readonly sandbox?: SandboxMode;
+  /** The thread's named permission profile (experimental API); never with `sandbox`. */
+  readonly permissions?: string;
   readonly developerInstructions?: string;
   /** `config.toml` overrides as a JSON object (e.g. `mcp_servers`). */
   readonly config?: Readonly<Record<string, unknown>>;
@@ -52,6 +54,8 @@ export interface ThreadInfo {
 export interface ThreadStartResult {
   readonly thread: ThreadInfo;
   readonly model?: string;
+  /** The profile that produced the thread's permissions (experimental); null under legacy modes. */
+  readonly activePermissionProfile?: { readonly id: string; readonly extends?: string | null } | null;
 }
 
 export type UserInput =
@@ -81,6 +85,7 @@ export interface ModelInfo {
   readonly model?: string;
   readonly displayName?: string;
   readonly isDefault?: boolean;
+  readonly hidden?: boolean;
 }
 
 export interface ModelListResult {

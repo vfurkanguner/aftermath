@@ -1,7 +1,7 @@
 import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
-import { FakeAppServer } from "./fake-app-server.js";
+import { activeProfile, FakeAppServer } from "./fake-app-server.js";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +64,7 @@ describe("Codex adapter against a fake app-server", () => {
 
     expect(server.requests("initialize")[0]?.params).toEqual({
       clientInfo: { name: "aftermath", title: "Aftermath", version: "1.2.3" },
+      capabilities: { experimentalApi: true },
     });
     expect(server.sent.some((m) => m.method === "initialized")).toBe(true);
     // A sandboxed thread: its own permission profile, never the older `sandbox` setting (it
@@ -71,6 +72,7 @@ describe("Codex adapter against a fake app-server", () => {
     expect(server.requests("thread/start")[0]?.params).toEqual({
       cwd: "/repo",
       approvalPolicy: "untrusted",
+      permissions: "aftermath",
       config: {
         default_permissions: "aftermath",
         permissions: {
@@ -198,7 +200,7 @@ describe("Codex adapter against a fake app-server", () => {
   });
 
   test("resume: thread/resume with the stored id; a lost thread fails with resumeNotFound", async () => {
-    const ok = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId } }));
+    const ok = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId }, ...activeProfile(p) }));
     await collect(makeCodexAdapter({ spawnServer: ok.spawn, baseEnv: {} }).startTurn(ctxOf({ resumeSessionId: "codex-thread-1" })));
     expect(ok.requests("thread/resume")[0]?.params).toMatchObject({ threadId: "codex-thread-1", cwd: "/repo" });
     expect(ok.requests("thread/start")).toHaveLength(0);
@@ -232,7 +234,7 @@ describe("Codex adapter against a fake app-server", () => {
     try {
       const keyedAccount: AccountContext = { ...account, configDir: codexHome };
       let key: string | null = "sk-test-secret";
-      const server = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId } }));
+      const server = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId }, ...activeProfile(p) }));
       const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" }, apiKey: async () => key });
       await collect(adapter.startTurn(ctxOf({ account: keyedAccount })));
       // No login request, and the key is in no message the adapter sent.
@@ -370,12 +372,19 @@ describe("Codex adapter: what the gate sees, and the sandbox failing closed", ()
     expect(events.at(-1)).toEqual({ type: "turn-completed" });
   });
 
-  test("a thread Codex reports as unconfined (or writable for a read-only turn) is refused before any turn", async () => {
-    for (const [over, sandbox] of [
-      [{}, { type: "dangerFullAccess" }],
-      [{ planMode: true }, { type: "workspaceWrite", writableRoots: ["/repo"] }],
+  test("a sandboxed turn runs only when Codex reports Aftermath's profile as the active one", async () => {
+    // As codex-cli 0.177.3 answers: a legacy sandbox_mode (the owner's config.toml) reports no
+    // profile; a built-in one reports its own id. Either way the turn never starts.
+    for (const [over, active] of [
+      [{}, null],
+      [{}, { id: ":workspace", extends: null }],
+      [{ planMode: true }, null],
     ] as const) {
-      const server = happyTurn(new FakeAppServer()).on("thread/start", () => ({ thread: { id: "codex-thread-1" }, sandbox }));
+      const server = happyTurn(new FakeAppServer()).on("thread/start", () => ({
+        thread: { id: "codex-thread-1" },
+        sandbox: { type: "workspaceWrite", writableRoots: ["/repo"] },
+        activePermissionProfile: active,
+      }));
       const exit = await Effect.runPromiseExit(
         Stream.runCollect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf(over))),
       );
@@ -384,10 +393,21 @@ describe("Codex adapter: what the gate sees, and the sandbox failing closed", ()
       expect(server.requests("turn/start")).toHaveLength(0);
       expect(server.closed).toBe(true);
     }
-    // The sandbox it asked for: runs.
-    const ok = happyTurn(new FakeAppServer()).on("thread/start", () => ({ thread: { id: "codex-thread-1" }, sandbox: { type: "workspaceWrite" } }));
-    const events = await collect(makeCodexAdapter({ spawnServer: ok.spawn, baseEnv: {} }).startTurn(ctxOf()));
-    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+    // Resumed the same way: refused.
+    const resumed = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId }, activePermissionProfile: null }));
+    const exit = await Effect.runPromiseExit(
+      Stream.runCollect(makeCodexAdapter({ spawnServer: resumed.spawn, baseEnv: {} }).startTurn(ctxOf({ resumeSessionId: "codex-thread-1" }))),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(JSON.stringify(exit)).toContain("sandbox-unavailable");
+    // The profile it asked for: runs. An unsandboxed turn asks for none and is not checked.
+    const ok = happyTurn(new FakeAppServer());
+    expect((await collect(makeCodexAdapter({ spawnServer: ok.spawn, baseEnv: {} }).startTurn(ctxOf()))).at(-1)).toEqual({ type: "turn-completed" });
+    const legacy = happyTurn(new FakeAppServer());
+    const free = await collect(makeCodexAdapter({ spawnServer: legacy.spawn, baseEnv: {} }).startTurn(ctxOf({ sandbox: null })));
+    expect(free.at(-1)).toEqual({ type: "turn-completed" });
+    expect(legacy.requests("thread/start")[0]?.params).toMatchObject({ sandbox: "danger-full-access" });
+    expect(legacy.requests("thread/start")[0]?.params).not.toHaveProperty("permissions");
   });
 });
 

@@ -6,7 +6,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "generate:schema": "node scripts/generate-schema.mjs"
   },
   "dependencies": {
     "@aftermath/contracts": "workspace:*",

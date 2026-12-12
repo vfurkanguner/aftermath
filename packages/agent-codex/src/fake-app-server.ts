@@ -16,6 +16,12 @@ export interface SentMessage {
 
 type Handler = (params: unknown, server: FakeAppServer) => unknown;
 
+/** The answer's `activePermissionProfile` for thread/start or resume params. */
+export const activeProfile = (params: unknown) => {
+  const named = typeof params === "object" && params !== null ? (params as { permissions?: unknown }).permissions : undefined;
+  return { activePermissionProfile: typeof named === "string" ? { id: named, extends: null } : null };
+};
+
 export class FakeAppServer {
   readonly sent: SentMessage[] = [];
   readonly spawns: SpawnRequest[] = [];
@@ -28,7 +34,10 @@ export class FakeAppServer {
 
   constructor() {
     this.on("initialize", () => ({ userAgent: "codex_cli_rs/0.140.1 (Mac OS 26.1; arm64) aftermath" }));
-    this.on("thread/start", () => ({ thread: { id: "codex-thread-1" } }));
+    // As codex-cli 0.177.3 does: a named profile (`permissions`) is reported as the active one;
+    // the older sandbox modes report none.
+    this.on("thread/start", (params) => ({ thread: { id: "codex-thread-1" }, ...activeProfile(params) }));
+    this.on("thread/resume", (params) => ({ thread: { id: (params as { threadId: string }).threadId }, ...activeProfile(params) }));
     this.on("turn/start", () => ({ turn: { id: "codex-turn-1", status: "inProgress" } }));
     this.on("turn/interrupt", () => ({}));
   }
