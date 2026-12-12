@@ -17,7 +17,19 @@ export const TYP = {
   code: "aftermath-code+jwt",
   request: "aftermath-request+jwt",
   state: "aftermath-state+jwt",
+  host: "aftermath-host+jwt",
 } as const;
+
+/**
+ * Cloud 2: a host admission token, for one host and one client key. A Mac (or phone) asks for it
+ * with its access token just before it connects to a cloud host or own server: `aud` names that
+ * host alone (`aftermath-host:<hostId>`) and `nonce` is the caller's hash of its own Noise static,
+ * so a host that receives it can neither present it to another host nor use it with another key.
+ */
+export const HOST_TOKEN_TTL_S = 2 * 60;
+export const HOST_AUDIENCE_PREFIX = "aftermath-host:";
+const HOST_ID = /^[a-z2-7]{1,64}$/;
+const B64URL_32 = /^[A-Za-z0-9_-]{43}$/;
 
 export const ID_TOKEN_TTL_S = 10 * 60;
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
@@ -381,3 +393,27 @@ export const discovery = (ctx: Ctx): Response => {
 };
 
 export const jwks = (ctx: Ctx): Response => json(200, { keys: ctx.keys.jwks }, { "cache-control": "public, max-age=300" });
+
+/** `POST /host-token` `{ hostId, nonce }` with an access token: `{ token }`, a host admission token. */
+export const hostToken = async (ctx: Ctx): Promise<Response> => {
+  const who = await bearer(ctx);
+  if (who === null) return unauthorized();
+  const body = (await ctx.request.json().catch(() => null)) as { hostId?: unknown; nonce?: unknown } | null;
+  const hostId = body?.hostId;
+  const nonce = body?.nonce;
+  if (typeof hostId !== "string" || !HOST_ID.test(hostId) || typeof nonce !== "string" || !B64URL_32.test(nonce))
+    return json(400, { error: "invalid_request", error_description: "hostId and nonce are required" });
+  const account = await accountById(ctx.env.DB, who.sub);
+  if (account === null) return unauthorized();
+  const token = await signJwt(ctx.keys, TYP.host, {
+    iss: ctx.issuer,
+    aud: `${HOST_AUDIENCE_PREFIX}${hostId}`,
+    sub: account.id,
+    ...(account.email === null ? {} : { email: account.email }),
+    client_id: who.clientId,
+    nonce,
+    iat: ctx.nowS,
+    exp: ctx.nowS + HOST_TOKEN_TTL_S,
+  });
+  return json(200, { token }, { "cache-control": "no-store" });
+};

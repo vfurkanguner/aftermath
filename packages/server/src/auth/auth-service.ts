@@ -26,7 +26,7 @@ import {
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
-import { type AccountClient, type Fetch, type MacRow, makeAccountClient } from "./account-client.js";
+import { type AccountClient, type DirectoryRow, type Fetch, type MacRow, makeAccountClient } from "./account-client.js";
 import {
   ACCOUNT_CALLBACK_PATH,
   AUTH_TABLES,
@@ -193,6 +193,12 @@ export interface AuthServiceShape {
    */
   readonly setDirectoryRow: (row: () => MacRow | undefined) => void;
   readonly directoryChanged: () => void;
+  /**
+   * Cloud 2 (Machines): a host admission token for a cloud host or server (`/host-token`), and the
+   * account's directory (its Macs, cloud hosts and servers). Undefined without a Worker token.
+   */
+  readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
+  readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
   readonly start: (method: AuthMethod, purpose: AuthPurpose) => Effect.Effect<{ url: string }, AuthUnavailable>;
@@ -976,6 +982,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           void syncDirectory(false);
         },
         directoryChanged: () => void syncDirectory(false),
+        machineHostToken: (hostId, nonce) =>
+          Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
+        directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>
           Effect.suspend(() => {

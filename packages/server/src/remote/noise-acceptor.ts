@@ -2,12 +2,12 @@ import type { Duplex } from "node:stream";
 import { Effect, Stream } from "effect";
 import { type RemoteAcceptor, tapConnOf, tapWriter } from "./acceptor.js";
 import type { X25519KeyPair } from "./noise.js";
-import { type Authorized, NOISE_FIRST_BYTE, noisePrologue, respond } from "./noise-duplex.js";
+import { type Authorized, isNoiseFirstByte, noisePrologue, respond } from "./noise-duplex.js";
 
 /*
  * The host's Noise responder (Noise spec, "Host"), a decorator on the `RemoteAcceptor`: it runs after
  * `admit` and after the E2E tap, so the tap records what crosses the network. Each connection's
- * first byte decides: `0x00` (message 1's length) → the IK responder, whose accepted duplex carries
+ * first byte decides: message 1's length high byte (`isNoiseFirstByte`) → the IK responder, whose accepted duplex carries
  * the authenticated device (`noiseDeviceOf`); anything else (an HTTP method letter) → handed on as
  * plaintext, which the LAN guard then restricts (`/hello`, `/pair`, `/noise-key`, unregistered phones).
  *
@@ -34,6 +34,11 @@ export interface SecureAcceptorOptions {
    * stays the wire's view).
    */
   readonly plainTap?: string | undefined;
+  /**
+   * Cloud 2, the direct endpoint: only the Noise handshake answers. A connection whose first byte is
+   * not message 1's is dropped instead of handed on as plaintext (no `/hello`, `/pair` or `/noise-key`).
+   */
+  readonly noiseOnly?: boolean | undefined;
 }
 
 /** The first byte, read without changing the socket's mode: it is pushed back, and the socket is left as it was found. */
@@ -73,7 +78,11 @@ export const secureAcceptor = (inner: RemoteAcceptor, o: SecureAcceptorOptions):
       socket.destroy();
       return undefined;
     }
-    if (first !== NOISE_FIRST_BYTE) {
+    if (!isNoiseFirstByte(first)) {
+      if (o.noiseOnly === true) {
+        socket.destroy();
+        return undefined;
+      }
       await settle();
       return socket.destroyed ? undefined : socket;
     }

@@ -1,4 +1,4 @@
-import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_DIRECTORY_PATH, ACCOUNT_DISCOVERY_PATH } from "@aftermath/contracts";
+import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_DIRECTORY_PATH, ACCOUNT_DISCOVERY_PATH, ACCOUNT_HOST_TOKEN_PATH } from "@aftermath/contracts";
 import type { AccountTokenStore } from "./account-token.js";
 
 /*
@@ -13,6 +13,14 @@ import type { AccountTokenStore } from "./account-token.js";
 
 /** What the directory keeps of this Mac: its id, name, Noise static (base64url) and `address:port` routes. */
 export interface MacRow {
+  readonly hostId: string;
+  readonly name: string;
+  readonly noisePub: string;
+  readonly routes: readonly string[];
+}
+
+/** A directory row as the Worker lists it (`GET /directory/macs`). */
+export interface DirectoryRow {
   readonly hostId: string;
   readonly name: string;
   readonly noisePub: string;
@@ -35,6 +43,13 @@ export interface AccountClient {
   readonly putMac: (row: MacRow) => Promise<boolean>;
   /** Deletes this Mac's row (best effort). */
   readonly deleteMac: (hostId: string) => Promise<boolean>;
+  /**
+   * Cloud 2: a host admission token (`/host-token`) for `hostId` and `nonce` (the SHA-256 of this
+   * Mac's Noise static for that host); undefined when this Mac is not connected or the Worker refused.
+   */
+  readonly hostToken: (hostId: string, nonce: string) => Promise<string | undefined>;
+  /** Cloud 2: the account's directory (Macs, cloud hosts and servers); undefined when it could not be read. */
+  readonly listMachines: () => Promise<readonly DirectoryRow[] | undefined>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -42,6 +57,7 @@ export interface AccountClient {
 }
 
 const FETCH_TIMEOUT_MS = 10_000;
+
 /** An access token is renewed this long before it ends. */
 const ACCESS_MARGIN_MS = 60_000;
 const DEFAULT_ACCESS_TTL_S = 3600;
@@ -150,6 +166,30 @@ export const makeAccountClient = (opts: {
       );
       if (response?.ok !== true) opts.log(`[account] this Mac's directory row was not written (${response?.status ?? "no answer"})`);
       return response?.ok === true;
+    },
+    hostToken: async (hostId, nonce) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_HOST_TOKEN_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ hostId, nonce }),
+        }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : undefined;
+    },
+    listMachines: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_DIRECTORY_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { macs?: unknown } | null;
+      if (!Array.isArray(body?.macs)) return undefined;
+      return body.macs.flatMap((x): DirectoryRow[] => {
+        const r = x as Partial<Record<keyof DirectoryRow, unknown>>;
+        if (typeof r.hostId !== "string" || typeof r.name !== "string" || typeof r.noisePub !== "string") return [];
+        const routes = Array.isArray(r.routes) ? r.routes.filter((v): v is string => typeof v === "string") : [];
+        return [{ hostId: r.hostId, name: r.name, noisePub: r.noisePub, routes }];
+      });
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));

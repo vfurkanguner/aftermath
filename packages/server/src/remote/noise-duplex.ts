@@ -29,6 +29,14 @@ export const REKEY_AFTER_MS = 60 * 60 * 1000;
 const EMPTY = Buffer.alloc(0);
 /** A Noise connection starts with message 1's length, 96 (`0x00 0x60`): its first byte is 0. */
 export const NOISE_FIRST_BYTE = 0;
+/**
+ * Whether a connection's first byte opens a Noise message 1: the high byte of its 2-byte length.
+ * Message 1 is at most `IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX` long, so that byte is 0 for a bare
+ * message 1 but up to 0x20 for one carrying an account admission (a phone's or a Mac's ID token is
+ * several hundred bytes: Cloud 2 found those were taken for plaintext). An HTTP request starts with a
+ * method letter (≥ 0x41), so the two never overlap.
+ */
+export const isNoiseFirstByte = (b: number): boolean => b <= (IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX) >>> 8;
 
 export class NoiseRefused extends Error {}
 
@@ -242,13 +250,22 @@ export interface InitiateOptions {
  * the socket and rejects `NoiseRefused` (the host dropped it: an unknown or revoked static, or not this
  * host's static).
  */
-export const initiate = async (socket: Duplex, o: InitiateOptions): Promise<EncryptedDuplex> => {
+export const initiate = async (socket: Duplex, o: InitiateOptions): Promise<EncryptedDuplex> => (await initiateWith(socket, o)).duplex;
+
+/**
+ * `initiate` with message 1 carrying `payload` (an account admission's request, encrypted to the
+ * host's static) and message 2's payload returned (its answer). Cloud 2: a Mac admitted by a cloud host.
+ */
+export const initiateWith = async (
+  socket: Duplex,
+  o: InitiateOptions & { readonly payload?: Buffer | undefined },
+): Promise<{ readonly duplex: EncryptedDuplex; readonly reply: Buffer }> => {
   try {
     const hs = new IkInitiator({ prologue: o.prologue, s: o.s, rs: o.rs });
-    socket.write(frame(hs.writeMessage1()));
+    socket.write(frame(hs.writeMessage1(o.payload ?? EMPTY)));
     const { frame: m2, rest } = await readFrame(socket, EMPTY, o.timeoutMs);
-    const { session } = hs.readMessage2(m2);
-    return new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY) as EncryptedDuplex;
+    const { session, payload } = hs.readMessage2(m2);
+    return { duplex: new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY) as EncryptedDuplex, reply: payload };
   } catch (e) {
     socket.destroy();
     throw e instanceof NoiseRefused ? e : new NoiseRefused(e instanceof Error ? e.message : "handshake failed");

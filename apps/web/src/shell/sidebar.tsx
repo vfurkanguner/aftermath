@@ -68,6 +68,7 @@ import { outsideCount, scheduledCount } from "./global-list-words";
 import { Icon } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
+import { openSettingsTab } from "@/settings/settings-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
@@ -870,6 +871,13 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
           </span>
         ) : null}
       </Button>
+      {/* Cloud 2: every machine this Mac can use (Settings → Machines). This Mac's window only. */}
+      {isRemoteWindow() ? null : (
+        <Button data-testid="open-machines" onClick={() => openSettingsTab("machines")} variant="ghost" className={GLOBAL_ROW}>
+          <Icon name="computer" />
+          Machines
+        </Button>
+      )}
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
         <Icon name="fromTerminal" />
         From terminal

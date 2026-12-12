@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PAIR_ID_TOKEN_MAX_AGE_S } from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify } from "jose";
@@ -53,7 +54,12 @@ export interface VerifyOptions {
   readonly clientId: string;
   /** Pairing: the `nonce` claim must be exactly this, and the token no older than the pairing window. */
   readonly expectedNonce?: string | undefined;
+  /** Cloud 2: the JWT header's `typ` must be exactly this (a host admission token). */
+  readonly typ?: string | undefined;
 }
+
+/** Cloud 2: a host admission token's `nonce` for a client Noise static (base64url): SHA-256, base64url. */
+export const hostTokenNonce = (noisePub: string): string => createHash("sha256").update(Buffer.from(noisePub, "base64url")).digest("base64url");
 
 export const verifyAccountIdToken = (token: string, opts: VerifyOptions): Effect.Effect<VerifiedAccount, Invalid> =>
   Effect.tryPromise({
@@ -66,6 +72,7 @@ export const verifyAccountIdToken = (token: string, opts: VerifyOptions): Effect
         audience: opts.clientId,
         requiredClaims: pairing ? [...BASE_CLAIMS, "nonce"] : BASE_CLAIMS,
         clockTolerance: CLOCK_TOLERANCE_S,
+        ...(opts.typ === undefined ? {} : { typ: opts.typ }),
         ...(pairing ? { maxTokenAge: PAIR_ID_TOKEN_MAX_AGE_S } : {}),
       });
       // One audience only (an `aud` array naming others is refused too).

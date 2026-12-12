@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { detectConfig, e2eMcpServer, LOCAL_E2E_BIN } from "./e2e-config.js";
@@ -77,6 +78,17 @@ test("a project with an installed e2e CLI but no e2e config gets no e2e MCP serv
   const dir = project({ "pnpm-lock.yaml": "" });
   installE2e(dir);
   expect(await mcpOf(dir)).toBeNull();
+});
+
+/*
+ * Harness card 2026-12-12 (fourth report batch): the reported scenario itself, on Aftermath's own
+ * repository rather than a stand-in. Its root has no e2e config (it runs `scripts/board-e2e.mjs`
+ * as its E2E command) and a pnpm lockfile, so before the fix its test turns were handed
+ * `pnpm exec e2e mcp`, which exited at start ("CONNECTION_CLOSED: Connection closed").
+ */
+test("Aftermath's own repository gets no e2e MCP server on its test turns", async () => {
+  const repo = fileURLToPath(new URL("../../../../", import.meta.url));
+  expect(await mcpOf(repo)).toBeNull();
 });
 
 test("a test turn without the server is never told one is attached", () => {

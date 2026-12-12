@@ -11,6 +11,7 @@ export const SETTINGS_TABS = [
   "computer",
   "mcp",
   "accounts",
+  "machines",
   "remote",
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];

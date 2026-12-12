@@ -29,6 +29,7 @@ import {
   type RemoteLink,
   type RemoteLinkHint,
   type RemoteLinkState,
+  type HostHealth,
   type RouteKind,
   RPC_PATH,
   UNPAIR_PATH,
@@ -44,6 +45,8 @@ import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
+import { makeFailover } from "../machines/failover.js";
+import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
@@ -96,6 +99,19 @@ const APP_INFO_REQUEST_ID = "1";
 const WORKSPACE_REQUEST_ID = "2";
 /** Tailscale spec: the host's tailnet routes, asked once per online control socket. */
 const HOST_ROUTES_REQUEST_ID = "3";
+/** Cloud 2: the host's memory, disk and load (`GetHostHealth`), asked when online and every `LINK_HEALTH_MS`. */
+const HOST_HEALTH_REQUEST_ID = "4";
+export const LINK_HEALTH_MS = 30 * 1000;
+
+/** A `GetHostHealth` answer, checked (an older host answers an error: no health). */
+export const healthOf = (value: unknown): HostHealth | undefined => {
+  const v = value as Partial<Record<keyof HostHealth, unknown>> | null;
+  const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+  const numOrNull = (x: unknown): x is number | null => x === null || num(x);
+  if (v === null || typeof v !== "object") return undefined;
+  if (!num(v.memTotal) || !num(v.memFree) || !numOrNull(v.diskFree) || !numOrNull(v.diskTotal) || !num(v.load1) || !num(v.cores)) return undefined;
+  return { memTotal: v.memTotal, memFree: v.memFree, diskFree: v.diskFree, diskTotal: v.diskTotal, load1: v.load1, cores: v.cores };
+};
 const PORT_MAX = 65535;
 const ADDRESS_MAX = 255;
 
@@ -150,7 +166,7 @@ export const routesOf = (text: string): { routes: RemoteRoute[]; learned: Remote
     for (const x of parsed) {
       const r = x as { address?: unknown; port?: unknown; kind?: unknown; untrusted?: unknown; learned?: unknown };
       if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) continue;
-      const kind = r.kind === "tailnet" || r.kind === "lan" ? r.kind : routeKindOf(r.address);
+      const kind = r.kind === "tailnet" || r.kind === "lan" || r.kind === "direct" ? r.kind : routeKindOf(r.address);
       const route: RemoteRoute = { kind, address: r.address, port: r.port };
       if (r.learned === true) {
         learned.push(route);
@@ -213,6 +229,16 @@ export interface HostLink {
   readonly subscribe: (listener: (link: RemoteLink) => void, onEnd?: () => void) => () => void;
   /** Runs each time an online control socket goes down (closed, refused, or dead after `LINK_DEAD_AFTER_MS`). */
   readonly onDown: (listener: () => void) => () => void;
+  /**
+   * Cloud 2 (Machines): the route kind the online control socket runs over, the host's workspace as
+   * last seen on it (running and waiting threads; undefined until a view arrived on this connection),
+   * and the routes failing now (`kind|address|port`).
+   */
+  readonly via: () => RouteKind | undefined;
+  readonly activity: () => ObservedActivity | undefined;
+  /** The host's health as last answered on the online control socket; undefined otherwise. */
+  readonly health: () => HostHealth | undefined;
+  readonly failingRoutes: () => ReadonlySet<string>;
 }
 
 type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
@@ -297,6 +323,10 @@ const makeLink = (
   let learned: RemoteRoute[] = [...row.learned];
   const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)), learned);
   let discovered: RemoteRoute[] = [];
+  const failover = makeFailover(now);
+  /** The workspace as last seen on the online control socket (Machines' honest state). */
+  let observed: ObservedActivity | undefined;
+  let hostHealth: HostHealth | undefined;
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
   const discover = (): Promise<void> => {
@@ -369,7 +399,8 @@ const makeLink = (
       await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    return control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned);
+    // Cloud 2: by kind (direct, LAN, Tailscale), a route that just failed behind the rest (failover).
+    return failover.order(control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned));
   };
   /**
    * An address that now answers for another host was reassigned: no longer trusted (a failing proof
@@ -384,16 +415,26 @@ const makeLink = (
 
   const connect = async (control: boolean, secure: boolean) => {
     const rs = hostNoise;
+    const tried = await candidates(control);
     const { socket, route, proven } = await provenConnection({
       dialer: config.dialer,
-      routes: await candidates(control),
+      routes: tried,
       hostId: row.hostId,
       pin,
       now,
       trusted: (r) => trusted.has(routeKey(r)),
       onForeign: forgetRoute,
       secure: secure && rs !== undefined ? (s) => initiate(s, { prologue, s: noiseStatic, rs, timeoutMs: REMOTE_DIAL_TIMEOUT_MS }) : undefined,
-    });
+    }).then(
+      (won) => {
+        failover.record(tried, won.route);
+        return won;
+      },
+      (e: unknown) => {
+        failover.record(tried, undefined);
+        throw e;
+      },
+    );
     const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));
@@ -522,6 +563,8 @@ const makeLink = (
       /** Thread statuses as of the last workspace view on this connection (undefined: no baseline yet). */
       let statuses: Map<string, string> | undefined;
       const seeWorkspace = (value: unknown) => {
+        observed = activityOfWorkspace(value);
+        publish();
         const next = new Map<string, string>();
         for (const p of (value as WorkspaceView).projects ?? []) {
           for (const t of p.threads ?? []) {
@@ -551,6 +594,10 @@ const makeLink = (
       let settled = false;
       // Liveness: a ping every `LINK_PING_MS`; nothing back for `LINK_DEAD_AFTER_MS` ends the socket.
       let pinger: ReturnType<typeof setInterval> | undefined;
+      let healthPoll: ReturnType<typeof setInterval> | undefined;
+      const askHealth = () => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: [] }));
+      };
       let dead: ReturnType<typeof setTimeout> | undefined;
       const alive = () => {
         // A late pong after the socket finished re-arms nothing.
@@ -562,8 +609,11 @@ const makeLink = (
         if (settled) return;
         settled = true;
         if (pinger !== undefined) clearInterval(pinger);
+        if (healthPoll !== undefined) clearInterval(healthPoll);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        observed = undefined;
+        hostHealth = undefined;
         if (online) for (const l of [...downs]) l();
         resolve(o);
       };
@@ -600,6 +650,10 @@ const makeLink = (
             for (const v of m.values ?? []) seeWorkspace(v);
             continue;
           }
+          if (m._tag === "Exit" && m.requestId === HOST_HEALTH_REQUEST_ID) {
+            hostHealth = m.exit?._tag === "Success" ? healthOf(m.exit.value) : undefined;
+            continue;
+          }
           if (m._tag === "Exit" && m.requestId === HOST_ROUTES_REQUEST_ID) {
             if (m.exit?._tag === "Success") learn(learnedOf(m.exit.value));
             continue;
@@ -610,6 +664,9 @@ const makeLink = (
             via = route.kind;
             setState("online");
             ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
+            // Cloud 2: the Machines list's health notices for this host.
+            askHealth();
+            healthPoll = setInterval(askHealth, LINK_HEALTH_MS);
             if (config.onHostActivity !== undefined)
               ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
           } else {
@@ -737,6 +794,10 @@ const makeLink = (
       downs.add(listener);
       return () => downs.delete(listener);
     },
+    via: () => (state === "online" ? via : undefined),
+    activity: () => (state === "online" ? observed : undefined),
+    health: () => (state === "online" ? hostHealth : undefined),
+    failingRoutes: () => failover.failing(),
     stop,
   };
 };

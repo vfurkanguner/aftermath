@@ -15,6 +15,7 @@ import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MOD
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
+import { MachineRpcs } from "./machines.js";
 import { PushRpcs } from "./push.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
@@ -313,6 +314,7 @@ export const AftermathRpcs = AppRpcs.merge(
   SimulatorRpcs,
   AuthRpcs,
   RemoteRpcs,
+  MachineRpcs,
   AccessRpcs,
   OutsideSessionRpcs,
   ScmRpcs,

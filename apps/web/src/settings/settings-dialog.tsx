@@ -3,6 +3,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 import { Icon, type IconName } from "@/components/ui/icon";
 import { refreshAccounts, useAccounts, useAppSettings } from "@/data/accounts";
 import { cn } from "@/lib/utils";
+import { MachinesSection } from "@/machines/machines-section";
 import { PairedHostsSection } from "@/remote/paired-hosts";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
@@ -47,6 +48,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
+  // Cloud 2: every machine this Mac can use (its own list and connections).
+  machines: { label: "Machines", icon: "computer", localOnly: true },
   remote: { label: "Remote access", icon: "remote", localOnly: true },
 };
 
@@ -135,6 +138,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         <SignInSection />
       </>
     ),
+    machines: () => <MachinesSection />,
     remote: () => (
       <>
         <RemoteAccessSection />

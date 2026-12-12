@@ -1033,6 +1033,43 @@ test("test-run-cli-without-config-no-e2e-mcp", async () => {
   evidence("test-run-cli-without-config-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
 });
 
+/**
+ * Harness card 2026-12-12 (fourth batch): the reported layout itself, Aftermath's own project. A
+ * pnpm project (package.json + pnpm-lock.yaml at the root) with no e2e config, whose tests run
+ * through the owner's E2E command. The lockfile is what made the old code hand its test turns
+ * `pnpm exec e2e mcp`, which exited at start ("CONNECTION_CLOSED"). It now gets no e2e server.
+ * Main has no installed node_modules here, so the worktree gets nothing mirrored or installed.
+ */
+test("test-run-pnpm-project-command-only-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    writeFileSync(join(repo, "package.json"), '{"name":"p13-pnpm-command-only","version":"1.0.0","private":true}\n');
+    writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    git(repo, "add", "package.json", "pnpm-lock.yaml");
+    git(repo, "commit", "-q", "-m", "pnpm project, E2E command only");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options pnpm command only");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options pnpm command only", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "pnpm-lock.yaml"))).toBe(true);
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-pnpm-project-command-only-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
 test("test-run-settings-rows", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupP13E2e(tr);

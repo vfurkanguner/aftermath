@@ -1,0 +1,310 @@
+import { type Diagnosis, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { ListItem } from "@/components/ui/list-item";
+import { Section } from "@/components/ui/section";
+import { StatusBadge } from "@/components/ui/status";
+import { call, onConnected } from "@/data/connection";
+import { ConnectDialog } from "@/remote/connect-dialog";
+import { RowNote } from "@/settings/row-note";
+import { machineSubtitle, primaryAction, routeText, stageTone, stateTone } from "./machine-words";
+
+/*
+ * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, in one list —
+ * this Mac, other Macs, cloud hosts, own servers — with an honest state, the route in use, health
+ * notices and, for a machine that cannot be reached, a staged check that says what to do. Shown in
+ * Settings → Machines and from the sidebar's Machines entry.
+ */
+
+const failureText = (error: unknown): string => {
+  const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
+  return reason === undefined ? MACHINES_COPY.connectFailures.unreachable : MACHINES_COPY.connectFailures[reason];
+};
+
+export function MachinesSection() {
+  const [machines, setMachines] = useState<readonly Machine[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const [diagnosing, setDiagnosing] = useState<Machine | null>(null);
+  const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore)), []);
+
+  const connect = useCallback((m: Machine) => {
+    setBusy(m.id);
+    void call((c) => c.ConnectMachine({ machineId: m.id })).then((r) => {
+      setBusy(null);
+      setErrors((e) => ({ ...e, [m.id]: r.ok ? "" : failureText(r.error) }));
+    });
+  }, []);
+  const forget = (m: Machine) => void call((c) => c.ForgetHost({ hostId: m.id }));
+
+  return (
+    <Section
+      data-testid="settings-machines"
+      title={MACHINES_COPY.title}
+      description={MACHINES_COPY.note}
+      actions={
+        <Button data-testid="machines-add" variant="secondary" size="sm" onClick={() => setAdding(true)}>
+          <Icon name="add" size="sm" />
+          {MACHINES_COPY.add}
+        </Button>
+      }
+    >
+      {machines === null ? (
+        <RowNote>…</RowNote>
+      ) : (
+        machines.map((m) => {
+          const action = primaryAction(m);
+          const error = errors[m.id];
+          return (
+            <ListItem
+              key={m.id}
+              data-testid="machine-row"
+              data-machine-id={m.id}
+              data-kind={m.kind}
+              data-state={m.state}
+              data-route={m.route ?? "none"}
+              className="rounded-none px-4 py-2.5"
+              icon={<Icon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "remote"} size="md" />}
+              title={
+                <span className="flex items-center gap-2">
+                  <span data-testid="machine-name" className="truncate">
+                    {m.name}
+                  </span>
+                  <StatusBadge data-testid="machine-state" tone={stateTone(m.state)} dot>
+                    {MACHINES_COPY.states[m.state]}
+                  </StatusBadge>
+                  {m.kind === "this-mac" ? null : (
+                    <span data-testid="machine-route" className="text-ui-xs text-text-muted">
+                      {routeText(m)}
+                    </span>
+                  )}
+                </span>
+              }
+              meta={
+                <span className="flex flex-col gap-0.5">
+                  <span data-testid="machine-subtitle">{machineSubtitle(m)}</span>
+                  {m.notices.map((n) => (
+                    <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-danger" : "text-warn"}>
+                      {n.text}
+                    </span>
+                  ))}
+                  {error ? (
+                    <span data-testid="machine-error" className="text-danger">
+                      {error}
+                    </span>
+                  ) : null}
+                </span>
+              }
+              trailing={
+                <>
+                  {action === "open" ? (
+                    <Button data-testid="machine-open" variant="secondary" size="sm" onClick={() => void window.aftermathShell?.openRemoteWindow?.(m.id)}>
+                      {MACHINES_COPY.open}
+                    </Button>
+                  ) : null}
+                  {action === "connect" ? (
+                    <Button data-testid="machine-connect" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => connect(m)}>
+                      {MACHINES_COPY.connect}
+                    </Button>
+                  ) : null}
+                  {action === "pair" ? (
+                    <Button data-testid="machine-pair" variant="secondary" size="sm" onClick={() => setPairing(true)}>
+                      {MACHINES_COPY.connect}
+                    </Button>
+                  ) : null}
+                  {m.kind === "this-mac" ? null : (
+                    <Button data-testid="machine-diagnose" variant="ghost" size="sm" onClick={() => setDiagnosing(m)}>
+                      {MACHINES_COPY.diagnose}
+                    </Button>
+                  )}
+                  {m.connected && m.kind !== "this-mac" ? (
+                    <Button data-testid="machine-forget" variant="danger" size="sm" onClick={() => forget(m)}>
+                      {MACHINES_COPY.forget}
+                    </Button>
+                  ) : null}
+                </>
+              }
+            />
+          );
+        })
+      )}
+      <AddMachineDialog open={adding} onClose={() => setAdding(false)} onPairMac={() => (setAdding(false), setPairing(true))} />
+      <ConnectDialog open={pairing} onClose={() => setPairing(false)} onPaired={() => setPairing(false)} />
+      <DiagnosisDialog machine={diagnosing} onClose={() => setDiagnosing(null)} onForget={(m) => (forget(m), setDiagnosing(null))} />
+    </Section>
+  );
+}
+
+type AddChoice = "cloud" | "server" | "mac";
+
+/** "Add a machine": a cloud host (placeholder until Cloud 3), an own server (its pair link), another Mac. */
+export function AddMachineDialog({ open, onClose, onPairMac }: { readonly open: boolean; readonly onClose: () => void; readonly onPairMac: () => void }) {
+  const [choice, setChoice] = useState<AddChoice | null>(null);
+  const [link, setLink] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) {
+      setChoice(null);
+      setLink("");
+      setError(null);
+    }
+  }, [open]);
+  const pick = (c: AddChoice) => (c === "mac" ? onPairMac() : setChoice(c));
+  const addServer = () => {
+    setBusy(true);
+    setError(null);
+    void call((c) => c.AddServer({ link })).then((r) => {
+      setBusy(false);
+      if (r.ok) onClose();
+      else setError(failureText(r.error));
+    });
+  };
+  return (
+    <Dialog open={open} onOpenChange={(o) => (o ? undefined : onClose())}>
+      <DialogContent data-testid="add-machine-dialog" showCloseButton={false} className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{MACHINES_COPY.addTitle}</DialogTitle>
+          <DialogDescription>{MACHINES_COPY.note}</DialogDescription>
+        </DialogHeader>
+        {choice === null ? (
+          <ul className="flex flex-col gap-1">
+            {(["cloud", "server", "mac"] as const).map((c) => (
+              <li key={c}>
+                <button
+                  type="button"
+                  data-testid={`add-machine-${c}`}
+                  onClick={() => pick(c)}
+                  className="flex w-full flex-col rounded-md bg-surface-2 px-3 py-2 text-left text-sm text-text outline-none hover:bg-border focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <span>{MACHINES_COPY.addOptions[c].label}</span>
+                  <span className="text-xs text-text-muted">{MACHINES_COPY.addOptions[c].note}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : choice === "cloud" ? (
+          <p data-testid="add-machine-cloud-placeholder" className="text-sm text-text-muted">
+            {MACHINES_COPY.cloudPlaceholder}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-text-muted">{MACHINES_COPY.serverLinkLabel}</span>
+            <div className="flex gap-2">
+              <Input
+                data-testid="add-server-link"
+                value={link}
+                placeholder={MACHINES_COPY.serverLinkPlaceholder}
+                spellCheck={false}
+                onChange={(e) => {
+                  setLink(e.target.value);
+                  setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && link.trim() !== "") addServer();
+                }}
+              />
+              <Button type="button" data-testid="add-server-go" disabled={busy || link.trim() === ""} onClick={addServer}>
+                {MACHINES_COPY.connect}
+              </Button>
+            </div>
+            <span className="text-xs text-text-muted">{MACHINES_COPY.serverLinkHelp}</span>
+            {error === null ? null : (
+              <span data-testid="add-server-error" className="text-xs text-danger">
+                {error}
+              </span>
+            )}
+          </div>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" data-testid="add-machine-close" onClick={onClose}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The staged check: this device → network → host → Aftermath on the host; an identity change shows both fingerprints. */
+export function DiagnosisDialog({ machine, onClose, onForget }: { readonly machine: Machine | null; readonly onClose: () => void; readonly onForget: (m: Machine) => void }) {
+  const [result, setResult] = useState<Diagnosis | null>(null);
+  const [running, setRunning] = useState(false);
+  const run = useCallback((m: Machine) => {
+    setRunning(true);
+    void call((c) => c.DiagnoseMachine({ machineId: m.id })).then((r) => {
+      setRunning(false);
+      setResult(r.ok ? r.value : null);
+    });
+  }, []);
+  useEffect(() => {
+    setResult(null);
+    if (machine !== null) run(machine);
+  }, [machine, run]);
+  const copy = MACHINES_COPY.diagnosis;
+  return (
+    <Dialog open={machine !== null} onOpenChange={(o) => (o ? undefined : onClose())}>
+      <DialogContent data-testid="machine-diagnosis" showCloseButton={false} className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {copy.title}
+            {machine === null ? "" : ` · ${machine.name}`}
+          </DialogTitle>
+        </DialogHeader>
+        {result === null ? (
+          <p className="text-sm text-text-muted">{copy.running}</p>
+        ) : (
+          <ol className="flex flex-col gap-2">
+            {result.stages.map((s) => (
+              <li key={s.stage} data-testid="diagnosis-stage" data-stage={s.stage} data-status={s.status} className="flex flex-col gap-0.5">
+                <span className="flex items-center gap-2 text-sm">
+                  <StatusBadge tone={stageTone(s)} dot>
+                    {copy.stages[s.stage]}
+                  </StatusBadge>
+                  <span className="text-text">{s.text}</span>
+                </span>
+                {s.fix === undefined ? null : (
+                  <span data-testid="diagnosis-fix" className="pl-2 text-xs text-text-muted">
+                    {s.fix}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        {result?.identity == null ? null : (
+          <div data-testid="diagnosis-identity" className="flex flex-col gap-1 rounded-md border border-danger/40 p-3 text-sm">
+            <span className="font-medium text-danger">{copy.identityTitle}</span>
+            <span className="text-xs text-text-muted">{copy.identityNote}</span>
+            <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-xs">
+              <span className="text-text-muted">{copy.saved}</span>
+              <span data-testid="identity-saved">{result.identity.saved}</span>
+              <span className="text-text-muted">{copy.fresh}</span>
+              <span data-testid="identity-fresh">{result.identity.fresh}</span>
+            </div>
+          </div>
+        )}
+        <DialogFooter>
+          {result?.identity != null && machine !== null ? (
+            <Button type="button" variant="danger" data-testid="diagnosis-forget" onClick={() => onForget(machine)}>
+              {copy.trust}
+            </Button>
+          ) : null}
+          <Button type="button" variant="secondary" data-testid="diagnosis-run" disabled={running || machine === null} onClick={() => machine !== null && run(machine)}>
+            {running ? copy.running : copy.run}
+          </Button>
+          <Button type="button" variant="outline" data-testid="diagnosis-close" onClick={onClose}>
+            Close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
