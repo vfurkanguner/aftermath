@@ -91,6 +91,22 @@ test("Aftermath's own repository gets no e2e MCP server on its test turns", asyn
   expect(await mcpOf(repo)).toBeNull();
 });
 
+/*
+ * Harness card #5 (2026-12-12): the same reports kept coming. The engine resolves the e2e project
+ * folder (`""` or a folder such as `e2e`) inside the worktree and passes the worktree as the root
+ * to search for the CLI. Whichever folder Aftermath's own project points at, its test turn must
+ * not get a server, and above all never `pnpm exec e2e mcp`, which exits at start (CONNECTION_CLOSED).
+ */
+test.each(["", "e2e"])("Aftermath's own worktree with project folder %j gets no e2e MCP server", async (folder) => {
+  const worktree = fileURLToPath(new URL("../../../../", import.meta.url));
+  const dir = folder === "" ? worktree : join(worktree, folder);
+  const server = await Effect.runPromise(
+    Effect.flatMap(detectConfig(dir), (config) => e2eMcpServer(dir, config, worktree)),
+  );
+  expect(server?.command ?? null).not.toBe("pnpm");
+  expect(server).toBeNull();
+});
+
 test("a test turn without the server is never told one is attached", () => {
   const card = { title: "T", description: "D" };
   expect(testPrompt(card)).toContain("The e2e MCP server is attached");

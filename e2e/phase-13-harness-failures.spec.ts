@@ -153,8 +153,10 @@ test("harness-real-test-failure-is-still-the-cards-and-goes-back-to-work", async
   const failing = await rpcCard(e.page, e.projectId, "harness real failure card", { column: "backlog" });
   await closeP13(tr, e);
   // The runner reports a failure (next to a permission line): the card's, sent back with a round.
+  // Board steward (2026-12-11): a check that also fails on main alone holds the card while main is
+  // red, so this one fails only on the card's tree (main has no src/feature.ts) and passes on main.
   seedQueuedCard(e, failing.id, "harness-real-failure", { "src/feature.ts": "export const feature = 1;\n" }, [
-    "echo \"Error: EACCES: permission denied, open 'out/x'\"; echo ' Tests  1 failed | 3 passed (4)'; exit 1",
+    "if [ -f src/feature.ts ]; then echo \"Error: EACCES: permission denied, open 'out/x'\"; echo ' Tests  1 failed | 3 passed (4)'; exit 1; fi; echo ' Tests  4 passed (4)'",
   ]);
   e = await relaunchP13(tr, e);
 
