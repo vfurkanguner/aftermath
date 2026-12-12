@@ -236,6 +236,33 @@ test("an app built before a Done harness card's fix reopens nothing; a build aft
   );
 });
 
+test("a build made after the harness card moved to Done is not stale because a later write touched that card", async () => {
+  // Review of harness card -7: the fix time was the Done card's updated_at, which any later write
+  // (a progress note, a harness streak, a thread) bumps, so a build made after the real move into
+  // Done read as stale and its reports, a real regression included, opened nothing.
+  const t = Date.now() - 60 * MIN;
+  await boot(
+    Effect.gen(function* () {
+      yield* problemReportWrite(yield* card("card-1"), { id: "r1", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t });
+      yield* problemReportWrite(yield* card("card-2"), { id: "r2", kind: "mcp", message: "e2e MCP: Connection closed", nowMs: t + MIN });
+      const [first] = yield* harnessCards();
+      yield* Cards.move(first!.id, "done", "z0");
+      yield* Effect.sleep("30 millis");
+      const builtAt = new Date().toISOString();
+      yield* Effect.sleep("30 millis");
+      // Something writes the Done card after the build: its updated_at moves past builtAt.
+      yield* Cards.setHarness(first!.id, null, 0);
+      yield* Cards.setAutoRounds(first!.id, 1);
+      const now = Date.now() + MIN;
+      yield* problemReportWrite(yield* card("card-3"), { id: "r3", kind: "mcp", message: "still broken 1", nowMs: now, builtAt });
+      expect(yield* problemReportWrite(yield* card("card-1"), { id: "r4", kind: "mcp", message: "still broken 2", nowMs: now + MIN, builtAt })).toBe(
+        problemHarnessTitle("mcp"),
+      );
+      expect((yield* harnessCards()).map((c) => c.column).sort()).toEqual(["done", "todo"]);
+    }),
+  );
+});
+
 test("builtBeforeLastFix: only a known build time earlier than a known Done time", () => {
   expect(builtBeforeLastFix("2026-12-12T01:53:00.000Z", "2026-12-12T10:16:04.000Z")).toBe(true);
   expect(builtBeforeLastFix("2026-12-12T11:00:00.000Z", "2026-12-12T10:16:04.000Z")).toBe(false);
