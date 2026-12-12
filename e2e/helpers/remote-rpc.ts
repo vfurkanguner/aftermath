@@ -19,6 +19,8 @@ export const LAN_RPC_PATH = "/rpc";
 /** The Noise spec's static registration (contracts' `NOISE_KEY_PATH`). */
 const NOISE_KEY_PATH = "/noise-key";
 const HTTP_OK = 200;
+/** How `initiate` reports the host destroying the socket during the handshake (its refusal of a static). */
+const HOST_DROPPED = /^closed during the handshake$|ECONNRESET|EPIPE/;
 const RPC_TIMEOUT_MS = 10_000;
 const OPEN_TIMEOUT_MS = 10_000;
 
@@ -134,9 +136,13 @@ const openNoiseRpc = async (o: { port: number; hostId: string; device: RemoteDev
   let duplex: Duplex;
   try {
     duplex = await initiate(socket, { prologue: noisePrologue(o.hostId), s: noiseStatic, rs: registered.hostPub, timeoutMs: OPEN_TIMEOUT_MS });
-  } catch {
-    // The host dropped the handshake: an unknown or revoked static is the same bare refusal.
-    throw upgradeRefused(401);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    // Only the host dropping the connection mid-handshake (how it refuses an unknown or revoked
+    // static) is the bare refusal; a timeout, a bad answer or a wrong key is a broken Noise path,
+    // never mistaken for an expected 401.
+    if (HOST_DROPPED.test(why)) throw new Error(`/rpc upgrade refused: 401 (Noise handshake: ${why})`, { cause: e });
+    throw new Error(`/rpc over Noise failed: ${why}`, { cause: e });
   }
   return openRpc(o, () => duplex);
 };

@@ -8,13 +8,16 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import { DB_FILE, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, NOISE_KEY_PATH, type RemoteHostState } from "@aftermath/contracts";
-import { Effect, Layer, Option, Stream } from "effect";
+import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
+import WebSocket from "ws";
 import { afterEach, expect, test } from "vite-plus/test";
 import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { LanTcpDialer } from "./dialer.js";
 import { pinKeyOf } from "./host-proof.js";
+import type { LanRpcRoute } from "./lan-listener.js";
 import { LinkManager, linkManagerLayer } from "./link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
@@ -74,7 +77,8 @@ interface Host {
   readonly tap: string;
 }
 
-const withHost = (body: (host: Host) => Promise<void>): Promise<void> => {
+/** `rpc`: the LAN `/rpc` route (absent: not mounted, so a 404 means the guard let a request through). */
+const withHost = (body: (host: Host) => Promise<void>, rpc?: LanRpcRoute): Promise<void> => {
   const tn = fakeTailnet();
   const dataDir = scratch("noise-data-");
   const tap = join(scratch("noise-tap-"), "lan.tap");
@@ -86,6 +90,8 @@ const withHost = (body: (host: Host) => Promise<void>): Promise<void> => {
     lanTap: tap,
     tailscale: makeTailscale({ e2e: true, testIface: tn.iface, testCli: tn.cli }),
     fixedReach: "tailscale-only",
+    rpc,
+    heard: () => undefined,
   }).pipe(Layer.provide(dbLayer(dataDir)), Layer.provide(Layer.succeed(AuthService, signedIn)));
   return Effect.runPromise(
     Effect.gen(function* () {
@@ -346,5 +352,63 @@ test.skipIf(!SH_WORKS)("the e2e harness's remoteSession reaches a Mac's /rpc ove
     await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 404");
     revoke(host, mac);
     await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 401");
+  });
+});
+
+/*
+ * The link's control socket (`/rpc` as a WebSocket, then RPCs on it) over Noise, against the real
+ * remote service with an RPC server mounted (the tests above leave `/rpc` unmounted, so only plain
+ * HTTP over Noise was covered). Added while chasing phase 14's "Mac link stays connecting" (main is
+ * red, 2026-12-12): the host's half of that path works for a Mac as for a phone, `heard` included.
+ */
+const EchoRpcs =RpcGroup.make(Rpc.make("Echo", { payload: { x: Schema.String }, success: Schema.String }));
+
+const withEchoHost = (body: (host: Host) => Promise<void>): Promise<void> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const protocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
+        yield* Layer.build(
+          RpcServer.layer(EchoRpcs).pipe(
+            Layer.provide(EchoRpcs.toLayer({ Echo: ({ x }) => Effect.succeed(x) })),
+            Layer.provide(Layer.succeed(RpcServer.Protocol, protocol.protocol)),
+          ),
+        );
+        yield* Effect.promise(() => withHost(body, protocol.httpEffect));
+      }),
+    ),
+  );
+
+/** One `Echo` over `/rpc` opened on `socket` as the control socket is; the Exit's tag or the failure. */
+const echoOver = (socket: Duplex, host: Host, headers: Record<string, string>) =>
+  new Promise<string>((resolve) => {
+    const ws = new WebSocket(`ws://${LOOPBACK}:${host.port}${rpcPath}`, { createConnection: (() => socket) as never, headers, perMessageDeflate: false, handshakeTimeout: 3_000 });
+    const timer = setTimeout(() => resolve("no answer"), 3_000);
+    ws.once("open", () => ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "Echo", payload: { x: "hi" }, headers: [] })));
+    ws.on("message", (data) => {
+      const m = JSON.parse(data.toString()) as { _tag?: string; exit?: { _tag: string; value?: unknown } };
+      for (const x of Array.isArray(m) ? m : [m]) {
+        if (x._tag === "Exit") {
+          clearTimeout(timer);
+          ws.close();
+          resolve(`${x.exit?._tag} ${JSON.stringify(x.exit?.value)}`);
+        }
+      }
+    });
+    ws.once("unexpected-response", (_q, res) => resolve(`status ${res.statusCode}`));
+    ws.once("error", (e) => resolve(`error ${e.message}`));
+  });
+
+test.skipIf(!SH_WORKS)("an RPC round-trips on a Mac link's control socket over Noise, as on a phone's plaintext one", async () => {
+  await withEchoHost(async (host) => {
+    const phone = newDevice();
+    seed(host, phone, "phone");
+    expect(await echoOver(await tcp(host.port), host, headersFor(host, phone, "GET", rpcPath))).toBe('Success "hi"');
+    const mac = newDevice();
+    seed(host, mac);
+    await withClient(host, mac, async (link) => {
+      const { socket } = await link.verifiedSocket();
+      expect(await echoOver(socket, host, link.signedHeaders("GET", rpcPath))).toBe('Success "hi"');
+    });
   });
 });
