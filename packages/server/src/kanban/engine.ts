@@ -493,7 +493,8 @@ const SUITE_SANDBOX_UNKNOWN_COPY = "The test run's sandbox could not be set up."
 export interface TestSetup {
   /** The e2e project folder in the worktree (the worktree itself unless the settings name one). */
   readonly worktree: string;
-  readonly mcp: TurnMcpServer;
+  /** The turn's `e2e mcp`; null when the project has no e2e config (only an E2E command). */
+  readonly mcp: TurnMcpServer | null;
   readonly command: string;
   readonly app: { readonly command: string; readonly url: string } | null;
   readonly timeoutMs: number;
@@ -2539,7 +2540,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ? reviewFixRunPrompt(run.fix.report)
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
-              ? testPrompt(card.value, run.test?.testInstructions ?? [])
+              ? testPrompt(card.value, run.test?.testInstructions ?? [], (run.test?.mcp ?? null) !== null)
               : run.kind === "setup"
                 ? setupPrompt(card.value)
                 : run.kind === "resume" && run.clearedAttention?.attention === "secret-found"
@@ -2589,7 +2590,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
           const sentText = withMainNote(text, run.mainNote);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
-          const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
+          const mcp =
+            run.kind === "test" && run.test !== null && run.test.mcp !== null
+              ? { [E2E_MCP_SERVER_NAME]: run.test.mcp }
+              : undefined;
           // A review's thread is not the implementer's: the card's unsent images stay unsent.
           const images =
             run.kind === "review" ? [] : (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
