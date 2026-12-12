@@ -961,6 +961,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       }),
     ),
   ),
+  // UI 12: the demo goal's parent card at the top of Backlog (its tinted header, its subtasks), in
+  // every theme; graphite at every viewport (the compact widths). Each screen deletes its goal.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `ui12-parent-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoGoal(ctx);
+        const parent = ctx.page.locator('[data-testid="board-parent-card"]').filter({ hasText: DEMO_GOAL });
+        await expect(parent).toBeVisible({ timeout: UI_MS });
+        await parent.scrollIntoViewIfNeeded();
+      },
+      leave: async ({ page }) => {
+        await dropDemoGoal(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
 ];
 
 /** ⌘, then the tab, once the panel has its data. */

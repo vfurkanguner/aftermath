@@ -1,14 +1,17 @@
 import {
   BOARD_COLUMN_LABELS,
+  BOARD_COLUMNS,
   type BoardColumn as BoardColumnId,
   flakyBadgeCopy,
   flakyBadgeTitle,
 } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
-import { Fragment, memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { useBoardFlakyTests, useBoardSelect, useColumnIds, useDropIndicator } from "@/data/board";
+import { useBoardFlakyTests, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
+import { goalsInColumn, parentMatches } from "./goal-view";
+import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
@@ -111,7 +114,23 @@ export const BoardColumn = memo(function BoardColumn({
   const shown = useBoardSelect(projectId, (lists, card) =>
     shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId),
   );
-  const anyShown = shown > 0;
+  // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
+  // (left out of its count: a goal is no card of its own column). One string, so the column
+  // re-renders only when that set changes.
+  const goals = useGoalIds(projectId);
+  const parentKey = useBoardSelect(projectId, (_lists, card) => goalsInColumn(goals, column, card).join("\n"));
+  const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
+  const parentShown = useBoardSelect(projectId, (lists, card) =>
+    parents.some((id) => {
+      const g = card(id);
+      if (g === undefined) return false;
+      // The subtasks' titles count only while a text filter is typed (the parent card's own rule).
+      const childTitles =
+        query.trim() === "" ? [] : BOARD_COLUMNS.flatMap((c) => lists[c].filter((k) => card(k)?.parentId === id).map((k) => card(k)?.title ?? ""));
+      return parentMatches(id, g.title, childTitles, query, goal);
+    }),
+  );
+  const anyShown = shown > 0 || parentShown;
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
   let lineShown = false;
@@ -164,6 +183,9 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           </div>
         ) : null}
+        {parents.map((id) => (
+          <ParentCard key={id} projectId={projectId} goalId={id} />
+        ))}
         {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {
           const isSource = indicator !== null && id === indicator.cardId;
           const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
