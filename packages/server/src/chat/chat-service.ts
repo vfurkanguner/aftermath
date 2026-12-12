@@ -98,6 +98,7 @@ import {
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
+import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
@@ -2115,6 +2116,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* gate.cancelAppAsks(threadId);
           mcpConnections.forgetThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
+          // Computer use: the chat's app grants end with it (Settings stops listing them).
+          revokeComputerChat(threadId);
           // The chat is gone: so is its open session, and every background subagent in it.
           background.closeThread(threadId, registry.get(deleted.agent));
           // A delete refused (an active card) keeps the session: its waiting work may run now.

@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec {{promptWord.1}} < /dev/null 3<&1"
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

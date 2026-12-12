@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -308,3 +308,20 @@ test.each(["src/claude.ts", "README.md", ".claude-notes/a.md", "docs/CLAUDE.md.b
     expect(isRuleFile(path)).toBe(false);
   },
 );
+
+test("computer use (review round 4): a sandboxed command may not read, so not run, the computer-use app", () => {
+  const bundle = p("Aftermath.app/Contents/Resources/Aftermath Computer Use.app");
+  const without = policyFor([]);
+  expect(without.ok && without.policy.denyRead.includes(bundle)).toBe(false);
+  setComputerUseBundle(bundle);
+  try {
+    const result = policyFor([]);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.policy.denyRead).toContain(bundle);
+      expect(result.policy.allowRead.some((a) => bundle.startsWith(a))).toBe(false);
+    }
+  } finally {
+    setComputerUseBundle(null);
+  }
+});

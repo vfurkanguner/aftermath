@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-computer",
+      "tool": "computer_screenshot",
+      "input": {
+        "app": "{{promptWord.1}}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

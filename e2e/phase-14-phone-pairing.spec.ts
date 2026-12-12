@@ -442,6 +442,23 @@ const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof ma
 };
 
 type WireEvent = { threadId: string; seq: number; turnId: string; body: { type: string; text?: string } };
+
+type DeltaBody = Record<string, unknown>;
+const DELTA_TYPES = new Set(["text-delta", "reasoning-delta"]);
+const isDelta = (b: DeltaBody): boolean => DELTA_TYPES.has(String(b.type));
+/** Two adjacent stored deltas the replay merges into one event (server `compactHistory`; these texts stay far below its cap). */
+const sameRun = (a: { turnId: string; body: DeltaBody }, b: { turnId: string; body: DeltaBody }): boolean =>
+  isDelta(a.body) && isDelta(b.body) && a.turnId === b.turnId && a.body.type === b.body.type && a.body.partId === b.body.partId && a.body.parentToolCallId === b.body.parentToolCallId;
+/**
+ * The seqs a `SubscribeThread` replay of `rows` sends: replay compaction merges each run of adjacent
+ * deltas into one event carrying the run's LAST seq (stored rows unchanged), so a client's lastSeq
+ * stays exact. A merged delta's earlier seqs are not on the wire; that is not a gap.
+ */
+const replaySeqs = (rows: readonly { seq: number; turnId: string; body: DeltaBody }[]): number[] =>
+  rows.filter((row, i) => rows[i + 1] === undefined || !sameRun(row, rows[i + 1]!)).map((row) => row.seq);
+/** Every delta's text in order: merging must neither drop nor repeat any. */
+const deltaText = (rows: readonly { body: DeltaBody }[]): string =>
+  rows.map((r) => (isDelta(r.body) && typeof r.body.text === "string" ? r.body.text : "")).join("");
 type WireWorkspace = { projects: { project: { id: string; name: string }; threads: { id: string; title: string; status: string; updatedAt: string }[] }[] };
 
 // iPhone M2 (spec §3, §7.2): what the app's AftermathKit does once paired, over the same wire. `/hello`
@@ -491,13 +508,15 @@ test("phone-app-rpc-wire", async () => {
     await workspace.waitFor((v) => v.some((w) => (w as WireWorkspace).projects.some((p) => p.threads.some((x) => x.id === thread.id && x.status === "idle"))), UI_MS);
     workspace.interrupt();
 
-    // SubscribeThread from 0: the whole thread, seq 1.. without gaps, the message and the turn's end.
+    // SubscribeThread from 0: the whole thread as the replay sends it (adjacent deltas merged under
+    // their run's last seq), nothing skipped or repeated, the message and the turn's end.
     const stored = storedEvents(a.dataDir, thread.id);
     const last = stored.at(-1)!.seq;
     const all = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
     const events = (await all.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
     all.interrupt();
-    expect(events.map((e) => e.seq)).toEqual(stored.map((e) => e.seq));
+    expect(events.map((e) => e.seq)).toEqual(replaySeqs(stored));
+    expect(deltaText(events)).toBe(deltaText(stored));
     expect(events.find((e) => e.body.type === "user-message")?.body.text).toBe(TURN_TEXT);
     expect(events.some((e) => e.body.type === "turn-completed")).toBe(true);
 
@@ -506,7 +525,7 @@ test("phone-app-rpc-wire", async () => {
     const rest = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: k });
     const resumed = (await rest.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
     rest.interrupt();
-    expect(resumed.map((e) => e.seq)).toEqual(stored.filter((e) => e.seq > k).map((e) => e.seq));
+    expect(resumed.map((e) => e.seq)).toEqual(replaySeqs(stored.filter((e) => e.seq > k)));
 
     // An unknown thread is NotFound, a typed failure the phone shows as words.
     const missing = session.stream("SubscribeThread", { threadId: "no-such-thread", afterSeq: 0 });

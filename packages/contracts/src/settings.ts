@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
 import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
+import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
 import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
 import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
@@ -196,6 +197,8 @@ export const AppSettings = Schema.Struct({
   device: DevicePrefs,
   /** The browser pane (spec 2026-12-07); absent from an older host: the defaults. */
   browser: BrowserPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<BrowserPrefs>(BROWSER_DEFAULTS))),
+  /** Computer use (card 2026-12-11); absent from an older host: off. */
+  computer: ComputerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ComputerPrefs>(COMPUTER_DEFAULTS))),
   /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
   /** Attachment size caps (owner request 2026-12-10); absent from an older host: the defaults. */
@@ -244,6 +247,7 @@ export const SettingsRpcs = RpcGroup.make(
       sandbox: Schema.optionalKey(SandboxPrefs),
       device: Schema.optionalKey(DevicePrefs),
       browser: Schema.optionalKey(BrowserPrefs),
+      computer: Schema.optionalKey(ComputerPrefs),
       power: Schema.optionalKey(PowerPrefs),
       selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),

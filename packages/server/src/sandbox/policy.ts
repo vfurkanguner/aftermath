@@ -252,6 +252,17 @@ const depth = (path: string): number => path.split(SEP).filter((s) => s !== "").
 
 const dedupe = (paths: ReadonlyArray<string>): string[] => [...new Set(paths)];
 
+/**
+ * Computer use (review round 4): "Aftermath Computer Use.app", which alone holds Screen Recording
+ * and Accessibility. A sandboxed command may not read it (so it cannot run it, or copy it); only the
+ * Aftermath server starts it. Set once at boot (`setComputerUseBundle`); null: none on this Mac.
+ */
+let computerUseBundle: string | null = null;
+export const setComputerUseBundle = (path: string | null): void => {
+  computerUseBundle = path;
+};
+export const computerUseBundleDenied = (): string | null => computerUseBundle;
+
 /** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
 const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
   paths.flatMap((p) => {
@@ -578,7 +589,11 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
-    withRealpaths([...readHomes.flatMap((h) => readDeniedHomePathsFor(process.platform).map((rel) => join(h, rel))), ...forbidden]),
+    withRealpaths([
+      ...readHomes.flatMap((h) => readDeniedHomePathsFor(process.platform).map((rel) => join(h, rel))),
+      ...forbidden,
+      ...(computerUseBundle === null ? [] : [computerUseBundle]),
+    ]),
   );
   const turnDir = input.turnConfigDir;
   // Only this thread's own attachment folder, never the attachments dir itself: since any file

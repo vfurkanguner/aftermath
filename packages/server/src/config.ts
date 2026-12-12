@@ -209,6 +209,11 @@ export interface ServerConfig {
    * packaged.
    */
   readonly testDeviceHelper: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_COMPUTER_HELPER`, an absolute path): a stand-in for the helper's
+   * `--computer` mode (a fake app target). Always `undefined` when packaged.
+   */
+  readonly testComputerHelper: string | undefined;
   /** E2E only (`AFTERMATH_TEST_XCRUN`): a pass-through xcrun wrapper that can hold a simulator's reported state. */
   readonly testXcrun: string | undefined;
   /**
@@ -351,6 +356,7 @@ export const readConfig = (
       testOnboarding: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
+      testComputerHelper: undefined,
       testXcrun: undefined,
       testSimReapMs: undefined,
       testPsFailFile: undefined,
@@ -406,6 +412,7 @@ export const readConfig = (
     testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
+    testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testSimReapMs: testPositiveMs(env, env.AFTERMATH_TEST_SIM_REAP_MS),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
