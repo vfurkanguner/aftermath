@@ -5,7 +5,7 @@
       "command": "/bin/sh",
       "args": [
         "-c",
-        "echo '{\"op\":\"permissions\"}' | {{promptWord.1}}"
+        "exec {{promptWord.1}} < /dev/null 3<&1"
       ]
     },
     {

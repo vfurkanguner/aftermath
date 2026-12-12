@@ -9,6 +9,7 @@
 // One JSON request on stdin, one JSON line on stdout, as the real helper.
 
 import { appendFileSync } from "node:fs";
+import { Socket } from "node:net";
 
 // A 1×1 PNG.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -22,13 +23,34 @@ const answer = (o) => {
   process.exit(0);
 };
 
+// The real app's handshake (helper.ts): the request comes only over fd 3, the server's socket.
+const PREFIX = "AFTERMATH-COMPUTER-USE/1";
+let channel;
+try {
+  channel = new Socket({ fd: 3, readable: true, writable: true });
+} catch {
+  answer({ ok: false, error: "caller", detail: "no handshake socket" });
+}
+channel.on("error", () => answer({ ok: false, error: "caller", detail: "no handshake socket" }));
+const head = `${PREFIX} REQUEST ${process.pid} `;
 let input = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (c) => (input += c));
-process.stdin.on("end", () => {
+channel.setEncoding("utf8");
+channel.on("data", (c) => {
+  input += c;
+  const at = input.indexOf("\n");
+  if (at < 0) return;
+  const line = input.slice(0, at);
+  clearTimeout(noRequest);
+  if (!line.startsWith(head)) answer({ ok: false, error: "caller", detail: "the server did not hand over a request" });
+  handle(line.slice(head.length));
+});
+channel.write(`${PREFIX} HELLO ${process.pid}\n`);
+const noRequest = setTimeout(() => answer({ ok: false, error: "caller", detail: "no request from the server" }), 5_000);
+
+const handle = (json) => {
   let req;
   try {
-    req = JSON.parse(input);
+    req = JSON.parse(json);
   } catch {
     answer({ ok: false, error: "bad-request" });
   }
@@ -60,4 +82,4 @@ process.stdin.on("end", () => {
     default:
       answer({ ok: false, error: "bad-request" });
   }
-});
+};

@@ -94,3 +94,53 @@ func workerCallerRefusal() -> String? {
     guard let parent = signerOf(pid: parentPid), parent.unique == myHash else { return "the caller is not this app's launcher" }
     return nil
 }
+
+// Review round 5: the parent check alone is not enough. The server also starts commands others
+// control (an MCP server from a repo's `.mcp.json`, the login shell), and one that `exec`s this app
+// keeps the server as its parent. So the launcher serves only a request the server hands over on
+// fd 3: a socket the server opened for this very spawn (its peer is the parent), in a handshake bound
+// to this process's pid. Anything else on fd 3 (nothing, a file, a pipe the server opened for
+// something else) gets no REQUEST line, and the launcher refuses.
+
+let handshakeFd: Int32 = 3
+private let handshakePrefix = "AFTERMATH-COMPUTER-USE/1"
+private let handshakeWaitMs: Int32 = 5_000
+private let requestMax = 1 << 20
+
+struct CallerRefusal: Error {
+    let reason: String
+}
+
+/// The request the server handed over on fd 3, or why there is none.
+func serverRequest() -> Result<Data, CallerRefusal> {
+    var info = stat()
+    guard fstat(handshakeFd, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else {
+        return .failure(CallerRefusal(reason: "no handshake socket"))
+    }
+    var peer: pid_t = 0
+    var length = socklen_t(MemoryLayout<pid_t>.size)
+    guard getsockopt(handshakeFd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0, peer == getppid() else {
+        return .failure(CallerRefusal(reason: "the handshake socket is not the server's"))
+    }
+    let hello = "\(handshakePrefix) HELLO \(getpid())\n"
+    guard hello.withCString({ write(handshakeFd, $0, strlen($0)) }) > 0 else {
+        return .failure(CallerRefusal(reason: "the handshake failed"))
+    }
+    // One line back: `<prefix> REQUEST <this pid> <json>`.
+    var line = Data()
+    let deadline = Date().addingTimeInterval(Double(handshakeWaitMs) / 1000)
+    var byte: UInt8 = 0
+    while true {
+        let left = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
+        var poller = pollfd(fd: handshakeFd, events: Int16(POLLIN), revents: 0)
+        guard left > 0, poll(&poller, 1, left) > 0, read(handshakeFd, &byte, 1) == 1 else {
+            return .failure(CallerRefusal(reason: "no request from the server"))
+        }
+        if byte == 0x0A { break }
+        line.append(byte)
+        if line.count > requestMax { return .failure(CallerRefusal(reason: "the request is too large")) }
+    }
+    let head = Data("\(handshakePrefix) REQUEST \(getpid()) ".utf8)
+    guard line.starts(with: head) else { return .failure(CallerRefusal(reason: "the server did not hand over a request")) }
+    return .success(line.dropFirst(head.count))
+}

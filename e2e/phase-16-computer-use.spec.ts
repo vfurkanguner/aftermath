@@ -28,9 +28,10 @@ import { createReporter } from "./helpers/report";
  *    asks the computer-use helper (its own macOS identity) for its permissions, never Aftermath's
  *    main; and a child process of Aftermath (as an agent's Bash) can do no more than before: its own
  *    Screen Recording and Accessibility, read by the device helper's `--tcc-probe`, are unchanged.
- *  - computer-use-app-refuses-other-callers (review round 4): a child of Aftermath (an agent's Bash)
- *    that runs the real "Aftermath Computer Use" launcher itself is refused ("caller"): only the
- *    Aftermath server may use the app's permissions.
+ *  - computer-use-app-refuses-other-callers (review rounds 4-5): a command the server itself spawns
+ *    (as for an MCP server from a repo's .mcp.json) that `exec`s the real "Aftermath Computer Use"
+ *    launcher, fd 3 on another server pipe, gets no request through the handshake: refused ("caller").
+ *    The test fails unless the step ran and answered (or a sandbox said why it could not run).
  */
 
 const report = createReporter("phase-16");
@@ -277,13 +278,19 @@ test("computer-permissions-belong-to-helper", async () => {
 
 test("computer-use-app-refuses-other-callers", async () => {
   test.skip(!existsSync(COMPUTER_USE_EXE), "needs the computer-use app build (pnpm build:device-helper)");
-  // A path without spaces (the agent's shell word splitting), pointing at the real launcher.
+  // A path without spaces (the shell's word splitting), pointing at the real launcher.
   const link = join(root, "cu-launcher");
   rmSync(link, { force: true });
   symlinkSync(COMPUTER_USE_EXE, link);
+  // Review round 5's path: a command the SERVER spawns (as for an MCP server from a repo's
+  // .mcp.json) `exec`s the launcher, so the server is its parent, and points fd 3 at another of the
+  // server's pipes. It must get no request: refused as "caller".
   const calls = await turn(`ccall ${link}`);
-  const answer = JSON.parse(calls[0]?.output || "{}") as { ok?: boolean; error?: string };
-  // Refused before anything is read or done (or, in a sandbox, not even run).
-  expect(answer.ok, calls[0]?.output).not.toBe(true);
-  if (calls[0]?.output) expect(answer.error).toBe("caller");
+  expect(calls.map((c) => c.name), "the exec step ran").toEqual(["Bash"]);
+  const output = calls[0]!.output;
+  expect(output, "the launcher answered (or the sandbox said why it could not run)").not.toBe("");
+  const denied = /Operation not permitted|Permission denied/.test(output);
+  if (denied) return; // A sandboxed suite may not run the app at all: refused too, and said so.
+  const last = output.split("\n").filter((l) => l.trim().startsWith("{")).at(-1) ?? "";
+  expect(JSON.parse(last || "{}"), output).toMatchObject({ ok: false, error: "caller" });
 });

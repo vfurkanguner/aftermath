@@ -5,7 +5,7 @@ import { COMPUTER_SERVER_NAME, type TurnToolServer } from "@aftermath/contracts"
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vite-plus/test";
 import { auditComputer, computerState, grantComputerApps, grantedTier, revokeComputerApp, revokeComputerChat, resetComputerUse, setComputerAuditFile, setComputerEnabled } from "./grants.js";
-import { type ComputerHelper, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer } from "./helper.js";
+import { type ComputerHelper, HANDSHAKE_PREFIX, handshakeReply, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer } from "./helper.js";
 import { COMPUTER_TOOL_COPY, type ComputerToolsTurn, computerToolsProvider } from "./mcp-tools.js";
 
 const TURN: ComputerToolsTurn = { threadId: "t1", caller: "local", cardTurn: false, unattended: false };
@@ -223,5 +223,30 @@ describe("Stop", () => {
     writeFileSync(fast, '#!/bin/sh\ncat >/dev/null\necho \'{"ok":true,"apps":[]}\'\n');
     chmodSync(fast, 0o755);
     expect(await makeComputerHelper(() => fast).run(TURN.threadId, { op: "apps" })).toEqual({ ok: true, apps: [] });
+  });
+});
+
+describe("the handshake (review round 5)", () => {
+  const FAKE = join(import.meta.dirname, "../../../../e2e/fixtures/computer/fake-helper.mjs");
+  test("the server hands the request only to the child it started, on its own socket", () => {
+    const req = { op: "apps" };
+    expect(handshakeReply(`${HANDSHAKE_PREFIX} HELLO 42`, 42, req)).toBe(`${HANDSHAKE_PREFIX} REQUEST 42 {"op":"apps"}\n`);
+    expect(handshakeReply(`${HANDSHAKE_PREFIX} HELLO 43`, 42, req)).toBeNull();
+    expect(handshakeReply(`${HANDSHAKE_PREFIX} HELLO 42 extra`, 42, req)).toBeNull();
+    expect(handshakeReply(`{"jsonrpc":"2.0"}`, 42, req)).toBeNull();
+    expect(handshakeReply(`${HANDSHAKE_PREFIX} HELLO 42`, undefined, req)).toBeNull();
+  });
+  test("a request reaches the app through the handshake (never stdin)", async () => {
+    const answer = await makeComputerHelper(() => FAKE).run(TURN.threadId, { op: "apps" });
+    expect(answer.ok).toBe(true);
+  });
+  test("the app started some other way (exec with fd 3 on another server pipe) gets no request", async () => {
+    // As an MCP server from a repo's .mcp.json would: `sh -c 'exec app 3<&1'` under this server.
+    const wrapper = join(dir, "exec-wrapper.sh");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${FAKE}" 3<&1\n`);
+    chmodSync(wrapper, 0o755);
+    const { spawnSync } = await import("node:child_process");
+    const out = spawnSync(wrapper, [], { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 15_000 });
+    expect(JSON.parse(out.stdout.trim().split("\n").at(-1) ?? "{}")).toMatchObject({ ok: false, error: "caller" });
   });
 });

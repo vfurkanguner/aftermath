@@ -59,6 +59,23 @@ export interface ComputerHelper {
   readonly run: (threadId: string, request: Readonly<Record<string, unknown>>) => Promise<HelperAnswer>;
 }
 
+/**
+ * Review round 5: the computer-use app serves only a request it got through this handshake, on fd 3,
+ * a socket this server opens for that one spawn and for no other process. The launcher writes
+ * `HELLO <its pid>`; the server answers `REQUEST <that pid> <json>` only when the pid is the child it
+ * just started. A command the server starts for someone else (an MCP server from a repo's `.mcp.json`,
+ * the login shell) that `exec`s the launcher has the right parent but no such conversation on fd 3:
+ * it gets nothing, and the app refuses ("caller").
+ */
+export const HANDSHAKE_PREFIX = "AFTERMATH-COMPUTER-USE/1";
+const HANDSHAKE_LINE_MAX = 64;
+
+/** The answer to one handshake line from the child `childPid`, or null when it is not its HELLO. */
+export const handshakeReply = (line: string, childPid: number | undefined, request: Readonly<Record<string, unknown>>): string | null =>
+  childPid !== undefined && line === `${HANDSHAKE_PREFIX} HELLO ${childPid}`
+    ? `${HANDSHAKE_PREFIX} REQUEST ${childPid} ${JSON.stringify(request)}\n`
+    : null;
+
 const running = new Map<string, Set<ChildProcess>>();
 const halted = new Set<string>();
 
@@ -92,7 +109,8 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
       let child: ChildProcess;
       try {
         // Its own process group: Stop and the timeout end the launcher and the worker together.
-        child = spawn(path, [], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+        // fd 3: the handshake socket, opened for this spawn only (the request never goes on stdin).
+        child = spawn(path, [], { stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true });
       } catch {
         resolve({ ok: false, error: "failed", detail: "the helper did not start" });
         return;
@@ -149,7 +167,21 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
           finish({ ok: false, error: "failed", detail: "the helper's answer could not be read" });
         }
       });
-      child.stdin?.on("error", () => undefined);
-      child.stdin?.end(`${JSON.stringify(request)}\n`);
+      const channel = child.stdio[3] as (NodeJS.ReadWriteStream & { on: (e: string, f: (...a: unknown[]) => void) => unknown }) | null | undefined;
+      if (channel !== null && channel !== undefined) {
+        let pending = "";
+        let answered = false;
+        channel.on("error", () => undefined);
+        channel.on("data", (chunk: unknown) => {
+          if (answered) return;
+          pending += String(chunk);
+          if (pending.length > HANDSHAKE_LINE_MAX && !pending.includes("\n")) return;
+          const at = pending.indexOf("\n");
+          if (at < 0) return;
+          const reply = handshakeReply(pending.slice(0, at), child.pid, request);
+          answered = true;
+          channel.write(reply ?? `${HANDSHAKE_PREFIX} REFUSED\n`);
+        });
+      }
     }),
 });

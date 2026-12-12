@@ -239,11 +239,14 @@ const execChild = (ctx: TurnContext, command: string, args: ReadonlyArray<string
     for (const [key, value] of Object.entries(process.env)) {
       if (value !== undefined && !key.startsWith(SERVER_ENV_PREFIX)) env[key] = value;
     }
-    const child = spawn(command, [...args], { cwd: ctx.cwd, env: { ...env, ...ctx.agentEnv }, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(command, [...args], { cwd: ctx.cwd, env: { ...env, ...ctx.agentEnv }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
+    let err = "";
     child.stdout!.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    child.stderr!.on("data", (c: Buffer) => (err += c.toString("utf8")));
     child.on("error", () => resolveExec({ ok: false, output: "spawn failed" }));
-    child.on("close", (code) => resolveExec({ ok: code === 0, output: out.trim() }));
+    // A failed command's stderr follows its stdout, so a test sees why (e.g. a sandbox's denial).
+    child.on("close", (code) => resolveExec({ ok: code === 0, output: (code === 0 ? out : `${out}\n${err}`).trim() }));
   });
 
 const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
