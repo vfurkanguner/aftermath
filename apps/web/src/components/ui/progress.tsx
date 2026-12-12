@@ -10,6 +10,7 @@ const FILL: Record<StatusTone, string> = {
   danger: "bg-status-danger",
   neutral: "bg-status-neutral",
   running: "bg-status-running",
+  waiting: "bg-status-waiting",
 };
 
 /** Share of `max`, clamped to 0–100. */

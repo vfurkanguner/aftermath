@@ -783,6 +783,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 8: the gallery's colour section (palette, tinted icons, avatars, illustrations) scrolled
+  // into view, in every theme at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `design-color-${theme.id}`,
+      viewports: ["default"],
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        const gallery = await openGallery(page);
+        await gallery.getByTestId("ds-color").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      },
+      leave: async ({ page }) => {
+        await closeGallery(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
   // UI 2: Source Control, opened from the sidebar's git line, with changes in every group it can
   // show and a file's diff beside the list. The default theme at every viewport; the other themes
   // at the default viewport.

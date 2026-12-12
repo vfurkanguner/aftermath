@@ -35,10 +35,21 @@ export const DS_PRIMITIVES = [
   "ds-context-trigger",
   "ds-empty",
   "ds-stepper",
+  "ds-color",
+  "ds-palette",
+  "ds-tinted-icons",
+  "ds-avatars",
+  "ds-illustrations",
 ] as const;
 
+/** `apps/web/src/components/ui/hue.ts` (UI 8). */
+export const DS_HUES = ["blue", "teal", "green", "amber", "orange", "red", "pink", "violet"] as const;
+
+/** `apps/web/src/components/ui/illustration.tsx` (UI 8). */
+export const DS_ILLUSTRATIONS = ["welcome", "signIn", "phonePairing", "machines", "emptyBoard", "emptyChats", "noResults", "noChanges", "error", "allDone"] as const;
+
 /** `apps/web/src/components/ui/status.tsx`. */
-export const DS_TONES = ["info", "success", "warning", "danger", "neutral", "running"] as const;
+export const DS_TONES = ["info", "success", "warning", "danger", "neutral", "running", "waiting"] as const;
 
 const GALLERY_MS = 10_000;
 
