@@ -413,19 +413,19 @@ function ChangesBody({
       ) : (
         <>
           <ul data-testid="changes-files" aria-label="Changed files" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-border p-1">
-            {dirs.map((d) =>
-              d.dir === "" ? (
-                d.items.map((f) => <FileRow key={f.path} file={f} nested={false} selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />)
-              ) : (
-                <li key={`dir:${d.dir}`} className="flex flex-col">
-                  <ul className="flex flex-col">
-                    <DirHeader dir={d.dir} count={d.items.length} />
-                    {d.items.map((f) => (
-                      <FileRow key={f.path} file={f} nested selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />
-                    ))}
-                  </ul>
-                </li>
-              ),
+            {dirs.flatMap((d) =>
+              d.dir === ""
+                ? d.items.map((f) => <FileRow key={f.path} file={f} nested={false} selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />)
+                : [
+                    <li key={`dir:${d.dir}`} className="flex flex-col">
+                      <ul className="flex flex-col">
+                        <DirHeader dir={d.dir} count={d.items.length} />
+                        {d.items.map((f) => (
+                          <FileRow key={f.path} file={f} nested selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />
+                        ))}
+                      </ul>
+                    </li>,
+                  ],
             )}
           </ul>
           {selected !== null ? (

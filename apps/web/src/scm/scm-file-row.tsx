@@ -139,17 +139,17 @@ export function ScmGroupSection({
       }
     >
       <ul className="flex flex-col p-1">
-        {dirs.map((d) =>
-          d.dir === "" ? (
-            d.items.map((row) => fileRow(row, false))
-          ) : (
-            <li key={`dir:${d.dir}`} className="flex flex-col">
-              <ul className="flex flex-col">
-                <DirHeader dir={d.dir} count={d.items.length} />
-                {d.items.map((row) => fileRow(row, true))}
-              </ul>
-            </li>
-          ),
+        {dirs.flatMap((d) =>
+          d.dir === ""
+            ? d.items.map((row) => fileRow(row, false))
+            : [
+                <li key={`dir:${d.dir}`} className="flex flex-col">
+                  <ul className="flex flex-col">
+                    <DirHeader dir={d.dir} count={d.items.length} />
+                    {d.items.map((row) => fileRow(row, true))}
+                  </ul>
+                </li>,
+              ],
         )}
       </ul>
     </Section>
