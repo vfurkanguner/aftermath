@@ -117,6 +117,9 @@ describe("refusals", () => {
     grantComputerApps(TURN.threadId, ["com.linear"]);
     const { helper } = fakeHelper(() => ({ ok: false, error: "identity" }));
     expect((await call(toolsFor(helper), "computer_screenshot", { app: "com.linear" })).text).toBe(COMPUTER_TOOL_COPY.identity);
+    // The app refused its caller (it serves only this server): nothing was done, the same answer.
+    const caller = fakeHelper(() => ({ ok: false, error: "caller" }));
+    expect((await call(toolsFor(caller.helper), "computer_screenshot", { app: "com.linear" })).text).toBe(COMPUTER_TOOL_COPY.identity);
   });
   test("a grant revoked while the helper ran: its result is not handed over", async () => {
     grantComputerApps(TURN.threadId, ["com.linear"]);

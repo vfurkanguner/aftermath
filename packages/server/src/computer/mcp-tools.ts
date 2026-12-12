@@ -121,6 +121,8 @@ export const helperRefusal = (answer: Extract<HelperAnswer, { ok: false }>, app:
     case "no-menu":
       return COMPUTER_TOOL_COPY.noMenu;
     case "identity":
+    // The app refused its caller (it serves only this server): the same answer, nothing was done.
+    case "caller":
       return COMPUTER_TOOL_COPY.identity;
     case "helper-missing":
       return COMPUTER_TOOL_COPY.helperMissing;

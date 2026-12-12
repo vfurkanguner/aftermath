@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
@@ -28,6 +28,9 @@ import { createReporter } from "./helpers/report";
  *    asks the computer-use helper (its own macOS identity) for its permissions, never Aftermath's
  *    main; and a child process of Aftermath (as an agent's Bash) can do no more than before: its own
  *    Screen Recording and Accessibility, read by the device helper's `--tcc-probe`, are unchanged.
+ *  - computer-use-app-refuses-other-callers (review round 4): a child of Aftermath (an agent's Bash)
+ *    that runs the real "Aftermath Computer Use" launcher itself is refused ("caller"): only the
+ *    Aftermath server may use the app's permissions.
  */
 
 const report = createReporter("phase-16");
@@ -44,6 +47,8 @@ const TURN_MS = 60_000;
 let helperLog = "";
 /** A plain child of Aftermath reads its own macOS permissions with this (built by build:device-helper). */
 const TCC_PROBE = resolve(here, "../apps/device-helper/.build/release/aftermath-device-helper");
+/** The real computer-use app's launcher (built by build:device-helper), as a child of Aftermath would find it. */
+const COMPUTER_USE_EXE = resolve(here, "../apps/device-helper/.build/release/Aftermath Computer Use.app/Contents/MacOS/aftermath-computer-use");
 
 test.describe.configure({ mode: "serial" });
 
@@ -268,4 +273,17 @@ test("computer-permissions-belong-to-helper", async () => {
   expect(await launched!.app.evaluate(() => (globalThis as unknown as { __tccAsks: string[] }).__tccAsks)).toEqual([]);
   // A child of Aftermath gained nothing from turning the feature on.
   expect(await probe()).toEqual(before);
+});
+
+test("computer-use-app-refuses-other-callers", async () => {
+  test.skip(!existsSync(COMPUTER_USE_EXE), "needs the computer-use app build (pnpm build:device-helper)");
+  // A path without spaces (the agent's shell word splitting), pointing at the real launcher.
+  const link = join(root, "cu-launcher");
+  rmSync(link, { force: true });
+  symlinkSync(COMPUTER_USE_EXE, link);
+  const calls = await turn(`ccall ${link}`);
+  const answer = JSON.parse(calls[0]?.output || "{}") as { ok?: boolean; error?: string };
+  // Refused before anything is read or done (or, in a sandbox, not even run).
+  expect(answer.ok, calls[0]?.output).not.toBe(true);
+  if (calls[0]?.output) expect(answer.error).toBe("caller");
 });

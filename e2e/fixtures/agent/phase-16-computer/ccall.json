@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "echo '{\"op\":\"permissions\"}' | {{promptWord.1}}"
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

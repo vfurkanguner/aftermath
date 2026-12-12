@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
@@ -60,6 +60,7 @@ import { browserToolsProvider } from "./browser/mcp-tools.js";
 import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
 import { computerToolsProvider } from "./computer/mcp-tools.js";
 import { computerUsePath, makeComputerHelper } from "./computer/helper.js";
+import { setComputerUseBundle } from "./sandbox/policy.js";
 import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
 import { computerHandlersLayer } from "./handlers/computer.js";
 import { deviceAuditPath } from "./device/audit.js";
@@ -658,6 +659,10 @@ export const startServer = (
     yield* Stream.runForEach(appSettings.changes, (s) => Effect.sync(() => setComputerEnabled(s.computer.claudeUsesApps))).pipe(
       Effect.forkIn(scope),
     );
+    // Review round 4: no sandboxed command may read or run the real computer-use app (it holds the
+    // permissions; only this server starts it). E2E's fake helper is not that app.
+    const computerUseExe = opts.testComputerHelper === undefined ? computerUsePath() : null;
+    setComputerUseBundle(computerUseExe === null ? null : dirname(dirname(dirname(computerUseExe))));
     const computerHelper = makeComputerHelper(() => computerUsePath(opts.testComputerHelper));
     chatService.addTurnTools(computerToolsProvider({ helper: computerHelper, enabled: () => appSettings.get().computer.claudeUsesApps }));
 

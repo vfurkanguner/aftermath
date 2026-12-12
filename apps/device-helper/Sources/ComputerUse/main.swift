@@ -16,7 +16,9 @@ import Foundation
 //   aftermath-computer-use --serve   one JSON request on stdin, one JSON answer (Computer.swift); it
 //                                    refuses to act unless it is its own responsible process.
 //
-// Both refuse with {"ok":false,"error":"identity"} rather than ever acting on Aftermath's account.
+// Both refuse with {"ok":false,"error":"identity"} rather than ever acting on Aftermath's account,
+// and with {"ok":false,"error":"caller"} when anyone but the Aftermath server (or, for the worker,
+// this app's own launcher) started them (Caller.swift).
 
 private typealias DisclaimFn = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
 private typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
@@ -31,6 +33,12 @@ private func refuseIdentity(_ detail: String) -> Never {
     exit(0)
 }
 
+/// Started by anyone but the Aftermath server (Caller.swift): nothing is read or done.
+private func refuseCaller(_ detail: String) -> Never {
+    print("{\"ok\":false,\"error\":\"caller\",\"detail\":\"\(detail)\"}")
+    exit(0)
+}
+
 /// True when this process is its own responsible process (its permissions are this bundle's).
 func isOwnResponsibleProcess() -> Bool {
     guard let responsible = symbol("responsibility_get_pid_responsible_for_pid", as: ResponsibleFn.self) else { return false }
@@ -38,6 +46,8 @@ func isOwnResponsibleProcess() -> Bool {
 }
 
 private func launch() -> Never {
+    // Review round 4: only the Aftermath server may use this app's permissions.
+    if let refusal = launcherCallerRefusal() { refuseCaller(refusal) }
     guard let disclaim = symbol("responsibility_spawnattrs_setdisclaim", as: DisclaimFn.self) else {
         refuseIdentity("this macOS cannot start the helper on its own account")
     }
@@ -60,6 +70,8 @@ private func launch() -> Never {
 if CommandLine.arguments.dropFirst().first == "--serve" {
     // Never act on another app's account (Aftermath's), even if started some other way.
     guard isOwnResponsibleProcess() else { refuseIdentity("not its own responsible process") }
+    // Only this app's own launcher (which checked its caller) may start a worker that serves.
+    if let refusal = workerCallerRefusal() { refuseCaller(refusal) }
     runComputer()
 }
 launch()
