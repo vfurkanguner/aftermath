@@ -40,13 +40,28 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { call } from "@/data/connection";
 import { KEEP_AWAKE_LABEL, KEEP_AWAKE_LID_NOTE, KEEP_AWAKE_MODE_LABEL } from "@/settings/power-section";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
+import { RunIcon, RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
+import { TintedIcon } from "@/components/ui/tinted-icon";
+import { StatusBadge } from "@/components/ui/status";
+import { hueOf, type Hue } from "@/components/ui/hue";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import {
+  activityLamp,
+  activityOf,
+  activityText,
+  chatHoverText,
+  longAgo,
+  needsYouChats,
+  nextNeedsYou,
+  shortAgo,
+} from "./sidebar-details";
 import { UsagePlanChip } from "@/usage/plan-chip";
 import {
   buildSidebarTree,
@@ -65,7 +80,7 @@ import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal
 import { useToasts } from "@/board/toast-store";
 import { useOutsideLists, useScheduledLists } from "./global-lists";
 import { outsideCount, scheduledCount } from "./global-list-words";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -276,6 +291,70 @@ interface ParentProps {
 /** The focus ring shared by tree rows: inset, so the list's clipping edge never cuts it. */
 const ROW_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset";
 
+/**
+ * UI 10: the minute clock the rows' relative times read. One interval for the whole sidebar,
+ * started by the first row that reads it and stopped with the last.
+ */
+const MINUTE_MS = 60_000;
+let minuteNow = Date.now();
+const minuteListeners = new Set<() => void>();
+let minuteTimer: ReturnType<typeof setInterval> | null = null;
+const subscribeMinute = (l: () => void): (() => void) => {
+  minuteListeners.add(l);
+  if (minuteTimer === null) {
+    minuteNow = Date.now();
+    minuteTimer = setInterval(() => {
+      minuteNow = Date.now();
+      for (const fn of minuteListeners) fn();
+    }, MINUTE_MS);
+  }
+  return () => {
+    minuteListeners.delete(l);
+    if (minuteListeners.size === 0 && minuteTimer !== null) {
+      clearInterval(minuteTimer);
+      minuteTimer = null;
+    }
+  };
+};
+const useMinuteNow = (): number => useSyncExternalStore(subscribeMinute, () => minuteNow);
+
+/** A chat row's time on its right (`5m`), its words for screen readers (`5 min ago`). */
+function RowTime({ iso, className }: { iso: string; className?: string }) {
+  const now = useMinuteNow();
+  const text = shortAgo(iso, now);
+  if (text === "") return null;
+  return (
+    <span
+      data-testid="thread-time"
+      aria-label={longAgo(iso, now)}
+      className={cn("shrink-0 text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
+    >
+      {text}
+    </span>
+  );
+}
+
+/**
+ * Arrow keys across the whole list: project rows and every shown chat, in order. A tree moves
+ * within itself first and lets the key through at its ends; this takes it on to the next
+ * project (or back to the previous one). Rows in a folded project are inert and skipped.
+ */
+const NAV_ROW = "[data-nav-row]";
+const moveAcrossRows = (e: KeyboardEvent<HTMLElement>): void => {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const from = (e.target as HTMLElement).closest<HTMLElement>(NAV_ROW);
+  if (from === null) return;
+  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(NAV_ROW)].filter(
+    (row) => row.closest("[inert],[hidden]") === null,
+  );
+  const at = rows.indexOf(from);
+  const next = rows[e.key === "ArrowDown" ? at + 1 : at - 1];
+  if (at < 0 || next === undefined) return;
+  e.preventDefault();
+  next.focus();
+};
+
 function ThreadRow({
   thread,
   active,
@@ -301,6 +380,7 @@ function ThreadRow({
   /** The row: a closed menu gives focus back here, never to its hidden trigger. */
   const rowRef = useRef<HTMLButtonElement | null>(null);
   const pinned = thread.pinnedAt !== undefined;
+  const hoverText = chatHoverText(thread, useMinuteNow());
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -343,9 +423,12 @@ function ThreadRow({
         setMenuOpen(true);
       }}
       data-testid="thread-row"
+      data-nav-row=""
       data-thread-id={thread.id}
       data-status={thread.status}
       data-pinned={pinned ? "true" : "false"}
+      // The full title (truncated in the row), status, agent and last activity on hover.
+      title={hoverText}
       aria-current={active ? "true" : undefined}
       data-open={open ? "true" : "false"}
       role="treeitem"
@@ -381,7 +464,8 @@ function ThreadRow({
         menuOpen && !active && "bg-surface",
       )}
     >
-      <RunLamp state={threadLampState(thread.status)} />
+      {/* A fixed slot: a quiet chat shows a muted chat glyph, so every title lines up. */}
+      <RunIcon state={threadLampState(thread.status)} idleIcon="chat" />
       {thread.scheduledTask !== undefined ? (
         <span
           data-testid="thread-scheduled-glyph"
@@ -412,7 +496,8 @@ function ThreadRow({
           )}
         </span>
       ) : null}
-      <span className="truncate" title={thread.title}>{thread.title}</span>
+      <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+      <RowTime iso={thread.updatedAt} />
     </button>
       {parent === undefined ? null : (
         <>
@@ -507,8 +592,10 @@ function ThreadRow({
             rowRef.current?.focus();
           }}
         >
+          <OpenItems thread={thread} />
+          <DropdownMenuSeparator />
           <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
-            {pinned ? <Icon name="unpin" size="auto" /> : <Icon name="pin" size="auto" />}
+            <Icon name={pinned ? "unpin" : "pin"} />
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -518,7 +605,7 @@ function ThreadRow({
               setEditing(true);
             }}
           >
-            <Icon name="edit" size="auto" />
+            <Icon name="rename" />
             Rename
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -527,7 +614,7 @@ function ThreadRow({
             variant="destructive"
             onSelect={() => setConfirming(true)}
           >
-            <Icon name="delete" size="auto" />
+            <Icon name="delete" />
             Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -580,6 +667,7 @@ function ChildRow({
           if (deletable) setMenuOpen(true);
         }}
         data-testid="thread-row"
+        data-nav-row=""
         data-thread-id={thread.id}
         data-parent-id={thread.parentThreadId ?? undefined}
         data-child-status={state.key}
@@ -611,12 +699,12 @@ function ChildRow({
           menuOpen && !active && "bg-surface text-text",
         )}
       >
-        {/* A fixed slot: a quiet child draws no dot, and its title still lines up. */}
-        <span className="flex w-1.5 shrink-0 justify-center">
+        {/* A fixed slot: a quiet child draws no icon, and its title still lines up. */}
+        <span className="flex w-icon-sm shrink-0 justify-center">
           {state.done ? (
-            <Icon name="check" aria-hidden="true" data-testid="thread-child-done" className="size-2.5 shrink-0 text-text-muted" />
+            <RunIcon state="done" aria-hidden="true" data-testid="thread-child-done" />
           ) : (
-            <RunLamp state={state.lamp} aria-hidden="true" />
+            <RunIcon state={state.lamp} aria-hidden="true" />
           )}
         </span>
         <span className="min-w-0 flex-1 truncate">{title}</span>
@@ -667,12 +755,14 @@ function ChildRow({
                 rowRef.current?.focus();
               }}
             >
+              <OpenItems thread={thread} />
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 data-testid="thread-menu-delete"
                 variant="destructive"
                 onSelect={() => setConfirming(true)}
               >
-                <Icon name="delete" size="auto" />
+                <Icon name="delete" />
                 Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -681,6 +771,34 @@ function ChildRow({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The chat menus' first group, as the dock tab menu leads with what the tab does: Open, and Open
+ * in a split (what ⌘-click on the row does, its keys on the right like the tab menu's).
+ */
+function OpenItems({ thread }: { thread: Thread }) {
+  return (
+    <>
+      <DropdownMenuItem data-testid="thread-menu-open" onSelect={() => openThread(thread.id, thread.projectId)}>
+        <Icon name="chat" />
+        Open
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        data-testid="thread-menu-split"
+        onSelect={() => openThread(thread.id, thread.projectId, { split: true })}
+      >
+        <Icon name="splitRight" />
+        Open in a split
+        <DropdownMenuShortcut>
+          <KbdGroup>
+            <Kbd>⌘</Kbd>
+            <Kbd>Click</Kbd>
+          </KbdGroup>
+        </DropdownMenuShortcut>
+      </DropdownMenuItem>
+    </>
   );
 }
 
@@ -742,9 +860,20 @@ function ThreadTree({
     onFocus: () => setFocusId(id),
     onKeyDown: (e) => {
       if (!TREE_KEYS.has(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      e.preventDefault();
       const action = treeKeyAction(items, id, e.key as TreeKey);
-      if (action === null) return;
+      // At the tree's ends Up and Down go on to the projects around it (`moveAcrossRows`).
+      if (action === null && (e.key === "ArrowDown" || e.key === "ArrowUp")) return;
+      e.preventDefault();
+      if (action === null) {
+        // Left on a chat with nothing to fold goes up to its project's row.
+        if (e.key === "ArrowLeft" && items.find((i) => i.id === id)?.parentId === null) {
+          ref.current
+            ?.closest('[data-testid="project-group"]')
+            ?.querySelector<HTMLElement>('[data-testid="project-row"]')
+            ?.focus();
+        }
+        return;
+      }
       if ("toggle" in action) {
         setExpandedChoice(action.toggle, action.expanded);
         return;
@@ -842,14 +971,90 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
 function ThreadListScroller({ children }: { children: ReactNode }) {
   const toastShowing = useToasts().shown.length > 0;
   return (
-    <div className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}>
+    <div
+      data-testid="sidebar-list"
+      onKeyDown={moveAcrossRows}
+      className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}
+    >
       {children}
     </div>
   );
 }
 
 /** The global section's rows (Search, New chat, Usage, Scheduled, From terminal): one look. */
-const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-2.5 text-ui-base text-text";
+const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-1 text-ui-base text-text";
+/** A row's count on its right, in the same small muted figures everywhere. */
+const ROW_COUNT = "ml-auto text-ui-xs text-text-muted tabular-nums";
+
+/**
+ * A global row's leading mark, one 24 px slot for every row (UI 10): a destination (Usage,
+ * Scheduled, Machines, From terminal) gets its own tinted tile so the eye finds it by colour; an
+ * action (Search, New chat) a plain glyph in the same slot, so every label starts at one edge.
+ */
+function RowMark({ name, hue }: { name: IconName; hue?: Hue }) {
+  if (hue !== undefined) return <TintedIcon name={name} hue={hue} size="sm" />;
+  return (
+    <span aria-hidden="true" className="inline-flex size-6 shrink-0 items-center justify-center text-text-muted">
+      <Icon name={name} />
+    </span>
+  );
+}
+
+/**
+ * UI 10: what moves right now, beside "Projects": the chats waiting for the owner (a button that
+ * opens the next one, every press walks on) and how many run. Nothing while all is quiet.
+ */
+function ActivitySummary({
+  projects,
+  activeThreadId,
+}: {
+  projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>;
+  activeThreadId: string | null | undefined;
+}) {
+  const waiting = needsYouChats(projects);
+  const { running } = activityOf(projects.flatMap(({ threads }) => threads));
+  if (waiting.length === 0 && running === 0) return null;
+  return (
+    <div data-testid="sidebar-activity" className="flex items-center gap-1">
+      {waiting.length === 0 ? null : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/* The badge is the button: one target, the shared status look (as the Usage chip). */}
+            <button
+              type="button"
+              data-testid="sidebar-needs-you"
+              data-count={waiting.length}
+              aria-label={`${waiting.length} waiting for you: open the next`}
+              onClick={() => {
+                const next = nextNeedsYou(waiting, activeThreadId);
+                if (next !== undefined) openThread(next.id, next.projectId);
+              }}
+              className={cn("rounded-full", ROW_FOCUS)}
+            >
+              <StatusBadge tone="waiting" className="tabular-nums hover:border-status-waiting">
+                <Icon name="warning" weight="fill" />
+                {`${waiting.length} Needs you`}
+              </StatusBadge>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">Open the next chat waiting for you</TooltipContent>
+        </Tooltip>
+      )}
+      {running === 0 ? null : (
+        <StatusBadge
+          data-testid="sidebar-running"
+          data-count={running}
+          aria-label={`${running} running`}
+          tone="running"
+          className="tabular-nums"
+        >
+          <Icon name="running" />
+          {running}
+        </StatusBadge>
+      )}
+    </div>
+  );
+}
 
 /**
  * UI 1: Scheduled tasks and From terminal, every project's, as one entry each under Usage (they
@@ -863,10 +1068,10 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
   return (
     <>
       <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <Icon name="scheduled" />
+        <RowMark name="scheduled" hue="teal" />
         Scheduled
         {scheduled > 0 ? (
-          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
+          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className={ROW_COUNT}>
             {scheduled}
           </span>
         ) : null}
@@ -874,15 +1079,15 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
       {/* Cloud 2: every machine this Mac can use (Settings → Machines). This Mac's window only. */}
       {isRemoteWindow() ? null : (
         <Button data-testid="open-machines" onClick={() => openSettingsTab("machines")} variant="ghost" className={GLOBAL_ROW}>
-          <Icon name="computer" />
+          <RowMark name="computer" hue="blue" />
           Machines
         </Button>
       )}
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
-        <Icon name="fromTerminal" />
+        <RowMark name="fromTerminal" hue="amber" />
         From terminal
         {sessions > 0 ? (
-          <span data-testid="from-terminal-count" aria-label={`${sessions} sessions`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
+          <span data-testid="from-terminal-count" aria-label={`${sessions} sessions`} className={ROW_COUNT}>
             {sessions}
           </span>
         ) : null}
@@ -937,9 +1142,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           variant="ghost"
           className={GLOBAL_ROW}
         >
-          <Icon name="search" />
+          <RowMark name="search" />
           Search
-          <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
+          <span className="ml-auto text-ui-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
         </Button>
         <div className="flex items-center">
           <Button
@@ -948,7 +1153,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             variant="ghost"
             className={cn(GLOBAL_ROW, "flex-1")}
           >
-            <Icon name="compose" />
+            <RowMark name="compose" />
             New chat
           </Button>
           {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
@@ -984,7 +1189,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               variant="ghost"
               className={GLOBAL_ROW}
             >
-              <Icon name="usage" />
+              <RowMark name="usage" hue="violet" />
               Usage
               <UsagePlanChip />
             </Button>
@@ -994,9 +1199,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
       </div>
 
-      <div className="mt-6 flex min-h-0 flex-1 flex-col px-4">
-        <div className="flex items-center justify-between">
-          <div className="text-[11px] font-semibold text-text-muted">Projects</div>
+      {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
+      <div className="mt-4 flex min-h-0 flex-1 flex-col px-2">
+        <div className="flex h-8 items-center gap-2 pl-2">
+          <div className="text-ui-xs font-semibold text-text-muted">Projects</div>
+          <div className="ml-auto" />
+          <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
           <Button
             data-testid="add-project"
             variant="ghost"
@@ -1035,6 +1243,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             {projects.map(({ project, threads }) => {
               const open = !collapsedProjects.has(project.id);
               const listId = `project-threads-${project.id}`;
+              const hue = hueOf(project.id);
+              // Folded, the row still says what moves inside it.
+              const activity = open ? null : activityOf(threads);
+              const lamp = activity === null ? "idle" : activityLamp(activity);
               return (
                 <div key={project.id} data-testid="project-group" data-project-id={project.id} className="flex flex-col">
                   {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
@@ -1043,25 +1255,56 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                       <button
                         type="button"
                         data-testid="project-row"
+                        data-nav-row=""
                         data-project-id={project.id}
+                        data-hue={hue}
                         data-open={open ? "true" : "false"}
                         aria-expanded={open}
                         aria-controls={listId}
-                        title={project.path}
+                        aria-describedby={activity === null || lamp === "idle" ? undefined : `${listId}-activity`}
+                        // The full name (truncated in the row) and where it lives.
+                        title={`${project.name}\n${project.path}`}
                         onClick={() => toggleCollapsed(project.id)}
-                        className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
+                        onKeyDown={(e) => {
+                          if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                          // Right opens the project, then steps into its first chat; Left folds it.
+                          if (e.key === "ArrowRight") {
+                            e.preventDefault();
+                            if (!open) toggleCollapsed(project.id);
+                            else document.getElementById(listId)?.querySelector<HTMLElement>(NAV_ROW)?.focus();
+                          } else if (e.key === "ArrowLeft" && open) {
+                            e.preventDefault();
+                            toggleCollapsed(project.id);
+                          }
+                        }}
+                        className={cn(
+                          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[7px] pr-16 pl-1 text-left text-ui-base font-semibold text-text",
+                          ROW_FOCUS,
+                        )}
                       >
                         <Icon
                           name="chevronRight"
-                          size="auto"
+                          size="sm"
                           aria-hidden="true"
                           className={cn(
-                            "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
+                            "shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
                             open && "rotate-90",
                           )}
                         />
-                        <Icon name="folder" className="shrink-0 text-text-muted" />
-                        <span className="truncate">{project.name}</span>
+                        {/* UI 10: the project's own colour (from its id, so a rename keeps it). */}
+                        <TintedIcon name="folder" hue={hue} size="sm" data-testid="project-mark" />
+                        <span className="min-w-0 truncate">{project.name}</span>
+                        {activity === null || lamp === "idle" ? null : (
+                          <span
+                            id={`${listId}-activity`}
+                            data-testid="project-activity"
+                            aria-label={activityText(activity)}
+                            className="ml-auto flex shrink-0 items-center gap-1 text-ui-xs font-normal text-text-muted tabular-nums"
+                          >
+                            <RunIcon state={lamp} aria-hidden="true" />
+                            {activity.running + activity.needsYou}
+                          </span>
+                        )}
                       </button>
                     </ProjectContextMenu>
                     <div className="absolute right-1 flex items-center gap-0.5">
