@@ -59,6 +59,7 @@ function CardUndo({ cardId, runId, remainingMs }: { cardId: string; runId: strin
 
 /** The keys that open the card's menu: ⇧F10 and the context-menu key, matched on `e.key`. */
 const MENU_KEY = "F10";
+const GOAL_CHIP_SELECTOR = '[data-testid="card-goal-chip"]';
 const CONTEXT_MENU_KEY = "ContextMenu";
 
 /** The focusable handle of `cardId` (a card moved to another column is a new element). */
@@ -186,7 +187,9 @@ export const BoardCard = memo(function BoardCard({
   const onClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
       if (e.defaultPrevented || actions.justDragged()) return;
-      actions.openDrawer(id);
+      // UI 12: a click on the goal chip opens the card's goal (its parent card) instead.
+      const chip = e.target instanceof Element ? e.target.closest<HTMLElement>(GOAL_CHIP_SELECTOR) : null;
+      actions.openDrawer(chip?.dataset.goalId ?? id);
     },
     [actions, id],
   );

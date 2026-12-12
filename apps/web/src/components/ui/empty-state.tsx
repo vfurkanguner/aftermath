@@ -1,15 +1,19 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "./icon";
-import { Illustration, type IllustrationName } from "./illustration";
+import { Illustration, type IllustrationName, type IllustrationSize } from "./illustration";
 
 /**
- * Nothing here yet, and what to do about it: an icon, one line that says what is missing, a
- * line on how to fill it, and the action that does. Centred in the space it is given.
+ * Nothing here yet, and what to do about it: an illustration (UI 9) or an icon, one line that says
+ * what is missing, a line on how to fill it, and the action that does. Centred in the space it is
+ * given. An illustration is for the moments people start, wait or find nothing (onboarding,
+ * sign-in, pairing, an empty board, no chats, no results, a clean tree, offline); dense lists and
+ * small panels keep the icon or plain text. The illustration is decorative: the title says it.
  */
 function EmptyState({
   icon,
   illustration,
+  illustrationSize = "sm",
   title,
   description,
   action,
@@ -19,6 +23,8 @@ function EmptyState({
   readonly icon?: IconName;
   /** A UI 8 drawing in place of the icon (a clean tree, a first run, an error): wins over `icon`. */
   readonly illustration?: IllustrationName;
+  /** `sm` (default: columns, side panels) or larger where the empty state is the whole screen. */
+  readonly illustrationSize?: IllustrationSize;
   readonly title: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly action?: React.ReactNode;
@@ -26,11 +32,12 @@ function EmptyState({
   return (
     <div
       data-slot="empty-state"
+      data-illustration={illustration}
       className={cn("flex flex-col items-center justify-center gap-3 px-6 py-10 text-center", className)}
       {...props}
     >
       {illustration !== undefined ? (
-        <Illustration name={illustration} size="sm" />
+        <Illustration name={illustration} size={illustrationSize} />
       ) : icon === undefined ? null : (
         <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
           <Icon name={icon} size="lg" weight="duotone" />

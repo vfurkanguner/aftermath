@@ -16,7 +16,7 @@ struct HostsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.s4) {
                 if model.hosts.isEmpty {
-                    EmptyState(icon: .computer, title: "No Mac yet", message: "Pair this iPhone with a Mac running Aftermath.")
+                    EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath with its QR code, or sign in to find yours.")
                         .padding(.top, Theme.Space.s12)
                 } else {
                     SectionHeader("Macs")

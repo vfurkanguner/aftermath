@@ -31,6 +31,8 @@ export interface DrawerHeaderProps {
   readonly status: DrawerStatus | null;
   /** The one action for the card's state, at the status line's end. */
   readonly primary: ReactNode;
+  /** UI 12: a child card's link to its goal, on the status line. */
+  readonly goal?: ReactNode;
   /** Under the status line: the last error, the last action's notes. */
   readonly children?: ReactNode;
 }
@@ -54,6 +56,7 @@ export function DrawerHeader({
   column,
   status,
   primary,
+  goal = null,
   children,
 }: DrawerHeaderProps) {
   return (
@@ -110,6 +113,7 @@ export function DrawerHeader({
               </span>
             ) : null}
           </StatusBadge>
+          {goal}
           {primary !== null ? <div className="ml-auto">{primary}</div> : null}
         </div>
       ) : null}
