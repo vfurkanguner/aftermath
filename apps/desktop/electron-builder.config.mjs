@@ -25,6 +25,11 @@ const ENTITLEMENTS = join(BUILD_RESOURCES, "entitlements.mac.plist");
 export const EXTRA_RESOURCES_DIR_NAME = "extra-resources";
 export const EXTRA_RESOURCES_DIR = join(STAGE_DIR, EXTRA_RESOURCES_DIR_NAME);
 export const DEVICE_HELPER_NAME = "aftermath-device-helper";
+/**
+ * Computer use (owner decision 2026-12-12): the separate app that alone holds Screen Recording and
+ * Accessibility (its own bundle id and signature, its own TCC identity). Signed while staging.
+ */
+export const COMPUTER_USE_APP_NAME = "Aftermath Computer Use.app";
 
 export const APP_ID = "local.aftermath.desktop";
 export const PRODUCT_NAME = "Aftermath";
@@ -112,7 +117,7 @@ export default {
     `!${EXTRA_RESOURCES_DIR_NAME}/**`,
   ],
 
-  extraResources: [{ from: EXTRA_RESOURCES_DIR, to: ".", filter: [DEVICE_HELPER_NAME] }],
+  extraResources: [{ from: EXTRA_RESOURCES_DIR, to: ".", filter: [DEVICE_HELPER_NAME, `${COMPUTER_USE_APP_NAME}/**`] }],
 
   asar: true,
   asarUnpack: [
@@ -132,7 +137,8 @@ export default {
     entitlementsInherit: ENTITLEMENTS,
     // The device helper is signed while staging, with its own entitlements (none: review I1);
     // electron-builder must not re-sign it with the app's (V8's JIT and W^X exemptions).
-    signIgnore: [`/Contents/Resources/${DEVICE_HELPER_NAME}$`],
+    // So is the computer-use app: re-signed as Aftermath it would lose its own identity.
+    signIgnore: [`/Contents/Resources/${DEVICE_HELPER_NAME}$`, `/Contents/Resources/${COMPUTER_USE_APP_NAME}/`],
     extendInfo: {
       NSDocumentsFolderUsageDescription: FOLDER_USAGE,
       NSDesktopFolderUsageDescription: FOLDER_USAGE,

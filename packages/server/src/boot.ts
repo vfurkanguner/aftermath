@@ -140,6 +140,7 @@ export const boot = (
       testAccountCli: config.testAccountCli,
       testDeviceSet: config.testDeviceSet,
       testDeviceHelper: config.testDeviceHelper,
+      testComputerHelper: config.testComputerHelper,
       testXcrun: config.testXcrun,
       testSimReapMs: config.testSimReapMs,
       testPsFailFile: config.testPsFailFile,

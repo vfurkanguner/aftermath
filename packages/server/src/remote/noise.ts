@@ -1,7 +1,20 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  createPrivateKey,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  getCiphers,
+  getHashes,
+  type KeyObject,
+} from "node:crypto";
+import { blake2s, chachaPolyOpen, chachaPolySeal, hmacBlake2s } from "./noise-primitives.js";
 
 /*
- * `Noise_IK_25519_ChaChaPoly_BLAKE2s` (Noise rev. 34), `node:crypto` only (Noise spec,
+ * `Noise_IK_25519_ChaChaPoly_BLAKE2s` (Noise rev. 34), on `node:crypto` (Noise spec,
  * 2026-12-07-remote-noise-e2e-design). Only the IK pattern is implemented; it is tested against the
  * published cacophony vector (`noise-vectors.json`).
  *
@@ -12,6 +25,10 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivate
  *     <- e, ee, se
  *
  * Nothing here logs or returns a private key; cipher keys are zeroed when replaced.
+ *
+ * BLAKE2s and ChaCha20-Poly1305 come from `node:crypto` when it has them (Node's OpenSSL), else from
+ * `noise-primitives.ts`: Electron's Node is built on BoringSSL, which has neither, and the app's
+ * server runs in Electron (main is red, part 2: every Mac's handshake failed there).
  */
 
 export const NOISE_PROTOCOL = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
@@ -79,12 +96,17 @@ const dh = (kp: X25519KeyPair, pub: Buffer): Buffer => {
   }
 };
 
+const NATIVE_BLAKE2S = getHashes().includes("blake2s256");
+const NATIVE_CHACHA = getCiphers().includes("chacha20-poly1305");
+
 const hash = (...parts: Buffer[]): Buffer => {
+  if (!NATIVE_BLAKE2S) return blake2s(...parts);
   const h = createHash("blake2s256");
   for (const p of parts) h.update(p);
   return h.digest();
 };
 const hmac = (key: Buffer, ...parts: Buffer[]): Buffer => {
+  if (!NATIVE_BLAKE2S) return hmacBlake2s(key, ...parts);
   const h = createHmac("blake2s256", key);
   for (const p of parts) h.update(p);
   return h.digest();
@@ -105,6 +127,7 @@ const nonceOf = (n: bigint): Buffer => {
 };
 
 const aeadEncrypt = (k: Buffer, n: bigint, ad: Buffer, plaintext: Buffer): Buffer => {
+  if (!NATIVE_CHACHA) return chachaPolySeal(k, nonceOf(n), ad, plaintext);
   const c = createCipheriv("chacha20-poly1305", k, nonceOf(n), { authTagLength: TAGLEN });
   c.setAAD(ad, { plaintextLength: plaintext.length });
   const body = c.update(plaintext);
@@ -114,6 +137,11 @@ const aeadEncrypt = (k: Buffer, n: bigint, ad: Buffer, plaintext: Buffer): Buffe
 
 const aeadDecrypt = (k: Buffer, n: bigint, ad: Buffer, ciphertext: Buffer): Buffer => {
   if (ciphertext.length < TAGLEN) throw new NoiseError("short ciphertext");
+  if (!NATIVE_CHACHA) {
+    const body = chachaPolyOpen(k, nonceOf(n), ad, ciphertext);
+    if (body === undefined) throw new NoiseError("decrypt failed");
+    return body;
+  }
   const d = createDecipheriv("chacha20-poly1305", k, nonceOf(n), { authTagLength: TAGLEN });
   d.setAAD(ad, { plaintextLength: ciphertext.length - TAGLEN });
   d.setAuthTag(ciphertext.subarray(ciphertext.length - TAGLEN));

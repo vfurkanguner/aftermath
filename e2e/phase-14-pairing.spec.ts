@@ -69,7 +69,7 @@ import {
   UI_MS,
 } from "./helpers/phase14";
 import { addProjectRpc, openSettings } from "./helpers/phase9";
-import { remoteSession } from "./helpers/remote-rpc";
+import { noiseRequest, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
@@ -622,22 +622,25 @@ test("pairing-seeded-equals-paired", async () => {
   await pairOwnerMac(t, a, b, host, "address");
   const paired = deviceKeyOf(b, host.hostId);
   const seededKeys = makeDevice();
-  seedPairedDevice(join(a.dataDir, DB_FILE), seededKeys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
+  // A Mac, as B is (Noise: a Mac's signed requests travel only inside Noise).
+  seedPairedDevice(join(a.dataDir, DB_FILE), seededKeys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" }, "mac");
   const seeded = { deviceId: seededKeys.deviceId, deviceKey: seededKeys.deviceKey };
 
   const behaviour = async (device: { deviceId: string; deviceKey: KeyObject }) => {
+    const via = { port: host.port, hostId: host.hostId, device };
+    // In plaintext a Mac's signed request is a bare 401, its signature valid or not.
+    const plaintext = await lanRequest(host.port, SIGNED_PROBE_PATH, { headers: signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH }) });
     const headers = signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH });
-    const probe = await lanRequest(host.port, SIGNED_PROBE_PATH, { headers });
-    const replay = await lanRequest(host.port, SIGNED_PROBE_PATH, { headers });
-    const otherHost = await lanRequest(host.port, SIGNED_PROBE_PATH, {
-      headers: signedHeaders({ ...device, hostId: `x${host.hostId.slice(1)}`, method: "GET", path: SIGNED_PROBE_PATH }),
-    });
+    const probe = await noiseRequest(via, SIGNED_PROBE_PATH, headers);
+    const replay = await noiseRequest(via, SIGNED_PROBE_PATH, headers);
+    const otherHost = await noiseRequest(via, SIGNED_PROBE_PATH, signedHeaders({ ...device, hostId: `x${host.hostId.slice(1)}`, method: "GET", path: SIGNED_PROBE_PATH }));
     const session = await remoteSession({ port: host.port, hostId: host.hostId, device });
     try {
       const self = (await session.stream("WatchRemoteSelf", {}).waitFor((v) => v.length > 0))[0] as { type: string; isOwner: boolean; grants: string[] };
       const info = await session.call("GetAppInfo", {});
       const hostOnly = await session.call("WatchRemoteHost", {});
       return {
+        plaintext: plaintext.status,
         probe: probe.status,
         replay: replay.status,
         otherHost: otherHost.status,
@@ -653,6 +656,7 @@ test("pairing-seeded-equals-paired", async () => {
   const fromPaired = await behaviour(paired);
   const fromSeeded = await behaviour(seeded);
   evidence(t, { paired: fromPaired, seeded: fromSeeded });
+  expect(fromPaired.plaintext).toBe(HTTP_UNAUTHORIZED);
   expect(fromPaired.probe).toBe(HTTP_NOT_FOUND);
   expect(fromPaired.replay).toBe(HTTP_UNAUTHORIZED);
   expect(fromPaired.self.isOwner).toBe(true);
@@ -781,7 +785,7 @@ test("pairing-revoked-owner-stays-dead", async () => {
   await b.page.getByTestId("connect-close").click();
   const oldDevice = deviceKeyOf(b, host.hostId);
   const probe = (device: { deviceId: string; deviceKey: KeyObject }) =>
-    lanRequest(host.port, SIGNED_PROBE_PATH, { headers: signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH }) }).then((r) => r.status);
+    noiseRequest({ port: host.port, hostId: host.hostId, device }, SIGNED_PROBE_PATH, signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH })).then((r) => r.status);
   const oldBefore = await probe(oldDevice);
   const db = new DatabaseSync(join(a.dataDir, DB_FILE));
   try {

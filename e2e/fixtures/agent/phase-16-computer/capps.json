@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-computer",
+      "tool": "computer_list_apps",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}
