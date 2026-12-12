@@ -260,6 +260,20 @@ const accounts = Effect.gen(function* () {
 });
 
 /**
+ * Codex as a second agent: the seeded default Codex account, as `claude-default` is Claude's.
+ * Config dir `NULL`: the CLI's own home (`~/.codex`) and the owner's own `codex login`, which
+ * Aftermath only runs and never reads.
+ */
+const codexDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('codex-default', 'codex', 'Codex (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.codex', 'codex-default')
+    ON CONFLICT(key) DO NOTHING`;
+});
+
+/**
  * Spotlight search (phase 10): the FTS5 index over threads, turns and cards, its triggers, the
  * per-project file-path index, and the back-fill. Creates tables and enqueues only (threads and
  * cards are inserted directly, stored turns are queued by an index-only scan); the indexer builds
@@ -1349,4 +1363,5 @@ export const migrations = {
   "0064_problem_reports": problemReportsMigration,
   "0065_card_fields": cardFieldsMigration,
   "0066_machines": machinesMigration,
+  "0067_codex_default": codexDefaultAccountMigration,
 };

@@ -1,0 +1,462 @@
+/*
+ * The Codex adapter: drives OpenAI's `codex app-server` (JSON-RPC over stdio) behind Aftermath's
+ * `AgentAdapter` contract. One app-server child per Aftermath thread, kept between turns (its
+ * Codex thread id is the thread's session id, so a restart resumes it with `thread/resume`).
+ *
+ * Credentials: the account's `CODEX_HOME` holds Codex's own login (`codex login`, run by the
+ * account service in a terminal); Aftermath never reads it. An API-key account hands its key
+ * (sealed by the server, given here per spawn) to the app-server with `account/login/start`; the
+ * key is never logged or put in an event.
+ *
+ * Tools: every Codex command and file change Codex wants approved comes to the server's gate
+ * (`ctx.approve`), which decides by the thread's mode and rules as it does for Claude
+ * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's write roots.
+ */
+import { spawn } from "node:child_process";
+import {
+  type AccountContext,
+  type AccountRecipe,
+  AgentError,
+  type AgentAdapter,
+  type AgentEvent,
+  type AgentInfo,
+  type ApproveOutcome,
+  type PlanUsageReport,
+  SANDBOX_ENV_KEYS,
+  type TurnContext,
+} from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { codexPolicy, commandAsk, fileChangeAsk, rateLimitSignals, TurnMapper } from "./map.js";
+import {
+  type ApprovalDecision,
+  CLIENT_NAME,
+  CLIENT_TITLE,
+  COMMAND_APPROVAL,
+  type CodexAccount,
+  type CommandApprovalParams,
+  FILE_CHANGE_APPROVAL,
+  type FileChangeApprovalParams,
+  type ModelListResult,
+  type RateLimitSnapshot,
+  type ThreadStartParams,
+  type ThreadStartResult,
+  type TurnStartParams,
+  type UserInput,
+} from "./protocol.js";
+import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
+
+export * from "./map.js";
+export * from "./protocol.js";
+export { RpcClient, RpcError, type Transport } from "./rpc.js";
+
+export const CODEX_HOME_ENV = "CODEX_HOME";
+/** The Codex CLI's executable (on PATH; Settings offers to install it when missing). */
+export const CODEX_COMMAND = "codex";
+
+export const codexAccountRecipe: AccountRecipe = {
+  env: (account: AccountContext): Record<string, string> =>
+    account.configDir === null ? {} : { [CODEX_HOME_ENV]: account.configDir },
+  authArgv: (action) => (action === "status" ? ["login", "status"] : [action]),
+  // Instructions and prompts only: never `auth.json`, never `config.toml` (it can hold secrets).
+  sharedEntries: ["AGENTS.md", "prompts"],
+};
+
+export const CODEX_INFO: AgentInfo = {
+  id: "codex",
+  label: "Codex",
+  models: [{ id: "default", label: "Default" }],
+  scripted: false,
+};
+
+/** A spawned app-server: its line transport and pid (absent for an in-process fake). */
+export interface CodexChild {
+  readonly transport: Transport;
+  readonly pid?: number;
+}
+
+export interface SpawnRequest {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+export interface CodexAdapterOptions {
+  /** Starts an app-server; the default runs `codex app-server`. Tests pass a fake. */
+  readonly spawnServer?: (req: SpawnRequest) => CodexChild;
+  /** The account's sealed OpenAI API key, or null for a CLI-login account. Never logged. */
+  readonly apiKey?: (account: AccountContext) => Promise<string | null>;
+  readonly version?: string;
+  readonly onChildSpawned?: (pid: number, threadId: string) => void;
+  readonly onChildExited?: (pid: number) => void;
+  /** A card turn's failure ends the thread's whole process tree. */
+  readonly endProcessTree?: (threadId: string) => Promise<void>;
+  /** The process env the child env is built from (tests). */
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+}
+
+const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+
+/**
+ * The child's env: the denylist path (the owner's env) on an owner chat; on a sandboxed card or
+ * review turn (`agentEnvAllow` present) an allowlist, as for Claude (C0 trust §2). The account's
+ * `CODEX_HOME` and the turn's `agentEnv` go on top either way.
+ */
+export const codexEnv = (
+  ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow">,
+  base: Readonly<Record<string, string | undefined>>,
+): Record<string, string> => {
+  const env: Record<string, string> = {};
+  const allow = ctx.agentEnvAllow === undefined ? null : new Set<string>([...SANDBOX_ENV_KEYS, ...PROXY_ENV_KEYS, ...ctx.agentEnvAllow]);
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined) continue;
+    if (allow !== null && !allow.has(key)) continue;
+    // The account decides the credential: an inherited key or home never leaks in.
+    if (key === CODEX_HOME_ENV || key === "OPENAI_API_KEY" || key === "CODEX_API_KEY") continue;
+    env[key] = value;
+  }
+  return { ...env, ...codexAccountRecipe.env(ctx.account), ...ctx.agentEnv };
+};
+
+const defaultSpawn = (req: SpawnRequest): CodexChild => {
+  const child = spawn(CODEX_COMMAND, ["app-server"], { cwd: req.cwd, env: req.env, stdio: ["pipe", "pipe", "ignore"] });
+  const exitListeners: Array<(why: string) => void> = [];
+  child.on("error", (error) => {
+    for (const listener of exitListeners) listener(error.message.includes("ENOENT") ? CODEX_MISSING_MESSAGE : error.message);
+  });
+  child.on("exit", (code, signal) => {
+    for (const listener of exitListeners) listener(`codex app-server exited (${signal ?? code ?? "?"})`);
+  });
+  const transport = stdioTransport(child.stdout, child.stdin, (listener) => exitListeners.push(listener));
+  return {
+    transport: {
+      ...transport,
+      close: () => {
+        transport.close();
+        child.kill("SIGTERM");
+      },
+    },
+    ...(child.pid === undefined ? {} : { pid: child.pid }),
+  };
+};
+
+export const CODEX_MISSING_MESSAGE = "The Codex CLI is not installed (install it in Settings › Accounts).";
+
+interface Session {
+  readonly client: RpcClient;
+  readonly accountId: string;
+  readonly envKey: string;
+  codexThreadId: string | null;
+  /** The running turn: its Codex turn id and how it hears notifications and approvals. */
+  turn: ActiveTurn | null;
+}
+
+interface ActiveTurn {
+  readonly ctx: TurnContext;
+  codexTurnId: string | null;
+  interrupted: boolean;
+  readonly push: (method: string, params: unknown) => void;
+  readonly end: (error?: AgentError) => void;
+}
+
+/** An async queue the turn's stream reads. */
+class Feed<T> implements AsyncIterable<T> {
+  private readonly items: T[] = [];
+  private waiter: (() => void) | null = null;
+  private done = false;
+  private error: unknown = undefined;
+  push(item: T): void {
+    if (this.done) return;
+    this.items.push(item);
+    this.wake();
+  }
+  end(error?: unknown): void {
+    if (this.done) return;
+    this.done = true;
+    this.error = error;
+    this.wake();
+  }
+  private wake(): void {
+    const waiter = this.waiter;
+    this.waiter = null;
+    waiter?.();
+  }
+  async *[Symbol.asyncIterator](): AsyncIterator<T> {
+    for (;;) {
+      const item = this.items.shift();
+      if (item !== undefined) {
+        yield item;
+        continue;
+      }
+      if (this.done) {
+        if (this.error !== undefined) throw this.error;
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        this.waiter = resolve;
+      });
+    }
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const decisionOf = (outcome: ApproveOutcome): ApprovalDecision => (outcome === "allow" ? "accept" : "decline");
+
+const RESUME_NOT_FOUND = /not found|no (such )?(thread|rollout|conversation)/i;
+
+/** The user message as Codex input: the text, each image by path, other files named by path. */
+export const turnInput = (ctx: Pick<TurnContext, "input">): ReadonlyArray<UserInput> => {
+  const files = ctx.input.attachments.filter((a) => a.kind !== "image");
+  const note =
+    files.length === 0 ? "" : `\n\nAttached files:\n${files.map((a) => `- ${a.name}: ${a.path}`).join("\n")}`;
+  return [
+    { type: "text", text: `${ctx.input.text}${note}` },
+    ...ctx.input.attachments.filter((a) => a.kind === "image").map((a) => ({ type: "localImage" as const, path: a.path })),
+  ];
+};
+
+/** Turn-scoped stdio MCP servers as Codex `mcp_servers` config. */
+const mcpConfig = (ctx: TurnContext): Record<string, unknown> | undefined => {
+  const servers: Record<string, unknown> = {};
+  for (const [name, server] of Object.entries(ctx.turnMcpServers ?? {})) {
+    servers[name] = { command: server.command, args: [...server.args], env: { ...server.env } };
+  }
+  return Object.keys(servers).length === 0 ? undefined : { mcp_servers: servers };
+};
+
+export const threadParams = (ctx: TurnContext): ThreadStartParams => {
+  const policy = codexPolicy(ctx);
+  const config = mcpConfig(ctx);
+  const developer = [
+    ctx.planMode === true
+      ? "You are in plan mode: read and plan only, change nothing, and end with your plan for the user to approve."
+      : "",
+    ctx.systemPromptAppend ?? "",
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
+  return {
+    ...(ctx.model === "default" ? {} : { model: ctx.model }),
+    cwd: ctx.cwd,
+    approvalPolicy: policy.approvalPolicy,
+    sandbox: policy.sandbox,
+    ...(developer === "" ? {} : { developerInstructions: developer }),
+    ...(config === undefined ? {} : { config }),
+  };
+};
+
+export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter => {
+  const sessions = new Map<string, Session>();
+  const spawnServer = opts.spawnServer ?? defaultSpawn;
+  const baseEnv = opts.baseEnv ?? process.env;
+
+  const connect = async (account: AccountContext, cwd: string, env: Record<string, string>, threadId: string | null) => {
+    const child = spawnServer({ cwd, env });
+    if (child.pid !== undefined && threadId !== null) {
+      const pid = child.pid;
+      opts.onChildSpawned?.(pid, threadId);
+      child.transport.onClose(() => opts.onChildExited?.(pid));
+    }
+    const client = new RpcClient(child.transport);
+    await client.request("initialize", {
+      clientInfo: { name: CLIENT_NAME, title: CLIENT_TITLE, version: opts.version ?? "0.0.0" },
+    });
+    client.notify("initialized");
+    const key = opts.apiKey === undefined ? null : await opts.apiKey(account);
+    if (key !== null) await client.request("account/login/start", { type: "apiKey", apiKey: key });
+    return client;
+  };
+
+  const closeSession = (threadId: string): void => {
+    const session = sessions.get(threadId);
+    if (session === undefined) return;
+    sessions.delete(threadId);
+    session.turn?.end();
+    session.client.close();
+  };
+
+  const wire = (threadId: string, session: Session): void => {
+    session.client.onNotification((method, params) => session.turn?.push(method, params));
+    session.client.onRequest(async (method, params) => {
+      const turn = session.turn;
+      if (turn === null || !isRecord(params)) return { decision: "decline" satisfies ApprovalDecision };
+      if (method === COMMAND_APPROVAL) {
+        const outcome = await Effect.runPromise(turn.ctx.approve(commandAsk(params as unknown as CommandApprovalParams)));
+        return { decision: decisionOf(outcome) };
+      }
+      if (method === FILE_CHANGE_APPROVAL) {
+        const p = params as unknown as FileChangeApprovalParams;
+        const paths = pendingPaths.get(p.itemId) ?? [];
+        const outcome = await Effect.runPromise(turn.ctx.approve(fileChangeAsk(p, paths)));
+        return { decision: decisionOf(outcome) };
+      }
+      throw new RpcError(`unsupported request ${method}`, -32601);
+    });
+    session.client.onClose((why) => {
+      if (sessions.get(threadId) === session) sessions.delete(threadId);
+      session.turn?.end(new AgentError({ message: why === "closed" ? "Codex stopped" : why }));
+    });
+  };
+
+  /** The paths a file change item touches (from its `item/started`), for its approval's ask. */
+  const pendingPaths = new Map<string, ReadonlyArray<string>>();
+
+  const runTurn = (ctx: TurnContext): AsyncIterable<AgentEvent> => {
+    const feed = new Feed<AgentEvent>();
+    const started = Date.now();
+    void (async () => {
+      const env = codexEnv(ctx, baseEnv);
+      const envKey = JSON.stringify(env);
+      let session = sessions.get(ctx.threadId);
+      // A changed account or env (sandbox switched, account moved) starts a fresh child.
+      if (session !== undefined && (session.accountId !== ctx.account.id || session.envKey !== envKey || session.client.closed)) {
+        closeSession(ctx.threadId);
+        session = undefined;
+      }
+      if (session === undefined) {
+        const client = await connect(ctx.account, ctx.cwd, env, ctx.threadId);
+        session = { client, accountId: ctx.account.id, envKey, codexThreadId: null, turn: null };
+        sessions.set(ctx.threadId, session);
+        wire(ctx.threadId, session);
+      }
+      const s = session;
+      const params = threadParams(ctx);
+      if (s.codexThreadId === null) {
+        if (ctx.resumeSessionId !== null) {
+          try {
+            const resumed = await s.client.request<ThreadStartResult>("thread/resume", { ...params, threadId: ctx.resumeSessionId });
+            s.codexThreadId = resumed.thread.id;
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "resume failed";
+            throw new AgentError({ message, ...(RESUME_NOT_FOUND.test(message) ? { resumeNotFound: true } : {}) });
+          }
+        } else {
+          const startedThread = await s.client.request<ThreadStartResult>("thread/start", params);
+          s.codexThreadId = startedThread.thread.id;
+        }
+      }
+      const codexThreadId = s.codexThreadId;
+      feed.push({ type: "session", sessionId: codexThreadId });
+      const mapper = new TurnMapper(codexThreadId, ctx.model);
+      const turn: ActiveTurn = {
+        ctx,
+        codexTurnId: null,
+        interrupted: false,
+        push: (method, raw) => {
+          if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
+            const item = raw["item"];
+            const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
+            pendingPaths.set(
+              String(item["id"]),
+              changes.flatMap((c) => (isRecord(c) && typeof c["path"] === "string" ? [c["path"]] : [])),
+            );
+          }
+          for (const event of mapper.feed(method, raw)) feed.push(event);
+          if (mapper.outcome !== null) finish();
+        },
+        end: (error) => {
+          if (s.turn === turn) s.turn = null;
+          feed.end(error);
+        },
+      };
+      const finish = () => {
+        const outcome = mapper.outcome;
+        if (outcome === null) return;
+        const usage = mapper.usage(Date.now() - started);
+        if (usage !== null) feed.push(usage);
+        if (outcome.status === "completed") feed.push({ type: "turn-completed" });
+        else if (outcome.status === "failed") feed.push({ type: "turn-failed", message: outcome.message });
+        // `interrupted`: the server already knows why it stopped the turn; the stream just ends.
+        turn.end();
+      };
+      s.turn = turn;
+      const request: TurnStartParams = {
+        threadId: codexThreadId,
+        input: turnInput(ctx),
+        cwd: ctx.cwd,
+        approvalPolicy: codexPolicy(ctx).approvalPolicy,
+        sandboxPolicy: codexPolicy(ctx).sandboxPolicy,
+        ...(ctx.model === "default" ? {} : { model: ctx.model }),
+      };
+      const result = await s.client.request<{ turn?: { id?: string } }>("turn/start", request);
+      if (typeof result?.turn?.id === "string") turn.codexTurnId = result.turn.id;
+      if (turn.interrupted) await interruptTurn(s, turn);
+    })().catch((error: unknown) => {
+      const session = sessions.get(ctx.threadId);
+      if (session?.turn !== undefined && session.turn !== null && session.turn.ctx === ctx) session.turn = null;
+      if (ctx.cardTurn === true) void opts.endProcessTree?.(ctx.threadId);
+      feed.end(error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }));
+    });
+    return feed;
+  };
+
+  const interruptTurn = async (s: Session, turn: ActiveTurn): Promise<void> => {
+    turn.interrupted = true;
+    if (turn.codexTurnId === null || s.codexThreadId === null) return; // Sent once `turn/start` answers.
+    try {
+      await s.client.request("turn/interrupt", { threadId: s.codexThreadId, turnId: turn.codexTurnId });
+    } catch {
+      // The turn already ended, or the child went away: either way the stream ends.
+      turn.end();
+    }
+  };
+
+  const planUsage = (account: AccountContext): Effect.Effect<PlanUsageReport, AgentError> =>
+    Effect.tryPromise({
+      try: async () => {
+        const env = codexEnv({ account, agentEnv: {} }, baseEnv);
+        const client = await connect(account, process.cwd(), env, null);
+        try {
+          const read = await client.request<{ account?: CodexAccount }>("account/read", {});
+          if (read?.account === null || read?.account?.type !== "chatgpt") {
+            return { available: false, windows: [], extraUsage: null } satisfies PlanUsageReport;
+          }
+          const limits = await client.request<{ rateLimits?: RateLimitSnapshot }>("account/rateLimits/read", {});
+          const windows = rateLimitSignals(limits?.rateLimits ?? {}).map((s) => ({
+            window: s.window,
+            usedPct: s.usedPct,
+            resetsAt: s.resetsAt,
+          }));
+          return { available: true, windows, extraUsage: null } satisfies PlanUsageReport;
+        } finally {
+          client.close();
+        }
+      },
+      catch: (error) => new AgentError({ message: error instanceof Error ? error.message : String(error) }),
+    });
+
+  return {
+    info: CODEX_INFO,
+    accountRecipe: codexAccountRecipe,
+    planUsage,
+    startTurn: (ctx) => Stream.fromAsyncIterable(runTurn(ctx), (error) =>
+      error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }),
+    ),
+    interrupt: (threadId) =>
+      Effect.promise(async () => {
+        const session = sessions.get(threadId);
+        if (session?.turn === null || session?.turn === undefined) return;
+        await interruptTurn(session, session.turn);
+      }),
+    closeThread: closeSession,
+    closeAll: () => {
+      for (const threadId of [...sessions.keys()]) closeSession(threadId);
+    },
+  };
+};
+
+/** The account's model catalog (`model/list`), for the composer's picker. */
+export const listCodexModels = async (client: RpcClient): Promise<ReadonlyArray<{ id: string; label: string }>> => {
+  const models: Array<{ id: string; label: string }> = [];
+  let cursor: string | null | undefined;
+  for (let page = 0; page < 10; page++) {
+    const result = await client.request<ModelListResult>("model/list", cursor === undefined || cursor === null ? {} : { cursor });
+    for (const model of result?.data ?? []) {
+      const id = model.model ?? model.id;
+      models.push({ id, label: model.displayName ?? id });
+    }
+    cursor = result?.nextCursor;
+    if (cursor === undefined || cursor === null) break;
+  }
+  return models;
+};

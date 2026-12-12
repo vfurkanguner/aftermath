@@ -20,6 +20,7 @@ import {
   type AccountTerminalAction,
   canonicalDir,
   DEFAULT_CLAUDE_ACCOUNT_ID,
+  DEFAULT_CODEX_ACCOUNT_ID,
   defaultAccountKey,
   SANDBOX_PATH_MAX,
   SANDBOX_SETTINGS_KEY,
@@ -60,7 +61,10 @@ const CONFIG_SUBDIR = "config";
 export const ACCOUNT_DIR_MODE = 0o700;
 const ACCOUNT_ID_PREFIX = "acc-";
 /** The seeded default account of each kind (migration `0009_accounts`). */
-const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
+const SEEDED_DEFAULT: Record<AccountKind, string> = {
+  claude: DEFAULT_CLAUDE_ACCOUNT_ID,
+  codex: DEFAULT_CODEX_ACCOUNT_ID,
+};
 const ROOT = "/";
 
 /** The agent's default home (`~/.claude` for Claude): its shareable setup lives there. */

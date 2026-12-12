@@ -1,0 +1,241 @@
+import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { describe, expect, test } from "vite-plus/test";
+import { FakeAppServer } from "./fake-app-server.js";
+import { codexEnv, makeCodexAdapter } from "./index.js";
+
+const account: AccountContext = { id: "codex-default", kind: "codex", configDir: null };
+
+const ctxOf = (over: Partial<TurnContext> = {}, asks: ToolAsk[] = [], answer: ApproveOutcome = "allow"): TurnContext => ({
+  threadId: "t1",
+  turnId: "turn-a",
+  cwd: "/repo",
+  model: "default",
+  resumeSessionId: null,
+  usageBaseline: null,
+  input: { text: "hello", attachments: [] },
+  approve: (ask) =>
+    Effect.sync(() => {
+      asks.push(ask);
+      return answer;
+    }),
+  isOutsideCwd: () => false,
+  account,
+  sandbox: { allowWrite: ["/repo"], denyWrite: [], denyRead: [], allowRead: [] },
+  agentEnv: { E2E_TELEMETRY: "off" },
+  ...over,
+});
+
+const later = (fn: () => void | Promise<void>) => setTimeout(() => void fn(), 5);
+
+const collect = (stream: Stream.Stream<AgentEvent, unknown>) =>
+  Effect.runPromise(Stream.runCollect(stream)).then((events) => Array.from(events));
+
+/** A turn that streams a message, one command and usage, then completes. */
+const happyTurn = (server: FakeAppServer) =>
+  server.on("turn/start", () => {
+    later(() => {
+      const base = { threadId: "codex-thread-1", turnId: "codex-turn-1" };
+      server.notify("item/agentMessage/delta", { ...base, itemId: "m1", delta: "Hi " });
+      server.notify("item/agentMessage/delta", { ...base, itemId: "m1", delta: "there" });
+      server.notify("item/completed", { ...base, item: { type: "agentMessage", id: "m1", text: "Hi there" } });
+      server.notify("item/started", { ...base, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/repo" } });
+      server.notify("item/completed", {
+        ...base,
+        item: { type: "commandExecution", id: "c1", command: "ls", status: "completed", aggregatedOutput: "a\nb", exitCode: 0 },
+      });
+      server.notify("thread/tokenUsage/updated", {
+        ...base,
+        tokenUsage: { last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 10, reasoningOutputTokens: 5 } },
+      });
+      server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
+    });
+    return { turn: { id: "codex-turn-1", status: "inProgress" } };
+  });
+
+describe("Codex adapter against a fake app-server", () => {
+  test("initializes as aftermath, starts a thread, streams a turn to completion", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" }, version: "1.2.3" });
+    const events = await collect(adapter.startTurn(ctxOf()));
+
+    expect(server.requests("initialize")[0]?.params).toEqual({
+      clientInfo: { name: "aftermath", title: "Aftermath", version: "1.2.3" },
+    });
+    expect(server.sent.some((m) => m.method === "initialized")).toBe(true);
+    expect(server.requests("thread/start")[0]?.params).toEqual({
+      cwd: "/repo",
+      approvalPolicy: "untrusted",
+      sandbox: "workspace-write",
+    });
+    expect(server.requests("turn/start")[0]?.params).toMatchObject({
+      threadId: "codex-thread-1",
+      input: [{ type: "text", text: "hello" }],
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/repo"], networkAccess: true },
+    });
+    expect(events).toEqual([
+      { type: "session", sessionId: "codex-thread-1" },
+      { type: "text-delta", partId: "m1", text: "Hi " },
+      { type: "text-delta", partId: "m1", text: "there" },
+      { type: "tool-call", toolCallId: "c1", name: "Bash", input: { command: "ls", cwd: "/repo" } },
+      { type: "tool-result", toolCallId: "c1", output: "a\nb", isError: false },
+      expect.objectContaining({ type: "usage", inputTokens: 100, outputTokens: 15, cacheReadTokens: 40, costUsd: null }),
+      { type: "turn-completed" },
+    ]);
+  });
+
+  test("a second turn reuses the child and the Codex thread", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    await collect(adapter.startTurn(ctxOf()));
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-b" })));
+    expect(server.spawns).toHaveLength(1);
+    expect(server.requests("thread/start")).toHaveLength(1);
+    expect(server.requests("turn/start")).toHaveLength(2);
+  });
+
+  test("approvals go through the gate: allow accepts, deny declines", async () => {
+    for (const [answer, decision] of [
+      ["allow", "accept"],
+      ["deny", "decline"],
+    ] as const) {
+      const server = new FakeAppServer();
+      const decisions: unknown[] = [];
+      server.on("turn/start", () => {
+        later(async () => {
+          const base = { threadId: "codex-thread-1", turnId: "codex-turn-1" };
+          decisions.push(await server.ask("item/commandExecution/requestApproval", { ...base, itemId: "c9", command: "rm -rf x", cwd: "/repo" }));
+          server.notify("item/started", { ...base, item: { type: "fileChange", id: "f1", changes: [{ path: "/repo/a.ts" }] } });
+          decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1" }));
+          server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
+        });
+        return { turn: { id: "codex-turn-1" } };
+      });
+      const asks: ToolAsk[] = [];
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+      await collect(adapter.startTurn(ctxOf({}, asks, answer)));
+      expect(asks.map((a) => [a.toolName, a.toolCallId])).toEqual([
+        ["Bash", "c9"],
+        ["Edit", "f1"],
+      ]);
+      expect(asks[0]?.input).toEqual({ command: "rm -rf x", cwd: "/repo" });
+      expect(asks[1]?.input).toEqual({ file_path: "/repo/a.ts", paths: ["/repo/a.ts"] });
+      expect(decisions).toEqual([{ decision }, { decision }]);
+    }
+  });
+
+  test("interrupt sends turn/interrupt and the stream ends without a terminal event", async () => {
+    const server = new FakeAppServer();
+    server.on("turn/interrupt", (params) => {
+      later(() => server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "interrupted" } }));
+      return params === undefined ? {} : {};
+    });
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    const done = collect(adapter.startTurn(ctxOf()));
+    await new Promise((r) => setTimeout(r, 20));
+    await Effect.runPromise(adapter.interrupt("t1"));
+    const events = await done;
+    expect(server.requests("turn/interrupt")[0]?.params).toEqual({ threadId: "codex-thread-1", turnId: "codex-turn-1" });
+    expect(events.map((e) => e.type)).toEqual(["session"]);
+  });
+
+  test("a failed turn emits turn-failed with Codex's message", async () => {
+    const server = new FakeAppServer();
+    server.on("turn/start", () => {
+      later(() =>
+        server.notify("turn/completed", {
+          threadId: "codex-thread-1",
+          turn: { id: "codex-turn-1", status: "failed", error: { message: "usage limit reached" } },
+        }),
+      );
+      return { turn: { id: "codex-turn-1" } };
+    });
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    const events = await collect(adapter.startTurn(ctxOf()));
+    expect(events.at(-1)).toEqual({ type: "turn-failed", message: "usage limit reached" });
+  });
+
+  test("resume: thread/resume with the stored id; a lost thread fails with resumeNotFound", async () => {
+    const ok = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId } }));
+    await collect(makeCodexAdapter({ spawnServer: ok.spawn, baseEnv: {} }).startTurn(ctxOf({ resumeSessionId: "codex-thread-1" })));
+    expect(ok.requests("thread/resume")[0]?.params).toMatchObject({ threadId: "codex-thread-1", cwd: "/repo" });
+    expect(ok.requests("thread/start")).toHaveLength(0);
+
+    const lost = new FakeAppServer().on("thread/resume", () => {
+      throw new Error("thread not found: old");
+    });
+    const exit = await Effect.runPromiseExit(
+      Stream.runCollect(makeCodexAdapter({ spawnServer: lost.spawn, baseEnv: {} }).startTurn(ctxOf({ resumeSessionId: "old" }))),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(JSON.stringify(exit)).toContain("resumeNotFound");
+  });
+
+  test("the child dying mid-turn fails the turn", async () => {
+    const server = new FakeAppServer();
+    server.on("turn/start", () => {
+      later(() => server.die());
+      return { turn: { id: "codex-turn-1" } };
+    });
+    const exit = await Effect.runPromiseExit(
+      Stream.runCollect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf())),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(JSON.stringify(exit)).toContain("exited");
+  });
+
+  test("an API-key account logs the app-server in with its key; a CLI-login account does not", async () => {
+    const server = happyTurn(new FakeAppServer()).on("account/login/start", () => ({ type: "apiKey" }));
+    const keyed = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {}, apiKey: async () => "sk-test" });
+    await collect(keyed.startTurn(ctxOf()));
+    expect(server.requests("account/login/start")[0]?.params).toEqual({ type: "apiKey", apiKey: "sk-test" });
+
+    const cli = happyTurn(new FakeAppServer());
+    await collect(makeCodexAdapter({ spawnServer: cli.spawn, baseEnv: {}, apiKey: async () => null }).startTurn(ctxOf()));
+    expect(cli.requests("account/login/start")).toHaveLength(0);
+  });
+
+  test("plan mode and review turns read only; an unsandboxed thread has full access", async () => {
+    for (const [over, sandbox] of [
+      [{ planMode: true }, "read-only"],
+      [{ disallowedTools: ["Edit", "Write"] }, "read-only"],
+      [{ sandbox: null }, "danger-full-access"],
+    ] as const) {
+      const server = happyTurn(new FakeAppServer());
+      await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf(over)));
+      expect((server.requests("thread/start")[0]?.params as { sandbox: string }).sandbox).toBe(sandbox);
+    }
+  });
+
+  test("planUsage: an API key has no plan limits; a ChatGPT login reports its windows", async () => {
+    const keyed = new FakeAppServer().on("account/read", () => ({ account: { type: "apiKey" } }));
+    const report = await Effect.runPromise(makeCodexAdapter({ spawnServer: keyed.spawn, baseEnv: {} }).planUsage!(account));
+    expect(report).toEqual({ available: false, windows: [], extraUsage: null });
+
+    const plan = new FakeAppServer()
+      .on("account/read", () => ({ account: { type: "chatgpt", planType: "plus" } }))
+      .on("account/rateLimits/read", () => ({
+        rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 4102444800 }, secondary: { usedPercent: 40, windowDurationMins: 10080 } },
+      }));
+    const planReport = await Effect.runPromise(makeCodexAdapter({ spawnServer: plan.spawn, baseEnv: {} }).planUsage!(account));
+    expect(planReport.windows).toEqual([
+      { window: "5h", usedPct: 12, resetsAt: "2100-01-01T00:00:00.000Z" },
+      { window: "7d", usedPct: 40, resetsAt: null },
+    ]);
+    expect(plan.closed).toBe(true);
+  });
+});
+
+describe("codexEnv", () => {
+  const base = { PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", OPENAI_API_KEY: "sk-leak", CODEX_HOME: "/other" };
+
+  test("owner chat: the owner's env, minus inherited Codex credentials, plus the account's home", () => {
+    const env = codexEnv({ account: { ...account, configDir: "/acc/codex" }, agentEnv: { FLAG: "1" } }, base);
+    expect(env).toEqual({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", CODEX_HOME: "/acc/codex", FLAG: "1" });
+  });
+
+  test("sandboxed card turn: an allowlist", () => {
+    const env = codexEnv({ account, agentEnv: {}, agentEnvAllow: [] }, base);
+    expect(env).toEqual({ PATH: "/bin", HOME: "/h" });
+  });
+});

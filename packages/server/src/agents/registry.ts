@@ -8,6 +8,7 @@ import {
   type CredentialSource,
   type TestApi,
 } from "@aftermath/agent-claude";
+import { CODEX_INFO, codexAccountRecipe, makeCodexAdapter } from "@aftermath/agent-codex";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
 import type {
   AccountContext,
@@ -23,7 +24,7 @@ import { agentChildHooks, endThreadTree } from "./agent-pids.js";
 /** At most this many turns' credential sources wait to be taken (oldest dropped first). */
 const CREDENTIAL_SOURCES_MAX = 256;
 
-/** The one seam that maps an agent id to its adapter (phase 7 adds Codex here). */
+/** The one seam that maps an agent id to its adapter. */
 export class AgentRegistry extends Context.Service<
   AgentRegistry,
   {
@@ -117,7 +118,16 @@ export const agentRegistryLayer = (
       const mode =
         testApi !== undefined ? "sdk (test api)" : scriptedAgentDir === undefined ? "sdk" : "scripted";
       console.error(`[server] agent claude: ${mode}`);
-      const adapters: Record<AgentId, AgentAdapter> = { claude };
+      // Codex: the real `codex app-server`, or (E2E) the scripted agent under Codex's name, so a
+      // Codex chat or card replays the same fixtures. Its children go into `agent-pids` as Claude's.
+      const codex =
+        scriptedAgentDir === undefined
+          ? makeCodexAdapter({ ...agentChildHooks, endProcessTree: endThreadTree })
+          : makeScriptedAdapter(scriptedAgentDir, {
+              info: { ...CODEX_INFO, scripted: true },
+              accountRecipe: codexAccountRecipe,
+            });
+      const adapters: Record<AgentId, AgentAdapter> = { claude, codex };
       return AgentRegistry.of({
         get: (id) => adapters[id],
         list: () => Object.values(adapters).map((adapter) => adapter.info),

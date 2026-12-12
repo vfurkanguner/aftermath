@@ -25,6 +25,8 @@ const EXIT_OK = 0;
 const KILL_SIGNAL = "SIGKILL";
 /** The executable when the bundled CLI cannot be found: `claude` from the owner's `PATH`. */
 const PATH_CLAUDE = "claude";
+/** The Codex CLI, found on PATH (Settings offers to install it when missing). */
+const PATH_CODEX = "codex";
 
 export type AuthAction = "login" | "logout" | "status";
 
@@ -79,6 +81,8 @@ const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
   switch (kind) {
     case "claude":
       return claudeExecutablePath() ?? PATH_CLAUDE;
+    case "codex":
+      return PATH_CODEX;
   }
 };
 

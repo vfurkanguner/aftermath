@@ -500,6 +500,11 @@ export interface ScriptedAdapterOptions {
    * spawns a CLI.
    */
   readonly accountRecipe?: AgentAdapter["accountRecipe"];
+  /**
+   * The agent this one stands in for (default: Claude). E2E runs a scripted Codex with Codex's
+   * info, so a Codex chat or card replays the same fixtures as a Claude one.
+   */
+  readonly info?: AgentInfo;
 }
 
 const NOW_PLACEHOLDER = /^\{\{now([+-]\d+)(s|ms)\}\}$/;
@@ -941,5 +946,5 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       };
     }));
 
-  return { info, startTurn, interrupt, accountRecipe, draftText, planUsage };
+  return { info: opts.info ?? info, startTurn, interrupt, accountRecipe, draftText, planUsage };
 };

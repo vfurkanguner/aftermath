@@ -19,8 +19,8 @@ import {
  * (`AccountIdentity`) is shown from the CLI's `auth status` output, kept in memory only.
  */
 
-/** Equals `AgentId`'s literals; Codex adds `"codex"` to both. */
-export const ACCOUNT_KINDS = ["claude"] as const;
+/** Equals `AgentId`'s literals. */
+export const ACCOUNT_KINDS = ["claude", "codex"] as const;
 export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
 export type AccountKind = typeof AccountKind.Type;
 /** Compile-time guard: the kinds and the agent ids never drift apart. */
@@ -45,11 +45,15 @@ export interface AccountKindInfo {
 
 export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> = {
   claude: { label: "Claude", homeDir: ".claude", configDirEnv: "CLAUDE_CONFIG_DIR" },
+  codex: { label: "Codex", homeDir: ".codex", configDirEnv: "CODEX_HOME" },
 };
 
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
 export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
+
+/** The seeded default Codex account (migration `0067_codex_default`): `~/.codex` and the CLI's own login. */
+export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 
 export const ACCOUNT_NAME_MAX = 40;
 /** Non-removed accounts, all kinds. */
