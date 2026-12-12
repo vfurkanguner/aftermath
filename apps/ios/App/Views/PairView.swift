@@ -52,7 +52,7 @@ struct PairView: View {
                         .foregroundStyle(Theme.textMuted)
                         .multilineTextAlignment(.center)
                 } else {
-                    EmptyState(icon: .scan, title: "Scan with the Camera app", message: "On your Mac: Settings → Remote access → Pair a phone. Scan its code with the Camera app, or paste the link below.")
+                    EmptyState(illustration: .phonePairing, title: "Scan with the Camera app", message: "On your Mac: Settings → Remote access → Pair a phone. Scan its code with the Camera app, or paste the link below.")
                 }
                 HStack(spacing: Theme.Space.s2) {
                     TextField("aftermath://pair?…", text: $pasted)
