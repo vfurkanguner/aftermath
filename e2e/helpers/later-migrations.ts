@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0066_machines: `paired_hosts.machine_kind`, `paired_hosts.last_seen_at` (they go with that
+ *   remote table, below);
  * - 0065_card_fields: `cards.priority`, `cards.card_type`, `cards.bug_proof`;
  * - 0064_problem_reports: `problem_reports` (its index goes with it);
  * - 0063_outcomes: `review_findings` (its index goes with it) and `main_red_events`;
@@ -84,8 +86,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0065_card_fields`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 65;
+/** The newest migration this helper undoes (`0066_machines`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 66;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -108,6 +110,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0066: nothing of its own (two `paired_hosts` columns; the table goes with the remote tables below).
   // 0065: three columns of `cards`.
   for (const column of ["priority", "card_type", "bug_proof"]) {
     if (hasColumn(db, "cards", column)) {
