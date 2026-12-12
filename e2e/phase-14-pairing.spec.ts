@@ -80,6 +80,8 @@ const { screenshot, evidence, record, writeReport } = p14;
 /** Spec values (contracts `remote.ts`), restated so a drift fails. */
 const DISCOVERY_MS = 3_000;
 const PAIR_PATH = "/pair";
+/** Machines reads the account directory on watch, then at most this often (server `DIRECTORY_EVERY_MS`). */
+const DIRECTORY_REFRESH_MS = 60 * 1000;
 const CODE = /^[0-9]{6}$/;
 /** `AFTERMATH_TEST_PAIRING_WINDOW_MS` for the expiry test, and how late the close may come. */
 const SHORT_WINDOW_MS = 4_000;
@@ -1660,6 +1662,40 @@ test("ui14-unreachable-host-staged-fixes", async () => {
   // Type an address: back to the field.
   await dialog.getByTestId("pairing-type-address").click();
   await expect(dialog.getByTestId("connect-address")).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("ui14-machines-connect-unpaired-mac-opens-mac-path", async () => {
+  // UI 14: a Mac of this account that this Mac has not paired with yet (listed from the account
+  // directory) offers Connect in Machines; it opens Add a device on the Another Mac path.
+  const t = "ui14-machines-connect-unpaired-mac-opens-mac-path";
+  test.setTimeout(DIRECTORY_REFRESH_MS + 4 * UI_MS + 60_000);
+  await startAuth();
+  const type = testType();
+  const a = await launch("A", type);
+  const b = await launch("B", type);
+  await signInOwner(a);
+  await signInOwner(b);
+  const host = await turnOn(a);
+  // A published itself to the account directory when remote access came on.
+  await expect.poll(() => issuer!.macs().map((m) => m.hostId), { timeout: UI_MS }).toContain(host.hostId);
+
+  const panel = await openSettings(b.page, "machines");
+  const row = panel.locator(`[data-testid="machine-row"][data-machine-id="${host.hostId}"]`);
+  // The directory is read on watch and at most once a minute after.
+  await expect(row).toHaveAttribute("data-kind", "mac", { timeout: DIRECTORY_REFRESH_MS + UI_MS });
+  const connect = row.getByTestId("machine-pair");
+  await expect(connect).toBeVisible();
+  await connect.click();
+  const dialog = b.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "mac", { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "ready");
+  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
+  await screenshot(b.page, t, "b-mac-path-from-machines");
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
+  await expect(dialog.getByTestId("connect-address")).toBeVisible();
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
 });
