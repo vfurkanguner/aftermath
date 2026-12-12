@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { card, rpcCard, rpcMove } from "./helpers/board";
+import { card, makeBoardRepo, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { storedEvents } from "./helpers/phase9";
 import {
@@ -142,11 +142,24 @@ process.exit(ok ? 0 : 1);
   });
 });
 
+/**
+ * A board repo whose risk policy makes every path normal: the pipeline fixtures change only
+ * `card.txt`, which the built-in default reads as docs only (light: an approve goes to Merge, not
+ * Test). Committed before any card starts, so it is the cards' base policy.
+ */
+const makeNormalRiskRepo = (): string => {
+  const repo = makeBoardRepo();
+  writeFileSync(join(repo, ".aftermath-risk.json"), `${JSON.stringify({ default: "normal" })}\n`);
+  execFileSync("git", ["add", ".aftermath-risk.json"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", "risk policy"], { cwd: repo });
+  return repo;
+};
+
 // An unmarked blocker that only says no run exists is refused with the way forward; the reviewer
 // then approves with test instructions.
 test("review-evidence-unmarked-blocker-refused", async () => {
   test.setTimeout(PIPELINE_MS * 2);
-  const e = await setupP13(tr, PIPELINE_ENV);
+  const e = await setupP13(tr, PIPELINE_ENV, makeNormalRiskRepo);
   const title = "pipe-evrefuse one";
   const c = await rpcCard(e.page, e.projectId, title);
   await rpcMove(e.page, c.id, "in_progress", 0);
