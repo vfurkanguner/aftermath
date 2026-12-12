@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-computer",
+      "tool": "computer_request_access",
+      "input": {
+        "apps": "{{promptWord.1}}",
+        "reason": "Take a tour of the fixture app."
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

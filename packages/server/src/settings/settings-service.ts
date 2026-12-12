@@ -10,6 +10,9 @@ import {
   BROWSER_SETTINGS_KEY,
   BrowserPrefs,
   clampBrowserTabCap,
+  COMPUTER_DEFAULTS,
+  COMPUTER_SETTINGS_KEY,
+  ComputerPrefs,
   DEVICE_DEFAULTS,
   POWER_DEFAULTS,
   POWER_SETTINGS_KEY,
@@ -57,6 +60,7 @@ export interface SettingsPatch {
   readonly sandbox?: SandboxPrefs;
   readonly device?: DevicePrefs;
   readonly browser?: BrowserPrefs;
+  readonly computer?: ComputerPrefs;
   readonly power?: PowerPrefs;
   readonly selfUpdate?: SelfUpdatePrefs;
   readonly attachments?: AttachmentPrefs;
@@ -94,6 +98,7 @@ const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySett
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
 const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePrefs));
 const decodeBrowser = Schema.decodeUnknownOption(Schema.fromJsonString(BrowserPrefs));
+const decodeComputer = Schema.decodeUnknownOption(Schema.fromJsonString(ComputerPrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
@@ -200,6 +205,7 @@ export const settingsServiceLayer = (
         ),
         device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
         browser: yield* load(BROWSER_SETTINGS_KEY, decodeBrowser, BROWSER_DEFAULTS),
+        computer: yield* load(COMPUTER_SETTINGS_KEY, decodeComputer, COMPUTER_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
         selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
@@ -267,6 +273,7 @@ export const settingsServiceLayer = (
                     : patch.sandbox,
               device: patch.device ?? current.device,
               browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
+              computer: patch.computer ?? current.computer,
               power: patch.power ?? current.power,
               selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
@@ -300,6 +307,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.browser !== undefined) {
                       yield* Settings.set(BROWSER_SETTINGS_KEY, encodeJson(next.browser));
+                    }
+                    if (patch.computer !== undefined) {
+                      yield* Settings.set(COMPUTER_SETTINGS_KEY, encodeJson(next.computer));
                     }
                     if (patch.power !== undefined) {
                       yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));
