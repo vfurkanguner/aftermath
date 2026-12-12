@@ -109,6 +109,44 @@ Keychain. The rest of the read-deny list (`~/.ssh`, `~/.aws`, account config dir
 and its secrets) is the same as on macOS. Whether a managed host may use a subscription login or
 needs an API key is an open decision of the spec (before phase 3).
 
+## Project environments
+
+Each project on the host can have an environment (RPCs `GetEnvironment`, `SetEnvironment`,
+`RunSetup`; the owner's only, from the host or a signed-in device of theirs). It is stored in the
+host's database (`project_environments`, migration 0067) and has four parts:
+
+- **Setup script**: shell text. **Run setup** runs it with `/bin/sh -c` in the project's
+  directory, with the owner's env plus the parts below. It is not sandboxed, like the owner's own
+  terminal. A run is killed after 30 minutes, and one project runs one setup at a time. The last
+  result is kept: exit code, finish time, duration, and the last 4 KB of output with secret values
+  masked.
+- **Pinned runtimes**, such as `{"node":"22","python":"3.12"}`. They are stored and handed to the
+  setup script as `AFTERMATH_RUNTIME_NODE=22` and so on. Aftermath writes no `.tool-versions`. A
+  script that uses mise or asdf installs them itself, for example
+  `mise use node@$AFTERMATH_RUNTIME_NODE`. Agents do not get them, because no `AFTERMATH_*` variable
+  reaches an agent.
+- **Vars**: plain env variables.
+- **Secrets**: env variables sealed with the host's data key (AES-256-GCM, `auth/sealed.ts`)
+  before they are written. No RPC returns a value, only names and when each was set. Values are
+  never logged, and never leave the host: the auth Worker never sees them. A host without a data
+  key refuses to store secrets.
+
+Every agent turn in the project gets the vars and secrets: owner chats, card runs and scheduled
+chats. A grantee's turn gets the vars only. They are added after the sandbox's env allowlist
+(`agentEnvAllow`), as `TurnContext.projectEnv`. A name the owner set explicitly reaches the agent
+without being listed there.
+
+Names must match `[A-Za-z_][A-Za-z0-9_]*`. These names are refused:
+
+- `PATH`, `HOME`, `USER`, `SHELL` and `AFTERMATH_*`;
+- every credential or routing name the agent's env is stripped of: `CLAUDE_*`, `ANTHROPIC_*`,
+  `AWS_*`, `GOOGLE_*`, `NODE_*`, `BUN_*` and the trust-store overrides.
+
+The adapter refuses to start an agent with a stripped name in its env, so a project that set one
+would never run. The exception is `ANTHROPIC_API_KEY`: set as a secret, it is the project's BYOK key
+and the agent uses it in place of the account's login. Runtime tool names must match
+`[a-z0-9_-]{1,32}`, and versions must match `[A-Za-z0-9._+-]{1,32}`.
+
 ## Sandbox
 
 On macOS, sandboxed card runs use seatbelt. On Linux they use bubblewrap, with the same policy:

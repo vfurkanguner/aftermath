@@ -16,6 +16,7 @@ import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
 import { MachineRpcs } from "./machines.js";
 import { PushRpcs } from "./push.js";
+import { EnvironmentRpcs } from "./environments.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
@@ -321,4 +322,5 @@ export const AftermathRpcs = AppRpcs.merge(
   ScheduledRpcs,
   ThreadMoveRpcs,
   PushRpcs,
+  EnvironmentRpcs,
 ).middleware(AccessGuard);

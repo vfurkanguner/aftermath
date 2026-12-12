@@ -115,6 +115,8 @@ import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
+import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
+import { makeEnvironmentsService } from "./environments/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
@@ -663,6 +665,11 @@ export const startServer = (
     const managedMcp = Context.get(mcpServers, McpServersService);
     chatService.setProjectMcp({ servers: managedMcp.turnServers, noteStatus: managedMcp.noteStatus });
 
+    // Project environments (cloud spec UX 2): setup script, runtimes, vars and data-key-sealed
+    // secrets per project; the vars and secrets reach every turn in the project.
+    const environments = makeEnvironmentsService({ sql: Context.get(db, SqlClient.SqlClient), sealer: opts.secrets?.sealer });
+    chatService.setProjectEnv(environments.turnEnv);
+
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(
       mcpAppsLayer({ managed: (projectId, server) => Effect.runPromise(managedMcp.connection(projectId, server)) }).pipe(
@@ -1012,6 +1019,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),

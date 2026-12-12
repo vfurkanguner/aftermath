@@ -396,6 +396,12 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
  */
 export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
 
+/** See `ChatServiceShape.setProjectEnv`. Never fails (empty on any error). */
+export type ProjectEnvProvider = (
+  projectId: string,
+  opts: { readonly secrets: boolean },
+) => Effect.Effect<Readonly<Record<string, string>>>;
+
 /** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
 export interface ProjectMcpProvider {
   readonly servers: (projectId: string) => Effect.Effect<Readonly<Record<string, McpConnection>>>;
@@ -615,6 +621,12 @@ export interface ChatServiceShape {
    */
   readonly setProjectMcp: (provider: ProjectMcpProvider) => void;
   /**
+   * Internal (project environments, cloud spec UX 2): the project's vars and secrets every turn in
+   * it gets (`TurnContext.projectEnv`, asked on each attempt); a remote non-owner's turn gets the
+   * vars only. Set once by the server; none before.
+   */
+  readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
+  /**
    * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
    * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
    */
@@ -771,6 +783,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const turnPromptProviders: TurnPromptProvider[] = [];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
+    let projectEnvOf: ProjectEnvProvider | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
         .map((provider) => {
@@ -1359,6 +1372,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
+            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
+            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
+            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1392,6 +1408,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(agentEnvAllow === undefined ? {} : { agentEnvAllow }),
+              ...(Object.keys(projectEnv).length === 0 ? {} : { projectEnv }),
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...(Object.keys(managedMcp).length === 0 ? {} : { projectMcpServers: managedMcp }),
               ...turnTools,
@@ -2220,6 +2237,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       setProjectMcp: (provider) => {
         projectMcp = provider;
+      },
+      setProjectEnv: (provider) => {
+        projectEnvOf = provider;
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);
