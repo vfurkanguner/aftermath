@@ -294,7 +294,8 @@ test("onboarding-every-theme", async () => {
       frame.getByRole("heading").first(),
       frame.locator('[data-slot="dialog-description"]'),
       frame.locator('[aria-current="step"] span').last(),
-      frame.locator('[data-slot="list-item"]').first(),
+      // A step's first row; the project step on a fresh home has none, only its "No project yet" note.
+      frame.locator('[data-slot="list-item"], [data-testid="onboarding-project-none"]').first(),
     ];
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);
