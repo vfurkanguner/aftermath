@@ -37,8 +37,10 @@ const UI_MS = 10_000;
 const SHOTS = join(import.meta.dirname, "artifacts", "sign-in-3-onboarding");
 /** Asks for onboarding as a real launch has it (every other spec's launch counts it as done). */
 const ONBOARDING_ON = { AFTERMATH_TEST_ONBOARDING: "" } as const;
-const STEPS_WITHOUT_WORKER = ["welcome", "agents", "project", "phone"];
-const STEPS_WITH_WORKER = ["welcome", "agents", "project", "sign-in", "phone"];
+const STEPS_WITHOUT_WORKER = ["welcome", "workspace", "agents", "project", "phone"];
+const STEPS_WITH_WORKER = ["welcome", "sign-in", "workspace", "agents", "project", "phone"];
+/** The agents the Agents step looks for, in its order (`DETECTABLE_AGENTS`). */
+const AGENTS = ["claude", "codex", "gemini", "antigravity"];
 
 const tr = newTracker();
 let live: Instance[] = [];
@@ -96,9 +98,31 @@ test("onboarding-first-launch", async () => {
   await shot(page, "first-launch-welcome");
   await storedOnboarding(page, (o) => o.status === "open");
 
-  // Agents: the accounts feature's state (the account CLI stand-in), and a skippable step.
+  // Workspace: signed out, so no organization to join: Just me picked, Create offered, and the
+  // note asks for a work email. A pick is stored at once; Continue records the step.
   await page.getByTestId("onboarding-continue").click();
+  await atStep(page, "workspace");
+  await expect(page.getByTestId("onboarding-workspace-join")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-workspace-personal")).toHaveAttribute("data-picked", "true");
+  await expect(page.getByTestId("onboarding-workspace-note")).toBeVisible();
+  await page.getByTestId("onboarding-workspace-create").click();
+  await expect(page.getByTestId("onboarding-workspace-create")).toHaveAttribute("aria-checked", "true");
+  await storedOnboarding(page, (o) => (o as { workspace?: string }).workspace === "create");
+  await page.getByTestId("onboarding-workspace-personal").click();
+  await storedOnboarding(page, (o) => (o as { workspace?: string }).workspace === "personal");
+  await shot(page, "first-launch-workspace");
+  await page.getByTestId("onboarding-continue").click();
+
+  // Agents: the four agents in order, each with its logo and a state once the look answers,
+  // Claude Code the default and its accounts' state (the account CLI stand-in); skippable.
   await atStep(page, "agents");
+  const agents = page.getByTestId("onboarding-agent");
+  await expect(agents).toHaveCount(AGENTS.length, { timeout: UI_MS });
+  expect(await agents.evaluateAll((els) => els.map((el) => el.getAttribute("data-agent")))).toEqual(AGENTS);
+  await expect(page.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
+  await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-agent-default")).toHaveCount(1);
+  await expect(agents.first().getByTestId("onboarding-agent-default")).toBeVisible();
   await expect(page.getByTestId("onboarding-agents-status")).toBeVisible({ timeout: UI_MS });
   await shot(page, "first-launch-agents");
   await page.getByTestId("onboarding-skip").click();
@@ -112,7 +136,7 @@ test("onboarding-first-launch", async () => {
   await expect(page.getByTestId("onboarding-project-row")).toHaveCount(1, { timeout: UI_MS });
   await shot(page, "first-launch-project");
   const stored = await storedOnboarding(page, (o) => o.step === "project");
-  expect(stored.finished).toEqual(["welcome"]);
+  expect(stored.finished).toEqual(["welcome", "workspace"]);
 
   // A relaunch mid-way reopens it at the same step, though a project is there now.
   await first.app.close();
@@ -134,7 +158,7 @@ test("onboarding-first-launch", async () => {
   await again.page.getByTestId("onboarding-continue").click();
   await expect(dialog(again.page)).toHaveCount(0, { timeout: UI_MS });
   const done = await storedOnboarding(again.page, (o) => o.status === "done");
-  expect(done.finished).toEqual(["welcome", "project", "phone"]);
+  expect(done.finished).toEqual(["welcome", "workspace", "project", "phone"]);
 
   // Settings → General → Run setup again: back at Welcome.
   const panel = await openSettings(again.page, "general");
@@ -177,6 +201,9 @@ test("onboarding-existing-user-offer", async () => {
   await expect(offer).toBeVisible({ timeout: UI_MS });
   await expect(dialog(upgraded.page)).toHaveCount(0);
   await shot(upgraded.page, "existing-user-offer");
+  // Offered once: stored done as it shows, before any answer (ignoring it never brings it back).
+  await storedOnboarding(upgraded.page, (o) => o.status === "done");
+  await expect(offer).toBeVisible();
   await upgraded.page.getByTestId("onboarding-offer-dismiss").click();
   await expect(offer).toHaveCount(0, { timeout: UI_MS });
   await storedOnboarding(upgraded.page, (o) => o.status === "done");
@@ -204,10 +231,8 @@ test("onboarding-sign-in-fake-worker", async () => {
   await panel.getByTestId("settings-run-setup").click();
   await atStep(page, "welcome");
   expect(await stepIds(page)).toEqual(STEPS_WITH_WORKER);
-  for (const step of ["agents", "project", "sign-in"]) {
-    await page.getByTestId("onboarding-continue").click();
-    await atStep(page, step);
-  }
+  await page.getByTestId("onboarding-continue").click();
+  await atStep(page, "sign-in");
 
   // Sign in: optional ("Skip for now"), and through the Worker in the browser.
   await expect(page.getByTestId("onboarding-skip")).toHaveText("Skip for now");
@@ -227,9 +252,19 @@ test("onboarding-sign-in-fake-worker", async () => {
   expect(issuer.requests().some((p) => p === "/auth" || p === "/authorize"), "the browser went to the Worker").toBe(true);
   await shot(page, "sign-in-step-signed-in");
 
-  // Phone: the same account (remote access turned on from here), and the QR code.
+  // Workspace, signed in: the email's domain is checked; no host knows organizations yet, so no
+  // Join row and the note names the domain (a public provider's names none).
   await page.getByTestId("onboarding-continue").click();
-  await atStep(page, "phone");
+  await atStep(page, "workspace");
+  await expect(page.getByTestId("onboarding-workspace-join")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-workspace-personal")).toHaveAttribute("data-picked", "true");
+  await shot(page, "workspace-step-signed-in");
+  for (const step of ["agents", "project", "phone"]) {
+    await page.getByTestId("onboarding-continue").click();
+    await atStep(page, step);
+  }
+
+  // Phone: the same account (remote access turned on from here), and the QR code.
   const account = page.getByTestId("onboarding-phone-account");
   await expect(account).toHaveAttribute("data-ready", "true", { timeout: UI_MS });
   await page.getByTestId("onboarding-phone-remote-on").click();
@@ -240,7 +275,7 @@ test("onboarding-sign-in-fake-worker", async () => {
   await page.getByTestId("onboarding-continue").click();
   await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
   const done = await storedOnboarding(page, (o) => o.status === "done");
-  expect(done.finished).toEqual(["welcome", "agents", "project", "sign-in", "phone"]);
+  expect(done.finished).toEqual(["welcome", "sign-in", "workspace", "agents", "project", "phone"]);
 });
 
 /** The colour of `el`'s text and of the nearest ancestor with a fill, as RGB (a canvas resolves `color-mix`). */

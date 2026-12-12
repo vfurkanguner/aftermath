@@ -1,6 +1,19 @@
 import { ONBOARDING_DEFAULTS, type OnboardingPrefs } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { advance, dismiss, nextStep, onboardingView, previousStep, restart, sameProgress, shownStep, visibleSteps } from "./onboarding-model";
+import {
+  advance,
+  agentState,
+  dismiss,
+  nextStep,
+  onboardingView,
+  pickedWorkspace,
+  previousStep,
+  restart,
+  sameProgress,
+  shownStep,
+  visibleSteps,
+  workEmailDomain,
+} from "./onboarding-model";
 
 const prefs = (over: Partial<OnboardingPrefs> = {}): OnboardingPrefs => ({ ...ONBOARDING_DEFAULTS, ...over });
 
@@ -28,11 +41,11 @@ describe("onboardingView", () => {
 
 describe("steps", () => {
   it("hides Sign in without an auth Worker", () => {
-    expect(visibleSteps(true)).toEqual(["welcome", "agents", "project", "sign-in", "phone"]);
-    expect(visibleSteps(false)).toEqual(["welcome", "agents", "project", "phone"]);
+    expect(visibleSteps(true)).toEqual(["welcome", "sign-in", "workspace", "agents", "project", "phone"]);
+    expect(visibleSteps(false)).toEqual(["welcome", "workspace", "agents", "project", "phone"]);
   });
   it("moves a stored hidden step on to the next shown one", () => {
-    expect(shownStep("sign-in", visibleSteps(false))).toBe("phone");
+    expect(shownStep("sign-in", visibleSteps(false))).toBe("workspace");
     expect(shownStep("project", visibleSteps(false))).toBe("project");
   });
   it("walks forward and back", () => {
@@ -48,9 +61,16 @@ describe("progress", () => {
   const steps = visibleSteps(true);
   it("records a step gone through, not a skipped one", () => {
     const a = advance(prefs({ status: "open" }), "welcome", steps, true);
-    expect(a).toEqual({ status: "open", step: "agents", finished: ["welcome"] });
-    const b = advance(a, "agents", steps, false);
-    expect(b).toEqual({ status: "open", step: "project", finished: ["welcome"] });
+    expect(a).toEqual({ status: "open", step: "sign-in", finished: ["welcome"] });
+    const b = advance(a, "sign-in", steps, false);
+    expect(b).toEqual({ status: "open", step: "workspace", finished: ["welcome"] });
+  });
+  it("carries the workspace choice through every move", () => {
+    const p = prefs({ status: "open", step: "workspace", workspace: "create" });
+    expect(advance(p, "workspace", steps, true)).toEqual({ status: "open", step: "agents", finished: ["workspace"], workspace: "create" });
+    expect(restart(p).workspace).toBe("create");
+    expect(dismiss(p).workspace).toBe("create");
+    expect(sameProgress(p, { ...p, workspace: "personal" })).toBe(false);
   });
   it("is done past the last step, skipped or not", () => {
     expect(advance(prefs({ status: "open", step: "phone" }), "phone", steps, false).status).toBe("done");
@@ -68,5 +88,53 @@ describe("progress", () => {
   it("compares progress by value", () => {
     expect(sameProgress(prefs({ finished: ["welcome"] }), prefs({ finished: ["welcome"] }))).toBe(true);
     expect(sameProgress(prefs(), prefs({ step: "phone" }))).toBe(false);
+  });
+});
+
+describe("the one-time offer", () => {
+  it("stays up in the window that shows it, though it is stored done at once", () => {
+    expect(onboardingView({ prefs: prefs({ status: "done" }), hasProjects: true, remoteWindow: false, offering: true })).toBe("offer");
+  });
+  it("is gone on the next launch, answered or not", () => {
+    expect(onboardingView({ prefs: dismiss(prefs()), hasProjects: true, remoteWindow: false })).toBe("hidden");
+  });
+  it("never turns into the full setup once every project is removed", () => {
+    expect(onboardingView({ prefs: dismiss(prefs()), hasProjects: false, remoteWindow: false })).toBe("hidden");
+  });
+  it("gives way to the steps once started", () => {
+    expect(onboardingView({ prefs: restart(prefs()), hasProjects: true, remoteWindow: false, offering: true })).toBe("open");
+  });
+});
+
+describe("workspace", () => {
+  it("matches organizations by a work email's domain only", () => {
+    expect(workEmailDomain("ayse@Acme.io")).toBe("acme.io");
+    expect(workEmailDomain("ayse@gmail.com")).toBeNull();
+    expect(workEmailDomain("ayse@icloud.com")).toBeNull();
+    expect(workEmailDomain(null)).toBeNull();
+    expect(workEmailDomain("no-at-sign")).toBeNull();
+    expect(workEmailDomain("trailing@")).toBeNull();
+  });
+  it("picks Join when an organization matches, else Just me, unless the owner chose", () => {
+    const acme = { name: "Acme", domain: "acme.io" };
+    expect(pickedWorkspace(undefined, acme)).toBe("join");
+    expect(pickedWorkspace(undefined, null)).toBe("personal");
+    expect(pickedWorkspace("create", acme)).toBe("create");
+    expect(pickedWorkspace("join", null)).toBe("personal");
+  });
+});
+
+describe("agentState", () => {
+  it("reads Claude Code from its accounts first, then from the PATH", () => {
+    expect(agentState("claude", false, ["needs-login", "ok"])).toBe("ready");
+    expect(agentState("claude", true, ["needs-login"])).toBe("needs-login");
+    expect(agentState("claude", false, [])).toBe("missing");
+    expect(agentState("claude", null, [])).toBe("checking");
+    expect(agentState("claude", true, null)).toBe("checking");
+  });
+  it("shows the agents Aftermath can't run yet as found or not", () => {
+    expect(agentState("codex", true, null)).toBe("found");
+    expect(agentState("gemini", false, null)).toBe("absent");
+    expect(agentState("antigravity", null, null)).toBe("checking");
   });
 });
