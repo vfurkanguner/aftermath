@@ -291,6 +291,12 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (verb === undefined && method === "DELETE") {
     const auth = await authorized(ctx, id, "manage");
     if (auth instanceof Response) return auth;
+    // A creation may still be running after its answer: a removal now could delete the volume and
+    // address before its server lands, leaving that server billed with no host to find it by.
+    // After the grace the cron has adopted or undone the creation, and removal is safe.
+    if (auth.row.state === "waking" && auth.row.volume_id === null && auth.row.state_at > ctx.nowS - CREATE_GRACE_S) {
+      return json(409, { error: "still_creating", error_description: "It is still being created. Remove it in a few minutes." });
+    }
     if (provider === null) return notSetUp();
     await setState(db, id, "removing", null, ctx.nowS);
     // The removal goes on after the answer; one cut off (or refused) is retried by the cron.
@@ -382,9 +388,13 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   const owner: Owner = { kind: row.owner_kind, id: row.owner_id };
   const members = await membersOf(db, owner);
   const memberIds = new Set(members.map((m) => m.accountId));
+  // Spend of an account that is no longer one of the host's (removed from the team after its turn,
+  // before this report) counts for the host's owner: it was spent on this host all the same, and
+  // refusing the report would drop every other member's spend with it.
+  const ownerAccount = owner.kind === "account" ? owner.id : (members.find((m) => m.role === "owner")?.accountId ?? null);
   for (const s of spend as unknown[]) {
     const e = s as { accountId?: unknown; model?: unknown; usd?: unknown };
-    if (typeof e !== "object" || e === null || typeof e.accountId !== "string" || !memberIds.has(e.accountId)) return badRequest("spend.accountId must be one of the host's accounts");
+    if (typeof e !== "object" || e === null || typeof e.accountId !== "string" || e.accountId === "") return badRequest("spend.accountId is required");
     if (typeof e.model !== "string" || !MODEL.test(e.model)) return badRequest("spend.model is malformed");
     if (typeof e.usd !== "number" || !Number.isFinite(e.usd) || e.usd < 0 || e.usd > SPEND_USD_MAX) return badRequest("spend.usd is a positive number");
   }
@@ -406,7 +416,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   // older than this one, and the batch then records this one (a resent report is a no-op).
   for (const s of spend as { accountId: string; model: string; usd: number }[]) {
     const micro = Math.round(s.usd * 1_000_000);
-    if (micro === 0) continue;
+    const accountId = memberIds.has(s.accountId) ? s.accountId : ownerAccount;
+    if (micro === 0 || accountId === null) continue;
     statements.push(
       db
         .prepare(
@@ -414,7 +425,7 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
            SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM cloud_hosts WHERE id = ? AND spend_seq < ?)
            ON CONFLICT (host_id, account_id, model, day) DO UPDATE SET micro_usd = micro_usd + excluded.micro_usd`,
         )
-        .bind(owner.kind, owner.id, row.id, s.accountId, s.model, day, micro, row.id, seq),
+        .bind(owner.kind, owner.id, row.id, accountId, s.model, day, micro, row.id, seq),
     );
   }
   if (spend.length > 0) statements.push(db.prepare("UPDATE cloud_hosts SET spend_seq = ? WHERE id = ? AND spend_seq < ?").bind(seq, row.id, seq));
@@ -446,8 +457,10 @@ export const CREATE_GRACE_S = 5 * 60;
 /**
  * Finishes or undoes what an interrupted run left (the runtime cancels a deferred run when the
  * client goes): a removal is tried again; a host whose creation never stored its volume is matched
- * with what the provider has for its id — adopted when there is a volume (it may be running and
- * reporting already), else whatever was half made is deleted and the host is marked not created.
+ * with what the provider has for its id — adopted only when a server exists (its first boot was
+ * given the control token, which nowhere else keeps: the control plane stores its hash), else
+ * whatever was half made is deleted and the host is marked not created. A volume without a server
+ * is never adopted: no later wake could give a server the token, so the host could never report in.
  */
 const reconcile = async (db: D1Database, provider: CloudProvider, nowS: number): Promise<void> => {
   const { results: removing } = await db.prepare("SELECT * FROM cloud_hosts WHERE state = 'removing'").all<HostRow>();
@@ -464,7 +477,7 @@ const reconcile = async (db: D1Database, provider: CloudProvider, nowS: number):
     } catch {
       continue; // the provider did not answer: next tick
     }
-    if (found.volumeId !== null) {
+    if (found.volumeId !== null && found.machineId !== null) {
       await db
         .prepare("UPDATE cloud_hosts SET volume_id = ?, machine_id = ?, public_host = COALESCE(?, public_host) WHERE id = ?")
         .bind(found.volumeId, found.machineId, found.publicHost, row.id)

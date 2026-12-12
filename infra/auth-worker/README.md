@@ -164,12 +164,12 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | --- | --- | --- |
 | `GET /cloud/hosts` | any member | Your hosts and your teams' hosts: `state` (`waking`, `running`, `asleep`, `wake_failed`, `failed`, `removing`), `stateDetail` (why a wake or creation failed), `endpoint` (only while running), `updateAvailable`, `limitsReached`. `cloud.setUp` says whether this deployment has a provider. |
 | `POST /cloud/hosts` | owner/admin | `{ name, teamId?, region? }`. Answers 202 at once with the host, `waking`; the provider's work (a minute or more) goes on after the answer (`waitUntil`). Creates the machine and its volume. The host gets `AFTERMATH_MACHINE_KIND=cloud`, `AFTERMATH_HOST_ID`, `AFTERMATH_AUTH_URL` and its control token (only its SHA-256 is kept here; at Hetzner the first boot writes it to the host's volume, see "Hetzner Cloud"). At most 3 per owner. |
-| `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume. |
+| `GET`, `PATCH`, `DELETE /cloud/hosts/<id>` | view / owner, admin | Read; `{ name?, idleMinutes? }` (5–1440); remove the machine and its volume (409 `still_creating` while a creation may still be running, its first 5 minutes without a volume: the cron settles it first). |
 | `POST /cloud/hosts/<id>/wake` | member+ | Opening it: starts a sleeping host (on the current image). Retrying a failed wake is the same call. |
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
 | `POST /cloud/hosts/<id>/snapshot` | owner/admin | A snapshot at the provider (Hetzner: an image of the running server's system disk; Hetzner has no volume snapshots). |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
-| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
+| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Spend of an account that is no longer one of the host's (removed from the team before the report) counts for the host's owner. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
 | `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
 | `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
 | `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>`; `POST /cloud/teams/<id>/join` | members / owner, admin / the invited account | Teams and roles (owner, admin, member, viewer). `PUT` on an account that is not a member only invites it (202); it joins by accepting (`/join`). Until then the team's hosts do not admit it and its email is not shown (`GET` lists it under `invited`, and the invited account sees it under `invites`). `DELETE` removes a member or withdraws an invite. A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
@@ -225,7 +225,9 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
   answer (`waitUntil`): the apps' requests time out after 10 s and the work takes longer. When the
   runtime cuts that work off, the cron finishes or undoes it: a removal is tried again; a host whose
   creation never stored its volume is matched by label after 5 minutes (at once if it already
-  reports in) — adopted when the volume exists, else its leftovers are deleted and it is marked not
+  reports in) — adopted only when a server exists (its first boot was given the control token, which the
+  control plane keeps only as a hash; a volume alone could never get it again), else its leftovers
+  are deleted and it is marked not
   created; a wake whose server never reports in has every server of the host deleted (by label,
   whether or not its id was stored).
 - At every boot the volume is mounted from fstab (`nofail`) and Docker starts only once it is

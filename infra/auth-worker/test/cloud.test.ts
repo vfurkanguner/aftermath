@@ -278,12 +278,14 @@ describe("cloud hosts: teams and roles", () => {
 });
 
 describe("cloud hosts: usage and spend limits", () => {
-  it("the heartbeat needs the control token and takes spend only for the host's accounts", async () => {
+  it("the heartbeat needs the control token; spend of an account that is not the host's counts for its owner", async () => {
     const t = await world();
     await t.create();
     const stranger = await t.signIn("g-eve", "eve@example.com");
     expect((await t.beat("not-a-real-control-token-at-all")).status).toBe(401);
-    expect((await t.beat(t.controlToken(), { active: true, spend: [{ accountId: stranger.id, model: "claude-opus-5-5", usd: 1 }] })).status).toBe(400);
+    expect((await t.beat(t.controlToken(), { active: true, spend: [{ accountId: stranger.id, model: "claude-opus-5-5", usd: 1 }] })).status).toBe(200);
+    const usage = (await (await t.api(t.ada, "/cloud/usage")).json()) as { members: { accountId: string; usd: number }[] };
+    expect(usage.members).toEqual([expect.objectContaining({ accountId: t.ada.id, usd: 1 })]);
     expect((await t.beat(t.controlToken(), { active: true, spend: [{ accountId: t.ada.id, model: "bad model!", usd: 1 }] })).status).toBe(400);
     expect((await t.beat(t.controlToken(), {})).status).toBe(400);
   });
@@ -564,5 +566,42 @@ describe("cloud hosts: a run the client cuts off", () => {
     await t.tick();
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
     expect(t.fake.volumes.size).toBe(0);
+  });
+});
+
+describe("cloud hosts: interrupted creations never leave a host that cannot report in", () => {
+  it("a create cut off after the volume but before the server is not adopted: its leftovers are deleted and it is marked not created", async () => {
+    const t = await world();
+    t.w.deferred.cutOff = true;
+    const { host } = await t.create();
+    t.w.deferred.cutOff = false;
+    // What the cancelled run made at the provider: a volume, then nothing (no server: the control
+    // token, given only to a server's first boot, never left the cancelled run).
+    await t.fake.provider.create({ hostId: host.hostId, region: "fra", size: SIZES.standard!, image: IMAGE, env: {}, secret: {} });
+    for (const id of [...t.fake.servers.keys()]) t.fake.servers.delete(id);
+    expect([t.fake.servers.size, t.fake.volumes.size]).toEqual([0, 1]);
+    t.w.advance(5 * 60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "failed", stateDetail: "It was not created (the request was cut off). Remove it and try again." });
+    expect(t.fake.volumes.size).toBe(0);
+    // Nothing can wake it: it is removed, not retried.
+    expect(t.fake.calls.filter((c) => c.op === "start")).toEqual([]);
+  });
+
+  it("a removal while the creation may still be running is refused until the cron has settled it", async () => {
+    const t = await world();
+    t.w.deferred.cutOff = true;
+    const { host } = await t.create();
+    t.w.deferred.cutOff = false;
+    const refused = await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE");
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error_description: string }).error_description).toBe("It is still being created. Remove it in a few minutes.");
+    expect((await t.host(host.hostId)).state).toBe("waking");
+    // After the grace the cron settles it (nothing made: not created), and removal goes through.
+    t.w.advance(5 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("failed");
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
   });
 });
