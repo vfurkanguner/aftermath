@@ -271,8 +271,10 @@ test("accounts-default-seeded", async () => {
 
   const launched = await launch(h);
   const { page } = launched;
-  const list = await accounts(page);
-  expect(list.map((a) => a.id)).toEqual([DEFAULT_ACCOUNT_ID]);
+  const all = await accounts(page);
+  // Beside Claude's default, the seeded default Codex account (0067); this test is about Claude's.
+  expect(all.map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
+  const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
   expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);
   expect(list[0]!.isDefault).toBe(true);
   expect(list[0]!.configDir).toBeNull();
@@ -949,7 +951,8 @@ test("accounts-remove", async () => {
   expect(refused.ok).toBe(false);
   expect(refused.ok ? null : refused.tag).toBe("AccountInvalid");
   expect(refused.ok ? null : refused.error?.reason).toBe("in-use");
-  expect((await accounts(page)).map((a) => a.id)).toEqual([DEFAULT_ACCOUNT_ID]);
+  // The default Claude account stays, beside the seeded default Codex account.
+  expect((await accounts(page)).map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
   evidence(t, { historyRowsKept: before, sendReason: end.body.reason, removeDefault: { refused: true, reason: "in-use" } });
 });
 
