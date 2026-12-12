@@ -53,6 +53,19 @@ export const problemCountSince = (nowMs: number, lastDoneAt: string | null): str
   return new Date(Number.isNaN(done) ? windowStart : Math.max(windowStart, done)).toISOString();
 };
 
+/**
+ * Whether the running app was built before the last "Harness: agents report …" card of the kind
+ * reached Done, so it cannot hold that card's fix: its reports are stored but open no new card.
+ * Harness card -7 (2026-12-12): an installed build hours older than six merged "MCP did not
+ * connect" fixes kept reporting the very failure they fixed and reopened the card each round.
+ * Unknown (a dev run with no build time, or no Done card): false, the reports count as before.
+ */
+export const builtBeforeLastFix = (builtAt: string | null | undefined, lastDoneAt: string | null): boolean => {
+  const built = builtAt ? Date.parse(builtAt) : Number.NaN;
+  const done = lastDoneAt === null ? Number.NaN : Date.parse(lastDoneAt);
+  return !Number.isNaN(built) && !Number.isNaN(done) && built < done;
+};
+
 /** The card's activity line (exact copy). */
 export const problemActivityLine = (kind: ProblemKind, message: string): string =>
   `Agent reported a problem (${kind}: ${PROBLEM_KIND_COPY[kind]}): ${clip(message, 300)}`;

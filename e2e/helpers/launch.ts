@@ -251,6 +251,10 @@ export async function launchApp(
         // First-launch onboarding: counted as done unless a spec asks for it (`""`), so specs
         // written before it never find it over the window.
         AFTERMATH_TEST_ONBOARDING: "off",
+        // The app's build time, unknown unless a spec sets one: the payload is built before the
+        // run, so a harness card a spec moves to Done would otherwise read the app as stale and
+        // reports would reopen nothing (`builtBeforeLastFix`). A packaged app strips it.
+        AFTERMATH_BUILT_AT: "",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },

@@ -1104,7 +1104,9 @@ export const agentToolsLayer = Layer.effectDiscard(
           Effect.gen(function* () {
             const card = Option.getOrNull(yield* Cards.get(cardId));
             if (card === null) return undefined;
-            return yield* problemReportWrite(card, { id: randomUUID(), ...parsed, nowMs: Date.now() });
+            // The desktop shell passes its build time (`AFTERMATH_BUILT_AT`); a dev server has none.
+            const builtAt = process.env.AFTERMATH_BUILT_AT || null;
+            return yield* problemReportWrite(card, { id: randomUUID(), ...parsed, nowMs: Date.now(), builtAt });
           }).pipe(withDb),
         );
         if (harnessCard === undefined) return refused(PROGRESS_NO_CARD);
