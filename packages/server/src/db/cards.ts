@@ -8,6 +8,8 @@ import {
   BoardColumn,
   CardAttention,
   CardKindSchema,
+  CardPriority,
+  CardType,
   type CardKind,
   MERGE_STATES,
   MergeQueuedBy,
@@ -100,6 +102,13 @@ export const CardRow = Schema.Struct({
    */
   risk: Schema.NullOr(Schema.String),
   riskRaised: Schema.NullOr(RiskLevel),
+  /**
+   * Card fields (0065): the card's priority, its type (null: not set yet, its agent infers it) and
+   * a bug card's recorded regression test (JSON `BugProof`; null: none).
+   */
+  priority: CardPriority,
+  cardType: Schema.NullOr(CardType),
+  bugProof: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -135,7 +144,9 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
-  parent_id AS parentId, risk, risk_raised AS riskRaised, created_at AS createdAt, updated_at AS updatedAt`;
+  parent_id AS parentId, risk, risk_raised AS riskRaised,
+  COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
+  card_type AS cardType, bug_proof AS bugProof, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -262,6 +273,9 @@ export const insert = (c: {
   readonly followUpKeys?: ReadonlyArray<string>;
   /** Goals (2026-12-11): the child card's goal; the caller checked the two-level rules. */
   readonly parentId?: string | null;
+  /** Card fields: absent → Low for a follow-up card, else Medium (`defaultPriority` decides the rest). */
+  readonly priority?: CardPriority;
+  readonly cardType?: CardType | null;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -270,11 +284,11 @@ export const insert = (c: {
     const task = c.createdByTask;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        parent_id, created_at, updated_at)
+        parent_id, priority, card_type, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
-        ${c.parentId ?? null}, ${now}, ${now})`;
+        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -558,6 +572,38 @@ export const setRisk = (id: string, json: string) =>
 /** Risk policy: the owner's raise (null: none). */
 export const setRiskRaised = (id: string, raised: RiskLevel | null) =>
   write((sql, now) => sql`UPDATE cards SET risk_raised = ${raised}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Card fields: the card's priority. */
+export const setPriority = (id: string, priority: CardPriority) =>
+  write((sql, now) => sql`UPDATE cards SET priority = ${priority}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Card fields: the card's type (null: not set). */
+export const setCardType = (id: string, type: CardType | null) =>
+  write((sql, now) => sql`UPDATE cards SET card_type = ${type}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
+export const setBugProof = (id: string, json: string | null) =>
+  write((sql, now) => sql`UPDATE cards SET bug_proof = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/**
+ * Card fields (aging): when each of `ids` last entered To do (epoch ms), from its transitions
+ * (`card_transitions`, 0058). A card with none is absent.
+ */
+export const todoSince = (ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const out = new Map<string, number>();
+    if (ids.length === 0) return out;
+    const rows = yield* query(
+      `SELECT card_id AS cardId, MAX(at) AS at FROM card_transitions
+       WHERE field = 'column' AND value = 'todo' AND card_id IN (${ids.map(() => "?").join(", ")}) GROUP BY card_id`,
+      ids,
+    );
+    for (const r of rows as ReadonlyArray<{ readonly cardId: unknown; readonly at: unknown }>) {
+      const ms = typeof r.at === "string" ? Date.parse(r.at) : Number.NaN;
+      if (typeof r.cardId === "string" && !Number.isNaN(ms)) out.set(r.cardId, ms);
+    }
+    return out;
+  }).pipe(Effect.orDie);
 
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>

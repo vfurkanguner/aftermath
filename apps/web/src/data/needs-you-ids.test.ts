@@ -25,3 +25,13 @@ test("board order, and ids with no card are skipped", () => {
   ]);
   expect(needsYouIds(lists(["y", "gone"], ["x"]), cards, 3)).toEqual(["y", "x"]);
 });
+
+test("card fields: Urgent cards come first, the rest keep board order", () => {
+  const urgent = { ...card("u", "todo", "interrupted"), priority: "urgent" } as BoardCard;
+  const cards = new Map([
+    ["y", card("y", "backlog", "interrupted")],
+    ["u", urgent],
+    ["x", card("x", "todo", "interrupted")],
+  ]);
+  expect(needsYouIds(lists(["y"], ["x", "u"]), cards, 3)).toEqual(["u", "y", "x"]);
+});

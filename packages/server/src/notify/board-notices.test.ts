@@ -294,3 +294,21 @@ describe("Goals 3: an automatically applied plan is told once", () => {
     );
   });
 });
+
+describe("card fields: an urgent card that stalls", () => {
+  test("is told once per reason; a medium card waiting is not; one needing the owner is a needs-you notice", () => {
+    const tracker = new BoardNoticeTracker();
+    tracker.observe(board([card("u", { column: "todo", priority: "urgent" }), card("m", { column: "todo" })]));
+    const waiting = { kind: "rate-limit", resetsAt: "2026-12-12T13:00:00.000Z" } as const;
+    const stalled = tracker.observe(
+      board([card("u", { column: "todo", priority: "urgent", todoWaiting: waiting }), card("m", { column: "todo", todoWaiting: waiting })]),
+    );
+    expect(kinds(stalled)).toEqual(["urgent-stalled:u"]);
+    expect(stalled[0]!.reason).toBe("Urgent: its account is rate limited");
+    // Still stalled for the same reason: not told again.
+    expect(tracker.observe(board([card("u", { column: "todo", priority: "urgent", todoWaiting: waiting })]))).toEqual([]);
+    const failed = tracker.observe(board([card("u", { column: "in_progress", priority: "urgent", badge: "failed" })]));
+    expect(kinds(failed)).toEqual(["needs-you:u"]);
+    expect(BOARD_NOTICE_TITLES["urgent-stalled"]).toBe("An urgent card is stalled");
+  });
+});

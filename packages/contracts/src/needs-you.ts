@@ -182,15 +182,24 @@ export const needsYouKey = (card: BoardCard, maxRounds?: number): string | null 
   return n === null ? null : `${n.kind}@${card.column}`;
 };
 
-/** The cards of a board that need the owner, in board order. */
+/** Card fields: Urgent cards sit at the top of "Needs you"; the rest keep their order. */
+export const urgentFirst = <T>(items: ReadonlyArray<T>, isUrgent: (item: T) => boolean): T[] => [
+  ...items.filter(isUrgent),
+  ...items.filter((i) => !isUrgent(i)),
+];
+
+/** The cards of a board that need the owner: Urgent ones first, then board order. */
 export const needsYouCards = (
   cards: ReadonlyArray<BoardCard>,
   maxRounds?: number,
 ): ReadonlyArray<{ readonly card: BoardCard; readonly needs: NeedsYou }> =>
-  cards.flatMap((card) => {
-    const needs = needsYouOf(card, maxRounds);
-    return needs === null ? [] : [{ card, needs }];
-  });
+  urgentFirst(
+    cards.flatMap((card) => {
+      const needs = needsYouOf(card, maxRounds);
+      return needs === null ? [] : [{ card, needs }];
+    }),
+    (row) => row.card.priority === "urgent",
+  );
 
 /** A review finding's state across rounds: new in the last review, or carried over as still not fixed. */
 export type FindingRound = "new" | "not-fixed";

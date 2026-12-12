@@ -4,6 +4,7 @@ import {
   dispatchCaller,
   nonOwnerAuthorOf,
   pickNext,
+  pickPriority,
   REFRESH_MIN_INTERVAL_MS,
   reachabilityKey,
   refreshDue,
@@ -365,5 +366,93 @@ describe("dispatchCaller (owner ruling: a non-owner's prompt never runs as this 
     expect(nonOwnerAuthorOf(undefined)).toBe(UNKNOWN_NON_OWNER);
     expect(dispatchCaller(UNKNOWN_NON_OWNER)).toEqual({ caller: "remote-non-owner", starterAccountId: undefined });
     expect(nonOwnerAuthorOf({ accountId: "acc-c" })).toBe("acc-c");
+  });
+});
+
+describe("pickNext: card fields (priority, then rank; aging)", () => {
+  const HOUR = 60 * 60_000;
+  test("a higher priority starts first, whatever its place in To do; equal priorities keep rank order", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 3,
+        projects: [
+          project("p", [
+            card("low", { priority: "low" }),
+            card("m1"),
+            card("urgent", { priority: "urgent" }),
+            card("m2", { priority: "medium" }),
+            card("high", { priority: "high" }),
+          ]),
+        ],
+      }),
+    );
+    expect(out.start).toEqual(["urgent", "high", "m1"]);
+  });
+
+  test("no priority waits behind low", () => {
+    const out = pickNext(input({ freeSlots: 2, projects: [project("p", [card("none", { priority: "none" }), card("low", { priority: "low" })])] }));
+    expect(out.start).toEqual(["low", "none"]);
+  });
+
+  test("a key fix in a busy project starts before another project's medium card", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 1,
+        projects: [project("a", [card("a1"), card("a2")]), project("b", [card("b1"), card("fix", { priority: "urgent" })])],
+      }),
+    );
+    expect(out.start).toEqual(["fix"]);
+  });
+
+  test("equal priorities across projects still take turns", () => {
+    const out = pickNext(
+      input({ freeSlots: 4, projects: [project("a", [card("a1"), card("a2")]), project("b", [card("b1"), card("b2")])] }),
+    );
+    expect(out.start).toEqual(["a1", "b1", "a2", "b2"]);
+  });
+
+  test("a card waiting past the aging time is raised one level, never to urgent", () => {
+    const old = NOW - 49 * HOUR;
+    const out = pickNext(
+      input({
+        freeSlots: 1,
+        projects: [project("p", [card("m"), card("oldLow", { priority: "low", waitingSinceMs: old })])],
+      }),
+    );
+    // Low aged to Medium ties with the Medium card: rank order decides.
+    expect(out.start).toEqual(["m"]);
+    expect(pickPriority({ priority: "low", waitingSinceMs: old }, NOW)).toBe("medium");
+    expect(pickPriority({ priority: "medium", waitingSinceMs: old }, NOW)).toBe("high");
+    expect(pickPriority({ priority: "high", waitingSinceMs: old }, NOW)).toBe("high");
+    expect(pickPriority({ priority: "none", waitingSinceMs: old }, NOW)).toBe("low");
+    expect(pickPriority({ priority: "low", waitingSinceMs: NOW - HOUR }, NOW)).toBe("low");
+    expect(pickPriority({ priority: "low", waitingSinceMs: null }, NOW)).toBe("low");
+    // An aged Medium card passes a fresh one above it.
+    const aged = pickNext(
+      input({ freeSlots: 1, projects: [project("p", [card("fresh"), card("waited", { waitingSinceMs: old })])] }),
+    );
+    expect(aged.start).toEqual(["waited"]);
+  });
+
+  test("dependencies, attention and account limits still skip a higher priority card", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 1,
+        satisfied: (_card, dep) => dep !== "x",
+        projects: [
+          project("p", [
+            card("urgentDep", { priority: "urgent", dependsOn: ["x"] }),
+            card("urgentAttention", { priority: "urgent", attention: "failed" }),
+            card("urgentLimited", { priority: "urgent", accountId: "acc-out" }),
+            card("medium"),
+          ]),
+        ],
+        accountBlock: (id) => (id === "acc-out" ? { kind: "login" } : null),
+      }),
+    );
+    expect(out.start).toEqual(["medium"]);
+    expect(out.waiting.get("urgentDep")?.kind).toBe("dependency");
+    expect(out.waiting.get("urgentAttention")).toEqual({ kind: "attention" });
+    expect(out.waiting.get("urgentLimited")).toEqual({ kind: "login" });
   });
 });

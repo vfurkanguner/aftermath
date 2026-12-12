@@ -1,4 +1,4 @@
-import { BoardColumn, type BoardMetrics, CardMetrics, RiskLevel } from "@aftermath/contracts";
+import { BoardColumn, type BoardMetrics, CardMetrics, CardPriority, CardType, RiskLevel } from "@aftermath/contracts";
 import { Cause, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -117,6 +117,8 @@ const num = (v: unknown): number => (typeof v === "number" ? v : v === null || v
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const isColumn = Schema.is(BoardColumn);
 const isRiskLevel = Schema.is(RiskLevel);
+const isPriority = Schema.is(CardPriority);
+const isCardType = Schema.is(CardType);
 /** Risk policy: the card's level from its row (null: never read nor raised). */
 const riskLevelOfRow = (risk: string | null, raised: string | null): RiskLevel | null =>
   cardRiskOfRow({ risk, riskRaised: raised !== null && isRiskLevel(raised) ? raised : null })?.level ?? null;
@@ -138,7 +140,8 @@ const loadInputs = (scope: Scope) =>
     const [cond, param] = where(scope);
     const cards = yield* query(
       `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState,
-         c.risk AS risk, c.risk_raised AS riskRaised
+         c.risk AS risk, c.risk_raised AS riskRaised,
+         COALESCE(c.priority, 'medium') AS priority, c.card_type AS cardType
        FROM cards c WHERE ${cond}`,
       [param],
     );
@@ -244,6 +247,8 @@ const loadInputs = (scope: Scope) =>
             createdAt: String(c.createdAt),
             mergeState: str(c.mergeState),
             risk: riskLevelOfRow(str(c.risk), str(c.riskRaised)),
+            ...(isPriority(c.priority) ? { priority: c.priority } : {}),
+            type: isCardType(c.cardType) ? c.cardType : null,
           },
           transitions: transitionsOf.get(id) ?? [],
           runs: runsOf.get(id) ?? [],

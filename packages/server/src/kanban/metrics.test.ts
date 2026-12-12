@@ -11,6 +11,8 @@ import {
   metricsToolResult,
   parseSince,
   percentile,
+  prioritySplit,
+  timeToStartOf,
 } from "./metrics.js";
 
 /** Metrics 1: derivation from fixture runs, transitions and activity, and the aggregates. */
@@ -389,5 +391,32 @@ describe("board_metrics helpers", () => {
     expect(r.aggregates.cards).toBe(40);
     expect(r.cards[0]).toMatchObject({ id: "c0", deleted: true });
     expect(r.cards[1]).not.toHaveProperty("deleted");
+  });
+});
+
+describe("card fields: time to start per priority", () => {
+  test("from the last entry into To do before the first start (else creation) to that start; never started: null", () => {
+    expect(timeToStartOf(min(0), [col(0, "backlog"), col(10, "todo"), col(25, "in_progress"), col(40, "review")])).toBe(15 * 60_000);
+    expect(timeToStartOf(min(0), [col(0, "todo"), col(5, "backlog"), col(30, "todo"), col(31, "in_progress")])).toBe(60_000);
+    expect(timeToStartOf(min(0), [col(3, "in_progress")])).toBe(3 * 60_000);
+    expect(timeToStartOf(min(0), [col(0, "todo")])).toBeNull();
+  });
+  test("derived on the card with its priority and type", () => {
+    const m = deriveCardMetrics(
+      { ...input({ column: "in_progress", transitions: [col(0, "todo"), col(20, "in_progress")] }), card: { id: "c1", title: "Card", column: "in_progress", createdAt: min(0), mergeState: null, priority: "urgent", type: "bug" } },
+      T0 + 30 * 60_000,
+    );
+    expect(m.timeToStartMs).toBe(20 * 60_000);
+    expect(m.priority).toBe("urgent");
+    expect(m.type).toBe("bug");
+  });
+  test("split urgent → none; a row with no priority counts as medium", () => {
+    const row = (priority: CardMetrics["priority"], timeToStartMs: number | null) =>
+      ({ ...deriveCardMetrics(input({ column: "todo" }), T0), ...(priority === undefined ? {} : { priority }), timeToStartMs }) as CardMetrics;
+    const split = prioritySplit([row("urgent", 60_000), row("urgent", 180_000), row(undefined, 600_000), row("low", null)]);
+    expect(split.map((p) => p.priority)).toEqual(["urgent", "high", "medium", "low", "none"]);
+    expect(split[0]).toMatchObject({ cards: 2, started: 2, timeToStart: { count: 2 } });
+    expect(split[2]).toMatchObject({ cards: 1, started: 1, timeToStart: { medianMs: 600_000 } });
+    expect(split[3]).toMatchObject({ cards: 1, started: 0, timeToStart: { count: 0, medianMs: null } });
   });
 });

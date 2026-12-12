@@ -14,6 +14,7 @@ import type { CardRow } from "../db/cards.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import { rankAt } from "./ranks.js";
+import { HARNESS_CARD_FIELDS } from "./card-fields.js";
 
 /*
  * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
@@ -199,6 +200,8 @@ const mainRedCardWrite = (p: MainRedInput) =>
       permissionMode: p.permissionMode,
       accountId: p.accountId,
       createdByTask: p.createdByTask,
+      // Card fields: the harness's own cards are urgent bugs.
+      ...HARNESS_CARD_FIELDS,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* Cards.setAttention(opened.value.id, "tests-failed", mainRedNote(count, p.sha));

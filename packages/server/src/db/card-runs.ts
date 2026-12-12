@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, ReviewReport, TestReport } from "@aftermath/contracts";
+import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, ReviewReport, TestReport, CardPriority } from "@aftermath/contracts";
 import type { FailureClass } from "../kanban/failure-class.js";
 
 /** A run as stored. The snapshots are what the run sent; `fromColumn`/`fromRank` is where Undo returns the card. */
@@ -51,6 +51,8 @@ export const LiveRunRow = Schema.Struct({
   projectId: Schema.String,
   column: BoardColumn,
   rank: Schema.String,
+  /** Card fields: the card's priority (the test queue serves higher priority first). */
+  priority: Schema.optionalKey(CardPriority),
 });
 export type LiveRunRow = typeof LiveRunRow.Type;
 
@@ -102,7 +104,8 @@ const liveRows = SqlSchema.findAll({
   Result: LiveRunRow,
   execute: () =>
     query(
-      `SELECT ${COLUMNS}, c.project_id AS projectId, c.column_id AS "column", c.rank AS rank
+      `SELECT ${COLUMNS}, c.project_id AS projectId, c.column_id AS "column", c.rank AS rank,
+         COALESCE(c.priority, 'medium') AS priority
        FROM card_runs r JOIN cards c ON c.id = r.card_id
        WHERE r.state IN ${LIVE_STATES}
        ORDER BY c.project_id, ${columnRank}, c.rank COLLATE BINARY, r.id`,
