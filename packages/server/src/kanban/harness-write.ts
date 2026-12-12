@@ -17,6 +17,7 @@ import {
   harnessStreak,
 } from "./harness-failures.js";
 import {
+  builtBeforeLastFix,
   isHarnessKind,
   problemActivityLine,
   problemCountSince,
@@ -140,7 +141,14 @@ export const openHarnessCard = (
  */
 export const problemReportWrite = (
   card: CardRow,
-  p: { readonly id: string; readonly kind: ProblemKind; readonly message: string; readonly nowMs: number },
+  p: {
+    readonly id: string;
+    readonly kind: ProblemKind;
+    readonly message: string;
+    readonly nowMs: number;
+    /** When the running app was built (ISO; null or absent when unknown, a dev run). */
+    readonly builtAt?: string | null;
+  },
 ) =>
   Effect.gen(function* () {
     const at = new Date(p.nowMs).toISOString();
@@ -150,6 +158,8 @@ export const problemReportWrite = (
     const title = problemHarnessTitle(p.kind);
     // Only reports since the last such harness card reached Done count (`problemCountSince`).
     const lastDoneAt = Option.getOrNull(yield* Cards.lastDoneAtByTitle(card.projectId, title));
+    // An app built before that card's fix merged cannot hold it: it reopens nothing (`builtBeforeLastFix`).
+    if (builtBeforeLastFix(p.builtAt, lastDoneAt)) return null;
     const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, problemCountSince(p.nowMs, lastDoneAt));
     if (!problemRepeated(p.kind, recent.length)) return null;
     // Each reporting card once, with its latest report (this one last).

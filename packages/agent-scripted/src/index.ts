@@ -65,6 +65,13 @@ export const withoutTypeSection = (text: string): string => {
   return at === -1 ? text : text.slice(0, at);
 };
 
+/**
+ * The start of the note an In progress run's prompt opens with when merging main conflicts
+ * (`conflictNote` in the server's `git/card-sync.ts`): the card's own prompt follows it, so the
+ * card keeps its fixture (2026-12-12, the steward's resolve run).
+ */
+const MAIN_CONFLICT_NOTE_START = "Before anything else: this card's branch is behind ";
+
 /** The fixture a word names, when there is one. */
 const fixtureFor = (dir: string, text: string): string | undefined => {
   const word = text.trim().split(/\s+/)[0] ?? "";
@@ -76,14 +83,19 @@ const fixtureFor = (dir: string, text: string): string | undefined => {
 /**
  * The first whitespace-separated word picks the fixture; missing file falls back to echo. C1 §7:
  * a card run's prompt may start with the card's progress note and the previous run's failure
- * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`); then the first later paragraph whose first word
+ * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`) or the main-conflict note (`MAIN_CONFLICT_NOTE_START`);
+ * then the first later paragraph whose first word
  * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
  */
 const pickFixturePath = (dir: string, text: string): string => {
   const trimmed = text.trim();
   const direct = fixtureFor(dir, trimmed);
   if (direct !== undefined) return direct;
-  if (trimmed.startsWith(PROGRESS_HEADING) || trimmed.startsWith(PROGRESS_LAST_FAILED)) {
+  if (
+    trimmed.startsWith(PROGRESS_HEADING) ||
+    trimmed.startsWith(PROGRESS_LAST_FAILED) ||
+    trimmed.startsWith(MAIN_CONFLICT_NOTE_START)
+  ) {
     for (const paragraph of trimmed.split(/\n\s*\n/).slice(1)) {
       const found = fixtureFor(dir, paragraph);
       if (found !== undefined) return found;
