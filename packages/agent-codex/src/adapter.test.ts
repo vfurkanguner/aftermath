@@ -84,6 +84,27 @@ describe("Codex adapter against a fake app-server", () => {
     ]);
   });
 
+  test("the model picker gets the account's catalog after the first connection, Default first", async () => {
+    const server = happyTurn(new FakeAppServer()).on("model/list", () => ({
+      data: [
+        { id: "m1", model: "gpt-5.5-codex", displayName: "GPT-5.5 Codex" },
+        { id: "m2", model: "gpt-5.5" },
+      ],
+      nextCursor: null,
+    }));
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    expect(adapter.info.models).toEqual([{ id: "default", label: "Default" }]);
+    await collect(adapter.startTurn(ctxOf()));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(adapter.info.models).toEqual([
+      { id: "default", label: "Default" },
+      { id: "gpt-5.5-codex", label: "GPT-5.5 Codex" },
+      { id: "gpt-5.5", label: "gpt-5.5" },
+    ]);
+    expect(adapter.info.id).toBe("codex");
+    expect(server.requests("model/list")).toHaveLength(1);
+  });
+
   test("a second turn reuses the child and the Codex thread", async () => {
     const server = happyTurn(new FakeAppServer());
     const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });

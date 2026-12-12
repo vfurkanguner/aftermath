@@ -20,6 +20,7 @@ import {
   type AgentAdapter,
   type AgentEvent,
   type AgentInfo,
+  DEFAULT_MODEL_ID,
   type ApproveOutcome,
   type PlanUsageReport,
   SANDBOX_ENV_KEYS,
@@ -269,8 +270,30 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     client.notify("initialized");
     const key = opts.apiKey === undefined ? null : await opts.apiKey(account);
     if (key !== null) await client.request("account/login/start", { type: "apiKey", apiKey: key });
+    // The picker's catalog: read once, from the first connection that answers (never blocks).
+    if (models === null) {
+      models = "loading";
+      listCodexModels(client).then(
+        (list) => {
+          models = list;
+        },
+        () => {
+          models = null;
+        },
+      );
+    }
     return client;
   };
+  /** `model/list`'s catalog once read; null before (or after a failed read), so the next connection asks. */
+  let models: ReadonlyArray<{ id: string; label: string }> | "loading" | null = null;
+  /** "Default" (Codex's own choice) first, then the account's catalog. */
+  const info = (): AgentInfo => ({
+    ...CODEX_INFO,
+    models: [
+      ...CODEX_INFO.models,
+      ...(typeof models === "string" || models === null ? [] : models.filter((m) => m.id !== DEFAULT_MODEL_ID)),
+    ],
+  });
 
   const closeSession = (threadId: string): void => {
     const session = sessions.get(threadId);
@@ -431,7 +454,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     });
 
   return {
-    info: CODEX_INFO,
+    get info() {
+      return info();
+    },
     accountRecipe: codexAccountRecipe,
     planUsage,
     startTurn: (ctx) => Stream.fromAsyncIterable(runTurn(ctx), (error) =>
