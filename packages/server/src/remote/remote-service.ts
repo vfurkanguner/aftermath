@@ -68,6 +68,7 @@ import { secureAcceptor } from "./noise-acceptor.js";
 import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
+import type { TeamMember } from "../cloud-host/team-roster.js";
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
@@ -167,6 +168,8 @@ export interface RemoteServiceConfig {
   readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server"; readonly publicAddress?: string; readonly publicPort?: number }) | undefined;
   /** Cloud 2: an own server's claim (the headless server without a signed-in owner). */
   readonly serverClaim?: ServerClaim | undefined;
+  /** Cloud 4: a team's cloud host admits the team's members (the control plane's roster). */
+  readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
   readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
@@ -456,6 +459,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         log,
         // Cloud 2: Macs over the direct endpoint, told this host's key, name and kind.
         server: config.serverClaim,
+        team: config.teamMember,
         hostFacts:
           config.direct === undefined
             ? undefined

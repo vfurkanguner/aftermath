@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { encodePermissions } from "@aftermath/contracts";
 import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_IOS_CLIENT, HOST_TOKEN_AUDIENCE_PREFIX, HOST_TOKEN_TYP, DEVICE_ID_BITS, type DeviceKeyAlg, type MachineKind, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
+import { grantOf, type TeamMember } from "../cloud-host/team-roster.js";
 import { hostTokenNonce, type Invalid, type VerifiedAccount, verifyAccountIdToken } from "./account-verify.js";
 import { derivePushKey, makePushKex } from "./sas.js";
 
@@ -128,6 +130,11 @@ export interface AdmissionDeps {
   /** "{deviceName} connected with your account". */
   readonly notify?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
   readonly log: (line: string) => void;
+  /**
+   * Cloud 4: a team's host admits the team's members by their own tokens: the member holding
+   * `accountId` (the token's `sub`), or undefined (not a member: refused as another account).
+   */
+  readonly team?: ((accountId: string) => TeamMember | undefined) | undefined;
   /** Tests: the token check (the Worker's JWKS otherwise). */
   readonly verify?: ((token: string, discoveryUrl: string, clientId: string, nonce?: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
 }
@@ -158,8 +165,11 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       }),
     ).pipe(Effect.ignore, Effect.as(undefined));
 
-  /** Registers the phone on the owner's account in one transaction; its device id and push reply. */
-  const register = (noisePub: string, request: Request, account: { sub: string; name: string; email: string }, hostId: string) =>
+  /**
+   * Registers the device on the account in one transaction; its device id and push reply. `member`
+   * (Cloud 4): a team member that is not an owner, registered as a person with its project grants.
+   */
+  const register = (noisePub: string, request: Request, account: { sub: string; name: string; email: string }, hostId: string, member?: TeamMember) =>
     withSql(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -171,8 +181,9 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           WHERE (d.noise_pub = ${noisePub} OR d.device_pub = ${request.devicePub}) AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) LIMIT 1`;
         if (removed.length > 0) return { refused: "removed" as const };
         // The owner's account holding this Worker `sub` (as a QR pairing of the owner finds it), else a new one.
+        const kind = member === undefined || member.projects === null ? "owner" : "person";
         const live = yield* sql<{ id: string }>`SELECT id FROM remote_accounts
-          WHERE google_sub = ${account.sub} AND kind = 'owner' AND revoked_at IS NULL LIMIT 1`;
+          WHERE google_sub = ${account.sub} AND kind = ${kind} AND team_member = ${member === undefined ? 0 : 1} AND revoked_at IS NULL LIMIT 1`;
         let accountId = live[0]?.id;
         if (accountId === undefined) {
           accountId = randomBytes(ACCOUNT_ID_BYTES).toString(B64URL);
@@ -180,8 +191,19 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           yield* sql`UPDATE remote_accounts SET google_sub = NULL WHERE google_sub = ${account.sub} AND revoked_at IS NOT NULL`;
           const taken = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE google_sub = ${account.sub}`;
           const sub = taken.length > 0 ? null : account.sub;
-          yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at)
-            VALUES (${accountId}, 'owner', ${account.name}, ${account.email}, ${sub}, 1, ${now})`;
+          yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at, team_member)
+            VALUES (${accountId}, ${kind}, ${account.name}, ${account.email}, ${sub}, 1, ${now}, ${member === undefined ? 0 : 1})`;
+        }
+        if (kind === "person" && member !== undefined) {
+          // Its grants as the team gave them (the roster sync keeps them in line from then on).
+          const stored = encodePermissions(grantOf(member));
+          yield* sql`DELETE FROM remote_grants WHERE account_id = ${accountId}`;
+          if (stored !== "") {
+            for (const projectId of member.projects ?? []) {
+              yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at, permissions)
+                SELECT ${accountId}, id, ${now}, ${stored} FROM projects WHERE id = ${projectId}`;
+            }
+          }
         }
         const deviceId = randomBytes(DEVICE_ID_BYTES).toString(B64URL);
         yield* sql`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, key_alg, device_kind, noise_pub)
@@ -196,8 +218,8 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           push = { hostPushKexPub: kex.pub, hostNonce };
         }
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
-          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: "owner", verification: request.claim === undefined ? "account" : "claim", account: live[0] === undefined ? "new" : "existing", grants: null, deviceKind: kindOf(request) })})`;
-        return { refused: undefined, deviceId, push };
+          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind, verification: request.claim === undefined ? (member === undefined ? "account" : "team") : "claim", account: live[0] === undefined ? "new" : "existing", grants: kind === "owner" ? null : (member?.projects ?? []), deviceKind: kindOf(request) })})`;
+        return { refused: undefined, deviceId, push, kind };
       }).pipe((effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect))),
     );
 
@@ -234,12 +256,18 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
         if (!(yield* deps.server!.redeem(request.claim!, claimant))) return yield* deny("bad-claim", request.deviceName);
         account = claimant;
       }
-      if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
-      const registered = yield* register(noisePub, request, account, hostId);
+      // Cloud 4: another account is admitted only as a member of the team this host belongs to.
+      const member = verified.value.sub === account.sub ? undefined : deps.team?.(verified.value.sub);
+      if (verified.value.sub !== account.sub && member === undefined) return yield* deny("other-account", request.deviceName);
+      const who =
+        member === undefined
+          ? account
+          : { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Team member", email: verified.value.email ?? "" };
+      const registered = yield* register(noisePub, request, who, hostId, member);
       if (registered.refused !== undefined) return yield* deny("removed", request.deviceName);
       const { deviceId, push } = registered;
-      if (deps.notify !== undefined) yield* deps.notify(request.deviceName, account.name).pipe(Effect.ignore);
-      const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: "owner", ...(push ?? {}), ...(facts ?? {}) }), "utf8");
+      if (deps.notify !== undefined) yield* deps.notify(request.deviceName, who.name).pipe(Effect.ignore);
+      const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: registered.kind, ...(push ?? {}), ...(facts ?? {}) }), "utf8");
       return { deviceId, reply };
     }).pipe(
       Effect.catchCause(() =>

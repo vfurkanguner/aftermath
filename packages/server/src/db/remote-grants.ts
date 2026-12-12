@@ -12,13 +12,21 @@ import { SqlClient } from "effect/sql";
 /**
  * Migration `0068_grant_permissions` (Cloud 4, teams): what each project grant allows, as stored
  * permissions (`team-permissions.ts`, space-separated), never a role. A grant made before stays as
- * it was: everything a project grant allowed then (`LEGACY_GRANT_PERMISSIONS`). Idempotent.
+ * it was: everything a project grant allowed then (`LEGACY_GRANT_PERMISSIONS`). And which accounts
+ * a team's host admitted as team members (`remote_accounts.team_member`). Idempotent.
  */
 export const grantPermissionsMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ name: string }>`PRAGMA table_info(remote_grants)`;
-  if (columns.some((c) => c.name === "permissions")) return;
-  yield* sql.unsafe(`ALTER TABLE remote_grants ADD COLUMN permissions TEXT NOT NULL DEFAULT '${encodePermissions(LEGACY_GRANT_PERMISSIONS)}'`);
+  if (!columns.some((c) => c.name === "permissions")) {
+    yield* sql.unsafe(`ALTER TABLE remote_grants ADD COLUMN permissions TEXT NOT NULL DEFAULT '${encodePermissions(LEGACY_GRANT_PERMISSIONS)}'`);
+  }
+  // An account a team's cloud host admitted as one of the team's members (its `google_sub` is the
+  // member's Aftermath account id): the control plane's roster decides its access from then on.
+  const accountColumns = yield* sql<{ name: string }>`PRAGMA table_info(remote_accounts)`;
+  if (!accountColumns.some((c) => c.name === "team_member")) {
+    yield* sql.unsafe(`ALTER TABLE remote_accounts ADD COLUMN team_member INTEGER NOT NULL DEFAULT 0`);
+  }
 });
 
 /** What `accountId` may do in `projectId` (nothing when it has no grant there). */

@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
+import type { TeamMember } from "../cloud-host/team-roster.js";
 import { makeAccountAdmission } from "./account-admission.js";
 import { IkInitiator, x25519Generate } from "./noise.js";
 import { noisePrologue, respond } from "./noise-duplex.js";
@@ -67,7 +68,7 @@ interface Rows {
 }
 
 /** Runs one admission against a fresh database; what it answered, what was written, who was notified. */
-const admitOnce = async (opts: { token: (issuer: string) => string; connected?: boolean; payload?: (token: string) => unknown }) => {
+const admitOnce = async (opts: { token: (issuer: string) => string; connected?: boolean; payload?: (token: string) => unknown; team?: TeamMember[] }) => {
   const worker = await startWorker();
   const notified: string[] = [];
   const noisePub = x25519Generate().publicKey.toString("base64url");
@@ -86,14 +87,17 @@ const admitOnce = async (opts: { token: (issuer: string) => string; connected?: 
         sealPushKey: (key) => Buffer.from(key).toString("base64"),
         notify: (deviceName, accountName) => Effect.sync(() => notified.push(`${deviceName} / ${accountName}`)),
         log: () => undefined,
+        team: opts.team === undefined ? undefined : (accountId) => opts.team!.find((m) => m.accountId === accountId),
       });
+      for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
       const admitted = yield* admission.admit(noisePub, Buffer.from(JSON.stringify(payload)));
       const rows: Rows = {
         devices: yield* sql<Rows["devices"][number]>`SELECT d.device_kind AS kind, d.key_alg AS keyAlg, d.noise_pub AS noisePub, a.kind AS accountKind,
           a.google_sub AS sub, d.name AS name FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id`,
         audit: yield* sql<Rows["audit"][number]>`SELECT event, detail FROM remote_audit ORDER BY rowid`,
       };
-      return { admitted, rows, notified, noisePub, token };
+      const grants = yield* sql<{ projectId: string; permissions: string }>`SELECT project_id AS projectId, permissions FROM remote_grants ORDER BY project_id`;
+      return { admitted, rows, notified, noisePub, token, grants };
     }).pipe(Effect.provide(dbLayer(tempDir()))),
   );
 };
@@ -229,4 +233,30 @@ test("a phone the owner removed is never admitted again by its account (same Noi
   expect(result.sameKey).toBeUndefined();
   expect(result.live).toBe(0);
   expect(result.reasons).toEqual(["account-removed", "account-removed"]);
+});
+
+// Cloud 4: a team's cloud host admits the team's members by their own tokens.
+
+test("a team member's token admits it as a person, granted only its projects with its permissions", async () => {
+  const team: TeamMember[] = [
+    { accountId: SUB, permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null },
+    { accountId: "acct-bob", permissions: ["project.read"], projects: ["web", "gone"] },
+  ];
+  const { admitted, rows, grants, notified } = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-bob", email: "bob@example.com", name: "Bob" })), team });
+  expect(admitted).toBeDefined();
+  expect(JSON.parse(admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(rows.devices).toEqual([expect.objectContaining({ accountKind: "person", sub: "acct-bob" })]);
+  expect(grants).toEqual([{ projectId: "web", permissions: "project.read" }]);
+  expect(JSON.parse(rows.audit[0]!.detail)).toMatchObject({ kind: "person", verification: "team", grants: ["web", "gone"] });
+  expect(notified).toEqual(["Deniz's iPhone / Bob"]);
+});
+
+test("a team member holding every permission is admitted as an owner; someone not in the team is still refused", async () => {
+  const team: TeamMember[] = [{ accountId: "acct-ann", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null }];
+  const ann = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-ann" })), team });
+  expect(JSON.parse(ann.admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "owner" });
+  expect(ann.grants).toEqual([]);
+  const eve = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-eve" })), team });
+  expect(eve.admitted).toBeUndefined();
+  expect(eve.rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
 });

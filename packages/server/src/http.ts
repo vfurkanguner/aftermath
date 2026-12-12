@@ -29,6 +29,7 @@ import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
 import { makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { makeTeamRoster, syncRoster } from "./cloud-host/team-roster.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
@@ -749,6 +750,8 @@ export const startServer = (
     let moveRoutes: MoveRoutes | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
+    // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
+    const teamRoster = makeTeamRoster();
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -782,6 +785,7 @@ export const startServer = (
         // Cloud 2: the public endpoint, an own server's claim, and its pair link printed at start.
         direct: opts.direct,
         serverClaim: directClaim,
+        teamMember: (accountId) => teamRoster.member(accountId),
         announceDirect: (host) => {
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
@@ -941,6 +945,21 @@ export const startServer = (
           return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         log: (line) => console.error(line),
+        // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
+        // Only a roster with permissions (a control plane that has them) is acted on.
+        onAnswer: (answer) => {
+          if (answer.members.length === 0 || answer.members.some((m) => m.permissions.length === 0)) return;
+          teamRoster.set(answer.members);
+          const remoteService = Context.get(remote, RemoteService);
+          Effect.runFork(
+            withDb(
+              syncRoster(answer.members, {
+                registry,
+                revoke: (accountId) => remoteService.revokeAccount(accountId),
+              }),
+            ).pipe(Effect.ignore),
+          );
+        },
       });
       // Spend limits: every turn's cost goes to the control plane (for the member who started it,
       // else the host's owner), and a reached limit holds back new turns it covers, with its notice.

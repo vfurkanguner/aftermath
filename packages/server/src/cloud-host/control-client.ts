@@ -1,3 +1,5 @@
+import { normalizePermissions, type Permission } from "@aftermath/contracts";
+
 /*
  * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
  * Only on a managed host (`AFTERMATH_CONTROL_TOKEN` set by the control plane as a provider secret).
@@ -40,7 +42,17 @@ export interface LimitReached {
 
 export interface ControlAnswer {
   readonly idleMinutes: number;
-  readonly members: readonly { readonly accountId: string; readonly role: string }[];
+  /**
+   * The accounts this host admits. Cloud 4: each with its permissions and its projects here
+   * (`null`: every project, an owner); an older control plane sends neither (`permissions` empty,
+   * `projects` null).
+   */
+  readonly members: readonly {
+    readonly accountId: string;
+    readonly role: string;
+    readonly permissions: readonly Permission[];
+    readonly projects: readonly string[] | null;
+  }[];
   readonly limitsReached: readonly LimitReached[];
 }
 
@@ -80,7 +92,10 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const members = Array.isArray(b.members)
     ? b.members.flatMap((m) => {
         const v = m as Record<string, unknown> | null;
-        return v !== null && typeof v.accountId === "string" && typeof v.role === "string" ? [{ accountId: v.accountId, role: v.role }] : [];
+        if (v === null || typeof v.accountId !== "string" || typeof v.role !== "string") return [];
+        const permissions = Array.isArray(v.permissions) ? normalizePermissions(v.permissions) : [];
+        const projects = Array.isArray(v.projects) ? v.projects.filter((p): p is string => typeof p === "string") : null;
+        return [{ accountId: v.accountId, role: v.role, permissions, projects }];
       })
     : [];
   const limitsReached = Array.isArray(b.limitsReached)
@@ -104,6 +119,8 @@ export const makeControlClient = (opts: {
   readonly fetch?: ControlFetch;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /** Cloud 4: each answer (the team's roster), after it was taken. */
+  readonly onAnswer?: (answer: ControlAnswer) => void;
 }): ControlClient => {
   const doFetch: ControlFetch = opts.fetch ?? ((input, init) => fetch(input, init));
   const now = opts.now ?? Date.now;
@@ -179,7 +196,15 @@ export const makeControlClient = (opts: {
       return false;
     }
     pending = undefined;
-    answer = answerOf(await response.json().catch(() => null)) ?? answer;
+    const answered = answerOf(await response.json().catch(() => null));
+    answer = answered ?? answer;
+    if (answered !== undefined) {
+      try {
+        opts.onAnswer?.(answered);
+      } catch {
+        opts.log?.("[cloud] the team's roster could not be applied");
+      }
+    }
     // Spend from before the first answer: the owner is known now.
     if (waiting.length > 0) waiting = waiting.filter((e) => !add(e));
     return true;
