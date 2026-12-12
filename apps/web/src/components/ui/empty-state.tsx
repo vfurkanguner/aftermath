@@ -1,6 +1,7 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "./icon";
+import { Illustration, type IllustrationName } from "./illustration";
 
 /**
  * Nothing here yet, and what to do about it: an icon, one line that says what is missing, a
@@ -8,6 +9,7 @@ import { Icon, type IconName } from "./icon";
  */
 function EmptyState({
   icon,
+  illustration,
   title,
   description,
   action,
@@ -15,6 +17,8 @@ function EmptyState({
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   readonly icon?: IconName;
+  /** A UI 8 drawing in place of the icon (a clean tree, a first run, an error): wins over `icon`. */
+  readonly illustration?: IllustrationName;
   readonly title: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly action?: React.ReactNode;
@@ -25,7 +29,9 @@ function EmptyState({
       className={cn("flex flex-col items-center justify-center gap-3 px-6 py-10 text-center", className)}
       {...props}
     >
-      {icon === undefined ? null : (
+      {illustration !== undefined ? (
+        <Illustration name={illustration} size="sm" />
+      ) : icon === undefined ? null : (
         <span className="flex size-10 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
           <Icon name={icon} size="lg" weight="duotone" />
         </span>
