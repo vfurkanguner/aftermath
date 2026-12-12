@@ -3,7 +3,7 @@ import { THEMES } from "../settings/theme";
 import { ARBITRARY_BASELINE } from "./arbitrary-baseline";
 import { STATUS_TONES } from "../components/ui/status";
 import { HUES, type Hue } from "../components/ui/hue";
-import { ILLUSTRATION_NAMES } from "../components/ui/illustration";
+import { ILLUSTRATION_NAMES, illustrationHue } from "../components/ui/illustration";
 import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComments, themeVars } from "./token-check";
 
 /*
@@ -247,6 +247,9 @@ describe("token-check: every theme defines the tokens", () => {
     expect(list("DS_TONES")).toEqual([...STATUS_TONES]);
     expect(list("DS_HUES")).toEqual([...HUES]);
     expect(list("DS_ILLUSTRATIONS")).toEqual([...ILLUSTRATION_NAMES]);
+    // The UI 8 spec checks each illustration's backdrop against its own hue's tint.
+    const spec = fs.readFileSync(new URL("../../../../e2e/ui-8-color-foundation.spec.ts", import.meta.url), "utf8");
+    for (const name of ILLUSTRATION_NAMES) expect(spec, name).toMatch(new RegExp(String.raw`\n  ${name}: "${illustrationHue(name)}",`));
   });
 
   const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];

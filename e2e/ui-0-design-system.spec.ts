@@ -1,7 +1,7 @@
 // UI 0: the design foundation (docs/superpowers/specs/2026-12-08-design-system.md), on the real
 // built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
-//  - ds-primitives-every-theme: every primitive renders in all ten themes, the six status badges
-//    take six distinct colours from their tokens, and their text reads (4.5:1) on their fill.
+//  - ds-primitives-every-theme: every primitive renders in all ten themes, the seven status badges (waiting since UI 8)
+//    take seven distinct colours from their tokens, and their text reads (4.5:1) on their fill.
 //  - ds-icons-sizes-and-weights (2026-12-10, Lucide → Phosphor): in every theme the `Icon` size row
 //    draws 14/16/20 px, centred in its row, regular weight, decorative; EmptyState draws duotone at
 //    20 px; toolbar icons stay 16 px and centred; no Lucide markup is left.
