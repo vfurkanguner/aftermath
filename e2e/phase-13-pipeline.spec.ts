@@ -93,6 +93,13 @@ const PRESET_MAX_CHARS = 8_000;
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 /** The board's "continue" prompt (`CONTINUE_PROMPT` in contracts). */
 const CONTINUE_PROMPT = "Continue the task.";
+/**
+ * Card fields (5c1c95b3): an implement-thread run (first, continue, resume, fix) of a card with no
+ * type ends with this section (`TYPE_UNSET_ASK`), after a blank line.
+ */
+const TYPE_UNSET_ASK =
+  "Card type: this card has none yet. From what it asks, set one with board_set_type before you start: bug (something that should work is broken), feature (new or changed behaviour), chore (refactoring, tests, docs or infrastructure: no behaviour change).";
+const CONTINUE_RUN_PROMPT = `${CONTINUE_PROMPT}\n\n${TYPE_UNSET_ASK}`;
 const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
 /**
  * Board steward (2026-12-11): a review that ends without a verdict is retried once on its own; the
@@ -345,20 +352,19 @@ test("pipeline-self-move-starts-review", async () => {
   await setBoardSettings(e.page, { agentsManageCards: true });
   const c = await rpcCard(e.page, e.projectId, "pipe-selfmove one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // Its review runs the same fixture: a review turn gets no board tools (the reviewer only
-  // reads), so both board calls fail there and no verdict comes: the review ends as an error, as
-  // does its one automatic retry.
+  // Its review runs the same fixture: a review turn gets no card tools (the reviewer only reads;
+  // its board server holds only board_report_problem), so both board calls fail there and no
+  // verdict comes: the review ends as an error, as does its one automatic retry.
   await waitRuns(e, c.id, NO_VERDICT_RUNS);
   await expect(card(e.page, "pipe-selfmove one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
   expect(d.review?.threadId).not.toBe(d.card.threadId);
   const reviewResults = storedEvents(e.dataDir, d.review!.threadId!).filter((ev) => ev.type === "tool-result");
-  expect(reviewResults.length).toBe(2);
-  for (const r of reviewResults) {
-    expect(r.body.isError).toBe(true);
-    expect(String(r.body.output)).toBe("no aftermath-board server on this turn");
-  }
+  expect(reviewResults.map((r) => [r.body.isError, String(r.body.output)])).toEqual([
+    [true, "no board_list_cards tool on aftermath-board"],
+    [true, "no board_move_card tool on aftermath-board"],
+  ]);
   evidence("pipeline-self-move-starts-review", { cardId: c.id, runs: await runsOf(e, c.id), reviewBoardTools: false });
 });
 
@@ -1384,7 +1390,7 @@ test("pipeline-restart-resumes", async () => {
   const d = await pipelineDetail(e, c.id);
   expect(d.card.threadId).toBe(thread);
   expect(d.runs.at(-1)).toMatchObject({ kind: "first", state: "interrupted", error: "app-restart" });
-  expect(prompts(e, thread!).at(-1)).toBe(CONTINUE_PROMPT);
+  expect(prompts(e, thread!).at(-1)).toBe(CONTINUE_RUN_PROMPT);
   await screenshot(e.page, "pipeline-restart-resumes", "resumed");
   evidence("pipeline-restart-resumes", { cardId: c.id, runs: await runsOf(e, c.id), sameThread: true });
 });
@@ -2307,7 +2313,7 @@ test("progress-note-carries-to-the-next-run", async () => {
   expect(first.startsWith(title)).toBe(true);
   expect(second.startsWith(`${PROGRESS_HEADING}\n${NOTE_NOTICE}\n\`\`\`text\n${PROGRESS_NOTE}\n\`\`\`\n\nThe last run failed (transient).`)).toBe(true);
   expect(second).toContain("API Error: Connection lost while your computer was asleep");
-  expect(second.endsWith("Continue the task.")).toBe(true);
+  expect(second.endsWith(CONTINUE_RUN_PROMPT)).toBe(true);
   const drawer = await openPipelineDrawer(e, title);
   await expect(drawer.getByTestId("drawer-progress-text")).toHaveText(PROGRESS_NOTE, { timeout: UI_MS });
   await screenshot(e.page, "progress-note-carries-to-the-next-run", "drawer");
