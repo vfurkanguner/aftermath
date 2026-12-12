@@ -156,11 +156,21 @@ export const AGENT_CREDENTIAL_ENV_KEYS = [
   "GOOGLE_APPLICATION_CREDENTIALS",
 ] as const;
 
+/**
+ * The CLI's own switch that strips Anthropic and cloud-provider credentials from the env of every
+ * subprocess it starts (Bash, hooks, stdio MCP servers): the CLI itself still authenticates with
+ * them, the commands an agent runs never see them. Set on every turn that carries the host's
+ * credential (`agentCredentialEnvFor`), so no one whose turn runs on the host (a remote member, a
+ * card's repo code) can print the owner's key. Supported by the pinned CLI (0.3.332).
+ */
+export const SUBPROCESS_ENV_SCRUB = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+
 /** What the adapter's own `options.env` may hold with a stripped name. */
 const OWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
   ...ADAPTER_SET_ENV_KEYS,
   ...PASS_THROUGH_ENV_KEYS,
   ...AGENT_CREDENTIAL_ENV_KEYS,
+  SUBPROCESS_ENV_SCRUB,
 ]);
 /** What the spawned child's env may hold with a stripped name: the above plus the SDK's own. */
 const SPAWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
@@ -226,18 +236,20 @@ export const claudeAccountRecipe: AccountRecipe = {
 };
 
 /**
- * A turn's `agentCredentialEnv` as the child gets it: only `AGENT_CREDENTIAL_ENV_KEYS`, and nothing
+ * A turn's `agentCredentialEnv` as the child gets it: only `AGENT_CREDENTIAL_ENV_KEYS`, plus the
+ * CLI's subprocess scrub (`SUBPROCESS_ENV_SCRUB`) so the agent's tools never inherit them; nothing
  * on the test-API tier (its fake key must stay the only one, so no real key reaches the stand-in).
  */
 export const agentCredentialEnvFor = (
   credentialEnv: Readonly<Record<string, string>> | undefined,
   testApi: TestApi | undefined,
-): Record<string, string> =>
-  testApi !== undefined
-    ? {}
-    : Object.fromEntries(
-        Object.entries(credentialEnv ?? {}).filter(([key]) => (AGENT_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)),
-      );
+): Record<string, string> => {
+  if (testApi !== undefined) return {};
+  const kept = Object.fromEntries(
+    Object.entries(credentialEnv ?? {}).filter(([key]) => (AGENT_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)),
+  );
+  return Object.keys(kept).length === 0 ? {} : { ...kept, [SUBPROCESS_ENV_SCRUB]: "1" };
+};
 
 /** The one stripped name a project environment may set: the BYOK key. */
 const PROJECT_BYOK_KEY = "ANTHROPIC_API_KEY";

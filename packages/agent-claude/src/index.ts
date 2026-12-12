@@ -83,6 +83,8 @@ export {
   projectEnvFor,
   agentCredentialEnvFor,
   AGENT_CREDENTIAL_ENV_KEYS,
+  SUBPROCESS_ENV_SCRUB,
+  unexpectedSpawnEnvKey,
   unexpectedOwnEnvKey,
   FAKE_API_KEY,
   childEnvFor,

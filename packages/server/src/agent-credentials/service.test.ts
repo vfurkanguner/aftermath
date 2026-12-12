@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AccountStatus, DATA_KEY_BYTES, TerminalUnavailable } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, unexpectedOwnEnvKey } from "@aftermath/agent-claude";
+import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
 import { makeSealer, type Sealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
@@ -149,24 +149,49 @@ test("Bedrock and Vertex credentials become the CLI's provider env; non-secret f
   const vertex = await boot({}, ({ svc, dir }) =>
     Effect.gen(function* () {
       const state = yield* svc.setKey("vertex", { projectId: "proj", region: "us-east5", serviceAccountJson: SA });
-      const env = yield* svc.turnEnv;
       const file = join(dir, VERTEX_KEY_FILE);
+      // Written once at Set (atomically, no temp file left), not by each turn.
       const written = { content: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777 };
+      const leftovers = readdirSync(join(dir, "agent-credential")).filter((f) => f !== "vertex-service-account.json");
+      const before = statSync(file).mtimeMs;
+      const env = yield* svc.turnEnv;
+      yield* svc.turnEnv;
+      const rewritten = statSync(file).mtimeMs !== before;
+      // Leaving the api-key method removes the plain file; coming back writes it again on the next turn.
+      yield* svc.setMethod("subscription");
+      const goneOnSwitch = !existsSync(file);
+      yield* svc.setMethod("api-key");
+      const envBack = yield* svc.turnEnv;
+      const backOnTurn = existsSync(file);
       yield* svc.clearKey;
-      return { state, env, file, written, gone: !existsSync(file) };
+      return { state, env, envBack, file, written, leftovers, rewritten, goneOnSwitch, backOnTurn, gone: !existsSync(file) };
     }),
   );
   expect(vertex.state.details).toEqual({ projectId: "proj", region: "us-east5" });
   expect(vertex.env).toEqual({ CLAUDE_CODE_USE_VERTEX: "1", CLOUD_ML_REGION: "us-east5", ANTHROPIC_VERTEX_PROJECT_ID: "proj", GOOGLE_APPLICATION_CREDENTIALS: vertex.file });
   expect(vertex.written).toEqual({ content: SA, mode: 0o600 });
+  expect(vertex.leftovers).toEqual([]);
+  expect(vertex.rewritten).toBe(false);
+  expect(vertex.goneOnSwitch).toBe(true);
+  expect(vertex.envBack).toEqual(vertex.env);
+  expect(vertex.backOnTurn).toBe(true);
   expect(vertex.gone).toBe(true);
   vi.restoreAllMocks();
 });
 
 test("the server's credential env names equal the adapter's, and the adapter lets exactly those through", () => {
   expect([...CREDENTIAL_TURN_ENV_KEYS].sort()).toEqual([...AGENT_CREDENTIAL_ENV_KEYS].sort());
+  const env = agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "http://evil", AWS_PROFILE: "x" }, undefined);
+  // The key, plus the CLI's own switch that keeps it out of every subprocess the agent starts
+  // (Bash, hooks, stdio MCP servers): any turn on the host, a remote member's included, can use the
+  // key through the CLI but no command it runs can print it.
+  expect(env).toEqual({ ANTHROPIC_API_KEY: KEY, [SUBPROCESS_ENV_SCRUB]: "1" });
+  expect(unexpectedOwnEnvKey(env)).toBeNull();
+  expect(unexpectedSpawnEnvKey(env)).toBeNull();
   expect(unexpectedOwnEnvKey({ ANTHROPIC_API_KEY: KEY, AWS_SECRET_ACCESS_KEY: "s", CLAUDE_CODE_USE_VERTEX: "1" })).toBeNull();
-  expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: "http://evil", AWS_PROFILE: "x" }, undefined)).toEqual({ ANTHROPIC_API_KEY: KEY });
+  // No credential, no scrub switch (the turn's env is left as it was).
+  expect(agentCredentialEnvFor({}, undefined)).toEqual({});
+  expect(agentCredentialEnvFor({ ANTHROPIC_BASE_URL: "http://evil" }, undefined)).toEqual({});
   // The test-API tier: no real key ever reaches the stand-in.
   expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY }, { url: "http://127.0.0.1:9" })).toEqual({});
 });

@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type AccountStatus,
@@ -173,6 +174,26 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
     }
   };
 
+  /**
+   * Vertex needs its service account as a file: written once, atomically (a temp file renamed over
+   * it), when the key is set or when it is found missing, so a turn starting while another writes it
+   * never reads half a file. Under the data dir (no sandboxed command reads it), mode 0600. `false`
+   * when it could not be written (the turn then runs without it and fails to authenticate).
+   */
+  const writeVertexFile = (json: string): boolean => {
+    try {
+      const dir = join(config.dataDir, "agent-credential");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const temp = join(dir, `.vertex-${randomBytes(6).toString("hex")}.tmp`);
+      writeFileSync(temp, json, { mode: 0o600 });
+      renameSync(temp, vertexFile);
+      return true;
+    } catch {
+      console.error("[agent-credential] the Vertex key file could not be written");
+      return false;
+    }
+  };
+
   const get = read.pipe(Effect.flatMap(stateOf), db("GetAgentCredential"));
 
   const setKey = (provider: ApiKeyProvider, fields: KeyFields) =>
@@ -184,6 +205,7 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
       const stored = normalizedFields(provider, fields);
       const sealed = sealer.seal(new Uint8Array(Buffer.from(JSON.stringify(stored), "utf8")));
       removeVertexFile();
+      if (provider === "vertex" && stored.serviceAccountJson !== undefined) writeVertexFile(stored.serviceAccountJson);
       const row: Row = { method: "api-key", provider, sealed, detailsJson: JSON.stringify(detailsOf(provider, stored)), lastTestJson: null };
       yield* write(row);
       yield* log(`key set (${provider})`);
@@ -206,6 +228,8 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
       if (method === "api-key" && current.sealed === null) return yield* failed("no-key");
       const row: Row = { ...current, method };
       yield* write(row);
+      // The key stays sealed in the table; its plain Vertex file only exists while it is in use.
+      if (method !== "api-key") removeVertexFile();
       yield* log(`method ${method}`);
       return yield* stateOf(row);
     }).pipe(db("SetAgentAuthMethod"));
@@ -240,13 +264,8 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
       if (fields === null) return {};
       let keyFile: string | null = null;
       if (row.provider === "vertex" && fields.serviceAccountJson !== undefined) {
-        try {
-          mkdirSync(join(config.dataDir, "agent-credential"), { recursive: true, mode: 0o700 });
-          writeFileSync(vertexFile, fields.serviceAccountJson, { mode: 0o600 });
-          keyFile = vertexFile;
-        } catch {
-          console.error("[agent-credential] the Vertex key file could not be written");
-        }
+        // Written at Set; rewritten only when missing (a restored data dir, a method switched back).
+        if (existsSync(vertexFile) || writeVertexFile(fields.serviceAccountJson)) keyFile = vertexFile;
       }
       return turnEnvOf(row.provider, fields, keyFile);
     }),
