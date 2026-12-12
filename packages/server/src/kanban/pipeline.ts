@@ -565,20 +565,110 @@ export const mainConflictReport = (main: string, mainSha: string, message: strin
   findings: [{ severity: "blocker", text: message }],
 });
 
-export type MainConflictStep = { readonly kind: "resolve"; readonly round: number } | { readonly kind: "owner" };
+/*
+ * 2026-12-12 (card "Steward: main conflicts and catching up with main never cost a round"): the
+ * resolve run spends no fix round (a conflict with main is not the card's bug), and the steward
+ * tries up to `MAIN_CONFLICT_RESOLVE_TRIES` resolve runs per main commit since the owner last
+ * acted. UI 15 (c5304651) waited on `main-conflict` because its one try for main 9fee4b1 ended in
+ * a harness error (dependencies) before its agent ran: the marker line was there, so the next
+ * conflict on the same commit went to the owner. A try that never got to resolve now leaves one
+ * more, and the owner's own move (or a reply) gives the steward fresh tries.
+ */
+export const MAIN_CONFLICT_RESOLVE_TRIES = 2;
 
-/** What a main conflict does: the steward's resolve run (with its round), or wait for the owner. */
+export type MainConflictStep = { readonly kind: "resolve" } | { readonly kind: "owner" };
+
+/** What a main conflict does: the steward's resolve run (no round spent), or wait for the owner. */
 export const mainConflictStep = (p: {
   readonly autoPipeline: boolean;
-  /** The steward already ran for this main commit (`mainConflictStewardLine` on the card). */
-  readonly tried: boolean;
-  readonly used: number;
-  readonly limit: number;
-}): MainConflictStep => {
-  if (!p.autoPipeline || p.tried) return { kind: "owner" };
-  const next = nextRound(p.used, p.limit);
-  return next.kind === "fix" ? { kind: "resolve", round: next.round } : { kind: "owner" };
+  /** Resolve runs already made for this main commit since the owner last acted (`stewardTries`). */
+  readonly tries: number;
+}): MainConflictStep => (!p.autoPipeline || p.tries >= MAIN_CONFLICT_RESOLVE_TRIES ? { kind: "owner" } : { kind: "resolve" });
+
+/**
+ * An activity line that says the owner acted: "… by the owner", or an agent's move "… for the
+ * owner (chat …)". Not "waiting for the owner" (a stop, not an action).
+ */
+export const isOwnerLine = (text: string): boolean => text.includes("by the owner") || text.includes("for the owner (");
+
+/** How many times `line` was written since the newest owner line (`lines` oldest first). */
+export const stewardTries = (lines: ReadonlyArray<{ readonly text: string }>, line: string): number => {
+  let n = 0;
+  for (const l of lines) {
+    if (isOwnerLine(l.text)) n = 0;
+    else if (l.text === line) n++;
+  }
+  return n;
 };
+
+/** Card activity of a merge-queue conflict sent back with the steward's resolve run (exact copy). */
+export const MERGE_CONFLICT_RESOLVE_LINE = "Merge conflict → automatic run to resolve it, no round spent";
+
+/*
+ * Catching up with main: a Test run that failed while the card's branch lacked main's newest
+ * commit (main moved during the run, or the update before it was skipped) is not a fix round: the
+ * card stays in Test and is tested again on main as it is now (the run's own update merges it).
+ * Once per main commit; a second failure on the same main is the card's.
+ */
+export const testCatchUpLine = (main: string, mainSha: string): string =>
+  `Tests failed on an old ${main}; ${main} is now ${mainSha.slice(0, 7)} → updating from ${main} and testing again, no round spent`;
+
+/** Whether the failed Test run catches up with main instead of a fix round. */
+export const testCatchUpStep = (p: {
+  readonly autoPipeline: boolean;
+  readonly updateFromMain: boolean;
+  /** Main's commit the card's branch lacks (null: the branch has main). */
+  readonly behind: { readonly main: string; readonly mainSha: string } | null;
+  /** `testCatchUpLine` for that commit is already on the card. */
+  readonly tried: boolean;
+}): boolean => p.autoPipeline && p.updateFromMain && p.behind !== null && !p.tried;
+
+/*
+ * A rounds-exhausted card whose rounds all went on catching up with main (merge conflicts sent
+ * back before they stopped counting a round) gets its rounds back once, and
+ * the fix goes on (`ROUNDS_CATCH_UP_RETRY_LINE`). Once since the owner last acted.
+ */
+export const ROUNDS_CATCH_UP_RETRY_LINE = "Rounds went only on catching up with main → rounds reset once, automatic retry";
+
+const ROUND_LINE = /→ fix run \d+\/\d+$/;
+/* Only the merge queue's conflict send-back counted a round for main (the steward's resolve line never names one). */
+const MAIN_ROUND_LINE = /^Merge conflict → fix run \d+\/\d+$/;
+
+/** Whether the card's last `limit` round-spending lines (oldest first) were all main catch-up, and no retry yet. */
+export const roundsWentOnMain = (lines: ReadonlyArray<{ readonly text: string }>, limit: number): boolean => {
+  let since: Array<string> = [];
+  for (const l of lines) {
+    if (isOwnerLine(l.text)) since = [];
+    else since.push(l.text);
+  }
+  if (since.includes(ROUNDS_CATCH_UP_RETRY_LINE)) return false;
+  const rounds = since.filter((t) => ROUND_LINE.test(t) || MAIN_ROUND_LINE.test(t)).slice(-limit);
+  return rounds.length > 0 && rounds.every((t) => MAIN_ROUND_LINE.test(t));
+};
+
+/*
+ * Every automatic action of the steward shows in Metrics as a stall the owner never acted on: a
+ * main conflict by its attention (`main-conflict`) or merge state (`conflict`), the rest by its
+ * activity line (`stewardStallOf`, read with the card's lines).
+ */
+export const UNCOMMITTED_SAVED_PREFIX = "Saved the worktree's uncommitted changes";
+
+/** The Metrics stall reason of a steward activity line, or null. */
+export const stewardStallOf = (text: string): string | null =>
+  text.startsWith("Tests failed on an old ")
+    ? "main-catch-up"
+    : text === ROUNDS_CATCH_UP_RETRY_LINE
+      ? "rounds-catch-up"
+      : text.startsWith(UNCOMMITTED_SAVED_PREFIX)
+        ? "uncommitted-saved"
+        : null;
+
+/** SQL `LIKE` patterns that find the lines `stewardStallOf` names. */
+export const STEWARD_STALL_LIKE: ReadonlyArray<string> = [
+  "Tests failed on an old %",
+  ROUNDS_CATCH_UP_RETRY_LINE,
+  `${UNCOMMITTED_SAVED_PREFIX}%`,
+];
 
 export type GateOutcome =
   | { readonly kind: "clean" }

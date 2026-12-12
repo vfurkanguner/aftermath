@@ -605,6 +605,22 @@ export const todoSince = (ids: ReadonlyArray<string>) =>
     return out;
   }).pipe(Effect.orDie);
 
+/** When each of `ids` last entered `column` (ISO, from `card_transitions`); a card with none is absent. */
+const lastEnteredAt = (ids: ReadonlyArray<string>, column: string) =>
+  Effect.gen(function* () {
+    const out = new Map<string, string>();
+    if (ids.length === 0) return out;
+    const rows = yield* query(
+      `SELECT card_id AS cardId, MAX(at) AS at FROM card_transitions
+       WHERE field = 'column' AND value = ? AND card_id IN (${ids.map(() => "?").join(", ")}) GROUP BY card_id`,
+      [column, ...ids],
+    );
+    for (const r of rows as ReadonlyArray<{ readonly cardId: unknown; readonly at: unknown }>) {
+      if (typeof r.cardId === "string" && typeof r.at === "string") out.set(r.cardId, r.at);
+    }
+    return out;
+  });
+
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);
@@ -656,20 +672,27 @@ export const openByTitle = (projectId: string, title: string) =>
     Effect.orDie,
   );
 
-/** When the project's latest Done card titled `title` was last written (its move to Done), or none. */
+/**
+ * When the project's latest Done card titled `title` moved into Done (its last `column` → `done`
+ * transition, 0058), or none. Not `updated_at`: any later write (a progress note, a thread, a
+ * follow-up link) bumps that, and a build made after the real move would read as older than the
+ * fix (`builtBeforeLastFix`, harness card -7 review). A card with no transition falls back to it.
+ */
 export const lastDoneAtByTitle = (projectId: string, title: string) =>
-  byProject(projectId).pipe(
-    Effect.map((rows) =>
-      Option.fromNullishOr(
-        rows
-          .filter((r) => r.title === title && r.column === "done")
-          .map((r) => r.updatedAt)
-          .sort()
-          .at(-1),
-      ),
-    ),
-    Effect.orDie,
-  );
+  Effect.gen(function* () {
+    const done = (yield* byProject(projectId)).filter((r) => r.title === title && r.column === "done");
+    if (done.length === 0) return Option.none<string>();
+    const moved = yield* lastEnteredAt(
+      done.map((r) => r.id),
+      "done",
+    );
+    return Option.fromNullishOr(
+      done
+        .map((r) => moved.get(r.id) ?? r.updatedAt)
+        .sort()
+        .at(-1),
+    );
+  }).pipe(Effect.orDie);
 
 /**
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with

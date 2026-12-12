@@ -98,6 +98,8 @@ export type ToolHeaderProps = {
    * each folder"); the title stays the hover text, so the exact command is one hover away.
    */
   label?: string;
+  /** The step's mark (UI 15, `StepMark`): what kind of call it is and how it is going. */
+  mark?: ReactNode;
   className?: string;
 };
 
@@ -108,6 +110,7 @@ export const ToolHeader = ({
   state,
   prompt = false,
   label,
+  mark,
   ...props
 }: ToolHeaderProps) => {
   const text = title ?? type.split("-").slice(1).join("-");
@@ -127,6 +130,7 @@ export const ToolHeader = ({
         aria-hidden
         className="shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/tool:rotate-90"
       />
+      {mark}
       {prompt && label === undefined && (
         <span aria-hidden className="shrink-0 select-none text-text-muted">
           $

@@ -25,6 +25,7 @@ import {
   usdText,
 } from "@aftermath/contracts";
 import { outcomeLines } from "./outcomes.js";
+import { stewardStallOf } from "./pipeline.js";
 import { problemsSummaryLine } from "./problem-reports.js";
 
 /*
@@ -96,6 +97,8 @@ export interface MetricsInput {
   readonly transitions: ReadonlyArray<MetricsTransition>;
   readonly runs: ReadonlyArray<MetricsRun>;
   readonly ownerLines: ReadonlyArray<MetricsOwnerLine>;
+  /** 2026-12-12: the steward's automatic action lines (`stewardStallOf`), oldest first. Absent: none. */
+  readonly stewardLines?: ReadonlyArray<{ readonly at: string; readonly text: string }>;
   /** 2026-12-11: the card's pre-review e2e runs (`board_run_e2e`), oldest first. Absent: none. */
   readonly prechecks?: ReadonlyArray<MetricsPrecheck>;
 }
@@ -229,7 +232,9 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
   }
   const costUsd = turns === 0 ? 0 : turns === unknownCostTurns ? null : (known ?? 0);
 
-  const stalls = stallsOf(transitions, input.runs, input.ownerLines, now);
+  const stalls = [...stallsOf(transitions, input.runs, input.ownerLines, now), ...stewardStalls(input.stewardLines ?? [])].sort(
+    (a, b) => ms(a.startedAt)! - ms(b.startedAt)!,
+  );
   const timeToStartMs = timeToStartOf(card.createdAt, columnMoves);
 
   return {
@@ -299,6 +304,19 @@ const ownerTimes = (
     .map((r) => ms(r.requestedAt)),
   ...lines.map((l) => ms(l.at)),
 ].filter((t): t is number => t !== null);
+
+/**
+ * 2026-12-12: each automatic action of the steward (`stewardStallOf`: a merge conflict resolved
+ * with no round, a catch-up with main, leftovers saved, rounds given back) as a stall it cleared
+ * itself at once: the owner never acted.
+ */
+const stewardStalls = (lines: ReadonlyArray<{ readonly at: string; readonly text: string }>): CardStall[] =>
+  lines.flatMap((l) => {
+    const reason = stewardStallOf(l.text);
+    return reason === null || ms(l.at) === null
+      ? []
+      : [{ reason, startedAt: l.at, clearedAt: l.at, durationMs: 0, ownerActed: false }];
+  });
 
 const stallsOf = (
   transitions: ReadonlyArray<MetricsTransition>,
