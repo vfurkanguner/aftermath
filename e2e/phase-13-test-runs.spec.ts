@@ -1070,6 +1070,58 @@ test("test-run-pnpm-project-command-only-no-e2e-mcp", async () => {
   evidence("test-run-pnpm-project-command-only-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
 });
 
+/**
+ * Harness card 2026-12-12 (fifth batch): Aftermath's own layout with the project folder set to
+ * `e2e`. A pnpm root holding an installed `e2e` bin (card worktrees mirror main's node_modules) and
+ * an `e2e/` folder with a Playwright config but no e2e config. The CLI search walks up from the
+ * folder to the worktree root and finds the bin there. With no config to drive, the test turn
+ * must still get no e2e server: before the fix it was handed `e2e mcp`, which exited at start
+ * ("CONNECTION_CLOSED").
+ */
+test("test-run-pnpm-project-e2e-folder-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeBoardRepo();
+    writeFileSync(join(repo, "package.json"), '{"name":"p13-pnpm-e2e-folder","version":"1.0.0","private":true}\n');
+    writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    mkdirSync(join(repo, "e2e", "tools"), { recursive: true });
+    writeFileSync(join(repo, "e2e", "playwright.config.ts"), "export default {};\n");
+    writeFileSync(join(repo, "e2e", "tools", "command-report.mjs"), COMMAND_ONLY_REPORT);
+    const bin = join(repo, "node_modules", ".bin", "e2e");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+    chmodSync(bin, 0o755);
+    git(repo, "add", "-f", ".");
+    git(repo, "commit", "-q", "-m", "pnpm project, e2e folder, E2E command only");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, {
+    projectFolder: "e2e",
+    e2eCommand: "node tools/command-report.mjs",
+    suiteUnsandboxed: true,
+    testTurn: "always",
+  });
+  const settings = (await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })).value as { detected: string | null };
+  expect(settings.detected).toBeNull();
+  const c = await rpcCard(e.page, e.projectId, "echo-options pnpm e2e folder");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options pnpm e2e folder", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(true);
+  expect(existsSync(join(wt, "e2e", "e2e.config.ts"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-pnpm-project-e2e-folder-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
 test("test-run-settings-rows", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupP13E2e(tr);
