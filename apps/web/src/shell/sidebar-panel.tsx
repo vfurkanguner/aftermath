@@ -203,6 +203,8 @@ export function RunningList({
                 data-thread-id={t.id}
                 data-state={state}
                 aria-current={t.id === activeThreadId ? "true" : undefined}
+                // Title and project are truncated in the row: the full text on hover (the audit's rule).
+                title={`${t.title}\n${names.get(t.projectId) ?? ""}`}
                 onClick={() => openThread(t.id, t.projectId)}
                 className={cn(
                   "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-ui-base text-text hover:bg-surface aria-[current=true]:bg-surface-2",
