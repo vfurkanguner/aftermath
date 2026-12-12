@@ -27,6 +27,7 @@ import { RemoteService, remoteServiceLayer } from "./remote/remote-service.js";
 import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
+import { makeCloudGate } from "./machines/cloud-gate.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
@@ -838,9 +839,13 @@ export const startServer = (
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
+    // Cloud 3: the control plane's view of the account's cloud hosts. Every dial asks it first, so
+    // nothing in the background reaches (or wakes) a sleeping cloud host.
+    const cloudGate = makeCloudGate({ read: () => Effect.runPromise(Context.get(auth, AuthService).cloudHosts) });
     // The client link (Task 7): one link per paired host, and the proxy the remote windows use.
     const links = yield* Layer.buildWithScope(
       linkManagerLayer({
+        mayDial: cloudGate.mayDial,
         sealer: opts.secrets?.sealer,
         dialer: LanTcpDialer,
         appVersion: opts.version,
@@ -877,6 +882,7 @@ export const startServer = (
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
       auth: Context.get(auth, AuthService),
+      cloud: { gate: cloudGate, wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId) },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
     const threadMove = yield* Layer.buildWithScope(

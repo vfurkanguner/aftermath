@@ -9,6 +9,8 @@ import type { ConnectError, LocalNetworkState, MachineRoute, StageResult } from 
 
 export type NetworkProbe =
   | "no-route-known"
+  /** A cloud host its control plane reports not awake: not dialed (that would not wake it, and nothing should). */
+  | { readonly asleep: "asleep" | "waking" | "wake_failed" | "failed" | "removing"; readonly detail: string | null }
   | {
       readonly route: MachineRoute;
       /** `host:port` as dialed. */
@@ -48,6 +50,20 @@ const networkStage = (p: Probes): StageResult => {
   const n = p.network;
   if (n === "no-route-known")
     return failed("network", "No address is known for this machine.", "Add it again with its pair link, or turn on Tailscale on both machines.");
+  if ("asleep" in n) {
+    switch (n.asleep) {
+      case "waking":
+        return failed("network", "It is waking up.", "Wait a moment, then check again.");
+      case "wake_failed":
+        return failed("network", `It did not wake${n.detail === null ? "" : `: ${n.detail}`}`, "Press Try again to wake it.");
+      case "failed":
+        return failed("network", `It was not created${n.detail === null ? "" : `: ${n.detail}`}`, "Remove it and create it again.");
+      case "removing":
+        return failed("network", "It is being removed.", "Nothing to do here.");
+      default:
+        return failed("network", "It is asleep to save cost; it was not dialed.", "Press Wake to start it.");
+    }
+  }
   if (n.result === "ok") return ok("network", `Reached ${n.target}.`);
   const tailnet = n.route === "tailnet";
   switch (n.result) {
@@ -104,7 +120,7 @@ const aftermathStage = (p: Probes): StageResult => {
 
 /** The four stages, in order; after the first failure the rest are skipped. */
 export const diagnose = (p: Probes): StageResult[] => {
-  const lan = p.network !== "no-route-known" && p.network.route === "lan";
+  const lan = p.network !== "no-route-known" && "route" in p.network && p.network.route === "lan";
   const steps = [() => deviceStage(p, lan), () => networkStage(p), () => hostStage(p), () => aftermathStage(p)];
   const stages: StageResult[] = [];
   const names = ["device", "network", "host", "aftermath"] as const;

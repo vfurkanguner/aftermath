@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { ConnectDialog } from "@/remote/connect-dialog";
 import { RowNote } from "@/settings/row-note";
-import { machineSubtitle, primaryAction, routeText, stageTone, stateTone } from "./machine-words";
+import { limitNotices, machineSubtitle, primaryAction, routeText, stageTone, stateBadge } from "./machine-words";
 
 /*
  * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, in one list —
@@ -43,6 +43,14 @@ export function MachinesSection() {
     });
   }, []);
   const forget = (m: Machine) => void call((c) => c.ForgetHost({ hostId: m.id }));
+  /** Cloud 3: a person wakes a sleeping cloud host (or retries a failed wake); nothing else does. */
+  const wake = useCallback((m: Machine) => {
+    setBusy(m.id);
+    void call((c) => c.WakeMachine({ machineId: m.id })).then((r) => {
+      setBusy(null);
+      setErrors((e) => ({ ...e, [m.id]: r.ok ? "" : failureText(r.error) }));
+    });
+  }, []);
 
   return (
     <Section
@@ -62,6 +70,7 @@ export function MachinesSection() {
         machines.map((m) => {
           const action = primaryAction(m);
           const error = errors[m.id];
+          const badge = stateBadge(m);
           return (
             <ListItem
               key={m.id}
@@ -69,6 +78,7 @@ export function MachinesSection() {
               data-machine-id={m.id}
               data-kind={m.kind}
               data-state={m.state}
+              data-cloud-state={m.cloud?.state ?? "none"}
               data-route={m.route ?? "none"}
               className="rounded-none px-4 py-2.5"
               icon={<Icon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "remote"} size="md" />}
@@ -77,8 +87,8 @@ export function MachinesSection() {
                   <span data-testid="machine-name" className="truncate">
                     {m.name}
                   </span>
-                  <StatusBadge data-testid="machine-state" tone={stateTone(m.state)} dot>
-                    {MACHINES_COPY.states[m.state]}
+                  <StatusBadge data-testid="machine-state" tone={badge.tone} dot>
+                    {badge.text}
                   </StatusBadge>
                   {m.kind === "this-mac" ? null : (
                     <span data-testid="machine-route" className="text-ui-xs text-text-muted">
@@ -93,6 +103,11 @@ export function MachinesSection() {
                   {m.notices.map((n) => (
                     <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-danger" : "text-warn"}>
                       {n.text}
+                    </span>
+                  ))}
+                  {limitNotices(m).map((text) => (
+                    <span key={text} data-testid="machine-limit" className="text-warn">
+                      {text}
                     </span>
                   ))}
                   {error ? (
@@ -112,6 +127,11 @@ export function MachinesSection() {
                   {action === "connect" ? (
                     <Button data-testid="machine-connect" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => connect(m)}>
                       {MACHINES_COPY.connect}
+                    </Button>
+                  ) : null}
+                  {action === "wake" || action === "retry" ? (
+                    <Button data-testid="machine-wake" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => wake(m)}>
+                      {action === "wake" ? MACHINES_COPY.cloud.wake : MACHINES_COPY.cloud.retry}
                     </Button>
                   ) : null}
                   {action === "pair" ? (

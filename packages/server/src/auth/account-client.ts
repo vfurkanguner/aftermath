@@ -1,4 +1,13 @@
-import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_DIRECTORY_PATH, ACCOUNT_DISCOVERY_PATH, ACCOUNT_HOST_TOKEN_PATH } from "@aftermath/contracts";
+import {
+  ACCOUNT_CLOUD_HOSTS_PATH,
+  ACCOUNT_DESKTOP_CLIENT,
+  ACCOUNT_DIRECTORY_PATH,
+  ACCOUNT_DISCOVERY_PATH,
+  ACCOUNT_HOST_TOKEN_PATH,
+  CLOUD_HOST_STATES,
+  type CloudHostState,
+  type CloudLimitReached,
+} from "@aftermath/contracts";
 import type { AccountTokenStore } from "./account-token.js";
 
 /*
@@ -27,6 +36,35 @@ export interface DirectoryRow {
   readonly routes: readonly string[];
 }
 
+/** Cloud 3: a cloud host as its control plane lists it (`GET /cloud/hosts`). */
+export interface CloudHostRow {
+  readonly hostId: string;
+  readonly state: CloudHostState;
+  readonly detail: string | null;
+  readonly limitsReached: readonly CloudLimitReached[];
+}
+
+const PERIODS = ["daily", "weekly", "monthly"] as const;
+
+/** One host of the control plane's answer, or undefined when it is not one. */
+export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
+  const r = x as Record<string, unknown> | null;
+  if (r === null || typeof r !== "object" || typeof r.hostId !== "string") return undefined;
+  if (!(CLOUD_HOST_STATES as readonly unknown[]).includes(r.state)) return undefined;
+  const limits = Array.isArray(r.limitsReached) ? r.limitsReached : [];
+  return {
+    hostId: r.hostId,
+    state: r.state as CloudHostState,
+    detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
+    limitsReached: limits.flatMap((l): CloudLimitReached[] => {
+      const v = l as Record<string, unknown> | null;
+      if (v === null || typeof v !== "object" || !(PERIODS as readonly unknown[]).includes(v.period)) return [];
+      if (typeof v.limitUsd !== "number" || typeof v.spentUsd !== "number" || typeof v.resetsAt !== "number") return [];
+      return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as CloudLimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
+    }),
+  };
+};
+
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface AccountClient {
@@ -50,6 +88,13 @@ export interface AccountClient {
   readonly hostToken: (hostId: string, nonce: string) => Promise<string | undefined>;
   /** Cloud 2: the account's directory (Macs, cloud hosts and servers); undefined when it could not be read. */
   readonly listMachines: () => Promise<readonly DirectoryRow[] | undefined>;
+  /**
+   * Cloud 3: the account's cloud hosts and their lifecycle; undefined when it could not be read.
+   * Reads the control plane only: it never reaches (or wakes) a host.
+   */
+  readonly listCloudHosts: () => Promise<readonly CloudHostRow[] | undefined>;
+  /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
+  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -190,6 +235,24 @@ export const makeAccountClient = (opts: {
         const routes = Array.isArray(r.routes) ? r.routes.filter((v): v is string => typeof v === "string") : [];
         return [{ hostId: r.hostId, name: r.name, noisePub: r.noisePub, routes }];
       });
+    },
+    listCloudHosts: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { hosts?: unknown } | null;
+      if (!Array.isArray(body?.hosts)) return undefined;
+      return body.hosts.flatMap((h) => cloudHostOf(h) ?? []);
+    },
+    wakeCloudHost: async (hostId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}/wake`, { method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok !== true) {
+        opts.log(`[account] a cloud host was not woken (${response?.status ?? "no answer"})`);
+        return undefined;
+      }
+      const body = (await response.json().catch(() => null)) as { host?: unknown } | null;
+      return cloudHostOf(body?.host);
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));

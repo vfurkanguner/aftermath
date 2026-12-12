@@ -104,6 +104,34 @@ export const MACHINE_PROBLEMS = ["identity-changed", "removed", "host-signed-out
 export const MachineProblem = Schema.Literals(MACHINE_PROBLEMS);
 export type MachineProblem = typeof MachineProblem.Type;
 
+/**
+ * A cloud host's lifecycle, as its control plane (the auth Worker, Cloud 3) reports it: `waking`
+ * (created or being started), `running`, `asleep` (stopped to save cost, disk kept), `wake_failed`
+ * (the apps offer a retry), `failed` (creation failed), `removing`.
+ */
+export const CLOUD_HOST_STATES = ["waking", "running", "asleep", "wake_failed", "failed", "removing"] as const;
+export const CloudHostState = Schema.Literals(CLOUD_HOST_STATES);
+export type CloudHostState = typeof CloudHostState.Type;
+
+/** A spend limit reached on a cloud host's owner: new runs it covers wait until `resetsAt` (Unix s). */
+export const CloudLimitReached = Schema.Struct({
+  /** null: every member; else only this account's runs. */
+  accountId: Schema.NullOr(Schema.String),
+  period: Schema.Literals(["daily", "weekly", "monthly"]),
+  limitUsd: Schema.Number,
+  spentUsd: Schema.Number,
+  resetsAt: Schema.Number,
+});
+export type CloudLimitReached = typeof CloudLimitReached.Type;
+
+export const CloudHostStatus = Schema.Struct({
+  state: CloudHostState,
+  /** Why a wake or creation failed, in words the control plane chose. */
+  detail: Schema.NullOr(Schema.String),
+  limitsReached: Schema.Array(CloudLimitReached),
+});
+export type CloudHostStatus = typeof CloudHostStatus.Type;
+
 export const Machine = Schema.Struct({
   /** The host id (this Mac's own too, once it has one; `this-mac` before). */
   id: Schema.String,
@@ -123,6 +151,8 @@ export const Machine = Schema.Struct({
    * host or server signed in to the same account): "Connect" admits this Mac by its account.
    */
   connected: Schema.Boolean,
+  /** A cloud host: its lifecycle from the control plane (null for other machines, or when unknown). */
+  cloud: Schema.optional(Schema.NullOr(CloudHostStatus)),
 });
 export type Machine = typeof Machine.Type;
 
@@ -225,9 +255,10 @@ export const parseDirectoryRoute = (text: string): { readonly address: string; r
  * Connecting to a machine did not finish: `not-signed-in` (this Mac has no account), `unreachable`
  * (no route answered), `refused` (the host dropped the handshake: another account, a used or expired
  * code, a removed device), `identity-changed` (the directory's key differs from the one saved),
- * `invalid-link` (not a pair link).
+ * `invalid-link` (not a pair link), `asleep` (a cloud host that is not awake: wake it first; nothing
+ * dials a sleeping host).
  */
-export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link"] as const;
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep"] as const;
 export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
@@ -278,6 +309,16 @@ export const MACHINES_COPY = {
     refused: "It refused this Mac: the code may be used or expired, or it belongs to another account.",
     "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
     "invalid-link": "That isn't a server pair link.",
+    asleep: "It's asleep. Wake it first.",
+  },
+  cloud: {
+    wake: "Wake",
+    retry: "Try again",
+    states: { waking: "Waking…", running: "Awake", asleep: "Asleep", wake_failed: "Didn't wake", failed: "Not created", removing: "Being removed" },
+    wakeFailed: "It didn't wake: {detail}",
+    limitAll: "Spend limit reached ({period}: ${spent} of ${limit}). New runs wait until {resets}.",
+    limitMember: "A member's spend limit is reached ({period}). Their new runs wait until {resets}.",
+    periods: { daily: "today", weekly: "this week", monthly: "this month" },
   },
   diagnosis: {
     title: "Connection check",
@@ -297,10 +338,15 @@ export const MACHINES_COPY = {
 export const MachineRpcs = RpcGroup.make(
   /** Every machine, at once and on every change. Never opens a connection (a cloud host is not woken). */
   Rpc.make("WatchMachines", { payload: {}, success: Schema.Array(Machine), error: DbError, stream: true }),
-  /** Runs the staged check for one machine (dials it: a sleeping cloud host wakes). */
+  /** Runs the staged check for one machine. A cloud host that is not awake is not dialed (the check says so). */
   Rpc.make("DiagnoseMachine", { payload: { machineId: Schema.String }, success: Diagnosis, error: Schema.Union([NotFound, DbError]) }),
   /** Admits this Mac to a machine the account directory lists (a cloud host or server on the same account). */
   Rpc.make("ConnectMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /**
+   * Cloud 3: wakes a sleeping cloud host (or retries a failed wake) through its control plane. A
+   * person opening it is the only thing that wakes a host; nothing in the background does.
+   */
+  Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
   /** Own server: the pasted or scanned pair link; answers the server's host id once this Mac is admitted. */
   Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
   /** Any signed device (`open`): this machine's memory, disk and load. */

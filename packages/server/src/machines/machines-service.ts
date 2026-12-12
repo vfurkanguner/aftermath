@@ -1,6 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import {
+  type CloudHostStatus,
   type ConnectError,
   type Diagnosis,
   type HostHealth,
@@ -18,6 +19,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Option, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import type { CloudHostRow } from "../auth/account-client.js";
 import type { Sealer } from "../auth/sealed.js";
 import { DialError, dialRoute, type RemoteRoute } from "../remote/dialer.js";
 import type { LinkManagerShape } from "../remote/link-manager.js";
@@ -25,6 +27,7 @@ import { routesOf } from "../remote/link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
 import { AdmitFailed, admitToHost } from "./admit.js";
+import type { CloudGate } from "./cloud-gate.js";
 import { diagnose, type NetworkProbe, type Probes } from "./diagnosis.js";
 import { makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
@@ -84,8 +87,13 @@ export interface MachinesDeps {
     readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
     readonly directoryMachines: Effect.Effect<readonly DirectoryEntry[] | undefined>;
   };
+  /** Cloud 3: the control plane's view of cloud hosts (states, wake); absent: none is known. */
+  readonly cloud?: { readonly gate: CloudGate; readonly wake: (hostId: string) => Effect.Effect<CloudHostRow | undefined> } | undefined;
   readonly now?: () => number;
 }
+
+const cloudStatusOf = (row: CloudHostRow | undefined): CloudHostStatus | null =>
+  row === undefined ? null : { state: row.state, detail: row.detail, limitsReached: [...row.limitsReached] };
 
 const kindsOf = (routes: readonly RemoteRoute[]): MachineRoute[] => MACHINE_ROUTES.filter((k) => routes.some((r) => r.kind === k));
 
@@ -143,10 +151,15 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.runFork(withSql(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE paired_hosts SET last_seen_at = ${at} WHERE host_id = ${hostId}`)).pipe(Effect.ignore));
   };
 
+  /** The control plane's view (read at most every 15 s; it never reaches a host). */
+  const readCloud = (force: boolean) =>
+    deps.cloud === undefined ? Effect.succeed(new Map<string, CloudHostRow>() as ReadonlyMap<string, CloudHostRow>) : Effect.promise(() => deps.cloud!.gate.hosts(force));
+
   const snapshot: Effect.Effect<Machine[]> = Effect.gen(function* () {
     const self = yield* deps.self;
     const rows = yield* readPaired;
     const dir = yield* readDirectory(false);
+    const cloud = yield* readCloud(false);
     const mine: Machine = {
       id: self.hostId ?? THIS_MAC,
       kind: "this-mac",
@@ -167,11 +180,18 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const { routes, learned } = routesOf(row.lastAddresses);
       const via = link?.via();
       const health = link?.health();
+      const control = cloud.get(row.hostId);
       return {
         id: row.hostId,
         kind: row.kind,
         name: row.name,
-        state: machineState({ kind: row.kind, link: linkState, activity: link?.activity(), everSeen: row.lastSeenAt !== null || online }),
+        state: machineState({
+          kind: row.kind,
+          link: linkState,
+          activity: link?.activity(),
+          asleep: control !== undefined && control.state !== "running",
+          everSeen: row.lastSeenAt !== null || online,
+        }),
         route: online && via !== undefined ? via : null,
         routes: kindsOf([...routes, ...learned]),
         // Cloud 2: what the host itself measured, over its live link (none while it is not online).
@@ -179,6 +199,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         problem: problemOf(linkState),
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,
+        cloud: cloudStatusOf(control),
       };
     });
     const known = new Set([self.hostId, ...rows.map((r) => r.hostId)]);
@@ -186,17 +207,19 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       .filter((d) => !known.has(d.hostId))
       .map((d): Machine => {
         const direct = directEntryOf(d.routes);
+        const control = cloud.get(d.hostId);
         return {
           id: d.hostId,
           kind: direct === undefined ? "mac" : direct.kind,
           name: d.name,
-          state: "unknown",
+          state: control !== undefined && control.state !== "running" ? "asleep" : "unknown",
           route: null,
           routes: direct === undefined ? ["lan"] : ["direct"],
           notices: [],
           problem: null,
           lastSeenAt: null,
           connected: false,
+          cloud: cloudStatusOf(control),
         };
       });
     return [mine, ...paired, ...listed];
@@ -299,9 +322,23 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const route = directOf(entry.routes);
       // A Mac in the directory pairs (the window's "Pair with a Mac"), it is not admitted by account.
       if (route === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "unreachable" }));
+      // A cloud host that is not awake is not dialed: the person wakes it first.
+      const control = (yield* readCloud(true)).get(machineId);
+      if (control !== undefined && control.state !== "running") return yield* Effect.fail(new MachineConnectFailed({ reason: "asleep" }));
       const pinned = (yield* readPaired).find((r) => r.hostId === machineId);
       if (pinned?.hostNoisePub != null && pinned.hostNoisePub !== entry.noisePub) return yield* Effect.fail(new MachineConnectFailed({ reason: "identity-changed" }));
       yield* admit({ hostId: entry.hostId, noisePub: entry.noisePub, route });
+    });
+
+  /** Cloud 3: a person opened (or retried) a cloud host: the control plane starts it. */
+  const wake = (machineId: string) =>
+    Effect.gen(function* () {
+      if (deps.cloud === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
+      const known = (yield* readCloud(true)).get(machineId);
+      if (known === undefined) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
+      const woken = yield* deps.cloud.wake(machineId);
+      if (woken === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "not-signed-in" }));
+      deps.cloud.gate.update(woken);
     });
 
   const addServer = (text: string) =>
@@ -339,10 +376,12 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const fromDirectory = entry === undefined ? undefined : directOf(entry.routes);
       const candidates = makeFailover(now).order(fromDirectory === undefined ? known : [fromDirectory, ...known]);
       const localNetwork = yield* firstLocalNetwork;
-      // Network: the first route that opens, else what the first one said.
-      let network: NetworkProbe = "no-route-known";
+      // Network: the first route that opens, else what the first one said. A cloud host that is not
+      // awake is not dialed (the check says so and how to wake it).
+      const control = (yield* readCloud(true)).get(machineId);
+      let network: NetworkProbe = control !== undefined && control.state !== "running" ? { asleep: control.state, detail: control.detail } : "no-route-known";
       let opened: { route: RemoteRoute; socket: import("node:stream").Duplex } | undefined;
-      for (const route of candidates) {
+      for (const route of network === "no-route-known" ? candidates : []) {
         const result = yield* Effect.promise(() =>
           dialRoute(route).then(
             (socket) => ({ socket }) as const,
@@ -394,7 +433,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId, at, stages: diagnose(probes), identity } satisfies Diagnosis;
     });
 
-  return { watch, snapshot, connect, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a) };
+  return { watch, snapshot, connect, wake, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a) };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

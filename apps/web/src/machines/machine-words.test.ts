@@ -1,6 +1,6 @@
 import type { Machine } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { ago, machineSubtitle, primaryAction, routeText, stateTone } from "./machine-words";
+import { ago, limitNotices, machineSubtitle, primaryAction, routeText, stateBadge, stateTone } from "./machine-words";
 
 const base: Machine = {
   id: "abc",
@@ -53,5 +53,51 @@ describe("machine words", () => {
     expect(primaryAction(base)).toBe("open");
     expect(primaryAction({ ...base, connected: false })).toBe("connect");
     expect(primaryAction({ ...base, kind: "mac", connected: false })).toBe("pair");
+  });
+
+  describe("cloud hosts (Cloud 3)", () => {
+    const cloud = (state: NonNullable<Machine["cloud"]>["state"], detail: string | null = null): Machine => ({
+      ...base,
+      kind: "cloud",
+      state: state === "running" ? "done" : "asleep",
+      cloud: { state, detail, limitsReached: [] },
+    });
+
+    it("a sleeping host offers Wake, a failed wake Try again; waking or failed hosts are never opened", () => {
+      expect(primaryAction(cloud("asleep"))).toBe("wake");
+      expect(primaryAction({ ...cloud("asleep"), connected: false })).toBe("wake");
+      expect(primaryAction(cloud("wake_failed", "start refused"))).toBe("retry");
+      expect(primaryAction(cloud("waking"))).toBeNull();
+      expect(primaryAction(cloud("failed"))).toBeNull();
+      expect(primaryAction(cloud("running"))).toBe("open");
+    });
+
+    it("the badge names the lifecycle between states; the subtitle says why a wake failed", () => {
+      expect(stateBadge(cloud("waking"))).toEqual({ text: "Waking…", tone: "running" });
+      expect(stateBadge(cloud("wake_failed"))).toEqual({ text: "Didn't wake", tone: "danger" });
+      expect(stateBadge(cloud("asleep"))).toEqual({ text: "Asleep", tone: "neutral" });
+      expect(stateBadge(cloud("running"))).toEqual({ text: "Done", tone: "success" });
+      expect(machineSubtitle(cloud("wake_failed", "start refused by the provider."), NOW)).toBe("Cloud host · It didn't wake: start refused by the provider.");
+      expect(machineSubtitle({ ...cloud("asleep"), connected: false }, NOW)).toBe("Cloud host · Asleep to save cost. Opening it wakes it.");
+      expect(machineSubtitle(cloud("waking"), NOW)).toBe("Cloud host · Waking…");
+    });
+
+    it("a reached spend limit is a clear notice: who it covers, how much, until when", () => {
+      const m: Machine = {
+        ...cloud("running"),
+        cloud: {
+          state: "running",
+          detail: null,
+          limitsReached: [
+            { accountId: null, period: "daily", limitUsd: 10, spentUsd: 10.5, resetsAt: Date.UTC(2026, 11, 13) / 1000 },
+            { accountId: "acct-bob", period: "weekly", limitUsd: 2, spentUsd: 2, resetsAt: Date.UTC(2026, 11, 14) / 1000 },
+          ],
+        },
+      };
+      const [all, member] = limitNotices(m);
+      expect(all).toMatch(/^Spend limit reached \(today: \$10\.50 of \$10\.00\)\. New runs wait until .+\.$/);
+      expect(member).toMatch(/^A member's spend limit is reached \(this week\)\. Their new runs wait until .+\.$/);
+      expect(limitNotices(base)).toEqual([]);
+    });
   });
 });

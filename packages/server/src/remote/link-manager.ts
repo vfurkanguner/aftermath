@@ -286,6 +286,12 @@ export interface LinkManagerConfig {
    * is the baseline (a reconnect never repeats old news).
    */
   readonly onHostActivity?: ((activity: HostActivity) => void) | undefined;
+  /**
+   * Cloud 3: false for a host that must not be dialed now (a cloud host its control plane reports
+   * asleep). Every dial asks first, so no background connection reaches (or wakes) a sleeping host;
+   * the link stays `reconnecting` until it is woken.
+   */
+  readonly mayDial?: ((hostId: string) => Promise<boolean>) | undefined;
 }
 
 const HTTP_OK = 200;
@@ -498,6 +504,7 @@ const makeLink = (
    * static yet; a handshake every route refused re-registers once, then fails like an unreachable host.
    */
   const dial = async (control: boolean) => {
+    if (config.mayDial !== undefined && !(await config.mayDial(row.hostId))) throw new DialError({ reason: "refused" });
     if (hostNoise === undefined) await register();
     try {
       return await connect(control, true);

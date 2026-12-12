@@ -28,6 +28,11 @@ export const routeText = (m: Machine): string => (m.route === null ? MACHINES_CO
 export const machineSubtitle = (m: Machine, now: number = Date.now()): string => {
   const kind = MACHINES_COPY.kinds[m.kind];
   if (m.kind === "this-mac") return kind;
+  // A cloud host's lifecycle first: whether it is up matters before whether this Mac connected.
+  if (m.cloud?.state === "wake_failed" || m.cloud?.state === "failed")
+    return `${kind} · ${m.cloud.state === "failed" ? MACHINES_COPY.cloud.states.failed : MACHINES_COPY.cloud.wakeFailed.replace("{detail}", m.cloud.detail ?? "no reason given")}`;
+  if (m.cloud?.state === "waking" || m.cloud?.state === "removing") return `${kind} · ${MACHINES_COPY.cloud.states[m.cloud.state]}`;
+  if (m.cloud?.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
   if (!m.connected) return `${kind} · ${MACHINES_COPY.notConnectedYet}`;
   if (m.problem !== null) return `${kind} · ${MACHINES_COPY.problems[m.problem]}`;
   if (m.state === "asleep") return `${kind} · ${MACHINES_COPY.stateHints.asleep}`;
@@ -49,9 +54,41 @@ export const ago = (iso: string, now: number = Date.now()): string => {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 };
 
-/** What a machine row offers: open its window, connect to it, pair with it (a Mac), or nothing. */
-export const primaryAction = (m: Machine): "open" | "connect" | "pair" | null => {
+/**
+ * The state badge: a cloud host's own lifecycle when it is between states (waking, didn't wake,
+ * not created, being removed), else the machine's honest state.
+ */
+export const stateBadge = (m: Machine): { readonly text: string; readonly tone: StatusTone } => {
+  const c = m.cloud?.state;
+  if (c === "waking" || c === "removing") return { text: MACHINES_COPY.cloud.states[c], tone: "running" };
+  if (c === "wake_failed" || c === "failed") return { text: MACHINES_COPY.cloud.states[c], tone: "danger" };
+  return { text: MACHINES_COPY.states[m.state], tone: stateTone(m.state) };
+};
+
+const dateOf = (unixS: number): string =>
+  new Date(unixS * 1000).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** A cloud host's spend-limit notices: new runs wait until the period resets. */
+export const limitNotices = (m: Machine): string[] =>
+  (m.cloud?.limitsReached ?? []).map((l) =>
+    (l.accountId === null ? MACHINES_COPY.cloud.limitAll : MACHINES_COPY.cloud.limitMember)
+      .replace("{period}", MACHINES_COPY.cloud.periods[l.period])
+      .replace("{spent}", l.spentUsd.toFixed(2))
+      .replace("{limit}", l.limitUsd.toFixed(2))
+      .replace("{resets}", dateOf(l.resetsAt)),
+  );
+
+/**
+ * What a machine row offers: open its window, connect to it, pair with it (a Mac), wake a sleeping
+ * cloud host (or retry a failed wake), or nothing. A cloud host that is not awake is never opened or
+ * connected to: only waking it (a person's click) starts it.
+ */
+export const primaryAction = (m: Machine): "open" | "connect" | "pair" | "wake" | "retry" | null => {
   if (m.kind === "this-mac") return null;
+  const c = m.cloud?.state;
+  if (c === "asleep") return "wake";
+  if (c === "wake_failed") return "retry";
+  if (c === "waking" || c === "failed" || c === "removing") return null;
   if (m.connected) return "open";
   return m.kind === "mac" ? "pair" : "connect";
 };

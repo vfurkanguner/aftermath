@@ -183,6 +183,14 @@ went to sleep, so putting a host to sleep by hand sticks. Nothing else starts a 
 attempt never does (the provider adapter must turn the provider's own start-on-traffic off). A
 wake that does not report in within 10 minutes becomes `wake_failed`.
 
+In the apps (Settings → Machines): the desktop reads `GET /cloud/hosts` (the control plane only,
+at most every 15 s) and shows each cloud host's lifecycle: Asleep ("Asleep to save cost. Opening
+it wakes it.") with **Wake**, Waking…, Didn't wake (with the reason) with **Try again**, and a
+notice for each reached spend limit. Every dial asks the same view first
+(`packages/server/src/machines/cloud-gate.ts`, the link manager's `mayDial`): a cloud host that is
+not running is never dialed, by Connect, the connection check or any background link. Only Wake
+(`WakeMachine` → `POST /cloud/hosts/<id>/wake`) starts it.
+
 Agent credentials are the user's or team's own API key, stored sealed on their host; model spend
 is what that key spent, as the host reports it. Aftermath does not resell usage.
 

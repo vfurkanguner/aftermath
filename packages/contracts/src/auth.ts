@@ -50,6 +50,8 @@ export const ACCOUNT_DIRECTORY_PATH = "/directory/macs";
  * (base64url), `typ` `aftermath-host+jwt`, two minutes. What a cloud host or own server admits by.
  */
 export const ACCOUNT_HOST_TOKEN_PATH = "/host-token";
+/** Cloud 3: the account's cloud hosts and their lifecycle (`GET`), and `/<id>/wake` (`POST`). */
+export const ACCOUNT_CLOUD_HOSTS_PATH = "/cloud/hosts";
 export const HOST_TOKEN_AUDIENCE_PREFIX = "aftermath-host:";
 export const HOST_TOKEN_TYP = "aftermath-host+jwt";
 /** The Mac rewrites its directory row this often while signed in (the Worker drops rows unrefreshed for 30 days). */
