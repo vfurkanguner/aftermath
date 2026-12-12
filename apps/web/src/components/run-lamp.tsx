@@ -1,6 +1,7 @@
 import type { ThreadStatus } from "@aftermath/contracts";
 import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
+import { Icon, type IconName, type IconTone } from "@/components/ui/icon";
 
 /*
  * The run-state lamp: the one 6 px dot language used wherever an agent's state is shown (dock
@@ -57,7 +58,57 @@ export function RunLamp({
   );
 }
 
-const THREAD_LAMP: Readonly<Record<ThreadStatus, RunLampState>> = {
+/**
+ * UI 10: the same states as icons, tinted by their status colour, where a row has room for a
+ * glyph (the sidebar's chats). Each state differs in shape, never in colour alone, and carries
+ * the lamp's name and `data-run-lamp`. `idle` shows `idleIcon` (muted) when given, else nothing;
+ * `done` is a muted check (a card chat whose card is Done).
+ */
+const RUN_ICON: Readonly<Record<LitState | "done", { readonly name: IconName; readonly tone: string; readonly weight: IconTone }>> = {
+  running: { name: "running", tone: "text-status-running", weight: "regular" },
+  "needs-you": { name: "warning", tone: "text-status-waiting", weight: "fill" },
+  failed: { name: "failed", tone: "text-status-danger", weight: "fill" },
+  queued: { name: "queue", tone: "text-text-muted", weight: "regular" },
+  done: { name: "done", tone: "text-text-muted", weight: "regular" },
+};
+
+export function RunIcon({
+  state,
+  label,
+  idleIcon,
+  className,
+  ...rest
+}: {
+  state: RunLampState | "done";
+  label?: string;
+  idleIcon?: IconName;
+} & Omit<ComponentProps<"span">, "children">) {
+  if (state === "idle") {
+    if (idleIcon === undefined) return null;
+    return (
+      <span aria-hidden="true" data-run-icon="idle" className={cn("inline-flex shrink-0 text-text-muted", className)} {...rest}>
+        <Icon name={idleIcon} size="sm" />
+      </span>
+    );
+  }
+  const look = RUN_ICON[state];
+  const name = label ?? (state === "done" ? "Done" : RUN_LAMP_LABEL[state]);
+  return (
+    <span
+      role="img"
+      aria-label={name}
+      title={name}
+      data-run-lamp={state === "done" ? undefined : state}
+      data-run-icon={state}
+      className={cn("inline-flex shrink-0", look.tone, className)}
+      {...rest}
+    >
+      <Icon name={look.name} size="sm" weight={look.weight} />
+    </span>
+  );
+}
+
+const THREAD_LAMP:Readonly<Record<ThreadStatus, RunLampState>> = {
   idle: "idle",
   running: "running",
   "awaiting-approval": "needs-you",

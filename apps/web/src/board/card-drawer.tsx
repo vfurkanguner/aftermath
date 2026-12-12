@@ -38,6 +38,7 @@ import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GoalDrawer } from "./goal-drawer";
+import { GoalLink } from "./parent-card";
 import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
 import type { CardMerge } from "@aftermath/contracts";
@@ -175,6 +176,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         column={live?.column ?? null}
         status={status}
         primary={primary !== null ? <DrawerPrimaryAction action={primary} busy={d.busy} words={words} handlers={handlers} /> : null}
+        goal={live?.parentId !== undefined ? <GoalLink projectId={projectId} goalId={live.parentId} /> : null}
       >
         {d.loadError !== null && detail === null ? (
           <p role="alert" className="text-ui-base text-status-danger">

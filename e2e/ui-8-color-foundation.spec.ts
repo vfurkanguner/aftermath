@@ -1,0 +1,137 @@
+// UI 8: the colour and illustration foundation (docs/superpowers/specs/2026-12-08-design-system.md,
+// "Added by UI 8"), on the real built app in a diagnostics run (the gallery's colour section).
+//  - ds-color-every-theme: in all ten themes the eight hues are eight distinct colours, each hue's
+//    text reads at 4.5:1 on its tint, tinted icons at 3:1 on their tile, avatars' initials at
+//    4.5:1 on their fill; every illustration draws, at its scale size, hidden from assistive tech.
+//    One screenshot of the palette and one of the illustrations per theme.
+//
+// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
+import { expect, test } from "@playwright/test";
+import { applyTheme, closeGallery, DS_HUES, DS_ILLUSTRATIONS, DS_THEMES, openGallery } from "./helpers/design-system";
+import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+
+const { evidence, record, writeReport, screenshot } = p10;
+const tr = newTracker();
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+/** Each illustration's own hue (`DRAWINGS` in apps/web/src/components/ui/illustration.tsx). */
+const ILLUSTRATION_HUE: Readonly<Record<string, string>> = {
+  welcome: "amber",
+  signIn: "blue",
+  phonePairing: "teal",
+  machines: "violet",
+  emptyBoard: "orange",
+  emptyChats: "pink",
+  noResults: "blue",
+  noChanges: "green",
+  error: "red",
+  allDone: "green",
+};
+
+type Pair ={ readonly id: string; readonly fg: number[]; readonly bg: number[] };
+
+const contrast = (a: readonly number[], b: readonly number[]): number => {
+  const lum = (c: readonly number[]) => {
+    const [r, g, b2] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b2!;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+
+test("ds-color-every-theme", async () => {
+  const { page } = await launchTracked(tr, homeOf(tr));
+  const gallery = await openGallery(page);
+  const minimum: Record<string, number> = {};
+  const backdrops: Record<string, string> = {};
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    // A theme switch starts colour transitions (Badge's `transition-[color]`): measure once they end.
+    // Reading a computed style first flushes the style change, so the transitions exist to wait on.
+    await page.evaluate(async () => {
+      for (const el of document.querySelectorAll('[data-testid="design-gallery"] [data-slot]')) void getComputedStyle(el).color;
+      await Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime ?? 0)))
+          .map((a) => a.finished.catch(() => undefined)),
+      );
+    });
+    // Each element's text colour on its own background, as RGB through a canvas (resolves color-mix).
+    const pairs = await page.evaluate(() => {
+      const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      ctx.canvas.width = 1;
+      ctx.canvas.height = 1;
+      const rgb = (color: string): number[] => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const read = (sel: string, kind: string) =>
+        [...document.querySelectorAll<HTMLElement>(sel)].map((el) => {
+          const cs = getComputedStyle(el);
+          return { id: `${kind}:${el.dataset.hue}`, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
+        });
+      // Each illustration's backdrop disc: the tint of its hue (`fill="var(--hue-x-bg)"`), resolved.
+      const backdrops = [...document.querySelectorAll<SVGSVGElement>('[data-testid="ds-illustrations"] svg[data-slot="illustration"]')].map((svg) => ({
+        name: svg.dataset.illustration ?? "",
+        fill: rgb(getComputedStyle(svg.querySelector("circle")!).fill).join(","),
+      }));
+      return {
+        backdrops,
+        hues: read('[data-testid="ds-palette"] > [data-testid^="ds-hue-"]', "hue"),
+        badges: read('[data-testid="ds-badges"] [data-slot="badge"]', "badge"),
+        tiles: read('[data-testid="ds-tinted-icons"] [data-slot="tinted-icon"]', "tile"),
+        avatars: read('[data-testid="ds-avatars"] [data-slot="avatar"]', "avatar"),
+      };
+    });
+    expect(pairs.hues.map((p) => p.id), theme.id).toEqual(DS_HUES.map((h) => `hue:${h}`));
+    expect(new Set(pairs.hues.map((p) => p.fg.join(","))).size, `${theme.id}: eight distinct hues`).toBe(DS_HUES.length);
+    const text: Pair[] = [...pairs.hues, ...pairs.badges, ...pairs.avatars];
+    for (const p of text) expect(contrast(p.fg, p.bg), `${theme.id} ${p.id} text`).toBeGreaterThanOrEqual(4.5);
+    for (const p of pairs.tiles) expect(contrast(p.fg, p.bg), `${theme.id} ${p.id} icon`).toBeGreaterThanOrEqual(3);
+    minimum[theme.id] = Math.min(...text.map((p) => contrast(p.fg, p.bg)));
+    // Every primitive of the section is there: a badge per hue, the tile rows, the avatar rows.
+    expect(pairs.badges.map((p) => p.id), `${theme.id} badges`).toEqual(DS_HUES.map((h) => `badge:${h}`));
+    expect(pairs.tiles.length, `${theme.id} tinted icons`).toBe(DS_HUES.length + 4);
+    expect(pairs.avatars.length, `${theme.id} avatars`).toBe(8 + 4);
+
+    // Illustrations recolour with the theme: each backdrop is its hue's tint in this theme (the
+    // palette tile of the same hue has the same background).
+    const tintOf = new Map(pairs.hues.map((p) => [p.id.slice("hue:".length), p.bg.join(",")]));
+    expect(pairs.backdrops.map((b) => b.name), theme.id).toEqual([...DS_ILLUSTRATIONS]);
+    for (const b of pairs.backdrops) {
+      expect(b.fill, `${theme.id} ${b.name} backdrop is the ${ILLUSTRATION_HUE[b.name]} tint`).toBe(tintOf.get(ILLUSTRATION_HUE[b.name]!));
+    }
+    backdrops[theme.id] = pairs.backdrops[0]!.fill;
+
+    // Every illustration draws at md (128×96), decorative.
+    for (const name of DS_ILLUSTRATIONS) {
+      const svg = gallery.getByTestId(`ds-illustration-${name}`);
+      await expect(svg, `${theme.id} ${name}`).toHaveAttribute("aria-hidden", "true");
+      const box = await svg.boundingBox();
+      expect(box && [Math.round(box.width), Math.round(box.height)], `${theme.id} ${name} size`).toEqual([128, 96]);
+    }
+
+    await gallery.getByTestId("ds-color").evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await screenshot(page, "ds-color-every-theme", `${theme.id}-palette`);
+    await gallery.getByTestId("ds-illustrations").evaluate((el) => el.scrollIntoView({ block: "end" }));
+    await screenshot(page, "ds-color-every-theme", `${theme.id}-illustrations`);
+  }
+  // A dark and a light theme draw the same illustration in different colours.
+  expect(backdrops.graphite, "welcome recolours between graphite and daylight").not.toBe(backdrops.daylight);
+  evidence("ds-color-every-theme", { minTextContrast: minimum, welcomeBackdrop: backdrops });
+  await closeGallery(page);
+});

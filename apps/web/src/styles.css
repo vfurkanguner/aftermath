@@ -37,7 +37,7 @@
   --chart-grid: #2a2a2a;
   --warn: #f59e0b;
   /* Attachment tag chips: violet for an image, sand for a file; the tint follows each theme's --surface. */
-  --tag-image-fg: #c4b5fd;
+  --tag-image-fg: var(--hue-violet-fg);
   --tag-file-fg: #e5c890;
   --tag-image-bg: color-mix(in srgb, var(--tag-image-fg) 16%, var(--surface));
   --tag-file-bg: color-mix(in srgb, var(--tag-file-fg) 16%, var(--surface));
@@ -106,20 +106,57 @@
   --line-height-ui-title: 22px;
 
   /*
-   * Status colours, derived from the theme's own colours, so each theme keeps its character.
-   * `fg` is text and icons (above 4.5:1 on its `bg` and on --surface), `bg` a quiet fill, `border`
-   * a hairline. `running` is the accent: work in progress. `--status-mix` is how much of the fg
+   * The categorical palette (UI 8): eight hues for things that are told apart by colour, not
+   * judged by it (projects, people, kinds of step, illustrations). Each hue has `fg` (text and
+   * icons) and `bg` (its soft tint, mixed over the theme's --surface so every theme keeps its
+   * character). `fg` reads at 4.5:1 on its `bg` and on --surface in every theme (token-check
+   * measures it). One set per scheme: light pastels on dark themes, deep inks on light ones.
+   * The status tones below are aliases of these hues.
+   */
+  --hue-mix: var(--status-mix);
+  --hue-blue-fg: #7cacf8;
+  --hue-teal-fg: #5eead4;
+  --hue-green-fg: #22c55e;
+  --hue-amber-fg: #f59e0b;
+  --hue-orange-fg: #fdba74;
+  /* Lightened toward the text on dark themes to read on its fill (the danger status). */
+  --hue-red-fg: color-mix(in srgb, var(--danger-text) 75%, var(--text));
+  --hue-pink-fg: #f9a8d4;
+  --hue-violet-fg: #c4b5fd;
+  --hue-blue-bg: color-mix(in srgb, var(--hue-blue-fg) var(--hue-mix), var(--surface));
+  --hue-teal-bg: color-mix(in srgb, var(--hue-teal-fg) var(--hue-mix), var(--surface));
+  --hue-green-bg: color-mix(in srgb, var(--hue-green-fg) var(--hue-mix), var(--surface));
+  --hue-amber-bg: color-mix(in srgb, var(--hue-amber-fg) var(--hue-mix), var(--surface));
+  --hue-orange-bg: color-mix(in srgb, var(--hue-orange-fg) var(--hue-mix), var(--surface));
+  --hue-red-bg: color-mix(in srgb, var(--hue-red-fg) var(--hue-mix), var(--surface));
+  --hue-pink-bg: color-mix(in srgb, var(--hue-pink-fg) var(--hue-mix), var(--surface));
+  --hue-violet-bg: color-mix(in srgb, var(--hue-violet-fg) var(--hue-mix), var(--surface));
+
+  /*
+   * Illustrations (`ui/illustration.tsx`): a line, the paper an object is drawn on, its shade.
+   * The colour of each drawing comes from the palette above, so they recolour with the theme.
+   */
+  --illo-line: var(--text-muted);
+  --illo-paper: var(--surface);
+  --illo-shade: var(--surface-2);
+
+  /*
+   * Status colours: semantic aliases of the palette. `fg` is text and icons (above 4.5:1 on its
+   * `bg` and on --surface), `bg` a quiet fill, `border` a hairline. `running` is work in progress
+   * (violet), `waiting` is work held for someone (orange). `--status-mix` is how much of the fg
    * tints the fill (less on light themes, where a tint reads stronger).
    */
   --status-mix: 14%;
   --status-border-mix: 40%;
-  --status-info-fg: var(--link);
-  --status-success-fg: var(--ok);
-  --status-warning-fg: var(--warn);
-  /* Danger and the accent are lightened toward the text on dark themes to read on their fill. */
-  --status-danger-fg: color-mix(in srgb, var(--danger-text) 75%, var(--text));
+  --status-info-fg: var(--hue-blue-fg);
+  --status-success-fg: var(--hue-green-fg);
+  --status-warning-fg: var(--hue-amber-fg);
+  --status-danger-fg: var(--hue-red-fg);
   --status-neutral-fg: var(--text-muted);
-  --status-running-fg: color-mix(in srgb, var(--tint) 65%, var(--text));
+  --status-running-fg: var(--hue-violet-fg);
+  --status-waiting-fg: var(--hue-orange-fg);
+  --status-waiting-bg: color-mix(in srgb, var(--status-waiting-fg) var(--status-mix), var(--surface));
+  --status-waiting-border: color-mix(in srgb, var(--status-waiting-fg) var(--status-border-mix), var(--border));
   --status-info-bg: color-mix(in srgb, var(--status-info-fg) var(--status-mix), var(--surface));
   --status-success-bg: color-mix(in srgb, var(--status-success-fg) var(--status-mix), var(--surface));
   --status-warning-bg: color-mix(in srgb, var(--status-warning-fg) var(--status-mix), var(--surface));
@@ -323,8 +360,16 @@
   --danger-text: var(--danger);
   --ok: #1a6e2f;
   --warn: #9c4500;
-  --tag-image-fg: #6d3fd1;
   --tag-file-fg: #7a5512;
+  /* The palette's deep inks (blue is Daylight's link toward the text, as info always was). */
+  --hue-blue-fg: color-mix(in srgb, #0066cc 88%, var(--text));
+  --hue-teal-fg: #0f6b64;
+  --hue-green-fg: var(--ok);
+  --hue-amber-fg: var(--warn);
+  --hue-orange-fg: #a33208;
+  --hue-red-fg: var(--danger-text);
+  --hue-pink-fg: #b4185a;
+  --hue-violet-fg: #6d3fd1;
   --control: #ffffff;
   --control-hover: color-mix(in srgb, var(--text) 5%, #ffffff);
   --control-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 0.5px 1.5px rgb(0 0 0 / 0.1);
@@ -339,9 +384,6 @@
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 80%, var(--border));
   /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
   --status-mix: 10%;
-  --status-running-fg: color-mix(in srgb, var(--tint) 72%, var(--text));
-  --status-danger-fg: var(--danger-text);
-  --status-info-fg: color-mix(in srgb, var(--link) 88%, var(--text));
   --brand-claude: #b5532f;
 }
 :root[data-theme="daylight"] {
@@ -485,6 +527,26 @@
   --color-status-running: var(--status-running-fg);
   --color-status-running-bg: var(--status-running-bg);
   --color-status-running-border: var(--status-running-border);
+  --color-status-waiting: var(--status-waiting-fg);
+  --color-status-waiting-bg: var(--status-waiting-bg);
+  --color-status-waiting-border: var(--status-waiting-border);
+  /* The categorical palette (UI 8): `text-hue-blue`, `bg-hue-blue-bg`, `fill-hue-blue-bg` … */
+  --color-hue-blue: var(--hue-blue-fg);
+  --color-hue-blue-bg: var(--hue-blue-bg);
+  --color-hue-teal: var(--hue-teal-fg);
+  --color-hue-teal-bg: var(--hue-teal-bg);
+  --color-hue-green: var(--hue-green-fg);
+  --color-hue-green-bg: var(--hue-green-bg);
+  --color-hue-amber: var(--hue-amber-fg);
+  --color-hue-amber-bg: var(--hue-amber-bg);
+  --color-hue-orange: var(--hue-orange-fg);
+  --color-hue-orange-bg: var(--hue-orange-bg);
+  --color-hue-red: var(--hue-red-fg);
+  --color-hue-red-bg: var(--hue-red-bg);
+  --color-hue-pink: var(--hue-pink-fg);
+  --color-hue-pink-bg: var(--hue-pink-bg);
+  --color-hue-violet: var(--hue-violet-fg);
+  --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
   --color-avatar-fg: var(--avatar-fg);
@@ -756,6 +818,15 @@
 }
 .am-collapse > .am-collapse-inner {
   min-height: 0;
+}
+
+/*
+ * UI 10: a sidebar chat's time (`5m`), drawn from its `data-time`: generated content, so the
+ * row's text stays its title (rename checks and filters read it), and the time in words is the
+ * row's hover line.
+ */
+.am-row-time::after {
+  content: attr(data-time);
 }
 
 /* A subagent's line under its chat in the sidebar: grows in, and folds away once it left. */

@@ -656,6 +656,21 @@ export const openByTitle = (projectId: string, title: string) =>
     Effect.orDie,
   );
 
+/** When the project's latest Done card titled `title` was last written (its move to Done), or none. */
+export const lastDoneAtByTitle = (projectId: string, title: string) =>
+  byProject(projectId).pipe(
+    Effect.map((rows) =>
+      Option.fromNullishOr(
+        rows
+          .filter((r) => r.title === title && r.column === "done")
+          .map((r) => r.updatedAt)
+          .sort()
+          .at(-1),
+      ),
+    ),
+    Effect.orDie,
+  );
+
 /**
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with
  * `checkDependsOn` under the project lock). An empty list clears it.

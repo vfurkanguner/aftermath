@@ -783,6 +783,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 8: the gallery's colour section (palette, tinted icons, avatars, illustrations) scrolled
+  // into view, in every theme at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `design-color-${theme.id}`,
+      viewports: ["default"],
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        const gallery = await openGallery(page);
+        await gallery.getByTestId("ds-color").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      },
+      leave: async ({ page }) => {
+        await closeGallery(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
   // UI 2: Source Control, opened from the sidebar's git line, with changes in every group it can
   // show and a file's diff beside the list. The default theme at every viewport; the other themes
   // at the default viewport.
@@ -900,6 +921,34 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 13: Settings › Accounts (your Aftermath account, then one card per agent account) and its
+  // Add account flow at the sign-in method step, in every theme.
+  ...DS_THEMES.flatMap((theme) =>
+    (["list", "add"] as const).map(
+      (kind): AuditScreen => ({
+        name: `ui13-accounts-${kind}-${theme.id}`,
+        viewports: ["default"],
+        reach: async ({ page }) => {
+          dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(page, theme);
+          await openSettingsTab(page, "accounts");
+          if (kind === "add") {
+            const panel = page.locator('[data-testid="settings-panel"]');
+            await panel.getByTestId("account-add").click();
+            await panel.getByTestId("account-add-next").click();
+            await panel.getByTestId("account-method-subscription").click();
+            await expect(panel.locator('[data-testid="account-add-panel"][data-step="method"]')).toBeVisible({ timeout: UI_MS });
+          }
+        },
+        leave: async ({ page }) => {
+          await resetScreen(page);
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
+  ),
   // Goals 2: the goals strip (one goal's filter on), Group by goal, and the goal's drawer, in every
   // theme; graphite's strip and lanes at every viewport. The drawer at the default viewport only,
   // as the UI 5 drawer screens (it lies over the toolbar's end). Each screen deletes its goal.
@@ -939,6 +988,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         },
       }),
     ),
+  ),
+  // UI 12: the demo goal's parent card at the top of Backlog (its tinted header, its subtasks), in
+  // every theme; graphite at every viewport (the compact widths). Each screen deletes its goal.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `ui12-parent-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoGoal(ctx);
+        const parent = ctx.page.locator('[data-testid="board-parent-card"]').filter({ hasText: DEMO_GOAL });
+        await expect(parent).toBeVisible({ timeout: UI_MS });
+        await parent.scrollIntoViewIfNeeded();
+      },
+      leave: async ({ page }) => {
+        await dropDemoGoal(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
   ),
 ];
 

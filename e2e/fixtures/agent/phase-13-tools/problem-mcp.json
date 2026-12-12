@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_report_problem",
+      "input": { "kind": "mcp", "message": "e2e MCP server: Connection closed (card {{promptWord.1}})" }
+    },
+    { "type": "text", "text": "Reported the MCP problem." }
+  ]
+}

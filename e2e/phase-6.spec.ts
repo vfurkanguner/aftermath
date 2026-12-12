@@ -87,6 +87,13 @@ const SHA7 = 7;
 /** M6: one copy for every `unsupported` cause (git version, attributes, object format, size). */
 const UNSUPPORTED_COPY = "This repository or git version can't host card worktrees safely; create the worktree with your own git.";
 const CONTINUE = "Continue the task.";
+/**
+ * Card fields: a run of a card with no type ends with this section after a blank line (server
+ * `TYPE_UNSET_ASK`, as phase-13-pipeline.spec.ts), so an untyped card's continue prompt is this.
+ */
+const TYPE_UNSET_ASK =
+  "Card type: this card has none yet. From what it asks, set one with board_set_type before you start: bug (something that should work is broken), feature (new or changed behaviour), chore (refactoring, tests, docs or infrastructure: no behaviour change).";
+const CONTINUE_UNTYPED = `${CONTINUE}\n\n${TYPE_UNSET_ASK}`;
 const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"];
 const DESCRIPTION_LIMIT = 65_536;
 const LFS_POINTER =
@@ -803,7 +810,7 @@ test("failure-shows-red", async () => {
       "Simulated agent failure",
       "```",
       "",
-      CONTINUE,
+      CONTINUE_UNTYPED,
     ].join("\n"),
   );
   await screenshot(page, "failure-shows-red", "resumed");
@@ -944,7 +951,7 @@ test("reentry-continues", async () => {
   expect(m3.text).toContain("Edited while queued");
 
   const m4 = await reenter();
-  expect(m4.text).toBe(CONTINUE);
+  expect(m4.text).toBe(CONTINUE_UNTYPED);
   expect(m4.attachments).toHaveLength(0);
   const final = await cardDetail(page, id);
   expect(final.card.threadId).toBe(threadId);
@@ -958,7 +965,7 @@ test("reentry-continues", async () => {
     worktreeCountBeforeBlocker: worktreeCount,
     messageStartsWithContinue: [m1, m2, m3].map((m) => m.text.startsWith(CONTINUE)),
     editsCarried: { drawer: true, undoWindow: true, queued: true },
-    noEditMessageExact: m4.text === CONTINUE,
+    noEditMessageExact: m4.text === CONTINUE_UNTYPED,
     attachmentCounts: [m1.attachments.length, m2.attachments.length, m3.attachments.length, m4.attachments.length],
   });
 });
@@ -1059,7 +1066,7 @@ test("relaunch-interrupted-no-autostart", async () => {
 
   await card(p2, "hang r").getByTestId("card-resume").click();
   await waitColumn(p2, "hang r", "review");
-  expect((await lastUserMessage(p2, rThread)).text).toBe(CONTINUE);
+  expect((await lastUserMessage(p2, rThread)).text).toBe(CONTINUE_UNTYPED);
   await screenshot(p2, "relaunch-interrupted-no-autostart", "resumed");
   evidence("relaunch-interrupted-no-autostart", {
     before: { turnsOfR: turnsBefore },
