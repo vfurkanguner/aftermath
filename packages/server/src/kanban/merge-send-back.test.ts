@@ -130,6 +130,28 @@ test("rounds exhausted: a conflict still gets its resolve run (no round); a fail
   );
 });
 
+test("merge conflicts again and again: two resolve runs since the owner last acted, then the owner", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const conflict = { kind: "conflict", note, baseSha: M } as const;
+      for (let i = 0; i < 2; i++) {
+        yield* Cards.setMerge("card-1", { state: "merging", reason: null });
+        expect((yield* mergeSendBackWrite(yield* card(), conflict, { autoPipeline: true, autoRounds: 3 }))?.round).toBeNull();
+      }
+      yield* Cards.setMerge("card-1", { state: "merging", reason: null });
+      expect(yield* mergeSendBackWrite(yield* card(), conflict, { autoPipeline: true, autoRounds: 3 })).toBeNull();
+      const after = yield* card();
+      expect(after.attention).toBe("failed");
+      expect(after.lastError).toBe(note);
+      expect(after.autoRounds).toBe(0);
+      // The owner acts: the steward has fresh tries.
+      yield* CardActivity.add("card-1", "Moved to Merge by the owner");
+      yield* Cards.setMerge("card-1", { state: "merging", reason: null });
+      expect((yield* mergeSendBackWrite(yield* card(), conflict, { autoPipeline: true, autoRounds: 3 }))?.round).toBeNull();
+    }),
+  );
+});
+
 test("rounds that all went on main conflicts: given back once, the fix goes on; the second time the card waits", async () => {
   await boot(
     Effect.gen(function* () {

@@ -1578,9 +1578,17 @@ export const mergeSendBackWrite = (
       reason: back.kind === "conflict" ? back.note : back.check,
     });
     // 2026-12-12: a conflict with main is not the card's bug: the resolve run spends no round.
+    // Bounded like the steward's other resolve runs: `MAIN_CONFLICT_RESOLVE_TRIES` since the owner
+    // last acted; past them the card waits for the owner (a resolve run that did not resolve it).
     if (back.kind === "conflict" && p.autoPipeline) {
-      yield* CardActivity.add(card.id, MERGE_CONFLICT_RESOLVE_LINE);
-      return { round: null, report: mergeReport(back.kind, back.note) };
+      const lines = yield* CardActivity.list(card.id, STEWARD_LINES_READ);
+      if (mainConflictStep({ autoPipeline: true, tries: stewardTries(lines, MERGE_CONFLICT_RESOLVE_LINE) }).kind === "resolve") {
+        yield* CardActivity.add(card.id, MERGE_CONFLICT_RESOLVE_LINE);
+        return { round: null, report: mergeReport(back.kind, back.note) };
+      }
+      yield* Cards.setAttention(card.id, "failed", back.note);
+      yield* CardActivity.add(card.id, mergeSentBackLine(back.kind, null, p.autoRounds));
+      return null;
     }
     const next = p.autoPipeline ? yield* nextRoundFor(card, p.autoRounds) : null;
     if (next === null || next.kind === "exhausted") {
