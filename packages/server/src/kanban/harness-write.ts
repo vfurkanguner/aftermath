@@ -18,8 +18,8 @@ import {
 } from "./harness-failures.js";
 import {
   isHarnessKind,
-  PROBLEM_REPEAT_WINDOW_MS,
   problemActivityLine,
+  problemCountSince,
   problemEvidence,
   problemHarnessDescription,
   problemHarnessTitle,
@@ -147,13 +147,15 @@ export const problemReportWrite = (
     yield* ProblemReports.insert({ id: p.id, projectId: card.projectId, cardId: card.id, cardTitle: card.title, kind: p.kind, message: p.message, at });
     yield* CardActivity.add(card.id, problemActivityLine(p.kind, p.message));
     if (!isHarnessKind(p.kind)) return null;
-    const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, new Date(p.nowMs - PROBLEM_REPEAT_WINDOW_MS).toISOString());
+    const title = problemHarnessTitle(p.kind);
+    // Only reports since the last such harness card reached Done count (`problemCountSince`).
+    const lastDoneAt = Option.getOrNull(yield* Cards.lastDoneAtByTitle(card.projectId, title));
+    const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, problemCountSince(p.nowMs, lastDoneAt));
     if (!problemRepeated(p.kind, recent.length)) return null;
     // Each reporting card once, with its latest report (this one last).
     const latest = new Map(recent.map((r) => [r.cardId, r]));
     const evidenceOf = (r: (typeof recent)[number]) =>
       problemEvidence({ cardTitle: r.cardTitle, cardId: r.cardId, kind: r.kind, message: r.message, at: r.at });
-    const title = problemHarnessTitle(p.kind);
     const opened = yield* openHarnessCard(card, {
       title,
       description: problemHarnessDescription(p.kind, [...latest.values()].map(evidenceOf).join("\n")),
