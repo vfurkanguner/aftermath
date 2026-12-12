@@ -20,6 +20,25 @@ export const watchNonceSet = (size: () => number): void => {
   nonceSize = size;
 };
 
+/*
+ * Cloud 3: whether a person is using this host remotely. Every authenticated remote call (past
+ * the signature check, at the access guard) counts while it lives, streams included: an open
+ * remote window holds its watch streams. A managed host's heartbeat reports it active then, and
+ * for a while after the last call ended, so the control plane does not stop it under someone.
+ */
+let liveCalls = 0;
+let lastCallAt = 0;
+export const remoteCallOpened = (now: number = Date.now()): void => {
+  liveCalls += 1;
+  lastCallAt = now;
+};
+export const remoteCallClosed = (now: number = Date.now()): void => {
+  liveCalls = Math.max(0, liveCalls - 1);
+  lastCallAt = now;
+};
+/** Remote calls live now, and when one last started or ended (ms; 0: never). */
+export const remotePresence = (): { readonly liveCalls: number; readonly lastCallAt: number } => ({ liveCalls, lastCallAt });
+
 export const remoteStats = (): { readonly nonces: number; readonly signatureCheckMs: Timing; readonly accessCheckMs: Timing } => ({
   nonces: nonceSize(),
   signatureCheckMs: signature.timing(),

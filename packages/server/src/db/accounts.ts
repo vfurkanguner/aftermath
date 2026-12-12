@@ -109,7 +109,7 @@ export const rename = (id: string, name: string) =>
   }).pipe(Effect.asVoid);
 
 /**
- * A soft delete. A Codex account's sealed OpenAI API key (`account_api_keys`, 0068) goes with it
+ * A soft delete. A Codex account's sealed OpenAI API key (`account_api_keys`, 0069) goes with it
  * at once, in the same transaction: a removed account keeps no secret.
  */
 export const markRemoved = (id: string, at: string) =>

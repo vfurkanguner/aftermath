@@ -106,8 +106,76 @@ Aftermath never reads them. Sign the CLI in on the host, as the `aftermath` user
 On Linux the sandbox denies every sandboxed agent command and test suite from reading that file,
 `~/.git-credentials` and `~/.config/git/credentials`. These are the files macOS keeps in the
 Keychain. The rest of the read-deny list (`~/.ssh`, `~/.aws`, account config dirs, the data dir
-and its secrets) is the same as on macOS. Whether a managed host may use a subscription login or
-needs an API key is an open decision of the spec (before phase 3).
+and its secrets) is the same as on macOS.
+
+On a **managed** cloud host (Cloud 3) agents use the user's or team's own Anthropic API key
+(BYOK): set `ANTHROPIC_API_KEY` as a project environment secret (below). Aftermath does not offer
+a Claude.ai sign-in there and does not resell usage
+(`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). The subscription
+login above is for an own server only.
+
+## Control plane (managed hosts, Cloud 3)
+
+A managed host gets its control token from the control plane. At Hetzner, the first boot of a
+host writes it to `<secrets>/control-token` on the data volume (0600, the container's user), and a
+server made at a later wake reads it there; `AFTERMATH_CONTROL_TOKEN` in the environment also works
+and wins. The entry takes it out of the environment at once (nothing it starts inherits it) and, with
+`AFTERMATH_AUTH_URL` set, reports to `POST /cloud/host/heartbeat` about once a minute: whether a
+turn or card run is running here or a person is using it (a remote call is live, e.g. an
+open window's watch streams, or one ended in the last 5 minutes), and the next scheduled task's
+time. The control plane puts the
+host to sleep after its idle minutes and wakes it for that schedule. Health only: no code, chats
+or keys. Without the token (a Mac, an own server) nothing is reported.
+`packages/server/src/cloud-host/`.
+
+Spend and limits: each turn's own cost (as the agent reports it, billed to the user's own key) is
+reported with the next heartbeat, per model, for the member who started the turn (a remote,
+admitted account) or else the host's owner (the host's schedules and board runs). A report is
+resent with the same `seq` until acknowledged, so it counts once. The answer lists the spend limits
+reached; a new turn (chat or card run) that one covers does not start: it ends at once with the
+notice, e.g. "Your spend limit for today's runs is reached ($10.00 of $10.00). New runs start
+again at 2026-12-13 00:00 UTC." Turns already running finish. Spend made before the first answer
+waits until the host's owner is known.
+
+## Project environments
+
+Each project on the host can have an environment (RPCs `GetEnvironment`, `SetEnvironment`,
+`RunSetup`; the owner's only, from the host or a signed-in device of theirs). It is stored in the
+host's database (`project_environments`, migration 0067) and has four parts:
+
+- **Setup script**: shell text. **Run setup** runs it with `/bin/sh -c` in the project's
+  directory, with the owner's env plus the parts below. It is not sandboxed, like the owner's own
+  terminal. A run is killed after 30 minutes, and one project runs one setup at a time. The last
+  result is kept: exit code, finish time, duration, and the last 4 KB of output with secret values
+  masked.
+- **Pinned runtimes**, such as `{"node":"22","python":"3.12"}`. They are stored and handed to the
+  setup script as `AFTERMATH_RUNTIME_NODE=22` and so on. Aftermath writes no `.tool-versions`. A
+  script that uses mise or asdf installs them itself, for example
+  `mise use node@$AFTERMATH_RUNTIME_NODE`. Agents do not get them, because no `AFTERMATH_*` variable
+  reaches an agent.
+- **Vars**: plain env variables.
+- **Secrets**: env variables sealed with the host's data key (AES-256-GCM, `auth/sealed.ts`)
+  before they are written. No RPC returns a value, only names and when each was set. Values are
+  never logged, and never leave the host: the auth Worker never sees them. A host without a data
+  key refuses to store secrets.
+
+Every agent turn in the project gets the vars and secrets: owner chats, card runs and scheduled
+chats. A grantee's turn gets the vars only. They are added after the sandbox's env allowlist
+(`agentEnvAllow`), as `TurnContext.projectEnv`. A name the owner set explicitly reaches the agent
+without being listed there.
+
+Names must match `[A-Za-z_][A-Za-z0-9_]*`. These names are refused:
+
+- `PATH`, `HOME`, `USER`, `SHELL` and `AFTERMATH_*`;
+- every credential or routing name the agent's env is stripped of: `CLAUDE_*`, `ANTHROPIC_*`,
+  `AWS_*`, `GOOGLE_*`, `NODE_*`, `BUN_*` and the trust-store overrides.
+
+The adapter refuses to start an agent with a stripped name in its env, so a project that set one
+would never run. The exception is `ANTHROPIC_API_KEY`: set as a secret, it is the project's BYOK key
+and the agent uses it in place of the account's login. It is refused as a plain variable
+(plain variables reach a remote grantee's turns; the owner's key must not), and a grantee's turn
+never gets it. Runtime tool names must match
+`[a-z0-9_-]{1,32}`, and versions must match `[A-Za-z0-9._+-]{1,32}`.
 
 ## Sandbox
 

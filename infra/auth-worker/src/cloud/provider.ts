@@ -1,0 +1,91 @@
+/*
+ * The provider a cloud host runs at (spec 2026-12-11-aftermath-cloud-design.md, phase 3). The
+ * control plane only ever talks to this interface; the provider's API token lives in the Worker's
+ * env (a Worker secret) and nowhere else. The owner chose Hetzner Cloud (2026-12-12): `hetzner.ts`.
+ *
+ * A host is its **volume** (its data, identity and secrets) plus, while awake, a **server**. On a
+ * provider that bills a stopped server in full (Hetzner), sleeping deletes the server and keeps the
+ * volume; waking creates a new server on it. So the server id (`machineId`) changes on every wake
+ * and is null while asleep; the volume id and the public address stay.
+ */
+
+export interface HostSize {
+  cpus: number;
+  memoryMb: number;
+  /** The data volume (code, chats, the host's identity and secrets). */
+  diskGb: number;
+}
+
+/** The sizes a host can have. One for now: e2e and agents need 4 vCPU / 8 GB. */
+export const SIZES: Record<string, HostSize> = {
+  standard: { cpus: 4, memoryMb: 8192, diskGb: 40 },
+};
+export const DEFAULT_SIZE = "standard";
+
+export interface CreateSpec {
+  hostId: string;
+  region: string;
+  size: HostSize;
+  image: string;
+  /** The host's environment: its id, kind and the auth Worker's URL (not secret). */
+  env: Record<string, string>;
+  /**
+   * Secrets for the host's first boot (its control token). The adapter hands them over only to that
+   * boot, which writes them to the volume; a server made at a later wake reads them from there.
+   */
+  secret: Record<string, string>;
+}
+
+/** What the control plane keeps of a host to act on it. */
+export interface HostRef {
+  hostId: string;
+  region: string;
+  size: HostSize;
+  /** The server while awake; null while asleep (or before one was made). */
+  machineId: string | null;
+  volumeId: string;
+  /** The host's environment again (a new server at wake gets it). */
+  env: Record<string, string>;
+}
+
+export interface Created {
+  machineId: string;
+  volumeId: string;
+  /** The name or address clients dial (`wss://<publicHost>/noise`); the same across wakes. */
+  publicHost: string;
+}
+
+export interface Woken {
+  machineId: string;
+  publicHost: string;
+}
+
+export interface CloudProvider {
+  readonly name: string;
+  regions: readonly string[];
+  /** Makes the volume (and public address) and a first server on them, booted on `image`. */
+  create(spec: CreateSpec): Promise<Created>;
+  /** Wakes a sleeping host on `image`: a server on its volume. Its new `machineId`. */
+  start(host: HostRef, image: string): Promise<Woken>;
+  /** Puts it to sleep, keeping its volume. The `machineId` it keeps (null: the server is gone). */
+  stop(host: HostRef): Promise<{ machineId: string | null }>;
+  /** Restarts a running host on `image` (the volume is kept). Its `machineId` after. */
+  update(host: HostRef, image: string): Promise<Woken>;
+  /** A point-in-time copy at the provider. */
+  snapshot(host: HostRef): Promise<{ snapshotId: string }>;
+  /**
+   * What the provider has for a host id (found by its label, not by stored ids): for a creation
+   * or wake whose answer never reached the control plane.
+   */
+  find(hostId: string): Promise<{ machineId: string | null; volumeId: string | null; publicHost: string | null }>;
+  /**
+   * Host ids of this deployment's servers (only servers: never a volume, an address or a
+   * snapshot). For the orphan sweep; empty when the deployment has no id of its own.
+   */
+  serverHostIds(): Promise<string[]>;
+  /** Deletes everything the host has there: server, volume, address, snapshots. Idempotent. */
+  destroy(host: HostRef): Promise<void>;
+}
+
+/** A provider call that failed, with a message safe to show (never a provider token or body). */
+export class ProviderError extends Error {}

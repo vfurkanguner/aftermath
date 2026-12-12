@@ -104,6 +104,34 @@ export const MACHINE_PROBLEMS = ["identity-changed", "removed", "host-signed-out
 export const MachineProblem = Schema.Literals(MACHINE_PROBLEMS);
 export type MachineProblem = typeof MachineProblem.Type;
 
+/**
+ * A cloud host's lifecycle, as its control plane (the auth Worker, Cloud 3) reports it: `waking`
+ * (created or being started), `running`, `asleep` (stopped to save cost, disk kept), `wake_failed`
+ * (the apps offer a retry), `failed` (creation failed), `removing`.
+ */
+export const CLOUD_HOST_STATES = ["waking", "running", "asleep", "wake_failed", "failed", "removing"] as const;
+export const CloudHostState = Schema.Literals(CLOUD_HOST_STATES);
+export type CloudHostState = typeof CloudHostState.Type;
+
+/** A spend limit reached on a cloud host's owner: new runs it covers wait until `resetsAt` (Unix s). */
+export const CloudLimitReached = Schema.Struct({
+  /** null: every member; else only this account's runs. */
+  accountId: Schema.NullOr(Schema.String),
+  period: Schema.Literals(["daily", "weekly", "monthly"]),
+  limitUsd: Schema.Number,
+  spentUsd: Schema.Number,
+  resetsAt: Schema.Number,
+});
+export type CloudLimitReached = typeof CloudLimitReached.Type;
+
+export const CloudHostStatus = Schema.Struct({
+  state: CloudHostState,
+  /** Why a wake or creation failed, in words the control plane chose. */
+  detail: Schema.NullOr(Schema.String),
+  limitsReached: Schema.Array(CloudLimitReached),
+});
+export type CloudHostStatus = typeof CloudHostStatus.Type;
+
 export const Machine = Schema.Struct({
   /** The host id (this Mac's own too, once it has one; `this-mac` before). */
   id: Schema.String,
@@ -123,6 +151,8 @@ export const Machine = Schema.Struct({
    * host or server signed in to the same account): "Connect" admits this Mac by its account.
    */
   connected: Schema.Boolean,
+  /** A cloud host: its lifecycle from the control plane (null for other machines, or when unknown). */
+  cloud: Schema.optional(Schema.NullOr(CloudHostStatus)),
 });
 export type Machine = typeof Machine.Type;
 
@@ -225,12 +255,45 @@ export const parseDirectoryRoute = (text: string): { readonly address: string; r
  * Connecting to a machine did not finish: `not-signed-in` (this Mac has no account), `unreachable`
  * (no route answered), `refused` (the host dropped the handshake: another account, a used or expired
  * code, a removed device), `identity-changed` (the directory's key differs from the one saved),
- * `invalid-link` (not a pair link).
+ * `invalid-link` (not a pair link), `asleep` (a cloud host that is not awake: wake it first; nothing
+ * dials a sleeping host).
  */
-export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link"] as const;
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep"] as const;
 export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
+
+/**
+ * Creating or removing a cloud host did not finish: `not-signed-in` (this Mac has no account),
+ * `not-set-up` (the account server has no cloud provider), `refused` (not allowed, or too many
+ * hosts), `provider` (the provider failed; `message` says how, in the control plane's words).
+ */
+export const CLOUD_HOST_FAILURES = ["not-signed-in", "not-set-up", "refused", "provider"] as const;
+export class CloudHostFailed extends Schema.TaggedError<CloudHostFailed>()("CloudHostFailed", {
+  reason: Schema.Literals(CLOUD_HOST_FAILURES),
+  message: Schema.String,
+}) {}
+
+/** Cloud 3: what the account's (or a team's) cloud hosts used since `from` (`GET /cloud/usage`). */
+export const CloudUsage = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  total: Schema.Struct({ hours: Schema.Number, asleepHours: Schema.Number, storageGbHours: Schema.Number, usd: Schema.Number }),
+  hosts: Schema.Array(Schema.Struct({ hostId: Schema.String, name: Schema.String, hours: Schema.Number, asleepHours: Schema.Number, storageGbHours: Schema.Number, usd: Schema.Number })),
+  members: Schema.Array(Schema.Struct({ accountId: Schema.String, usd: Schema.Number, models: Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })) })),
+  models: Schema.Array(Schema.Struct({ model: Schema.String, usd: Schema.Number })),
+  limits: Schema.Array(
+    Schema.Struct({
+      accountId: Schema.NullOr(Schema.String),
+      period: Schema.Literals(["daily", "weekly", "monthly"]),
+      limitUsd: Schema.Number,
+      spentUsd: Schema.Number,
+      resetsAt: Schema.Number,
+      reached: Schema.Boolean,
+    }),
+  ),
+});
+export type CloudUsage = typeof CloudUsage.Type;
 
 // ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
 
@@ -242,7 +305,7 @@ export const MACHINES_COPY = {
   kinds: { "this-mac": "This Mac", mac: "Mac", cloud: "Cloud host", server: "Own server" },
   states: { working: "Working", waiting: "Waiting for you", done: "Done", asleep: "Asleep", offline: "Offline", unknown: "Unknown" },
   stateHints: {
-    asleep: "Asleep to save cost. Opening it wakes it.",
+    asleep: "Asleep to save cost. Opening it wakes it (about a minute).",
     unknown: "Not reached from here yet.",
     offline: "Reached before, not reachable now.",
   },
@@ -263,11 +326,46 @@ export const MACHINES_COPY = {
   forget: "Forget",
   notConnectedYet: "Signed in to your account · not connected from this Mac yet",
   addOptions: {
-    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed. Coming with Aftermath Cloud." },
+    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed." },
     server: { label: "Own server", note: "A Linux server running the Aftermath image. Paste the link it printed, or scan its QR code." },
     mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
   },
   cloudPlaceholder: "Cloud hosts are not available yet. When they are, one click here makes one for you.",
+  cloudCreate: {
+    nameLabel: "Name",
+    namePlaceholder: "My cloud host",
+    create: "Create",
+    creating: "Creating…",
+    help: "4 vCPU, 8 GB. It sleeps when nobody uses it (only its disk is kept, and billed) and wakes when you open it, in about a minute. Agents use your own Anthropic API key: add it in a project's Environment.",
+    failures: {
+      "not-signed-in": "Sign in on this Mac first: cloud hosts belong to your account.",
+      "not-set-up": "Cloud hosts are not available on this account server yet.",
+      refused: "It wasn't created: {message}",
+      provider: "It wasn't created: {message}",
+    },
+  },
+  removeCloud: "Remove",
+  removeCloudConfirm: "Remove for good",
+  removeCloudFailed: "It wasn't removed: {message}",
+  usage: {
+    title: "Cloud usage",
+    note: "This month, for your account's cloud hosts. Model spend is what your own API key spent.",
+    running: "Running",
+    asleep: "Asleep (disk only)",
+    storage: "Disk",
+    spend: "Model spend",
+    hours: "{n} h",
+    gbHours: "{n} GB·h",
+    limitsTitle: "Spend limits",
+    limitsNote: "When one is reached, new runs wait until it resets (UTC). Runs already going finish.",
+    periods: { daily: "Per day", weekly: "Per week", monthly: "Per month" },
+    noLimit: "No limit",
+    save: "Save",
+    reached: "Reached",
+    spentOf: "${spent} of ${limit}",
+    unavailable: "Usage is not available (sign in, or cloud hosts are not set up).",
+  },
+  removeCloudNote: "Deletes the host and its disk: its projects, chats and secrets. This cannot be undone.",
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
   serverLinkHelp: "Run the server once; it prints this link and a QR code. The server never needs your password: this Mac vouches for it.",
@@ -278,6 +376,16 @@ export const MACHINES_COPY = {
     refused: "It refused this Mac: the code may be used or expired, or it belongs to another account.",
     "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
     "invalid-link": "That isn't a server pair link.",
+    asleep: "It's asleep. Wake it first.",
+  },
+  cloud: {
+    wake: "Wake",
+    retry: "Try again",
+    states: { waking: "Waking — about a minute", running: "Awake", asleep: "Asleep", wake_failed: "Didn't wake", failed: "Not created", removing: "Being removed" },
+    wakeFailed: "It didn't wake: {detail}",
+    limitAll: "Spend limit reached ({period}: ${spent} of ${limit}). New runs wait until {resets}.",
+    limitMember: "A member's spend limit is reached ({period}). Their new runs wait until {resets}.",
+    periods: { daily: "today", weekly: "this week", monthly: "this month" },
   },
   diagnosis: {
     title: "Connection check",
@@ -297,10 +405,26 @@ export const MACHINES_COPY = {
 export const MachineRpcs = RpcGroup.make(
   /** Every machine, at once and on every change. Never opens a connection (a cloud host is not woken). */
   Rpc.make("WatchMachines", { payload: {}, success: Schema.Array(Machine), error: DbError, stream: true }),
-  /** Runs the staged check for one machine (dials it: a sleeping cloud host wakes). */
+  /** Runs the staged check for one machine. A cloud host that is not awake is not dialed (the check says so). */
   Rpc.make("DiagnoseMachine", { payload: { machineId: Schema.String }, success: Diagnosis, error: Schema.Union([NotFound, DbError]) }),
   /** Admits this Mac to a machine the account directory lists (a cloud host or server on the same account). */
   Rpc.make("ConnectMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /**
+   * Cloud 3: wakes a sleeping cloud host (or retries a failed wake) through its control plane. A
+   * person opening it is the only thing that wakes a host; nothing in the background does.
+   */
+  Rpc.make("WakeMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /** Cloud 3: creates a cloud host for this Mac's account (one click); answers its host id. */
+  Rpc.make("CreateCloudHost", { payload: { name: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([CloudHostFailed, DbError]) }),
+  /** Cloud 3: removes a cloud host and its disk at the provider (owners and admins). */
+  Rpc.make("RemoveCloudHost", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, CloudHostFailed, DbError]) }),
+  /** Cloud 3: this account's cloud usage this month and its spend limits; null when not available. */
+  Rpc.make("GetCloudUsage", { payload: {}, success: Schema.NullOr(CloudUsage), error: DbError }),
+  /** Cloud 3: sets (or, with null, removes) one of this account's spend limits. */
+  Rpc.make("SetCloudLimit", {
+    payload: { period: Schema.Literals(["daily", "weekly", "monthly"]), usd: Schema.NullOr(Schema.Number) },
+    error: Schema.Union([CloudHostFailed, DbError]),
+  }),
   /** Own server: the pasted or scanned pair link; answers the server's host id once this Mac is admitted. */
   Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
   /** Any signed device (`open`): this machine's memory, disk and load. */

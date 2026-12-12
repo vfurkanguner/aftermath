@@ -198,6 +198,7 @@ function BoardFilter({ projectId }: { projectId: string }) {
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
   { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
   { key: "agents", label: "Agent settings…", icon: "agent", testId: "board-agent-settings-open" },
+  { key: "environment", label: "Environment…", icon: "terminal", testId: "board-environment-open" },
   { key: "pipeline", label: "Pipeline…", icon: "review", testId: "board-pipeline-open" },
   { key: "merge", label: "Merge settings…", icon: "merge", testId: "board-merge-settings-open" },
   { key: "folders", label: "Allowed folders…", icon: "approveFolder", testId: "board-allowed-folders-open" },

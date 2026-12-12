@@ -27,8 +27,9 @@
     { "name": "EMAIL_IP_LIMITER", "namespace_id": "4101", "simple": { "limit": 5, "period": 60 } },
     { "name": "TOKEN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } }
   ],
-  // Ended links and refresh tokens, and Macs 30 days unrefreshed, are deleted daily.
-  "triggers": { "crons": ["17 3 * * *"] },
+  // Ended links and refresh tokens, and Macs 30 days unrefreshed, are deleted daily. Every 5 minutes
+  // the cloud tick puts idle cloud hosts to sleep and wakes those with a schedule due.
+  "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   "vars": {
     "EMAIL_ENABLED": "0"
   }

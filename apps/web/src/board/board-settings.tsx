@@ -66,31 +66,18 @@ import {
 } from "@/data/board";
 import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
+import { EnvironmentSettings } from "./environment-settings";
 import { Icon } from "@/components/ui/icon";
 
-/**
- * UI 7: the board's settings open from the toolbar's `…` menu. A dialog cannot live inside that
- * menu (the menu unmounts as it closes), so each settings component stays mounted in the toolbar
- * and the menu bumps its `signal`: each new value opens it. The components draw no button of
- * their own.
- */
-export type OpenSignal = number;
-function useOpenSignal(signal: OpenSignal, open: () => void): void {
-  const seen = useRef(signal);
-  const latest = useRef(open);
-  latest.current = open;
-  useEffect(() => {
-    if (signal === seen.current) return;
-    seen.current = signal;
-    latest.current();
-  }, [signal]);
-}
+// The open signal lives in its own module (the environment dialog uses it without a cycle).
+import { type OpenSignal, useOpenSignal } from "./open-signal";
+export { type OpenSignal, useOpenSignal };
 
 const STEP_CLASS =
   "flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40";
 
 /** Which settings dialog the toolbar's menu asks to open, and how often it has (`OpenSignal`). */
-export type BoardDialog = "tests" | "agents" | "pipeline" | "merge" | "folders" | "orphans";
+export type BoardDialog = "tests" | "agents" | "environment" | "pipeline" | "merge" | "folders" | "orphans";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
 /**
@@ -102,6 +89,7 @@ export function BoardSettingsDialogs({ projectId, signals }: { projectId: string
     <>
       <TestSettingsButton projectId={projectId} signal={signals.tests ?? 0} />
       <AgentSettingsButton projectId={projectId} signal={signals.agents ?? 0} />
+      <EnvironmentSettings projectId={projectId} signal={signals.environment ?? 0} />
       <PipelineSettingsButton projectId={projectId} signal={signals.pipeline ?? 0} />
       <MergeSettingsButton projectId={projectId} signal={signals.merge ?? 0} />
       <AllowedFoldersButton projectId={projectId} signal={signals.folders ?? 0} />
