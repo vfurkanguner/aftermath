@@ -433,7 +433,7 @@ export function AddDeviceDialog({
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? undefined : (announcePairedHostsChanged(), onClose()))}>
-      <DialogContent data-testid="add-device-dialog" data-path={path ?? "choose"} data-step={step?.current ?? "choose"} showCloseButton={false} className="max-w-lg">
+      <DialogContent data-testid="add-device-dialog" data-path={path ?? "choose"} data-step={step?.current ?? (path === null ? "choose" : PATH_STEPS[path][0]!.id)} showCloseButton={false} className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{path === null ? ADD_DEVICE_COPY.title : `${ADD_DEVICE_COPY.title} · ${ADD_DEVICE_COPY.choices[path].label}`}</DialogTitle>
           <DialogDescription>{path === null ? ADD_DEVICE_COPY.chooseNote : ADD_DEVICE_COPY.choices[path].note}</DialogDescription>
