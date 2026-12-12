@@ -100,7 +100,7 @@ function ActivityStepRow({ entry, now, last }: { readonly entry: ActivityEntry; 
               data-testid="drawer-activity-more"
               aria-expanded={open}
               onClick={() => setOpen((o) => !o)}
-              className="rounded-sm text-text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-1 focus-visible:ring-ring"
+              className="inline-flex min-h-6 items-center rounded-sm text-text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-1 focus-visible:ring-ring"
             >
               {open ? COPY.less : COPY.more}
             </button>
@@ -132,7 +132,7 @@ function ActivityBurst({ item, now, last }: { readonly item: Extract<TimelineIte
           aria-expanded={open}
           aria-label={open ? COPY.hideBurst(label) : COPY.showBurst(label)}
           onClick={() => setOpen((o) => !o)}
-          className="group/burst -mx-1 flex w-fit items-center gap-1.5 rounded-sm px-1 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-1 focus-visible:ring-ring"
+          className="group/burst -mx-1 flex min-h-6 w-fit items-center gap-1.5 rounded-sm px-1 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-1 focus-visible:ring-ring"
         >
           <span>{label}</span>
           <Icon
