@@ -262,9 +262,11 @@ test("cloud3-worker-unit-suites", async () => {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 170_000,
-    env: { ...process.env, CI: "1" },
+    // No colours: vitest colours the ` > ` between a suite and its test, which would split the names.
+    env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
   });
-  const out = `${run.stdout}\n${run.stderr}`;
+  // eslint-disable-next-line no-control-regex
+  const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
   expect(run.status, out.slice(-4000)).toBe(0);
   for (const name of [
     "a run the client cuts off > a create cut off after the provider made the host",
