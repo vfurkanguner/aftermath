@@ -48,9 +48,12 @@ export const COMPUTER_TOOL_COPY = {
   unchecked:
     "Aftermath could not tell what is there (the app does not describe that spot or its focus to Accessibility), so it did not act: it might be a link. Try another spot, use computer_menu, or open web addresses with browser_open.",
   screenRecording:
-    "Aftermath does not have Screen Recording permission, so it cannot see other apps' windows. Ask the owner to turn on Aftermath in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen Aftermath.",
+    'Screen Recording is off for "Aftermath Computer Use" (the helper that alone sees other apps; Aftermath itself never has it). Ask the owner to turn on "Aftermath Computer Use" in System Settings › Privacy & Security › Screen & System Audio Recording (Settings › Computer use has a button).',
   accessibility:
-    "Aftermath does not have Accessibility permission, so it cannot click, type or use menus in other apps. Ask the owner to turn on Aftermath in System Settings › Privacy & Security › Accessibility.",
+    'Accessibility is off for "Aftermath Computer Use" (the helper that alone clicks and types in other apps; Aftermath itself never has it). Ask the owner to turn on "Aftermath Computer Use" in System Settings › Privacy & Security › Accessibility (Settings › Computer use has a button).',
+  identity:
+    "The computer-use helper could not run on its own macOS account, so it did nothing (it never acts with Aftermath's permissions). Ask the owner to check Settings › Computer use.",
+  typeControlChars: "text cannot hold tabs or newlines: press Tab or Return with computer_key (it checks the focus for a link first).",
   notRunning: (app: string) => `${app} is not running. Ask the owner to open it.`,
   noWindow: (app: string) => `${app} has no such window on screen. Take a computer_screenshot to see its windows.`,
   noMenu: "No such menu item (or it is disabled). Give the path as shown in the menu bar, e.g. File > Export.",
@@ -117,6 +120,8 @@ export const helperRefusal = (answer: Extract<HelperAnswer, { ok: false }>, app:
       return COMPUTER_TOOL_COPY.noWindow(app);
     case "no-menu":
       return COMPUTER_TOOL_COPY.noMenu;
+    case "identity":
+      return COMPUTER_TOOL_COPY.identity;
     case "helper-missing":
       return COMPUTER_TOOL_COPY.helperMissing;
     case "stopped":
@@ -377,6 +382,8 @@ export const computerToolServer = (opts: ComputerToolsOptions, turn: ComputerToo
             const text = typeof raw === "string" ? raw : "";
             if (text === "") return "text is required.";
             if (text.length > COMPUTER_TYPE_MAX) return `Too long: at most ${COMPUTER_TYPE_MAX} characters.`;
+            // Tab then Return would move onto a link and follow it past the focus check (review round 3).
+            if (/[\t\n\r\u2028\u2029]/.test(text)) return COMPUTER_TOOL_COPY.typeControlChars;
             return { text };
           },
           (app) => ok(`Typed the text into ${app}. Take a computer_screenshot to check it arrived.`),

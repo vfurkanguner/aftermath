@@ -24,6 +24,10 @@ import { createReporter } from "./helpers/report";
  *    actions; Revoke ends the grant at once; the audit file has every action.
  *  - computer-stop-halts: Stop during an action that never ends ends the turn at once, and the
  *    queued action after it does not run.
+ *  - computer-permissions-belong-to-helper (decision 2026-12-12): turning the feature on in Settings
+ *    asks the computer-use helper (its own macOS identity) for its permissions, never Aftermath's
+ *    main; and a child process of Aftermath (as an agent's Bash) can do no more than before: its own
+ *    Screen Recording and Accessibility, read by the device helper's `--tcc-probe`, are unchanged.
  */
 
 const report = createReporter("phase-16");
@@ -36,6 +40,10 @@ const SAFARI = "com.apple.Safari";
 const CONNECT_MS = 20_000;
 const UI_MS = 15_000;
 const TURN_MS = 60_000;
+/** The fake helper logs each op it is asked for here (who was asked for the permissions). */
+let helperLog = "";
+/** A plain child of Aftermath reads its own macOS permissions with this (built by build:device-helper). */
+const TCC_PROBE = resolve(here, "../apps/device-helper/.build/release/aftermath-device-helper");
 
 test.describe.configure({ mode: "serial" });
 
@@ -55,7 +63,11 @@ test.beforeAll(async () => {
   test.setTimeout(180_000);
   const temp = makeTempRoot();
   root = temp.root;
-  launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES, AFTERMATH_TEST_COMPUTER_HELPER: FAKE_HELPER }, { dataDir: temp.dataDir });
+  helperLog = join(root, "computer-helper-ops.log");
+  launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES, AFTERMATH_TEST_COMPUTER_HELPER: FAKE_HELPER, AFTERMATH_TEST_COMPUTER_LOG: helperLog },
+    { dataDir: temp.dataDir },
+  );
   await expect(P().getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
   const repo = makeGitRepo();
   repoDir = dirname(repo);
@@ -212,4 +224,48 @@ test("computer-stop-halts", async () => {
     .toBe(true);
   // The queued second screenshot did not reach the app.
   expect(auditLines().filter((l) => l["action"] === "screenshot" && l["ok"] === true && String(l["at"]) > new Date(stoppedAt).toISOString())).toEqual([]);
+});
+
+test("computer-permissions-belong-to-helper", async () => {
+  test.skip(!existsSync(TCC_PROBE), "needs the device helper build (pnpm build:device-helper) for its --tcc-probe");
+  // Every way Aftermath's main could ask macOS for these permissions, counted from now on.
+  await launched!.app.evaluate(({ systemPreferences, desktopCapturer }) => {
+    const g = globalThis as unknown as { __tccAsks: string[] };
+    g.__tccAsks = [];
+    const spy = (target: Record<string, unknown>, name: string) => {
+      const original = (target[name] as (...a: unknown[]) => unknown).bind(target);
+      target[name] = (...args: unknown[]) => {
+        g.__tccAsks.push(`${name}(${String(args[0])})`);
+        return original(...args);
+      };
+    };
+    spy(systemPreferences as unknown as Record<string, unknown>, "isTrustedAccessibilityClient");
+    spy(systemPreferences as unknown as Record<string, unknown>, "askForMediaAccess");
+    spy(desktopCapturer as unknown as Record<string, unknown>, "getSources");
+  });
+  const probe = async (): Promise<{ screenRecording: boolean; accessibility: boolean }> => {
+    const calls = await turn(`ctcc ${TCC_PROBE}`);
+    expect(calls[0]?.isError, calls[0]?.output).toBe(false);
+    return JSON.parse(calls[0]!.output) as { screenRecording: boolean; accessibility: boolean };
+  };
+  await setSwitch(false);
+  const before = await probe();
+
+  // The owner turns it on in Settings: the computer-use helper is asked for its own permissions.
+  await P().keyboard.press("Meta+Comma");
+  const panel = P().locator('[data-testid="settings-panel"][data-state="ready"]');
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await panel.locator('[data-testid="settings-tab"][data-tab="computer"]').click();
+  await panel.getByTestId("computer-toggle").click();
+  await expect(panel.getByTestId("computer-toggle")).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await expect.poll(() => (existsSync(helperLog) ? readFileSync(helperLog, "utf8") : ""), { timeout: UI_MS }).toContain("request-permissions");
+  await expect(panel.getByTestId("computer-missing-screen")).toHaveCount(0);
+  await expect(panel.getByTestId("computer-missing-accessibility")).toHaveCount(0);
+  await report.screenshot(P(), "computer-permissions-belong-to-helper", "settings-on");
+  await P().keyboard.press("Escape");
+
+  // Aftermath's main never asked macOS for anything.
+  expect(await launched!.app.evaluate(() => (globalThis as unknown as { __tccAsks: string[] }).__tccAsks)).toEqual([]);
+  // A child of Aftermath gained nothing from turning the feature on.
+  expect(await probe()).toEqual(before);
 });

@@ -44,19 +44,11 @@ export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
 export const WINDOW_BACKGROUND_CHANNEL = "aftermath:window-background";
 
 /**
- * Renderer → main (Settings → Computer use, card 2026-12-11): this Mac's Screen Recording and
- * Accessibility state for Aftermath. With `ask: true` (the owner just turned "Let Claude use other
- * apps" on) macOS is asked for whatever is missing; it is never asked otherwise.
+ * Renderer → main (Settings › Computer use): opens System Settings at one privacy pane (`screen` or
+ * `accessibility`), where the owner finds "Aftermath Computer Use". Aftermath itself never asks for
+ * those permissions (decision 2026-12-12): the computer-use app asks for its own.
  */
-export const COMPUTER_PERMISSIONS_CHANNEL = "aftermath:computer-permissions";
-/** Renderer → main: opens System Settings at one privacy pane (`screen` or `accessibility`). */
 export const OPEN_PRIVACY_PANE_CHANNEL = "aftermath:open-privacy-pane";
-
-/** What `COMPUTER_PERMISSIONS_CHANNEL` answers. */
-export interface ComputerPermissions {
-  readonly screenRecording: boolean;
-  readonly accessibility: boolean;
-}
 
 /** Renderer → main request to choose a folder; resolves to its path, or `null` when cancelled. */
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";

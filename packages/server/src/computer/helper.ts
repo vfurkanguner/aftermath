@@ -1,14 +1,51 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /*
- * Computer use (card 2026-12-11): one action = one run of the device helper in its `--computer`
- * mode (apps/device-helper/Sources/DeviceHelper/Computer.swift). The server writes one JSON request
- * on its stdin and reads one JSON line back. macOS attributes Screen Recording and Accessibility to
- * Aftermath (the helper's responsible app), so the helper sees exactly what the owner granted.
+ * Computer use (card 2026-12-11; owner decision 2026-12-12): one action = one run of
+ * "Aftermath Computer Use.app" (apps/device-helper/Sources/ComputerUse). Its launcher starts the
+ * worker on the app's own account (responsibility disclaimed), so macOS checks Screen Recording and
+ * Accessibility for THAT bundle, never for Aftermath: Aftermath and everything it starts (agent
+ * CLIs, their Bash, card agents) never hold them. The server writes one JSON request on its stdin
+ * and reads one JSON line back.
  *
- * Stop: the chat's running helpers are killed at once (SIGKILL) and the chat is halted, so a call
- * the agent had queued is refused, until its next turn starts.
+ * Stop: the chat's running actions are killed at once (SIGKILL to the launcher's whole process
+ * group, the worker included) and the chat is halted, so a queued call is refused until its next
+ * turn starts.
  */
+
+export const COMPUTER_USE_APP = "Aftermath Computer Use.app";
+export const COMPUTER_USE_EXECUTABLE = "aftermath-computer-use";
+const ASAR_SEGMENT = "/app.asar/";
+const inApp = (dir: string): string => join(dir, COMPUTER_USE_APP, "Contents/MacOS", COMPUTER_USE_EXECUTABLE);
+
+/**
+ * The computer-use app's executable, first found of: `Contents/Resources` of the app whose asar this
+ * bundle runs from; `process.resourcesPath`; the workspace build (dev). `override`: E2E's fake.
+ */
+export const computerUsePath = (override?: string): string | null => {
+  if (override !== undefined) return existsSync(override) ? override : null;
+  const candidates: string[] = [];
+  const here = dirname(fileURLToPath(import.meta.url));
+  const asarAt = `${here}/`.indexOf(ASAR_SEGMENT);
+  if (asarAt >= 0) candidates.push(inApp(here.slice(0, asarAt)));
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (typeof resources === "string" && resources !== "") candidates.push(inApp(resources));
+  if (asarAt < 0) candidates.push(inApp(resolve(here, "../../../apps/device-helper/.build/release")));
+  return candidates.find((p) => existsSync(p)) ?? null;
+};
+
+/** SIGKILL to the child's process group (the launcher and the worker it started). */
+const killGroup = (child: ChildProcess): void => {
+  try {
+    if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+};
 
 export const COMPUTER_HELPER_TIMEOUT_MS = 20_000;
 const OUTPUT_MAX_BYTES = 32 * 1024 * 1024;
@@ -28,7 +65,7 @@ const halted = new Set<string>();
 /** Stop: kills the chat's running actions now; later calls are refused until `resumeComputer`. */
 export const stopComputer = (threadId: string): void => {
   halted.add(threadId);
-  for (const child of running.get(threadId) ?? []) child.kill("SIGKILL");
+  for (const child of running.get(threadId) ?? []) killGroup(child);
   running.delete(threadId);
 };
 
@@ -54,7 +91,8 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
       }
       let child: ChildProcess;
       try {
-        child = spawn(path, ["--computer"], { stdio: ["pipe", "pipe", "pipe"] });
+        // Its own process group: Stop and the timeout end the launcher and the worker together.
+        child = spawn(path, [], { stdio: ["pipe", "pipe", "pipe"], detached: true });
       } catch {
         resolve({ ok: false, error: "failed", detail: "the helper did not start" });
         return;
@@ -74,13 +112,13 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
         resolve(answer);
       };
       const timer = setTimeout(() => {
-        child.kill("SIGKILL");
+        killGroup(child);
         finish({ ok: false, error: "timeout" });
       }, timeoutMs);
       child.stdout?.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > OUTPUT_MAX_BYTES) {
-          child.kill("SIGKILL");
+          killGroup(child);
           finish({ ok: false, error: "failed", detail: "the helper's answer was too large" });
           return;
         }

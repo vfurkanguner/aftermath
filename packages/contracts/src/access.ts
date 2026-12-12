@@ -347,6 +347,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // Computer use (card 2026-12-11): the owner's grants of their own Mac's apps.
   WatchComputerUse: OWNER_REMOTE,
   RevokeComputerApp: OWNER_REMOTE,
+  ComputerPermissions: OWNER_REMOTE,
   ReportPresence: filtered("presence"),
   WatchShellEvents: HOST_ONLY,
   SendTestNotification: HOST_ONLY,

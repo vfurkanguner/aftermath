@@ -59,10 +59,9 @@ import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { browserToolsProvider } from "./browser/mcp-tools.js";
 import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
 import { computerToolsProvider } from "./computer/mcp-tools.js";
-import { makeComputerHelper } from "./computer/helper.js";
+import { computerUsePath, makeComputerHelper } from "./computer/helper.js";
 import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
 import { computerHandlersLayer } from "./handlers/computer.js";
-import { helperPath } from "./device/ios-session.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
@@ -659,7 +658,7 @@ export const startServer = (
     yield* Stream.runForEach(appSettings.changes, (s) => Effect.sync(() => setComputerEnabled(s.computer.claudeUsesApps))).pipe(
       Effect.forkIn(scope),
     );
-    const computerHelper = makeComputerHelper(() => helperPath(opts.testComputerHelper));
+    const computerHelper = makeComputerHelper(() => computerUsePath(opts.testComputerHelper));
     chatService.addTurnTools(computerToolsProvider({ helper: computerHelper, enabled: () => appSettings.get().computer.claudeUsesApps }));
 
     // MCP servers (Settings, per project): the managed servers, their Keychain-held secrets, and
@@ -952,7 +951,7 @@ export const startServer = (
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
-      computerHandlersLayer,
+      computerHandlersLayer(computerHelper),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),

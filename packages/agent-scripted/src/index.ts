@@ -231,6 +231,21 @@ const bashEnv = (ctx: TurnContext, keys: ReadonlyArray<string>): Promise<string>
     );
   });
 
+/** The `exec` step: `command` as a child of the server (the agent's env, the turn's cwd); its stdout. */
+const execChild = (ctx: TurnContext, command: string, args: ReadonlyArray<string>): Promise<{ ok: boolean; output: string }> =>
+  new Promise((resolveExec) => {
+    if (!isAbsolute(command)) return resolveExec({ ok: false, output: "exec needs an absolute path" });
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith(SERVER_ENV_PREFIX)) env[key] = value;
+    }
+    const child = spawn(command, [...args], { cwd: ctx.cwd, env: { ...env, ...ctx.agentEnv }, stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    child.stdout!.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    child.on("error", () => resolveExec({ ok: false, output: "spawn failed" }));
+    child.on("close", (code) => resolveExec({ ok: code === 0, output: out.trim() }));
+  });
+
 const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
   new Promise((resolveProbe) => {
     // The turn's own server first, then the project's managed one (Settings › MCP servers), as the adapter merges them.
@@ -714,6 +729,20 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           Stream.fromEffect(
             Effect.promise(() => bashEnv(ctx, step.keys)).pipe(
               Effect.map((output): AgentEvent => ({ type: "tool-result", toolCallId, output, isError: false })),
+            ),
+          ),
+        );
+      }
+      case "exec": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const fill = (text: string) => fillToolInput(text, vars.prompt ?? "", saved);
+        const command = fill(step.command);
+        const args = step.args.map(fill);
+        return Stream.concat(
+          Stream.make({ type: "tool-call", toolCallId, name: "Bash", input: { command: [command, ...args].join(" ") } } as AgentEvent),
+          Stream.fromEffect(
+            Effect.promise(() => execChild(ctx, command, args)).pipe(
+              Effect.map((r): AgentEvent => ({ type: "tool-result", toolCallId, output: r.output, isError: !r.ok })),
             ),
           ),
         );

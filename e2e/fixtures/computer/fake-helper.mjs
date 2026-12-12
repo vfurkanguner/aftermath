@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// E2E stand-in for `aftermath-device-helper --computer` (AFTERMATH_TEST_COMPUTER_HELPER): a fake
-// Mac with two running apps, so the computer-use path runs end to end without touching real apps.
+// E2E stand-in for "Aftermath Computer Use.app" (AFTERMATH_TEST_COMPUTER_HELPER): a fake Mac with
+// two running apps, so the computer-use path runs end to end without touching real apps or asking
+// macOS anything. Each op it is asked for is appended to AFTERMATH_TEST_COMPUTER_LOG when set.
 //  - dev.aftermath.fake.notes (full tier): window 101 "Notes fixture"; its top-left 100×100 is a
 //    link (a click there is refused as the real helper does).
 //  - com.apple.Safari (read tier): window 201.
 //  - window 999 of any app never answers (Stop must kill it).
 // One JSON request on stdin, one JSON line on stdout, as the real helper.
+
+import { appendFileSync } from "node:fs";
 
 // A 1×1 PNG.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -29,7 +32,9 @@ process.stdin.on("end", () => {
   } catch {
     answer({ ok: false, error: "bad-request" });
   }
-  if (req.op === "permissions") answer({ ok: true, screenRecording: true, accessibility: true });
+  if (process.env.AFTERMATH_TEST_COMPUTER_LOG) appendFileSync(process.env.AFTERMATH_TEST_COMPUTER_LOG, `${req.op}\n`);
+  // The helper identity's own permissions (the owner granted "Aftermath Computer Use", in this fake).
+  if (req.op === "permissions" || req.op === "request-permissions") answer({ ok: true, screenRecording: true, accessibility: true });
   if (req.op === "apps") answer({ ok: true, apps: Object.entries(APPS).map(([bundleId, a]) => ({ bundleId, name: a.name, active: false })) });
   const app = APPS[req.bundleId];
   if (app === undefined) answer({ ok: false, error: "not-running" });

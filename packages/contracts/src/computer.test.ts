@@ -12,6 +12,11 @@ describe("computerTierOf", () => {
       expect(computerTierOf(id)).toBe("click");
     }
   });
+  test("script runners are click-only: typed text there is a program", () => {
+    for (const id of ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts", "com.latenightsw.ScriptDebugger8", "com.stairways.keyboardmaestro.editor", "org.hammerspoon.Hammerspoon"]) {
+      expect(computerTierOf(id), id).toBe("click");
+    }
+  });
   test("other apps are full, without regard to case", () => {
     expect(computerTierOf("com.linear")).toBe("full");
     expect(computerTierOf("com.stablyai.orca")).toBe("full");

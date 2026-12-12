@@ -75,7 +75,7 @@ export const COMPUTER_BROWSER_APPS: ReadonlyArray<string> = [
   "ai.perplexity.comet",
 ];
 
-/** Click-only: typing, keys or a menu there could run any command. */
+/** Click-only: typing, keys or a menu there could run any command (terminals, IDEs, script runners). */
 export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   // Terminals
   "com.apple.Terminal",
@@ -100,6 +100,18 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   "com.sublimetext.*",
   "com.panic.Nova",
   "com.barebones.bbedit",
+  // Script runners: typed text there is a program (Script Editor's `do shell script`, then ⌘R).
+  "com.apple.ScriptEditor2",
+  "com.apple.ScriptEditor.id.*",
+  "com.apple.Automator",
+  "com.apple.shortcuts",
+  "com.apple.Shortcuts",
+  "com.latenightsw.ScriptDebugger*",
+  "com.stairways.keyboardmaestro.*",
+  "com.runningwithcrayons.Alfred*",
+  "com.raycast.macos",
+  "org.hammerspoon.Hammerspoon",
+  "com.hegenberg.BetterTouchTool",
 ];
 
 /** The tier an app gets, or `null` for an app that is never granted. */
@@ -113,7 +125,7 @@ export const computerTierOf = (bundleId: string): ComputerTier | null => {
 /** What each tier lets Claude do, as the access dialog and the tools say it. */
 export const COMPUTER_TIER_COPY: Readonly<Record<ComputerTier, string>> = {
   read: "See only (screenshots): a browser",
-  click: "See and click (no typing): a terminal or IDE",
+  click: "See and click (no typing): a terminal, IDE or script runner",
   full: "See, click, type and use menus",
 };
 
@@ -190,9 +202,28 @@ export const ComputerUseState = Schema.Struct({
 });
 export type ComputerUseState = typeof ComputerUseState.Type;
 
+/** The name macOS shows for the computer-use identity (System Settings › Privacy & Security). */
+export const COMPUTER_USE_APP_NAME = "Aftermath Computer Use";
+
+/**
+ * macOS permissions of "Aftermath Computer Use" (never Aftermath's own). `available` false: this
+ * build has no computer-use app, or it could not run on its own account.
+ */
+export const ComputerPermissions = Schema.Struct({
+  available: Schema.Boolean,
+  screenRecording: Schema.Boolean,
+  accessibility: Schema.Boolean,
+});
+export type ComputerPermissions = typeof ComputerPermissions.Type;
+
 export const ComputerRpcs = RpcGroup.make(
   /** The grants of every chat and the latest actions; emits on subscribe and on every change. */
   Rpc.make("WatchComputerUse", { payload: {}, success: ComputerUseState, error: DbError, stream: true }),
   /** Ends one chat's grant of one app at once (a no-op when it has none). */
   Rpc.make("RevokeComputerApp", { payload: { threadId: Schema.String, bundleId: Schema.String }, error: DbError }),
+  /**
+   * The computer-use app's permissions. `ask: true` (the owner just turned the feature on) shows
+   * macOS's prompts for "Aftermath Computer Use"; otherwise they are only read.
+   */
+  Rpc.make("ComputerPermissions", { payload: { ask: Schema.Boolean }, success: ComputerPermissions, error: DbError }),
 );

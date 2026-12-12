@@ -7,9 +7,7 @@ declare global {
     /** Native shell helpers; a separate global so `aftermath` keeps its two keys. */
     aftermathShell?: {
       pickFolder: () => Promise<string | null>;
-      /** Settings › Computer use: Screen Recording and Accessibility now; `ask` asks macOS for what is missing. */
-      computerPermissions?: (ask: boolean) => Promise<{ screenRecording: boolean; accessibility: boolean }>;
-      /** Settings › Computer use: opens System Settings at that privacy pane. */
+      /** Settings › Computer use: opens System Settings at that privacy pane (where "Aftermath Computer Use" is listed). */
       openPrivacyPane?: (pane: "screen" | "accessibility") => void;
       /** The theme's background (`#rrggbb`): the window takes it, and the next one opens in it. */
       setWindowBackground?: (color: string) => void;

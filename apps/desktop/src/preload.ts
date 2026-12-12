@@ -28,8 +28,6 @@ import {
   OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
-  COMPUTER_PERMISSIONS_CHANNEL,
-  type ComputerPermissions,
   OPEN_PRIVACY_PANE_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RendererConfig,
@@ -74,8 +72,6 @@ ipcRenderer.on(WINDOW_SHOWN_CHANNEL, (_event: unknown, shown: unknown) => {
 // A separate global so `window.aftermath` keeps exactly `serverUrl` and `token`.
 contextBridge.exposeInMainWorld("aftermathShell", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(PICK_FOLDER_CHANNEL),
-  /** Settings → Computer use: Screen Recording and Accessibility now; `ask` asks macOS for what is missing. */
-  computerPermissions: (ask: boolean): Promise<ComputerPermissions> => ipcRenderer.invoke(COMPUTER_PERMISSIONS_CHANNEL, ask === true),
   /** Settings → Computer use: System Settings at that privacy pane. */
   openPrivacyPane: (pane: "screen" | "accessibility"): void => ipcRenderer.send(OPEN_PRIVACY_PANE_CHANNEL, pane),
   /** The theme's background, so the window (and the next one) opens in it. */

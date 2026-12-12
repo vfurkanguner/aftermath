@@ -1,4 +1,11 @@
-import { COMPUTER_TIER_COPY, type ComputerGrant, type ComputerPrefs, type ComputerUseState } from "@aftermath/contracts";
+import {
+  COMPUTER_TIER_COPY,
+  COMPUTER_USE_APP_NAME,
+  type ComputerGrant,
+  type ComputerPermissions,
+  type ComputerPrefs,
+  type ComputerUseState,
+} from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -12,26 +19,27 @@ import { RowNote } from "./row-note";
 /** Card 2026-12-11 copy. */
 const LABEL = "Let Claude use other apps";
 const HINT =
-  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers stay read-only and terminals and IDEs click-only. Card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
-const WHY =
-  "Turning this on asks macOS for Screen Recording (so Claude can take screenshots of the apps you approve) and Accessibility (so it can click, type and use menus in them). Only apps you approve in a chat are ever touched.";
-const MISSING_SCREEN = "Screen Recording is off for Aftermath: Claude cannot see other apps.";
-const MISSING_AX = "Accessibility is off for Aftermath: Claude cannot click or type in other apps.";
+  "In your own chats, Claude can ask to see and use other apps on this Mac. You approve each app; browsers stay read-only, and terminals, IDEs and script runners click-only. Card runs and scheduled tasks never get this. Turning it off ends every chat's access.";
+const WHY = `Turning this on asks macOS for Screen Recording (screenshots of the apps you approve) and Accessibility (clicks, typing and menus in them) for "${COMPUTER_USE_APP_NAME}", a separate helper app. Aftermath itself never gets these permissions, so no agent's commands (card runs included) can see or control your screen.`;
+const MISSING_SCREEN = `Screen Recording is off for "${COMPUTER_USE_APP_NAME}": Claude cannot see other apps.`;
+const MISSING_AX = `Accessibility is off for "${COMPUTER_USE_APP_NAME}": Claude cannot click or type in other apps.`;
+const UNAVAILABLE = `"${COMPUTER_USE_APP_NAME}" could not start on its own macOS account, so computer use does nothing in this build.`;
 const UPDATE_FAILED = "Could not save the change. Try again.";
 const NO_GRANTS = "No chat may use another app right now.";
 const NO_AUDIT = "Nothing done yet.";
 
-interface Permissions {
-  readonly screenRecording: boolean;
-  readonly accessibility: boolean;
-}
-
 const shell = () => window.aftermathShell;
+
+/** The computer-use app's permissions, read or (`ask`) asked for by the server: never Aftermath's own. */
+const permissionsOf = async (ask: boolean): Promise<ComputerPermissions | null> => {
+  const r = await call((c) => c.ComputerPermissions({ ask }));
+  return r.ok ? r.value : null;
+};
 
 /** Settings › Computer use: the switch (asks macOS when turned on), each chat's grants with Revoke, the latest actions. */
 export function ComputerSection({ computer }: { readonly computer: ComputerPrefs }) {
   const [error, setError] = useState<string | null>(null);
-  const [perms, setPerms] = useState<Permissions | null>(null);
+  const [perms, setPerms] = useState<ComputerPermissions | null>(null);
   const [state, setState] = useState<ComputerUseState | null>(null);
 
   useEffect(
@@ -45,7 +53,7 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
   // Read only (never asks) while the switch is on, so a missing permission is shown.
   useEffect(() => {
     if (!computer.claudeUsesApps) return;
-    void shell()?.computerPermissions?.(false).then(setPerms);
+    void permissionsOf(false).then(setPerms);
   }, [computer.claudeUsesApps]);
 
   const toggle = (claudeUsesApps: boolean): void => {
@@ -55,8 +63,8 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
         setError(UPDATE_FAILED);
         return;
       }
-      // The owner just turned it on: now (and only now) macOS is asked.
-      if (claudeUsesApps) void shell()?.computerPermissions?.(true).then(setPerms);
+      // The owner just turned it on: now (and only now) macOS is asked, for the computer-use app.
+      if (claudeUsesApps) void permissionsOf(true).then(setPerms);
     });
   };
 
@@ -72,7 +80,12 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
           />
         </SettingRow>
         <RowNote>{WHY}</RowNote>
-        {computer.claudeUsesApps && perms !== null && !perms.screenRecording ? (
+        {computer.claudeUsesApps && perms !== null && !perms.available ? (
+          <RowNote data-testid="computer-unavailable" tone="danger">
+            {UNAVAILABLE}
+          </RowNote>
+        ) : null}
+        {computer.claudeUsesApps && perms !== null && perms.available && !perms.screenRecording ? (
           <RowNote data-testid="computer-missing-screen" tone="danger">
             {MISSING_SCREEN}{" "}
             <Button variant="link" size="sm" className="h-auto p-0" onClick={() => shell()?.openPrivacyPane?.("screen")}>
@@ -80,7 +93,7 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
             </Button>
           </RowNote>
         ) : null}
-        {computer.claudeUsesApps && perms !== null && !perms.accessibility ? (
+        {computer.claudeUsesApps && perms !== null && perms.available && !perms.accessibility ? (
           <RowNote data-testid="computer-missing-accessibility" tone="danger">
             {MISSING_AX}{" "}
             <Button variant="link" size="sm" className="h-auto p-0" onClick={() => shell()?.openPrivacyPane?.("accessibility")}>

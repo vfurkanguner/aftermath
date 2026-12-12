@@ -687,6 +687,21 @@ export const postChecks = async (stamp, expectedFuses) => {
     `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; Signature=adhoc, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ") || "none"}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
   );
 
+  // 7b. Computer use (decision 2026-12-12): "Aftermath Computer Use.app" ships beside the helper with
+  // its OWN identity (bundle id and code identifier local.aftermath.computer-use), so macOS grants it,
+  // never Aftermath, Screen Recording and Accessibility.
+  const cuApp = join(resources, COMPUTER_USE_APP);
+  if (!existsSync(cuApp)) fail(`Contents/Resources lacks ${COMPUTER_USE_APP}`);
+  const cuVerify = capture("codesign", ["--verify", "--strict", "--deep", cuApp]);
+  if (cuVerify.status !== 0) fail(`codesign --verify --strict ${COMPUTER_USE_APP}: ${cuVerify.stderr.trim()}`);
+  const cuDetails = capture("codesign", ["-dvv", cuApp]);
+  const cuText = `${cuDetails.stdout}${cuDetails.stderr}`;
+  const cuIdentifier = /^Identifier=(.+)$/m.exec(cuText)?.[1]?.trim();
+  if (cuIdentifier !== COMPUTER_USE_BUNDLE_ID) fail(`${COMPUTER_USE_APP} is signed as ${cuIdentifier ?? "nothing"}, want ${COMPUTER_USE_BUNDLE_ID}`);
+  const cuPlist = capture("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", join(cuApp, "Contents/Info.plist")]);
+  if (cuPlist.stdout.trim() !== COMPUTER_USE_BUNDLE_ID) fail(`${COMPUTER_USE_APP}'s bundle id is ${cuPlist.stdout.trim()}, want ${COMPUTER_USE_BUNDLE_ID}`);
+  ok("7b computer use", `Contents/Resources/${COMPUTER_USE_APP} signed as ${COMPUTER_USE_BUNDLE_ID} (its own TCC identity)`);
+
   // 6. The stamp in the shipped asar is the stage's.
   const shipped = JSON.parse(asar.extractFile(asarPath, "package.json").toString("utf8"));
   if (!isDeepStrictEqual(shipped.aftermathBuild, stamp)) fail("the asar package.json stamp differs from the stage's");

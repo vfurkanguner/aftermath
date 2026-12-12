@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COMPUTER_SERVER_NAME, type TurnToolServer } from "@aftermath/contracts";
@@ -104,6 +104,20 @@ describe("refusals", () => {
     const ax = fakeHelper(() => ({ ok: false, error: "accessibility" }));
     expect((await call(toolsFor(ax.helper), "computer_type", { app: "com.linear", text: "hi" })).text).toContain("Privacy & Security › Accessibility");
   });
+  test("typed text cannot hold Tab or Return (they would reach a link past the focus check)", async () => {
+    grantComputerApps(TURN.threadId, ["com.linear"]);
+    const { helper, got } = fakeHelper();
+    for (const text of ["\t\t\n", "a\nb", "a\r", "x\u2028y"]) {
+      expect((await call(toolsFor(helper), "computer_type", { app: "com.linear", text })).text).toBe(COMPUTER_TOOL_COPY.typeControlChars);
+    }
+    expect(got).toHaveLength(0);
+    expect((await call(toolsFor(helper), "computer_type", { app: "com.linear", text: "plain words" })).isError).toBe(false);
+  });
+  test("a helper not on its own macOS account refuses, and the agent is told so", async () => {
+    grantComputerApps(TURN.threadId, ["com.linear"]);
+    const { helper } = fakeHelper(() => ({ ok: false, error: "identity" }));
+    expect((await call(toolsFor(helper), "computer_screenshot", { app: "com.linear" })).text).toBe(COMPUTER_TOOL_COPY.identity);
+  });
   test("a grant revoked while the helper ran: its result is not handed over", async () => {
     grantComputerApps(TURN.threadId, ["com.linear"]);
     const { helper } = fakeHelper(() => {
@@ -186,6 +200,19 @@ describe("Stop", () => {
     expect(await pending).toEqual({ ok: false, error: "stopped" });
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(await helper.run(TURN.threadId, { op: "screenshot" })).toEqual({ ok: false, error: "stopped" });
+    resumeComputer(TURN.threadId);
+    // The launcher's worker (its own child, same process group) dies with it.
+    const pidFile = join(dir, "worker.pid");
+    const launcher = join(dir, "launcher.sh");
+    writeFileSync(launcher, `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`);
+    chmodSync(launcher, 0o755);
+    const pending2 = makeComputerHelper(() => launcher, 25_000).run(TURN.threadId, { op: "screenshot" });
+    for (let i = 0; i < 50 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 50));
+    const worker = Number(readFileSync(pidFile, "utf8").trim());
+    stopComputer(TURN.threadId);
+    expect(await pending2).toEqual({ ok: false, error: "stopped" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(() => process.kill(worker, 0), "the worker is gone").toThrow();
     // The next turn's tools: calls run again.
     grantComputerApps(TURN.threadId, ["com.linear"]);
     toolsFor(fakeHelper().helper);
