@@ -24,8 +24,8 @@ import { connected, launchP9, openSettings, rpcValue, type ScratchHome, seedHome
 import { termLines } from "./helpers/terminal";
 
 const UI_MS = 20_000;
-const GOOD_KEY = "sk-ant-e2e-good-key-0123456789";
-const BAD_KEY = "sk-ant-e2e-refused-key-9876543210";
+const GOOD_KEY = "e2e-good-key-0123456789";
+const BAD_KEY = "e2e-refused-key-9876543210";
 
 let apps: Launched[] = [];
 let homes: ScratchHome[] = [];

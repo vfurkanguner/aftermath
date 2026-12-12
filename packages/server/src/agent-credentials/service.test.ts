@@ -26,8 +26,8 @@ const freshDir = () => {
   return dir;
 };
 
-const KEY = "sk-ant-api03-very-secret-value-XYZ";
-const SA = JSON.stringify({ type: "service_account", client_email: "a@b.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n" });
+const KEY = "unit-test-key-very-secret-value-XYZ";
+const SA = JSON.stringify({ type: "service_account", client_email: "a@b.iam.gserviceaccount.com", private_key: "not-a-real-private-key" });
 
 interface Opts {
   readonly sealer?: Sealer | undefined;
