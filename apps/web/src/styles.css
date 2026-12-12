@@ -820,6 +820,15 @@
   min-height: 0;
 }
 
+/*
+ * UI 10: a sidebar chat's time (`5m`), drawn from its `data-time`: generated content, so the
+ * row's text stays its title (rename checks and filters read it), and the time in words is the
+ * row's hover line.
+ */
+.am-row-time::after {
+  content: attr(data-time);
+}
+
 /* A subagent's line under its chat in the sidebar: grows in, and folds away once it left. */
 .am-subagent-line {
   display: grid;

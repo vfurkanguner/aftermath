@@ -9,18 +9,22 @@ import type {
 } from "@aftermath/contracts";
 import { ACCOUNT_KIND_INFO, accountLabel, API_KEY_MAX } from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
-import { AccountAvatar } from "@/components/agent-mark";
+import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardBody, CardFooter } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
+import { Meter } from "@/components/ui/progress";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
+import type { PlanChip } from "@/usage/plan-math";
+import { methodLabel } from "./agent-providers";
 
 export const STATUS_LABEL: Readonly<Record<AccountStatus, string>> = {
-  ok: "Logged in",
-  "needs-login": "Needs login",
+  ok: "Signed in",
+  "needs-login": "Needs sign-in",
   unknown: "Unknown",
 };
 export const STATUS_TONE: Readonly<Record<AccountStatus, StatusTone>> = {
@@ -68,13 +72,17 @@ const mcpShareCopy = (share: AccountMcpShare): string => {
   const uses = `Uses ${share.count} MCP servers from your default account`;
   return share.dropped > 0 ? `${uses} · ${share.dropped} skipped` : uses;
 };
-const FAILED_COPY = "That did not work. Try again.";
+const FAILED_COPY = "That did not work. Check that Aftermath is connected, then try again.";
 const CREDENTIAL_WARNING =
-  "Not this account's login: the agent reported a credential from somewhere else.";
+  "Not this account's login: the agent reported a credential from somewhere else. Sign in again to give this account its own.";
 const RELINK_NOTE =
   "Re-link renames the file that replaced the link to <name>.aftermath-unlinked-<time> and links it again. Nothing is deleted.";
 const REMOVE_NOTE =
   "Chats keep their history; sending from them fails until you pick another account. Nothing in the config folder is deleted.";
+const NEEDS_SIGN_IN_NOTE = "Sign in to use this account: its own login opens in a terminal.";
+const READ_LOGIN_NOTE = "Press Check to see who is signed in.";
+const READING_LOGIN = "Reading the login…";
+const NO_PLAN_YET = "Plan left appears after its first turn.";
 
 const tagOf = (e: unknown): string | null =>
   typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : null;
@@ -90,28 +98,21 @@ export const failureCopy = (error: unknown): string => {
 
 /** `max` → `Max`; the CLI's plan names are lower-case words. */
 const planLabel = (plan: string): string => `${plan.charAt(0).toUpperCase()}${plan.slice(1)} plan`;
-const AUTH_METHOD_LABEL: Readonly<Record<string, string>> = {
-  "claude.ai": "Claude account",
-  api_key: "API key",
-  console: "Console account",
-};
 
-/** Who the account is logged in as: email, then organization, plan and login kind. */
+/** Who the account is signed in as, as the agent reports it: email, then organization and plan. */
 function AccountIdentityLine({ accountId, identity }: { accountId: string; identity: AccountIdentity }) {
-  const details = [
-    identity.orgName,
-    identity.plan === null ? null : planLabel(identity.plan),
-    identity.authMethod === null ? null : (AUTH_METHOD_LABEL[identity.authMethod] ?? identity.authMethod),
-  ].filter((d): d is string => d !== null);
+  const details = [identity.orgName, identity.plan === null ? null : planLabel(identity.plan)].filter(
+    (d): d is string => d !== null,
+  );
   return (
     <span data-testid={`account-identity-${accountId}`}>
-      <span data-testid={`account-email-${accountId}`}>{identity.email ?? "Logged in (no email reported)"}</span>
+      <span data-testid={`account-email-${accountId}`}>{identity.email ?? "Signed in (no email reported)"}</span>
       {details.length > 0 ? ` · ${details.join(" · ")}` : null}
     </span>
   );
 }
 
-/** A question in place of a row's actions: what happens, then the two answers. */
+/** A question in place of a card's actions: what happens, then the two answers. */
 function ConfirmCard({
   testId,
   question,
@@ -124,24 +125,45 @@ function ConfirmCard({
   readonly children: ReactNode;
 }) {
   return (
-    <Card data-testid={testId} className="gap-2 bg-surface-2 p-3">
+    <div data-testid={testId} className="flex w-full flex-col gap-2">
       <span className="text-ui-base font-medium text-text">{question}</span>
       <span className="text-ui-sm text-text-muted">{note}</span>
-      <div className="flex gap-2 pt-1">{children}</div>
-    </Card>
+      <div className="flex justify-end gap-2 pt-1">{children}</div>
+    </div>
+  );
+}
+
+/** The account's plan left with the shared meter (the sidebar chip's window), or why there is none. */
+function UsageLine({ accountId, usage, apiKey }: { accountId: string; usage: PlanChip | null; apiKey: boolean }) {
+  if (apiKey) return null;
+  if (usage === null) {
+    return (
+      <p data-testid={`account-usage-${accountId}`} data-has-data="false" className="text-ui-sm text-text-muted">
+        {NO_PLAN_YET}
+      </p>
+    );
+  }
+  const left = usage.windows.find((w) => w.window === usage.window)?.left ?? null;
+  return (
+    <div data-testid={`account-usage-${accountId}`} data-has-data="true" data-tone={usage.tone} className="flex flex-col gap-1.5">
+      <div className="flex items-baseline justify-between gap-3 text-ui-sm">
+        <span className="text-text-muted">Plan left</span>
+        <span className="tabular-nums text-text">{usage.text}</span>
+      </div>
+      {left === null ? null : <Meter value={left} tone={usage.tone} aria-label="Plan left" valueText={usage.text} />}
+    </div>
   );
 }
 
 type Mode = "view" | "confirm-remove" | "confirm-login";
 
 /**
- * Logging in again on a logged-in account replaces that account's login (the default account's is
+ * Signing in again on a signed-in account replaces that account's login (the default account's is
  * the owner's own `~/.claude` one): a second login belongs in a new account instead.
  */
 const RELOGIN_NOTE =
-  "Logging in again replaces this account's login. To use another login side by side, add another account below and log in there.";
+  "Signing in again replaces this account's login. To use another login side by side, add another account and sign in there.";
 
-/** One account: name, kind, status, default, setup links and its actions. */
 /** Shown while a Codex account is not logged in: the CLI may simply be missing. */
 const INSTALL_CLI_HINT = "Not installed yet? Runs `npm install -g @openai/codex` in a terminal; then Log in.";
 
@@ -228,13 +250,24 @@ function CodexApiKey({ accountId, onError }: { accountId: string; onError: (copy
   );
 }
 
-export const AccountRow = memo(function AccountRow({ account }: { readonly account: Account }) {
+/**
+ * One agent account as a card (UI 13): avatar with the agent's mark, name and who the agent says
+ * is signed in, how it signs in, the default marker, plan left, then Sign in again / Set default /
+ * Remove. Setup links and MCP sharing sit under it when they say something.
+ */
+export const AccountRow = memo(function AccountRow({
+  account,
+  usage = null,
+}: {
+  readonly account: Account;
+  readonly usage?: PlanChip | null;
+}) {
   const [mode, setMode] = useState<Mode>("view");
   const label = accountLabel(account);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  /** Runs one account call: its failure shows on the row, its success leaves the watch to update. */
+  /** Runs one account call: its failure shows on the card, its success leaves the watch to update. */
   const run = async (
     what: string,
     f: () => Promise<CallResult<unknown, unknown>>,
@@ -253,138 +286,157 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
   };
   const busy = pending !== null;
 
-  // A logged-in account whose login this server has not read yet (it keeps it in memory only, so
-  // after a restart): read it once, as Check would. Never for an account that needs a login.
+  // A signed-in account whose login this server has not read yet (it keeps it in memory only, so
+  // after a restart): read it once, as Check would. Never for an account that needs a sign-in.
   const autoChecked = useRef(false);
   useEffect(() => {
     if (autoChecked.current || account.status !== "ok" || account.identity !== null) return;
     autoChecked.current = true;
-    // Identity only: a failed background read never marks the account as needing a login.
+    // Identity only: a failed background read never marks the account as needing a sign-in.
     void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id, identityOnly: true })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mounted row
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mounted card
   }, [account.status, account.identity, account.id]);
 
   const avatarName = account.identity?.email ?? label;
+  const method = methodLabel(account.identity);
+  const apiKey = method === "API key";
+  const signedIn = account.status === "ok";
   return (
-    <div
+    <Card
       data-testid={`account-row-${account.id}`}
       data-account-id={account.id}
       data-default={account.isDefault ? "true" : "false"}
-      className="flex flex-col gap-3 px-4 py-3"
+      className="min-w-0"
     >
-      <ListItem
-        className="p-0"
-        icon={<AccountAvatar name={avatarName} seed={account.id} className="size-8 text-ui-xs" />}
-        title={
-          <span data-testid={`account-name-${account.id}`} className="font-medium">
-            {label}
-          </span>
-        }
-        // The provider leads the line, whatever else it says: once there is more than one kind,
-        // a logged-in row still says whose it is.
-        meta={
-          <>
-            <span data-testid={`account-kind-${account.id}`}>{ACCOUNT_KIND_INFO[account.kind].label}</span>
-            {account.identity !== null ? (
-              <>
-                {" · "}
-                <AccountIdentityLine accountId={account.id} identity={account.identity} />
-              </>
-            ) : account.status === "ok" ? (
-              pending === "check" ? (
-                " · Reading the login…"
-              ) : (
-                " · Press Check to see who is logged in."
-              )
-            ) : null}
-          </>
-        }
-        trailing={
-          <>
-            <StatusBadge
-              data-testid={`account-status-${account.id}`}
-              data-status={account.status}
-              tone={STATUS_TONE[account.status]}
-              dot
-            >
-              {STATUS_LABEL[account.status]}
-            </StatusBadge>
-            <label className="flex items-center gap-1.5 text-ui-sm text-text-muted">
-              <input
-                type="radio"
-                name={`account-default-${account.kind}`}
-                data-testid={`account-default-${account.id}`}
-                aria-label={`Use ${label} as the default ${account.kind} account`}
-                checked={account.isDefault}
-                disabled={busy}
-                onChange={() =>
-                  void run("default", () =>
-                    call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
-                  )
-                }
-                className="am-radio"
-              />
-              Default
-            </label>
-          </>
-        }
-      />
-
-      {account.credentialWarning ? (
-        <p data-testid={`account-warning-${account.id}`} className="pl-10 text-ui-sm text-status-warning">
-          {CREDENTIAL_WARNING}
-        </p>
-      ) : null}
-
-      {account.configDir !== null && account.mcpShare !== null ? (
-        <p
-          data-testid="account-mcp-share"
-          data-count={account.mcpShare.count}
-          data-reason={account.mcpShare.reason ?? undefined}
-          className="pl-10 text-ui-sm text-text-muted"
-        >
-          {mcpShareCopy(account.mcpShare)}
-        </p>
-      ) : null}
-
-      {account.shareSetup && account.links.length > 0 ? (
-        <ul className="flex flex-col gap-1.5 pl-10">
-          {account.links.map((link) => (
-            <li key={link.entry} className="flex items-center gap-2 text-ui-sm">
-              <span className="w-28 shrink-0 truncate font-mono text-text-muted">{link.entry}</span>
-              <StatusBadge
-                data-testid={`account-link-${account.id}-${link.entry}`}
-                data-state={link.state}
-                tone={link.state === "linked" ? "neutral" : "warning"}
-              >
-                {LINK_LABEL[link.state]}
-              </StatusBadge>
-              {link.state === "replaced" ? (
-                <Button
-                  data-testid={`account-relink-${account.id}-${link.entry}`}
-                  variant="secondary"
-                  size="xs"
-                  disabled={busy}
-                  onClick={() =>
-                    void run("relink", () =>
-                      call((c) => c.RelinkAccountSetup({ accountId: account.id, entry: link.entry })),
-                    )
-                  }
-                >
-                  Re-link
-                </Button>
+      <CardBody>
+        <ListItem
+          className="p-0"
+          icon={
+            <span className="relative flex size-10 shrink-0">
+              <AccountAvatar name={avatarName} seed={account.id} className="size-10 text-ui-sm" />
+              <AgentMark kind={account.kind} className="absolute -right-1 -bottom-1 size-5 ring-2 ring-surface" />
+            </span>
+          }
+          title={
+            <span className="flex min-w-0 items-center gap-2">
+              <span data-testid={`account-name-${account.id}`} className="truncate font-medium">
+                {label}
+              </span>
+              {account.isDefault ? (
+                <StatusBadge data-testid={`account-default-badge-${account.id}`} tone="info">
+                  Default
+                </StatusBadge>
               ) : null}
-            </li>
-          ))}
-          {account.links.some((l) => l.state === "replaced") ? (
-            <li className="text-ui-xs text-text-muted">{RELINK_NOTE}</li>
-          ) : null}
-        </ul>
-      ) : null}
+            </span>
+          }
+          // The agent leads the line, whatever else it says: with more than one agent, a signed-in
+          // card still says whose it is.
+          meta={
+            <>
+              <span data-testid={`account-kind-${account.id}`}>{ACCOUNT_KIND_INFO[account.kind].label}</span>
+              {account.identity !== null ? (
+                <>
+                  {" · "}
+                  <AccountIdentityLine accountId={account.id} identity={account.identity} />
+                </>
+              ) : signedIn ? (
+                ` · ${pending === "check" ? READING_LOGIN : READ_LOGIN_NOTE}`
+              ) : null}
+            </>
+          }
+          trailing={
+            <>
+              {method === null ? null : (
+                <StatusBadge data-testid={`account-method-${account.id}`} tone="neutral">
+                  <Icon name={apiKey ? "key" : "account"} size="sm" />
+                  {method}
+                </StatusBadge>
+              )}
+              <StatusBadge
+                data-testid={`account-status-${account.id}`}
+                data-status={account.status}
+                tone={STATUS_TONE[account.status]}
+                dot
+              >
+                {STATUS_LABEL[account.status]}
+              </StatusBadge>
+            </>
+          }
+        />
 
-      <div className="pl-10">
+        {signedIn ? (
+          <UsageLine accountId={account.id} usage={usage} apiKey={apiKey} />
+        ) : account.status === "needs-login" ? (
+          <p className="text-ui-sm text-status-warning">{NEEDS_SIGN_IN_NOTE}</p>
+        ) : null}
+
+        {account.credentialWarning ? (
+          <p data-testid={`account-warning-${account.id}`} className="text-ui-sm text-status-warning">
+            {CREDENTIAL_WARNING}
+          </p>
+        ) : null}
+
+        {account.configDir !== null && account.mcpShare !== null ? (
+          <p
+            data-testid="account-mcp-share"
+            data-count={account.mcpShare.count}
+            data-reason={account.mcpShare.reason ?? undefined}
+            className="text-ui-sm text-text-muted"
+          >
+            {mcpShareCopy(account.mcpShare)}
+          </p>
+        ) : null}
+
+        {account.shareSetup && account.links.length > 0 ? (
+          <ul className="flex flex-col gap-1.5">
+            {account.links.map((link) => (
+              <li key={link.entry} className="flex items-center gap-2 text-ui-sm">
+                <span className="w-28 shrink-0 truncate font-mono text-text-muted">{link.entry}</span>
+                <StatusBadge
+                  data-testid={`account-link-${account.id}-${link.entry}`}
+                  data-state={link.state}
+                  tone={link.state === "linked" ? "neutral" : "warning"}
+                >
+                  {LINK_LABEL[link.state]}
+                </StatusBadge>
+                {link.state === "replaced" ? (
+                  <Button
+                    data-testid={`account-relink-${account.id}-${link.entry}`}
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() =>
+                      void run("relink", () =>
+                        call((c) => c.RelinkAccountSetup({ accountId: account.id, entry: link.entry })),
+                      )
+                    }
+                  >
+                    Re-link
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+            {account.links.some((l) => l.state === "replaced") ? (
+              <li className="text-ui-xs text-text-muted">{RELINK_NOTE}</li>
+            ) : null}
+          </ul>
+        ) : null}
+
+        {account.kind === "codex" ? <CodexApiKey accountId={account.id} onError={setError} /> : null}
+
+        {error === null ? null : (
+          <p data-testid={`account-error-${account.id}`} role="alert" className="text-ui-sm text-status-danger">
+            {error}
+          </p>
+        )}
+      </CardBody>
+
+      <CardFooter className={mode === "view" ? "justify-start" : undefined}>
         {mode === "confirm-login" ? (
           <ConfirmCard testId={`account-login-confirm-${account.id}`} question={`Replace the login of "${label}"?`} note={RELOGIN_NOTE}>
+            <Button data-testid={`account-login-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
+              Cancel
+            </Button>
             <Button
               data-testid={`account-login-confirm-yes-${account.id}`}
               variant="default"
@@ -396,12 +448,12 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             >
               Replace login
             </Button>
-            <Button data-testid={`account-login-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
-              Cancel
-            </Button>
           </ConfirmCard>
         ) : mode === "confirm-remove" ? (
           <ConfirmCard testId={`account-remove-confirm-${account.id}`} question={`Remove "${label}"?`} note={REMOVE_NOTE}>
+            <Button data-testid={`account-remove-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
+              Cancel
+            </Button>
             <Button
               data-testid={`account-remove-confirm-yes-${account.id}`}
               variant="danger"
@@ -411,33 +463,22 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             >
               Remove account
             </Button>
-            <Button data-testid={`account-remove-cancel-${account.id}`} variant="secondary" size="sm" onClick={() => setMode("view")}>
-              Cancel
-            </Button>
           </ConfirmCard>
         ) : (
-          <div className="flex flex-wrap gap-2">
+          <>
             <Button
               data-testid={`account-login-${account.id}`}
-              variant="secondary"
+              variant={signedIn ? "secondary" : "default"}
               size="sm"
               onClick={() => {
-                // A logged-in account asks first: this would replace its login, not add one.
-                if (account.status === "ok") {
+                // A signed-in account asks first: this would replace its login, not add one.
+                if (signedIn) {
                   setError(null);
                   setMode("confirm-login");
                 } else openAccountTerminal(account.id, "login");
               }}
             >
-              Log in
-            </Button>
-            <Button
-              data-testid={`account-logout-${account.id}`}
-              variant="secondary"
-              size="sm"
-              onClick={() => openAccountTerminal(account.id, "logout")}
-            >
-              Log out
+              {signedIn ? "Sign in again" : "Sign in"}
             </Button>
             {account.kind === "codex" && account.status !== "ok" ? (
               <Button
@@ -450,15 +491,41 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
                 Install Codex CLI
               </Button>
             ) : null}
+            {account.isDefault ? null : (
+              <Button
+                data-testid={`account-default-${account.id}`}
+                aria-label={`Use ${label} as the default ${ACCOUNT_KIND_INFO[account.kind].label} account`}
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run("default", () =>
+                    call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
+                  )
+                }
+              >
+                Set default
+              </Button>
+            )}
             <Button
               data-testid={`account-check-${account.id}`}
-              variant="secondary"
+              variant="ghost"
               size="sm"
               disabled={busy}
               onClick={() => void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id })))}
             >
               {pending === "check" ? "Checking…" : "Check"}
             </Button>
+            {signedIn ? (
+              <Button
+                data-testid={`account-logout-${account.id}`}
+                variant="ghost"
+                size="sm"
+                onClick={() => openAccountTerminal(account.id, "logout")}
+              >
+                Sign out
+              </Button>
+            ) : null}
             {account.isDefault ? null : (
               <Button
                 data-testid={`account-remove-${account.id}`}
@@ -473,19 +540,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
                 Remove
               </Button>
             )}
-          </div>
+          </>
         )}
-      </div>
-      {account.kind === "codex" ? (
-        <div className="pl-10">
-          <CodexApiKey accountId={account.id} onError={setError} />
-        </div>
-      ) : null}
-      {error === null ? null : (
-        <p data-testid={`account-error-${account.id}`} role="alert" className="pl-10 text-ui-sm text-status-danger">
-          {error}
-        </p>
-      )}
-    </div>
+      </CardFooter>
+    </Card>
   );
 });

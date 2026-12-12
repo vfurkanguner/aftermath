@@ -1,16 +1,19 @@
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useMemo } from "react";
+import { HUE_TEXT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { StatusDot } from "@/components/ui/status";
 import { isActiveGoal, useBoardCard, useBoardSelect, useColumnIds, useDropIndicator, useGoalIds } from "@/data/board";
+import { cn } from "@/lib/utils";
 import { BoardCard } from "./board-card";
 import { useBoardActions } from "./board-context";
 import { COLUMN_ICON } from "./card-drawer/drawer-header";
 import { columnCountText, shownCount, toggleLane, useBoardFilter, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 import {
+  goalHue,
   goalNeedsYou,
   goalProgressOf,
   goalProgressText,
@@ -120,7 +123,7 @@ function GoalLaneTitle({ projectId, goalId }: { projectId: string; goalId: strin
         onClick={() => actions.openDrawer(goalId)}
         className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui-sm font-medium text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
       >
-        <Icon name="goal" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+        <Icon name="goal" size="sm" weight="fill" data-hue={goalHue(goalId)} className={cn("shrink-0", HUE_TEXT[goalHue(goalId)])} aria-hidden="true" />
         <span data-testid="lane-title" className="min-w-0 truncate">
           {goal.title}
         </span>

@@ -19,6 +19,8 @@ import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, 
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
+import { HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
+import { goalHue } from "./goal-view";
 import { riskChipText } from "./card-drawer/risk-view";
 import { PRIORITY_ICON, priorityTitle, showsPriority, TYPE_ICON, typeTitle } from "./card-drawer/fields-view";
 
@@ -290,17 +292,22 @@ export const CardStatusRow = memo(function CardStatusRow({
 
 /**
  * Goals 2: a child card's goal on its meta line, a small chip with the goal's title (truncated; the
- * whole title is its tooltip). Text only: it sits inside the card's handle, so it is no control.
+ * whole title is its tooltip). UI 12: tinted in the goal's hue (its parent card's), so a goal's
+ * cards read as one family across the columns; a click on it opens the goal (`BoardCard` routes the
+ * click: the chip sits inside the card's handle, so it is no control of its own; from the keyboard,
+ * the card's drawer has the same link, `drawer-goal-link`).
  */
 export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId: string }) {
   const goal = useBoardCard(projectId, goalId);
   if (goal === undefined) return null;
+  const hue = goalHue(goalId);
   return (
     <span
       data-testid="card-goal-chip"
       data-goal-id={goalId}
+      data-hue={hue}
       title={`Goal: ${goal.title}`}
-      className="inline-flex h-4 max-w-28 min-w-0 items-center gap-1 rounded-full bg-surface-2 px-1.5 text-text-muted"
+      className={cn("inline-flex h-4 max-w-28 min-w-0 cursor-pointer items-center gap-1 rounded-full px-1.5 hover:underline", HUE_TINT[hue], HUE_TEXT[hue])}
     >
       <Icon name="goal" size="auto" className="size-2.5 shrink-0" aria-hidden="true" />
       <span className="sr-only">Goal: </span>

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
+import { Illustration, type IllustrationName } from "@/components/ui/illustration";
 import { Stepper } from "@/components/ui/stepper";
 import { useAppSettings } from "@/data/accounts";
 import { call } from "@/data/connection";
@@ -20,6 +21,15 @@ import { AgentsStep, PhoneStep, ProjectStep, SignInStep, STEP_COPY, WelcomeStep 
  * the same step and a finished or skipped setup never comes back unless Settings → "Run setup
  * again" asks. An existing user (projects already there) is offered it once, never forced.
  */
+
+/** UI 9: each step's illustration (the agent account is an account to sign in, in its own hue). */
+const STEP_ILLUSTRATION: Readonly<Record<OnboardingStep, IllustrationName>> = {
+  welcome: "welcome",
+  agents: "signIn",
+  project: "emptyBoard",
+  "sign-in": "signIn",
+  phone: "phonePairing",
+};
 
 const NO_OPTIONS: SignInOptions = { account: false, ownerExists: false, accountLinked: false, accountConnected: false };
 const COPY_SKIP_ALL = "Skip setup";
@@ -184,9 +194,14 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
             current={step}
             done={prefs.finished}
           />
-          <div className="flex flex-col gap-1">
-            <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
-            <DialogDescription className="text-ui-base text-text-muted">{copy.description}</DialogDescription>
+          {/* UI 9: each step's illustration beside its words; one size for every step, so moving
+              on never shifts the layout, and left out on a narrow window instead of squeezing. */}
+          <div className="flex items-center gap-6">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
+              <DialogDescription className="text-ui-base text-text-muted">{copy.description}</DialogDescription>
+            </div>
+            <Illustration data-testid="onboarding-illustration" name={STEP_ILLUSTRATION[step]} hue={step === "agents" ? "violet" : undefined} size="sm" className="max-sm:hidden" />
           </div>
         </header>
         {/* `key`: each step starts scrolled to the top, with its own state. */}

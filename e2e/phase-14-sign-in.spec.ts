@@ -70,7 +70,7 @@ import { send } from "./helpers/project";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
-const SECTION_TITLE = "Sign-in";
+const SECTION_TITLE = "Your Aftermath account";
 /** `apps/desktop/src/keychain.ts` `RETIRED_FILES`: deleted at launch. */
 const RETIRED_KEYCHAIN_FILES = [...["apple", "google"].map((p) => `${p}-client.bin`), "email-sender.bin"];
 
@@ -96,6 +96,8 @@ const signInSection = async (page: Page): Promise<Locator> => {
   const section = panel.getByTestId("settings-sign-in");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
+  // UI 13: the section also points to this Mac's devices (the Remote access tab).
+  await expect(section.getByTestId("sign-in-devices")).toBeVisible();
   return section;
 };
 
@@ -455,7 +457,21 @@ const readySignIn = async (inst: Instance): Promise<Locator> => {
   await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
   await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
+  await expectSignedOutEmptyState(section);
   return section;
+};
+
+/**
+ * UI 13: signed out with nothing under way, the section is an empty state with the UI 8 sign-in
+ * drawing, holding the account line and the Sign in button.
+ */
+const expectSignedOutEmptyState = async (section: Locator): Promise<Locator> => {
+  const empty = section.locator('[data-slot="empty-state"]');
+  await expect(empty).toBeVisible({ timeout: UI_MS });
+  await expect(empty.locator('[data-slot="illustration"][data-illustration="signIn"]')).toBeVisible();
+  await expect(empty.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await expect(empty.getByTestId("sign-in-aftermath")).toBeVisible();
+  return empty;
 };
 
 /** Clicks `Sign in` (the Aftermath account), checks the pending copy and returns the captured begin URL. */
@@ -677,6 +693,9 @@ test("signin-abandoned", async () => {
   await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: SHORT_ATTEMPT_TTL_MS + UI_MS });
   const expiredAfterMs = Date.now() - pendingSince;
   await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
+  // UI 13: the failure reads inside the signed-out empty state, beside the Sign in that retries it.
+  const empty = await expectSignedOutEmptyState(section);
+  await expect(empty.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH);
   await screenshot(a.page, t, "expired");
   // The ceremony finishes at the issuer after the attempt died: it binds nothing.
   issuer!.setNextLogin("owner");

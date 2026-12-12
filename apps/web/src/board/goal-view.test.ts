@@ -14,7 +14,16 @@ import {
   laneOf,
   NO_GOAL_LANE,
   splitGoals,
+  COLUMN_HUE,
+  goalHue,
+  goalsInColumn,
+  moreSubtasksText,
+  parentMatches,
+  SUBTASKS_SHOWN,
+  subtaskIds,
+  visibleSubtasks,
 } from "./goal-view";
+import { HUES } from "@/components/ui/hue";
 
 /* Goals 2: what the strip, the lanes, the goal drawer and the needs-you rows say. */
 
@@ -91,4 +100,55 @@ test("Follow-ups 5.3: a card whose goal has no lane (archived) is shown, and dra
   expect(shownLaneOf({ parentId: "g1" }, isLane)).toBe("g1");
   expect(shownLaneOf({ parentId: "archived" }, isLane)).toBe(NO_GOAL_LANE);
   expect(shownLaneOf({ parentId: undefined }, isLane)).toBe(NO_GOAL_LANE);
+});
+
+/* UI 12: parent cards on the board. */
+describe("parent cards", () => {
+  test("a goal's hue is fixed by its id and is one of the palette's", () => {
+    expect(goalHue("goal-1")).toBe(goalHue("goal-1"));
+    expect(HUES).toContain(goalHue("goal-1"));
+  });
+
+  test("each column has its own hue, none of them red", () => {
+    const hues = Object.values(COLUMN_HUE);
+    expect(new Set(hues).size).toBe(hues.length);
+    expect(hues).not.toContain("red");
+  });
+
+  test("a goal sits in the column its cards put it in", () => {
+    const cards = new Map([
+      ["g1", goal("g1", "in_progress", 1, 3)],
+      ["g2", goal("g2", "backlog", 0, 0)],
+      ["g3", goal("g3", "in_progress", 0, 1)],
+    ]);
+    expect(goalsInColumn(["g1", "g2", "g3"], "in_progress", (id) => cards.get(id))).toEqual(["g1", "g3"]);
+    expect(goalsInColumn(["g1", "g2", "g3"], "backlog", (id) => cards.get(id))).toEqual(["g2"]);
+    expect(goalsInColumn(["g1", "gone"], "done", (id) => cards.get(id))).toEqual([]);
+  });
+
+  test("the subtasks leave out archived cards and cards not known yet", () => {
+    const cards = new Map([
+      ["a", make("a", { column: "todo" })],
+      ["b", make("b", { column: "backlog", badge: "cancelled" })],
+      ["c", make("c", { column: "done" })],
+    ]);
+    expect(subtaskIds(["a", "b", "c", "x"], (id) => cards.get(id))).toEqual(["a", "c"]);
+  });
+
+  test("a long list folds to the first few behind +N more; expanded it shows all", () => {
+    const ids = Array.from({ length: SUBTASKS_SHOWN + 3 }, (_, i) => `c${i}`);
+    expect(visibleSubtasks(ids, false)).toEqual({ shown: ids.slice(0, SUBTASKS_SHOWN), more: 3 });
+    expect(visibleSubtasks(ids, true)).toEqual({ shown: ids, more: 0 });
+    expect(visibleSubtasks(ids.slice(0, SUBTASKS_SHOWN), false)).toEqual({ shown: ids.slice(0, SUBTASKS_SHOWN), more: 0 });
+    expect(moreSubtasksText(3)).toBe("+3 more");
+  });
+
+  test("the filters: the goal filter keeps its own goal; the text matches the goal or a subtask", () => {
+    expect(parentMatches("g1", "Ship checkout", ["design"], "", null)).toBe(true);
+    expect(parentMatches("g1", "Ship checkout", ["design"], "", "g2")).toBe(false);
+    expect(parentMatches("g1", "Ship checkout", ["design"], "", "g1")).toBe(true);
+    expect(parentMatches("g1", "Ship checkout", ["design"], "CHECK", null)).toBe(true);
+    expect(parentMatches("g1", "Ship checkout", ["Design the form"], "form", null)).toBe(true);
+    expect(parentMatches("g1", "Ship checkout", ["design"], "billing", null)).toBe(false);
+  });
 });
