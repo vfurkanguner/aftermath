@@ -112,6 +112,24 @@ test("names: shell, Aftermath and credential names are refused, ANTHROPIC_API_KE
   }
 });
 
+test("the BYOK key is a secret only: refused as a plain var, and never in a grantee's turn", async () => {
+  const result = await boot(({ sql, projectId }) =>
+    Effect.gen(function* () {
+      const env = makeEnvironmentsService({ sql, sealer: sealer() });
+      const refused = yield* env.set(projectId, { vars: { ANTHROPIC_API_KEY: "sk-owner" } }).pipe(Effect.flip);
+      // A row written before vars refused it (or by hand): a grantee's turn still never gets it.
+      yield* sql`INSERT INTO project_environments (project_id, setup_script, runtimes_json, vars_json, secrets_sealed_json, last_setup_json, updated_at)
+        VALUES (${projectId}, '', '{}', ${JSON.stringify({ ANTHROPIC_API_KEY: "sk-owner", LOG_LEVEL: "debug" })}, '{}', NULL, 1)
+        ON CONFLICT (project_id) DO UPDATE SET vars_json = excluded.vars_json`;
+      const grantee = yield* env.turnEnv(projectId, { secrets: false });
+      return { refused, grantee };
+    }),
+  );
+  expect(JSON.stringify(result.refused)).toContain("vars.ANTHROPIC_API_KEY");
+  expect(JSON.stringify(result.refused)).not.toContain("sk-owner");
+  expect(result.grantee).toEqual({ LOG_LEVEL: "debug" });
+});
+
 test("a refused change writes nothing and names the field, never the value", async () => {
   const result = await boot(({ sql, projectId }) =>
     Effect.gen(function* () {

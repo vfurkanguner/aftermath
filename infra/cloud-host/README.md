@@ -119,7 +119,9 @@ login above is for an own server only.
 A managed host gets `AFTERMATH_CONTROL_TOKEN` from the control plane (a provider secret). The
 entry takes it out of the environment at once (nothing it starts inherits it) and, with
 `AFTERMATH_AUTH_URL` set, reports to `POST /cloud/host/heartbeat` about once a minute: whether a
-turn or card run is running here, and the next scheduled task's time. The control plane puts the
+turn or card run is running here or a person is using it (a remote call is live, e.g. an
+open window's watch streams, or one ended in the last 5 minutes), and the next scheduled task's
+time. The control plane puts the
 host to sleep after its idle minutes and wakes it for that schedule. Health only: no code, chats
 or keys. Without the token (a Mac, an own server) nothing is reported.
 `packages/server/src/cloud-host/`.
@@ -163,7 +165,9 @@ Names must match `[A-Za-z_][A-Za-z0-9_]*`. These names are refused:
 
 The adapter refuses to start an agent with a stripped name in its env, so a project that set one
 would never run. The exception is `ANTHROPIC_API_KEY`: set as a secret, it is the project's BYOK key
-and the agent uses it in place of the account's login. Runtime tool names must match
+and the agent uses it in place of the account's login. It is refused as a plain variable
+(plain variables reach a remote grantee's turns; the owner's key must not), and a grantee's turn
+never gets it. Runtime tool names must match
 `[a-z0-9_-]{1,32}`, and versions must match `[A-Za-z0-9._+-]{1,32}`.
 
 ## Sandbox

@@ -30,6 +30,8 @@ import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-man
 import { makeCloudGate } from "./machines/cloud-gate.js";
 import { makeControlClient, startHeartbeat } from "./cloud-host/control-client.js";
 import { controlToken } from "./cloud-host/control-token.js";
+import { hostActive } from "./cloud-host/activity.js";
+import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
@@ -908,7 +910,7 @@ export const startServer = (
         token: hostControlToken,
         activity: async () => {
           const next = await Effect.runPromise(nextScheduled);
-          return { active: (machines.localActivity()?.running ?? 0) > 0, nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+          return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         log: (line) => console.error(line),
       });

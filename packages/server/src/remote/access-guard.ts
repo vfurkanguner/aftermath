@@ -14,7 +14,7 @@ import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
-import { recordAccessCheck } from "./remote-stats.js";
+import { recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
 export { Caller, type CallerValue, currentRemote, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
@@ -95,6 +95,8 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void, stillGranted: Effect.Effect<boolean> = Effect.succeed(true)) =>
           Effect.scoped(
             Effect.gen(function* () {
+              // Cloud 3: a person using this host remotely (the heartbeat's `active`).
+              yield* Effect.acquireRelease(Effect.sync(() => remoteCallOpened()), () => Effect.sync(() => remoteCallClosed()));
               const removed = yield* Deferred.make<void>();
               yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
               const accessRemoved = new AccessRemoved({ projectId: scope });

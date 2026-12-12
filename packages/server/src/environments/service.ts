@@ -12,7 +12,7 @@ import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import * as Projects from "../db/projects.js";
 import { shellEnv } from "../terminal/env.js";
-import { changeProblem, type EnvironmentChange, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
+import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
 
 /*
  * Project environments (cloud spec 2026-12-11, UX decision 2), per project on this machine:
@@ -33,6 +33,10 @@ import { changeProblem, type EnvironmentChange, maskSecrets, runtimeEnv, tailByt
 const log = (line: string) => Effect.sync(() => console.error(`[environments] ${line}`));
 
 /** A setup run's longest time before it is killed. */
+
+/** A grantee's turn never gets the BYOK key, even from a row stored before vars refused it. */
+const withoutKey = (vars: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(vars).filter(([name]) => name !== BYOK_ENV_NAME));
 export const SETUP_TIMEOUT_MS = 30 * 60_000;
 /** Raw output kept while running: the stored tail plus room to mask a secret cut at the edge. */
 const RAW_TAIL_BYTES = SETUP_OUTPUT_TAIL_BYTES + 4 * ENV_VALUE_MAX_CHARS;
@@ -303,7 +307,7 @@ export const makeEnvironmentsService = (config: EnvironmentsConfig): Environment
 
   const turnEnv: EnvironmentsService["turnEnv"] = (projectId, opts) =>
     read(projectId).pipe(
-      Effect.flatMap((s) => (opts.secrets ? openSecrets(s).pipe(Effect.map((secrets) => ({ ...s.vars, ...secrets }))) : Effect.succeed({ ...s.vars }))),
+      Effect.flatMap((s) => (opts.secrets ? openSecrets(s).pipe(Effect.map((secrets) => ({ ...s.vars, ...secrets }))) : Effect.succeed(withoutKey(s.vars)))),
       Effect.catchCause(() => log("a project environment did not read; the turn runs without it").pipe(Effect.as({}))),
     );
 

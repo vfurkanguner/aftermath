@@ -116,3 +116,23 @@ describe("Cloud 3: the host's control client", () => {
     expect(seen[0]).toEqual({ active: true, nextWakeAt: null });
   });
 });
+
+describe("Cloud 3: a host is in use while a person is connected", () => {
+  test("running work, a live remote call, or a remote call in the last 5 minutes count; otherwise idle", async () => {
+    const { hostActive, RECENT_USE_MS } = await import("./activity.js");
+    const { remoteCallClosed, remoteCallOpened, remotePresence } = await import("../remote/remote-stats.js");
+    const now = 10_000_000;
+    expect(hostActive({ running: 1 }, { liveCalls: 0, lastCallAt: 0 }, now)).toBe(true);
+    expect(hostActive({ running: 0 }, { liveCalls: 0, lastCallAt: 0 }, now)).toBe(false);
+    expect(hostActive(undefined, { liveCalls: 2, lastCallAt: now - 3 * RECENT_USE_MS }, now)).toBe(true);
+    expect(hostActive(undefined, { liveCalls: 0, lastCallAt: now - RECENT_USE_MS + 1 }, now)).toBe(true);
+    expect(hostActive(undefined, { liveCalls: 0, lastCallAt: now - RECENT_USE_MS }, now)).toBe(false);
+
+    // An open window's stream counts while it lives, and its end is the last use.
+    remoteCallOpened(now);
+    expect(remotePresence()).toEqual({ liveCalls: 1, lastCallAt: now });
+    remoteCallClosed(now + 60_000);
+    remoteCallClosed(now + 60_000);
+    expect(remotePresence()).toEqual({ liveCalls: 0, lastCallAt: now + 60_000 });
+  });
+});

@@ -34,6 +34,13 @@ export const envNameProblem = (name: string): string | null => {
   return null;
 };
 
+/**
+ * Why a plain variable's name is refused: every `envNameProblem`, and the BYOK key too. A key is
+ * a secret: plain vars reach a remote grantee's turns, and the owner's key must never.
+ */
+export const varNameProblem = (name: string): string | null =>
+  name === BYOK_ENV_NAME ? "an API key is a secret: set it as a secret, not a variable" : envNameProblem(name);
+
 /** Why a value is refused, or `null`. */
 export const envValueProblem = (value: string): string | null => {
   if (value.length > ENV_VALUE_MAX_CHARS) return "too long";
@@ -80,7 +87,7 @@ export const changeProblem = (
   }
   if (change.vars !== undefined) {
     for (const [name, value] of Object.entries(change.vars)) {
-      if (envNameProblem(name) !== null || envValueProblem(value) !== null) return { detail: `vars.${safeLabel(name)}` };
+      if (varNameProblem(name) !== null || envValueProblem(value) !== null) return { detail: `vars.${safeLabel(name)}` };
     }
   }
   if (change.secrets !== undefined) {
