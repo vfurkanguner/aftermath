@@ -168,14 +168,14 @@ describe("Codex adapter against a fake app-server", () => {
     // A folder the owner allowed since: in the profile of the next resume.
     await collect(
       adapter.startTurn(
-        ctxOf({ turnId: "turn-c", resumeSessionId: "codex-thread-1", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: [], allowRead: [] } }),
+        ctxOf({ turnId: "turn-c", resumeSessionId: "codex-thread-1", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: ["/home/.ssh"], allowRead: [] } }),
       ),
     );
     const widened = server.requests("thread/resume")[1]?.params as { config: { permissions: { aftermath: { filesystem: Record<string, string> } } } };
     expect(widened.config.permissions.aftermath.filesystem["/extra"]).toBe("write");
     expect(server.spawns).toHaveLength(3);
     // Only the model changes: turn/start carries it, the child and thread are kept.
-    await collect(adapter.startTurn(ctxOf({ turnId: "turn-d", resumeSessionId: "codex-thread-1", model: "gpt-5.5", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: [], allowRead: [] } })));
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-d", resumeSessionId: "codex-thread-1", model: "gpt-5.5", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: ["/home/.ssh"], allowRead: [] } })));
     expect(server.spawns).toHaveLength(3);
     expect(server.requests("turn/start").at(-1)?.params).toMatchObject({ model: "gpt-5.5" });
   });
@@ -359,7 +359,7 @@ describe("Codex adapter: what the gate sees, and the sandbox failing closed", ()
         if (changes !== null) {
           server.notify("item/started", { ...base, item: { type: "fileChange", id: "f1", changes: changes.map((path) => ({ path })) } });
         }
-        decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1", grantRoot: "/repo" }));
+        decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1", grantRoot: null }));
         server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
       });
       return { turn: { id: "codex-turn-1" } };
@@ -450,6 +450,94 @@ describe("Codex adapter: what the gate sees, and the sandbox failing closed", ()
     expect(free.at(-1)).toEqual({ type: "turn-completed" });
     expect(legacy.requests("thread/start")[0]?.params).toMatchObject({ sandbox: "danger-full-access" });
     expect(legacy.requests("thread/start")[0]?.params).not.toHaveProperty("permissions");
+  });
+});
+
+describe("Codex adapter: a sandboxed turn never escalates out of its sandbox", () => {
+  /** A turn that asks one approval (`method`, `params`) and completes; `decisions` gets the answer. */
+  const askTurn = (server: FakeAppServer, method: string, params: Record<string, unknown>, decisions: unknown[]) =>
+    server.on("turn/start", () => {
+      later(async () => {
+        const base = { threadId: "codex-thread-1", turnId: "codex-turn-1" };
+        server.notify("item/started", { ...base, item: { type: "fileChange", id: "f1", changes: [{ path: "/repo/a.ts" }] } });
+        decisions.push(await server.ask(method, { ...base, ...params }));
+        server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } });
+      });
+      return { turn: { id: "codex-turn-1" } };
+    });
+
+  test("extra permissions, a network host, terminal input or a write root are declined even when the gate would allow", async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["item/commandExecution/requestApproval", { itemId: "c1", command: "cat ~/.ssh/id_rsa", cwd: "/repo", additionalPermissions: { fileSystem: { read: ["/home/.ssh"] } } }],
+      ["item/commandExecution/requestApproval", { itemId: "c2", command: "curl x", cwd: "/repo", networkApprovalContext: { host: "evil.test", protocol: "https" } }],
+      ["item/commandExecution/requestApproval", { itemId: "c3", command: "y", cwd: "/repo", kind: "writeStdin" }],
+      ["item/commandExecution/requestApproval", { itemId: "c4", command: "rm -rf /", cwd: "/repo", kind: "humanCommand" }],
+      ["item/fileChange/requestApproval", { itemId: "f1", grantRoot: "/" }],
+    ];
+    for (const [method, params] of cases) {
+      const server = new FakeAppServer();
+      const decisions: unknown[] = [];
+      askTurn(server, method, params, decisions);
+      const asks: ToolAsk[] = [];
+      // Auto mode inside the cwd: the gate allows every ask it is shown.
+      await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf({}, asks, "allow")));
+      expect(decisions, String(params["itemId"])).toEqual([{ decision: "decline" }]);
+      expect(asks, String(params["itemId"])).toEqual([]);
+    }
+  });
+
+  test("a plain command still reaches the gate; an unsandboxed turn may be asked for more (nothing to escape)", async () => {
+    const plain = new FakeAppServer();
+    const plainDecisions: unknown[] = [];
+    askTurn(plain, "item/commandExecution/requestApproval", { itemId: "c1", command: "ls", cwd: "/repo", kind: "command", additionalPermissions: null, networkApprovalContext: null }, plainDecisions);
+    const asks: ToolAsk[] = [];
+    await collect(makeCodexAdapter({ spawnServer: plain.spawn, baseEnv: {} }).startTurn(ctxOf({}, asks)));
+    expect(plainDecisions).toEqual([{ decision: "accept" }]);
+    expect(asks.map((a) => a.toolName)).toEqual(["Bash"]);
+
+    const open = new FakeAppServer();
+    const openDecisions: unknown[] = [];
+    askTurn(open, "item/commandExecution/requestApproval", { itemId: "c2", command: "curl x", cwd: "/repo", networkApprovalContext: { host: "example.com", protocol: "https" } }, openDecisions);
+    await collect(makeCodexAdapter({ spawnServer: open.spawn, baseEnv: {} }).startTurn(ctxOf({ sandbox: null })));
+    expect(openDecisions).toEqual([{ decision: "accept" }]);
+  });
+
+  test("a sandboxed turn that denies no reads never starts (Codex would retry a denied command unsandboxed)", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const exit = await Effect.runPromiseExit(
+      Stream.runCollect(
+        makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(
+          ctxOf({ sandbox: { allowWrite: ["/repo"], denyWrite: [], denyRead: [], allowRead: [] } }),
+        ),
+      ),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(JSON.stringify(exit)).toContain("sandbox-unavailable");
+    expect(server.requests("thread/start")).toHaveLength(0);
+  });
+});
+
+describe("Codex adapter: a stop pressed while the turn is starting", () => {
+  test("is kept: the turn is never sent and its stream ends", async () => {
+    const server = happyTurn(new FakeAppServer());
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    // A slow thread start (a cold app-server, a long resume).
+    server.on("thread/start", async (params) => {
+      await gate;
+      return { thread: { id: "codex-thread-1" }, ...activeProfile(params) };
+    });
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    const done = collect(adapter.startTurn(ctxOf()));
+    await new Promise((r) => setTimeout(r, 10));
+    await Effect.runPromise(adapter.interrupt("t1"));
+    release();
+    const events = await done;
+    expect(server.requests("turn/start")).toHaveLength(0);
+    expect(events.map((e) => e.type)).toEqual(["session"]);
+    // The next turn of the thread is not stopped by it.
+    const next = await collect(adapter.startTurn(ctxOf({ turnId: "turn-b" })));
+    expect(next.at(-1)).toEqual({ type: "turn-completed" });
   });
 });
 

@@ -113,11 +113,13 @@ export class FakeAppServer {
       this.emit({ jsonrpc: "2.0", id, error: { code: -32601, message: `no handler for ${message.method}` } });
       return;
     }
-    try {
-      const result = handler(message.params, this);
-      this.emit({ jsonrpc: "2.0", id, result });
-    } catch (error) {
-      this.emit({ jsonrpc: "2.0", id, error: { code: -32000, message: error instanceof Error ? error.message : "error" } });
-    }
+    // A handler may answer later (a promise: a slow thread start).
+    void Promise.resolve()
+      .then(() => handler(message.params, this))
+      .then(
+        (result) => this.emit({ jsonrpc: "2.0", id, result }),
+        (error: unknown) =>
+          this.emit({ jsonrpc: "2.0", id, error: { code: -32000, message: error instanceof Error ? error.message : "error" } }),
+      );
   }
 }

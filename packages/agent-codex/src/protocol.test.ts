@@ -169,6 +169,12 @@ describe(`the adapter speaks the generated app-server protocol (${schema.codexVe
     expect(propsOf(schema.requests["FileChangeRequestApprovalParams"]!)).toEqual(
       expect.arrayContaining(["threadId", "turnId", "itemId", "reason", "grantRoot"]),
     );
+    // The escalation fields a sandboxed turn declines (`commandEscalation`, `fileChangeEscalation`).
+    const command = schema.requests["CommandExecutionRequestApprovalParams"]!;
+    expect(propsOf(command)).toEqual(expect.arrayContaining(["additionalPermissions", "networkApprovalContext", "kind"]));
+    expect(enumValues(command.definitions["CommandExecutionApprovalKind"]!)).toEqual(
+      expect.arrayContaining(["command", "writeStdin", "humanCommand"]),
+    );
     expect(decisionEnum("CommandExecutionRequestApprovalResponse")).toEqual(expect.arrayContaining(["accept", "decline"]));
     expect(decisionEnum("FileChangeRequestApprovalResponse")).toEqual(expect.arrayContaining(["accept", "decline"]));
   });

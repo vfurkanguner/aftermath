@@ -89,6 +89,30 @@ export const codexPolicy = (ctx: Pick<TurnContext, "planMode" | "sandbox" | "dis
     : { approvalPolicy: "untrusted", legacy: { sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } } };
 };
 
+const present = (value: unknown): boolean =>
+  value !== undefined && value !== null && !(isRecord(value) && Object.values(value).every((v) => v === undefined || v === null));
+
+/**
+ * What in a command approval asks to go beyond the turn's sandbox, or null for a plain command:
+ * extra filesystem or network permissions (`additionalPermissions`), a managed-network prompt
+ * (`networkApprovalContext`), or a kind that is not a command (input to a running terminal, a
+ * human checkpoint). Schema: codex-cli 0.177.3 `CommandExecutionRequestApprovalParams`.
+ */
+export const commandEscalation = (params: unknown): string | null => {
+  if (!isRecord(params)) return "malformed";
+  if (present(params["additionalPermissions"])) return "additionalPermissions";
+  if (present(params["networkApprovalContext"])) return "networkApprovalContext";
+  const kind = params["kind"];
+  if (kind !== undefined && kind !== null && kind !== "command") return `kind:${String(kind)}`;
+  return null;
+};
+
+/** A file change approval asking to write under a root for the rest of the session (`grantRoot`). */
+export const fileChangeEscalation = (params: unknown): string | null => {
+  if (!isRecord(params)) return "malformed";
+  return present(params["grantRoot"]) ? "grantRoot" : null;
+};
+
 /** A command approval as the gate reads it: a `Bash` call. */
 export const commandAsk = (params: CommandApprovalParams) => ({
   toolCallId: params.itemId,

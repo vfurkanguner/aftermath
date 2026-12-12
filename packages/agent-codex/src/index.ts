@@ -30,7 +30,16 @@ import {
   type TurnContext,
 } from "@aftermath/contracts";
 import { Effect, type Schema, Stream } from "effect";
-import { CODEX_PROFILE, codexPolicy, commandAsk, fileChangeAsk, rateLimitSignals, TurnMapper } from "./map.js";
+import {
+  CODEX_PROFILE,
+  codexPolicy,
+  commandAsk,
+  commandEscalation,
+  fileChangeAsk,
+  fileChangeEscalation,
+  rateLimitSignals,
+  TurnMapper,
+} from "./map.js";
 import {
   type ApprovalDecision,
   CLIENT_NAME,
@@ -152,6 +161,8 @@ const defaultSpawn = (req: SpawnRequest): CodexChild => {
 export const MIN_PROFILE_VERSION: ReadonlyArray<number> = [0, 138, 0];
 export const CODEX_TOO_OLD_MESSAGE =
   "This Codex is too old to run a sandboxed turn (it needs 0.138 or later for permission profiles). Update the Codex CLI, or turn the sandbox off for this chat.";
+export const CODEX_NO_READ_DENIES_MESSAGE =
+  "This turn's sandbox denies no reads, so Codex could re-run a denied command outside it. The turn was not started.";
 export const CODEX_SANDBOX_MISMATCH_MESSAGE =
   "Codex did not apply this turn's sandbox (for example, a sandbox_mode in your Codex config.toml wins over it). Remove sandbox_mode there, or turn the sandbox off for this chat.";
 
@@ -400,12 +411,19 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     session.client.onRequest(async (method, params) => {
       const turn = session.turn;
       if (turn === null || !isRecord(params)) return { decision: "decline" satisfies ApprovalDecision };
+      // C0 §2: a sandboxed turn's command runs inside its profile or not at all. A request to widen
+      // it (more permissions, a network host, a write root, input to a terminal, a human
+      // checkpoint) is declined before the gate sees it: the gate's ask is a plain Bash or Edit,
+      // which auto mode allows inside the cwd, so it must never stand for an escalation.
+      const sandboxed = codexPolicy(turn.ctx).profile !== undefined;
       if (method === COMMAND_APPROVAL) {
+        if (sandboxed && commandEscalation(params) !== null) return { decision: "decline" satisfies ApprovalDecision };
         const outcome = await Effect.runPromise(turn.ctx.approve(commandAsk(params as unknown as CommandApprovalParams)));
         return { decision: decisionOf(outcome) };
       }
       if (method === FILE_CHANGE_APPROVAL) {
         const p = params as unknown as FileChangeApprovalParams;
+        if (sandboxed && fileChangeEscalation(params) !== null) return { decision: "decline" satisfies ApprovalDecision };
         const paths = pendingPaths.get(p.itemId) ?? [];
         // Paths unknown (no `item/started` for it yet): nothing the gate could classify. Refused.
         if (paths.length === 0) return { decision: "decline" satisfies ApprovalDecision };
@@ -446,12 +464,22 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     return { allow: false, message: typeof outcome === "object" && "denyMessage" in outcome ? outcome.denyMessage : "The user denied this tool call." };
   };
 
+  /**
+   * Threads whose turn is starting (connecting, starting or resuming its Codex thread) and a stop
+   * that arrived meanwhile: the turn is then never sent (`turn/start`), its stream just ends.
+   */
+  const starting = new Set<string>();
+  const stopped = new Set<string>();
+
   /** The paths a file change item touches (from its `item/started`), for its approval's ask. */
   const pendingPaths = new Map<string, ReadonlyArray<string>>();
 
   const runTurn = (ctx: TurnContext): AsyncIterable<AgentEvent> => {
     const feed = new Feed<AgentEvent>();
     const started = Date.now();
+    // A stop recorded for an earlier turn of this thread is not this turn's.
+    stopped.delete(ctx.threadId);
+    starting.add(ctx.threadId);
     void (async () => {
       const key = opts.apiKey === undefined ? null : await opts.apiKey(ctx.account);
       const env = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
@@ -501,6 +529,15 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (policy.profile !== undefined && !versionAtLeast(versions.get(s.client) ?? null, MIN_PROFILE_VERSION)) {
         closeSession(ctx.threadId);
         throw new AgentError({ message: CODEX_TOO_OLD_MESSAGE, reason: "sandbox-unavailable" });
+      }
+      // Codex retries a sandbox-denied command without the sandbox (asking first, or not at all
+      // when the first run was approved) unless the profile denies reads: then it refuses the
+      // retry (codex-rs tools/orchestrator.rs, `has_denied_reads`; a network retry keeps the
+      // sandbox). Aftermath's sandboxed turns always deny the credential reads; one that does not
+      // could be escalated out of its sandbox, so it never runs.
+      if (policy.profile !== undefined && (ctx.sandbox?.denyRead.length ?? 0) === 0) {
+        closeSession(ctx.threadId);
+        throw new AgentError({ message: CODEX_NO_READ_DENIES_MESSAGE, reason: "sandbox-unavailable" });
       }
       const bridged = s.bridge === null ? {} : s.bridge.config((ctx.turnToolServers ?? []).map((t) => t.name));
       const params = threadParams(ctx, bridged, key !== null);
@@ -570,6 +607,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         turn.end();
       };
       s.turn = turn;
+      starting.delete(ctx.threadId);
+      // Stopped while the turn was starting: nothing is sent, the stream ends as a stopped turn's.
+      if (stopped.delete(ctx.threadId)) {
+        turn.end();
+        return;
+      }
       const request: TurnStartParams = {
         threadId: codexThreadId,
         input: turnInput(ctx),
@@ -582,6 +625,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (typeof result?.turn?.id === "string") turn.codexTurnId = result.turn.id;
       if (turn.interrupted) await interruptTurn(s, turn);
     })().catch((error: unknown) => {
+      starting.delete(ctx.threadId);
+      stopped.delete(ctx.threadId);
       const session = sessions.get(ctx.threadId);
       if (session?.turn !== undefined && session.turn !== null && session.turn.ctx === ctx) session.turn = null;
       if (ctx.cardTurn === true) void opts.endProcessTree?.(ctx.threadId);
@@ -641,7 +686,11 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     interrupt: (threadId) =>
       Effect.promise(async () => {
         const session = sessions.get(threadId);
-        if (session?.turn === null || session?.turn === undefined) return;
+        if (session?.turn === null || session?.turn === undefined) {
+          // A turn still starting (a cold app-server, a slow resume): its stop is kept for it.
+          if (starting.has(threadId)) stopped.add(threadId);
+          return;
+        }
         await interruptTurn(session, session.turn);
       }),
     closeThread: closeSession,
