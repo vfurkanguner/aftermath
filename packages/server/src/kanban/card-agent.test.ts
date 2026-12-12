@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AccountInvalid, DEFAULT_MODEL_ID } from "@aftermath/contracts";
+import { AccountInvalid, DEFAULT_MODEL_ID, NotFound } from "@aftermath/contracts";
 import { Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -13,6 +13,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { TerminalService } from "../terminal/terminal-service.js";
+import { parseDefaultAgent, parseReviewAgent, reviewAgentFor } from "./board-agents.js";
 import { BoardService, boardServiceLayer } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
 
@@ -128,6 +129,48 @@ describe("a card's agent: Claude or Codex", () => {
         const card = yield* board.create({ projectId, title: "t", column: "backlog" });
         const error = yield* Effect.flip(board.update({ cardId: card.id, agent: "codex", accountId: "claude-work" }));
         expect(error).toBeInstanceOf(AccountInvalid);
+      }),
+    );
+  });
+});
+
+describe("board agents: the project's card agent and its reviewer", () => {
+  test("parsing: unknown or unregistered values fall back", () => {
+    expect(parseDefaultAgent("codex", ["claude", "codex"])).toBe("codex");
+    expect(parseDefaultAgent("codex", ["claude"])).toBe("claude");
+    expect(parseDefaultAgent(undefined, ["claude", "codex"])).toBe("claude");
+    expect(parseReviewAgent("other")).toBe("other");
+    expect(parseReviewAgent("bogus")).toBe("same");
+    expect(parseReviewAgent(undefined)).toBe("same");
+  });
+
+  test("cross-model review picks the other agent, or the card's own when there is none", () => {
+    expect(reviewAgentFor("claude", "other", ["claude", "codex"])).toBe("codex");
+    expect(reviewAgentFor("codex", "other", ["claude", "codex"])).toBe("claude");
+    expect(reviewAgentFor("claude", "other", ["claude"])).toBe("claude");
+    expect(reviewAgentFor("codex", "same", ["claude", "codex"])).toBe("codex");
+  });
+
+  test("the setting round-trips and a new card takes the default agent and its account", async () => {
+    await withBoard((board, projectId) =>
+      Effect.gen(function* () {
+        expect(yield* board.boardAgents(projectId)).toEqual({ defaultAgent: "claude", reviewAgent: "same" });
+        const set = yield* board.setBoardAgents({ projectId, defaultAgent: "codex", reviewAgent: "other" });
+        expect(set).toEqual({ defaultAgent: "codex", reviewAgent: "other" });
+        const card = yield* board.create({ projectId, title: "t", column: "backlog" });
+        expect([card.agent, card.accountId]).toEqual(["codex", "codex-default"]);
+        // A creator that names an agent still gets it.
+        const named = yield* board.create({ projectId, title: "u", column: "backlog", agent: "claude" });
+        expect(named.agent).toBe("claude");
+      }),
+    );
+  });
+
+  test("an unregistered default agent is refused", async () => {
+    await withBoard((board, projectId) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(board.setBoardAgents({ projectId, defaultAgent: "nope" as "codex" }));
+        expect(error).toBeInstanceOf(NotFound);
       }),
     );
   });

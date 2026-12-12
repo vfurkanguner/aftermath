@@ -320,6 +320,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  // Codex as a second agent: which agent runs and reviews the owner's cards is the owner's.
+  GetBoardAgents: project("project"),
+  SetBoardAgents: OWNER_REMOTE,
   // Goals 3: planning a goal starts an agent run and approving it makes cards: the owner's.
   PlanGoal: OWNER_REMOTE,
   GetGoalPlan: OWNER_REMOTE,

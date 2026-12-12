@@ -42,6 +42,13 @@ import {
   TEST_TURN_MODES,
   type TestSettings,
   type TestTurnMode,
+  type AgentInfo,
+  type BoardAgentSettings,
+  DEFAULT_AGENT_COPY,
+  REVIEW_AGENT_COPY,
+  REVIEW_AGENT_HINT_COPY,
+  REVIEW_AGENT_MODE_COPY,
+  REVIEW_AGENT_MODES,
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -406,7 +413,8 @@ const envInvalidName = (name: string): string =>
 
 /**
  * "Agents": "Let agents manage cards" and "Agent-started run depth" (across every project; saved
- * at once), and the project's extra environment for sandboxed agents (saved with its own button).
+ * at once), the project's card agent and reviewer (with more than one agent; saved at once), and
+ * the project's extra environment for sandboxed agents (saved with its own button).
  */
 function AgentSettingsButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
   const [open, setOpen] = useState(false);
@@ -488,6 +496,35 @@ function AgentSettingsButton({ projectId, signal }: { projectId: string; signal:
   };
   const depth = settings?.agentRunDepth ?? null;
 
+  /** Codex as a second agent: the project's card agent and reviewer (null: loading or failed). */
+  const [agents, setAgents] = useState<ReadonlyArray<AgentInfo>>([]);
+  const [boardAgents, setBoardAgents] = useState<BoardAgentSettings | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setBoardAgents(null);
+    void Promise.all([call((c) => c.GetAgents({})), call((c) => c.GetBoardAgents({ projectId }))]).then(([list, current]) => {
+      if (!live) return;
+      if (list.ok) setAgents(list.value);
+      if (current.ok) setBoardAgents(current.value);
+      else setError(AGENT_COPY.loadFailed);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+  const saveAgents = async (patch: Partial<BoardAgentSettings>): Promise<void> => {
+    setBusy(true);
+    const r = await call((c) => c.SetBoardAgents({ projectId, ...patch }));
+    setBusy(false);
+    if (!r.ok) {
+      setError(actionErrorCopy(r.error));
+      return;
+    }
+    setError(null);
+    setBoardAgents(r.value);
+  };
+
   const show = () => setOpen(true);
   useOpenSignal(signal, show);
   return (
@@ -546,6 +583,45 @@ function AgentSettingsButton({ projectId, signal }: { projectId: string; signal:
               </div>
               <span className="text-[11px] text-text-muted">{AGENT_COPY.depthHint}</span>
             </div>
+            {agents.length > 1 ? (
+              <>
+                <fieldset data-testid="agent-settings-default-agent" className="flex flex-col gap-1">
+                  <legend className="mb-1 text-[12px] text-text">{DEFAULT_AGENT_COPY}</legend>
+                  {agents.map((a) => (
+                    <label key={a.id} className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="default-agent"
+                        data-testid={`agent-settings-default-agent-${a.id}`}
+                        className="size-6 shrink-0 accent-primary"
+                        checked={boardAgents?.defaultAgent === a.id}
+                        disabled={boardAgents === null || busy}
+                        onChange={() => void saveAgents({ defaultAgent: a.id })}
+                      />
+                      <span className="text-[12px] text-text">{a.label}</span>
+                    </label>
+                  ))}
+                </fieldset>
+                <fieldset data-testid="agent-settings-review-agent" className="flex flex-col gap-1">
+                  <legend className="mb-1 text-[12px] text-text">{REVIEW_AGENT_COPY}</legend>
+                  {REVIEW_AGENT_MODES.map((mode) => (
+                    <label key={mode} className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="review-agent"
+                        data-testid={`agent-settings-review-agent-${mode}`}
+                        className="size-6 shrink-0 accent-primary"
+                        checked={boardAgents?.reviewAgent === mode}
+                        disabled={boardAgents === null || busy}
+                        onChange={() => void saveAgents({ reviewAgent: mode })}
+                      />
+                      <span className="text-[12px] text-text">{REVIEW_AGENT_MODE_COPY[mode]}</span>
+                    </label>
+                  ))}
+                  <span className="text-[11px] text-text-muted">{REVIEW_AGENT_HINT_COPY}</span>
+                </fieldset>
+              </>
+            ) : null}
             <div className="flex flex-col gap-1">
               <label htmlFor="agent-settings-env" className="text-[12px] text-text">
                 {AGENT_COPY.envTitle}
