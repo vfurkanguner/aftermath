@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql";
 import { authAccountMigration, authMethodsMigration, authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
+import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
@@ -1349,4 +1350,5 @@ export const migrations = {
   "0064_problem_reports": problemReportsMigration,
   "0065_card_fields": cardFieldsMigration,
   "0066_machines": machinesMigration,
+  "0067_project_environments": projectEnvironmentsMigration,
 };

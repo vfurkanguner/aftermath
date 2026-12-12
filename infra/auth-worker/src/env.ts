@@ -55,6 +55,31 @@ export interface Env {
   EMAIL_ENABLED?: string;
   /** `signin@example.com` or `Aftermath <signin@example.com>`. */
   EMAIL_FROM?: string;
+  /** Cloud hosts' image (`registry/aftermath-host:<version>`); a new value is rolled out to hosts. */
+  CLOUD_IMAGE?: string;
+  /** Minutes without activity before a new cloud host sleeps (default 30). */
+  CLOUD_IDLE_MINUTES?: string;
+  /** Hetzner Cloud API token (secret): set, cloud hosts run at Hetzner. */
+  HETZNER_TOKEN?: string;
+  /** Server types to try in order (comma-separated; a sold-out one falls to the next). */
+  HETZNER_SERVER_TYPES?: string;
+  /** Locations offered, the first the default (comma-separated; default fsn1,nbg1,hel1,ash,hil). */
+  HETZNER_LOCATIONS?: string;
+  /** The servers' OS image (default `docker-ce`: Ubuntu with Docker); the Aftermath image runs on it in Docker. */
+  HETZNER_OS_IMAGE?: string;
+  /**
+   * The suffix of hosts' public names: `<ip with dashes>.<suffix>` (e.g. `203-0-113-10.sslip.io`),
+   * which must resolve to that IP — `sslip.io` does so by itself, or a wildcard record of your own.
+   * Caddy then gets a public certificate for it, which clients verify. Unset: `sslip.io` (the
+   * apps' TLS checks the certificate, so a bare IP with Caddy's own certificate is unreachable).
+   */
+  CLOUD_HOST_DOMAIN?: string;
+  /**
+   * This deployment's id (`prod`, `staging`…): a label on every resource it makes at the provider.
+   * The orphan sweep acts only on servers with it; unset, nothing is swept. One Hetzner project
+   * serves one deployment all the same.
+   */
+  CLOUD_DEPLOYMENT?: string;
 }
 
 const set = (value: string | undefined): value is string => value !== undefined && value.trim() !== "";

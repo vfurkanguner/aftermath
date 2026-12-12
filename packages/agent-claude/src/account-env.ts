@@ -206,6 +206,26 @@ export const claudeAccountRecipe: AccountRecipe = {
   sharedEntries: SHARED_SETUP_ENTRIES,
 };
 
+/** The one stripped name a project environment may set: the BYOK key. */
+const PROJECT_BYOK_KEY = "ANTHROPIC_API_KEY";
+
+/**
+ * A turn's `projectEnv` as the child gets it (project environments, cloud spec UX 2): every
+ * `AFTERMATH_*` and stripped name dropped, except `ANTHROPIC_API_KEY` (BYOK), which is dropped too
+ * on the test-API tier (its fake key must stay the only one, so no real key reaches the stand-in).
+ */
+export const projectEnvFor = (
+  projectEnv: Readonly<Record<string, string>> | undefined,
+  testApi: TestApi | undefined,
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(projectEnv ?? {}).filter(
+      ([key]) =>
+        !key.startsWith(PRIVATE_ENV_PREFIX) &&
+        (key === PROJECT_BYOK_KEY ? testApi === undefined : !isAccountStrippedEnvKey(key)),
+    ),
+  );
+
 /**
  * The fake-API tier (server test mode only, never packaged): the real CLI against a loopback
  * Messages-API stand-in. Only `http://127.0.0.1:<port>` is accepted; anything else is no test API.
