@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkText } from "@aftermath/contracts";
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
@@ -67,6 +67,11 @@ import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandle
 import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { browserToolsProvider } from "./browser/mcp-tools.js";
 import { followShellBrowser, makeShellBrowser } from "./browser/shell-browser.js";
+import { computerToolsProvider } from "./computer/mcp-tools.js";
+import { computerUsePath, makeComputerHelper } from "./computer/helper.js";
+import { setComputerUseBundle } from "./sandbox/policy.js";
+import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
+import { computerHandlersLayer } from "./handlers/computer.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
@@ -180,6 +185,8 @@ export interface StartServerOptions {
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
   readonly testDeviceHelper?: string | undefined;
+  /** E2E only: a stand-in for the helper's computer-use mode (a fake app target). */
+  readonly testComputerHelper?: string | undefined;
   /** E2E only: a pass-through xcrun wrapper (see `discovery.ts`). */
   readonly testXcrun?: string | undefined;
   /** E2E only: the idle simulator reaper's idle time and interval (see `ServerConfig.testSimReapMs`). */
@@ -657,6 +664,20 @@ export const startServer = (
     const shellBrowser = makeShellBrowser(opts.shellPort);
     if (opts.shellPort.connected) yield* followShellBrowser(shellBrowser, opts.shellPort.messages).pipe(Effect.forkIn(scope));
     chatService.addTurnTools(browserToolsProvider({ browser: shellBrowser, prefs: () => appSettings.get().browser }));
+    // Computer use (card 2026-12-11): `aftermath-computer` on an owner chat's turn while "Let Claude
+    // use other apps" is on; each action reaches only an app the owner granted to that chat, and is
+    // audited under the data dir.
+    setComputerAuditFile(join(opts.dataDir, "computer-use", "audit.log"));
+    // Review: the switch turned off ends every chat's grants (turning it on again never revives them).
+    yield* Stream.runForEach(appSettings.changes, (s) => Effect.sync(() => setComputerEnabled(s.computer.claudeUsesApps))).pipe(
+      Effect.forkIn(scope),
+    );
+    // Review round 4: no sandboxed command may read or run the real computer-use app (it holds the
+    // permissions; only this server starts it). E2E's fake helper is not that app.
+    const computerUseExe = opts.testComputerHelper === undefined ? computerUsePath() : null;
+    setComputerUseBundle(computerUseExe === null ? null : dirname(dirname(dirname(computerUseExe))));
+    const computerHelper = makeComputerHelper(() => computerUsePath(opts.testComputerHelper));
+    chatService.addTurnTools(computerToolsProvider({ helper: computerHelper, enabled: () => appSettings.get().computer.claudeUsesApps }));
 
     // MCP servers (Settings, per project): the managed servers, their Keychain-held secrets, and
     // the enabled ones on every owner chat's turn in their project.
@@ -1019,6 +1040,7 @@ export const startServer = (
       ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       frameHandlersLayer.pipe(Layer.provide(Layer.succeedContext(renders))),
+      computerHandlersLayer(computerHelper),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),

@@ -10,6 +10,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "aftermath-device-helper", targets: ["DeviceHelper"]),
+        // Computer use: the executable of "Aftermath Computer Use.app" (its own macOS permissions;
+        // scripts/bundle-computer-use.mjs wraps it in the app bundle).
+        .executable(name: "aftermath-computer-use", targets: ["ComputerUse"]),
     ],
     targets: [
         .executableTarget(
@@ -22,6 +25,7 @@ let package = Package(
                 .linkedFramework("VideoToolbox"),
             ]
         ),
+        .executableTarget(name: "ComputerUse", path: "Sources/ComputerUse"),
         // The pure parts (SpeechPlan.swift): `swift test --package-path apps/device-helper`.
         .testTarget(name: "DeviceHelperTests", dependencies: ["DeviceHelper"], path: "Tests/DeviceHelperTests"),
     ]

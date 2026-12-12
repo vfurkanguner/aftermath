@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
-import { INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
+import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
 import type { HarnessFailure } from "./harness-write.js";
+import { plainRm } from "./plain-rm.js";
 import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js";
 
 /*
@@ -223,8 +224,8 @@ const linksResolve = async (nm: string): Promise<boolean> => {
   return true;
 };
 
-/** Removes whatever is at `path` (a link is unlinked, never followed). */
-const clear = (path: string) => rm(path, { recursive: true, force: true });
+/** Removes whatever is at `path` (a link is unlinked, never followed); Electron's `.asar` reading bypassed. */
+const clear = plainRm;
 
 interface Counts {
   added: number;
@@ -378,6 +379,8 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
     const outcome = await Effect.runPromise((spec.install ?? defaultInstall)(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
+    // The repo's postinstall did not run (no lifecycle scripts): its one needed step, done here.
+    await fixPrebuiltHelpers(step.worktree);
     await writeStamp(step.worktree, { mode: "install", key: step.key });
     return { kind: "installed" };
   }).pipe(
