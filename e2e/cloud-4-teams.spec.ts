@@ -1,0 +1,200 @@
+// Cloud 4: teams end to end over real HTTP. The auth Worker's own code (`handle`) serves a loopback
+// server on an in-memory SQLite database with the real migrations (0003 included), the real Hetzner
+// adapter in front of the fake Hetzner API (no network), and a fake `send_email` binding that keeps
+// what would be sent. Requests go over HTTP as the desktop app sends them; heartbeats as a team's
+// cloud host sends them (with the control token its first boot was given): the heartbeat answer is
+// the roster the host admits members from and fills its access table with.
+//
+// How this can fail (written before the test):
+// - an invite makes a member before the invitee accepts, or another account can accept it;
+// - the invite email does not say what accepting allows (run commands, change files, use connected
+//   accounts, read chats) for the projects chosen;
+// - a role is stored instead of permissions, or a preset expands to the wrong permissions;
+// - the host is told about projects the member was not given, or keeps admitting a declined
+//   invitee or a removed member;
+// - a manager who is not an owner gives permissions or projects they do not hold.
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { DatabaseSync } from "node:sqlite";
+import { expect, test } from "@playwright/test";
+import { handle } from "../infra/auth-worker/src/app";
+import { hetznerProvider } from "../infra/auth-worker/src/cloud/hetzner";
+import type { Env } from "../infra/auth-worker/src/env";
+import { randomToken, signingKeys, signJwt } from "../infra/auth-worker/src/jose";
+import { DIRECTORY_SCOPE, TYP } from "../infra/auth-worker/src/oidc";
+import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
+import { d1 } from "../infra/auth-worker/test/harness";
+
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
+const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
+const START_MS = Date.UTC(2026, 11, 13, 9, 0, 0);
+
+type Mail = { to: string; subject: string; text: string; html: string };
+type Member = { accountId: string; role: string; permissions: string[]; projects: string[] | null };
+type Received = {
+  inviteId: string;
+  teamId: string;
+  name: string;
+  role: string;
+  permissions: string[];
+  projects: { hostId: string; projectId: string; name: string }[];
+  consent: { allows: string[]; doesNotAllow: string[] };
+};
+type Sent = { inviteId: string; email: string | null; status: string; role: string };
+
+const bodyOf = (req: IncomingMessage): Promise<Buffer> =>
+  new Promise((ok, fail) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => ok(Buffer.concat(chunks)));
+    req.on("error", fail);
+  });
+
+const startWorker = async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const m of MIGRATIONS) sqlite.exec(readFileSync(m, "utf8"));
+  const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const mail: Mail[] = [];
+  const env: Env = {
+    DB: d1(sqlite),
+    SIGNING_KEY: JSON.stringify({ ...(await crypto.subtle.exportKey("jwk", signing.privateKey)), kid: "k-e2e" }),
+    CLOUD_IMAGE: IMAGE,
+    EMAIL_ENABLED: "1",
+    EMAIL_FROM: "Aftermath <team@example.test>",
+    EMAIL: { send: async (m) => void mail.push({ to: m.to, subject: m.subject, text: m.text, html: m.html }) },
+  };
+  const hetzner = fakeHetzner();
+  const provider = hetznerProvider({ token: TOKEN, fetch: hetzner.fetch, sleep: async () => undefined, hostDomain: "sslip.io" });
+  const nowMs = START_MS;
+  const background: Promise<unknown>[] = [];
+
+  const server: Server = createServer((req, res) => {
+    void (async () => {
+      const body = await bodyOf(req);
+      const request = new Request(`http://${req.headers.host}${req.url}`, {
+        method: req.method,
+        headers: Object.entries(req.headers).flatMap(([k, v]) => (typeof v === "string" ? [[k, v] as [string, string]] : [])),
+        ...(body.length > 0 ? { body: new Uint8Array(body) } : {}),
+      });
+      const response = await handle(request, env, { now: () => nowMs, cloud: provider, deferWork: (work) => void background.push(work()) });
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })();
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const keys = await signingKeys(env.SIGNING_KEY, undefined);
+  const nowS = () => Math.floor(nowMs / 1000);
+
+  /** An account signed in with a verified email, and its API as the desktop app calls it. */
+  const account = (email: string) => {
+    const id = randomToken(16);
+    sqlite.prepare("INSERT INTO accounts (id, email, email_verified, created_at) VALUES (?, ?, 1, ?)").run(id, email, nowS());
+    const token = () => signJwt(keys, TYP.access, { iss: origin, aud: origin, sub: id, client_id: "aftermath-desktop", scope: DIRECTORY_SCOPE, iat: nowS(), exp: nowS() + 3600, jti: randomToken(16) });
+    const api = async (path: string, method = "GET", body?: unknown): Promise<Response> =>
+      fetch(`${origin}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    return { id, email, api };
+  };
+  const settle = async () => {
+    while (background.length > 0) await Promise.all(background.splice(0));
+  };
+  const controlToken = (): string => {
+    const first = [...hetzner.servers.values()].map((s) => /printf %s '([^']+)' > \$SECRETS\/control-token/.exec(s.user_data)?.[1]).find((t) => t !== undefined);
+    if (first === undefined) throw new Error("no first-boot server");
+    return first;
+  };
+  /** The roster a team's host is given with each heartbeat. */
+  const roster = async (): Promise<Member[]> => {
+    const res = await fetch(`${origin}/cloud/host/heartbeat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${controlToken()}`, "content-type": "application/json" },
+      body: JSON.stringify({ active: false }),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { members: Member[] }).members;
+  };
+  return { origin, sqlite, mail, account, settle, roster, close: () => new Promise<void>((ok) => server.close(() => ok())) };
+};
+
+type World = Awaited<ReturnType<typeof startWorker>>;
+let world: World | null = null;
+test.afterEach(async () => {
+  await world?.close();
+  world = null;
+});
+
+test("cloud4-invite-consent-accept-granted-projects-only", async () => {
+  const w = (world = await startWorker());
+  const ada = w.account("ada@example.com");
+  const bob = w.account("bob@example.com");
+  const cy = w.account("cy@example.com");
+  const eve = w.account("eve@example.com");
+
+  // A team and its cloud host.
+  const team = ((await (await ada.api("/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string; role: string; permissions: string[] } }).team;
+  expect(team.role).toBe("owner");
+  const created = await ada.api("/cloud/hosts", "POST", { name: "Team box", teamId: team.teamId });
+  expect(created.status).toBe(202);
+  const hostId = ((await created.json()) as { host: { hostId: string } }).host.hostId;
+  await w.settle();
+  expect((await w.roster()).map((m) => [m.accountId, m.role, m.projects])).toEqual([[ada.id, "owner", null]]);
+
+  // Invite bob by email as a Member of one project: the email says plainly what accepting allows.
+  const invited = await ada.api(`/cloud/teams/${team.teamId}/invites`, "POST", { email: "Bob@Example.com", role: "member", projects: [{ hostId, projectId: "web", name: "Web app" }] });
+  expect(invited.status).toBe(201);
+  expect(((await invited.json()) as { invite: Sent }).invite).toMatchObject({ email: "bob@example.com", status: "pending", role: "member" });
+  const email = w.mail.find((m) => m.to === "bob@example.com")!;
+  expect(email.subject).toBe("ada@example.com invited you to Lab on Aftermath");
+  expect(email.text).toContain("Read chats, cards and their results in: Web app");
+  expect(email.text).toContain("Run commands and change files on the team's machine in: Web app");
+  expect(email.text).toContain("Use the accounts connected there");
+  expect(email.text).toContain("See projects you were not given");
+
+  // Nobody is a member before accepting: the host admits only ada.
+  expect((await w.roster()).map((m) => m.accountId)).toEqual([ada.id]);
+
+  // Bob sees the invite with its consent; eve can neither see nor accept it.
+  const bobsView = (await (await bob.api("/cloud/teams")).json()) as { teams: unknown[]; invites: Received[] };
+  expect(bobsView.teams).toEqual([]);
+  const invite = bobsView.invites[0]!;
+  expect(invite).toMatchObject({ teamId: team.teamId, name: "Lab", role: "member", permissions: ["project.read", "project.write"] });
+  expect(invite.projects).toEqual([{ hostId, projectId: "web", name: "Web app" }]);
+  expect(invite.consent.allows.join("\n")).toContain("Run commands and change files");
+  expect(((await (await eve.api("/cloud/teams")).json()) as { invites: Received[] }).invites).toEqual([]);
+  expect((await eve.api(`/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(404);
+
+  // Bob accepts: the host is told bob's permissions and only the project bob was given.
+  expect((await bob.api(`/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(200);
+  expect(await w.roster()).toEqual([
+    expect.objectContaining({ accountId: ada.id, role: "owner", projects: null }),
+    { accountId: bob.id, role: "member", permissions: ["project.read", "project.write"], projects: ["web"] },
+  ]);
+  // Stored as permissions, never as a role.
+  const columns = w.sqlite.prepare("PRAGMA table_info(team_members)").all().map((c) => (c as { name: string }).name);
+  expect(columns).not.toContain("role");
+  expect(w.sqlite.prepare("SELECT permissions FROM team_members WHERE account_id = ?").get(bob.id)).toEqual({ permissions: "project.read project.write" });
+
+  // Cy is invited as a Viewer and declines: never admitted.
+  await ada.api(`/cloud/teams/${team.teamId}/invites`, "POST", { email: "cy@example.com", role: "viewer", projects: [{ hostId, projectId: "web", name: "Web app" }] });
+  const cyInvite = ((await (await cy.api("/cloud/teams")).json()) as { invites: Received[] }).invites[0]!;
+  expect(cyInvite.consent.doesNotAllow).toContain("Run commands, change files or use connected accounts");
+  expect((await cy.api(`/cloud/invites/${cyInvite.inviteId}/decline`, "POST")).status).toBe(204);
+  expect((await w.roster()).map((m) => m.accountId)).toEqual([ada.id, bob.id]);
+
+  // A member cannot invite; the owner sees every invite's state.
+  expect((await bob.api(`/cloud/teams/${team.teamId}/invites`, "POST", { email: "dee@example.com", role: "viewer" })).status).toBe(403);
+  const adasTeams = (await (await ada.api("/cloud/teams")).json()) as { teams: { invites: Sent[] }[] };
+  expect(adasTeams.teams[0]!.invites.map((i) => [i.email, i.status])).toEqual([
+    ["bob@example.com", "accepted"],
+    ["cy@example.com", "declined"],
+  ]);
+
+  // Removing bob: the host's next roster no longer admits him.
+  expect((await ada.api(`/cloud/teams/${team.teamId}/members/${bob.id}`, "DELETE")).status).toBe(204);
+  expect((await w.roster()).map((m) => m.accountId)).toEqual([ada.id]);
+});

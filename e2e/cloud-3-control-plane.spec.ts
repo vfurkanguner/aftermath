@@ -39,7 +39,7 @@ import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 
 const ROOT = join(import.meta.dirname, "..");
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const START_MS = Date.UTC(2026, 11, 12, 9, 0, 0);
 
