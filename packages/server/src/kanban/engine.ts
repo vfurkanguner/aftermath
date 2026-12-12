@@ -105,7 +105,7 @@ import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
-import { cardSyncStep, cardSyncTurnFor, updateCardFromMain, withMainNote } from "../git/card-sync.js";
+import { cardSyncStep, cardSyncTurnFor, mainAheadOf, savedUncommittedLine, updateCardFromMain, withMainNote } from "../git/card-sync.js";
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
@@ -222,6 +222,12 @@ import {
   mainConflictReport,
   mainConflictStep,
   mainConflictStewardLine,
+  MERGE_CONFLICT_RESOLVE_LINE,
+  ROUNDS_CATCH_UP_RETRY_LINE,
+  roundsWentOnMain,
+  stewardTries,
+  testCatchUpLine,
+  testCatchUpStep,
   mergeReport,
   mergeSentBackLine,
   nextRound,
@@ -581,6 +587,8 @@ export type FixSource =
  */
 type PipelineStep =
   | { readonly kind: "test" }
+  /** 2026-12-12: a suite that failed on an old main: the card, still in Test, is tested again (no round). */
+  | { readonly kind: "retest" }
   /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
   | { readonly kind: "light-done" }
   | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
@@ -1523,14 +1531,32 @@ export const mainConflictWrite = (runId: string, cardId: string, message: string
 
 /**
  * 2026-12-11 (board steward): the writes before the steward's resolve run of a main conflict: the
- * card to In progress (its `main-conflict` stays until the run is made), the round counted, and
- * the activity line that marks this main commit as tried.
+ * card to In progress (its `main-conflict` stays until the run is made) and the activity line that
+ * marks a try for this main commit. 2026-12-12: no round is counted (a conflict with main is not
+ * the card's bug).
  */
-export const mainConflictStewardWrite = (card: CardRow, round: number, line: string) =>
+export const mainConflictStewardWrite = (card: CardRow, line: string) =>
   Effect.gen(function* () {
     yield* placeCard(card, "in_progress", 0);
-    yield* Cards.setAutoRounds(card.id, round);
     yield* CardActivity.add(card.id, line);
+  });
+
+/** How many activity lines the steward reads back to count its tries since the owner acted. */
+const STEWARD_LINES_READ = 300;
+
+/**
+ * The next fix round of a card (`nextRound`), inside the caller's transaction. 2026-12-12: a card
+ * whose rounds are spent and whose spent rounds all went on catching up with main
+ * (`roundsWentOnMain`) gets them back once: round 1, with `ROUNDS_CATCH_UP_RETRY_LINE`.
+ */
+export const nextRoundFor = (card: CardRow, limit: number) =>
+  Effect.gen(function* () {
+    const next = nextRound(card.autoRounds, limit);
+    if (next.kind === "fix") return next;
+    const lines = yield* CardActivity.list(card.id, STEWARD_LINES_READ);
+    if (!roundsWentOnMain(lines, limit)) return next;
+    yield* CardActivity.add(card.id, ROUNDS_CATCH_UP_RETRY_LINE);
+    return nextRound(0, limit);
   });
 
 /** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
@@ -1551,7 +1577,12 @@ export const mergeSendBackWrite = (
       state: back.kind === "conflict" ? "conflict" : "failed",
       reason: back.kind === "conflict" ? back.note : back.check,
     });
-    const next = p.autoPipeline ? nextRound(card.autoRounds, p.autoRounds) : null;
+    // 2026-12-12: a conflict with main is not the card's bug: the resolve run spends no round.
+    if (back.kind === "conflict" && p.autoPipeline) {
+      yield* CardActivity.add(card.id, MERGE_CONFLICT_RESOLVE_LINE);
+      return { round: null, report: mergeReport(back.kind, back.note) };
+    }
+    const next = p.autoPipeline ? yield* nextRoundFor(card, p.autoRounds) : null;
     if (next === null || next.kind === "exhausted") {
       yield* Cards.setAttention(card.id, next === null ? "failed" : "rounds-exhausted", back.note);
       yield* CardActivity.add(card.id, next === null ? mergeSentBackLine(back.kind, null, p.autoRounds) : roundsExhaustedLine());
@@ -2791,6 +2822,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * a transaction. Null: clean or committed, Done may go ahead. Else why Done is refused (fail
      * closed: a status that cannot be read, a commit that fails).
      */
+    /**
+     * 2026-12-12: main's commit a test run's card branch lacks when its suite failed (main moved
+     * during the run, or its update before the run was skipped), or null (it has main, the update
+     * from main is off, or it cannot be told). Git, outside the project lock.
+     */
+    const suiteBehindMain = (run: LiveRun): Effect.Effect<{ readonly main: string; readonly mainSha: string } | null> =>
+      Effect.gen(function* () {
+        if (!updateFromMain || !autoPipeline) return null;
+        const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
+        const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+        if (project === null || worktree === null) return null;
+        return yield* mainAheadOf({ root: project.path, worktreePath: worktree.path, baseRef: worktree.baseRef });
+      }).pipe(
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+      );
+
     const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
@@ -3004,6 +3051,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               placed !== null && placed.column === "test"
                 ? { refusal: yield* commitBeforeDone(run.cardId, placed.title, setup.root, setup.baseSha) }
                 : null;
+            // 2026-12-12: a failed suite on a branch that lacks main's newest commit catches up
+            // with main and tests again (no round): main's commit it lacks (git, outside the lock).
+            const behind = outcome.kind === "failed" ? yield* suiteBehindMain(run) : null;
             yield* withProject(
               run.projectId,
               Effect.suspend(() => {
@@ -3012,10 +3062,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 let step: PipelineStep | null = null;
                 const write = testEndWrite(run, outcome, gate, productFinding, false, (s) => {
                   step = s;
-                }, doneCommit);
+                }, doneCommit, behind);
                 // Pipeline: the fix the failure asked for starts once the run is forgotten, under
                 // this same lock, so no owner move can slip in between.
-                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true, undefined, doneCommit)).pipe(
+                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true, undefined, doneCommit, behind)).pipe(
                   Effect.andThen(Effect.suspend(() => startStep(run, step as PipelineStep | null))),
                 );
               }),
@@ -3207,6 +3257,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
        * never places the card in Done (fail closed).
        */
       doneCommit: { readonly refusal: string | null } | null = null,
+      /** 2026-12-12: main's commit the card's branch lacked when the suite failed (`suiteBehindMain`), or null. */
+      behind: { readonly main: string; readonly mainSha: string } | null = null,
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -3276,11 +3328,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_LINE);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                } else if (
+                  outcome.kind === "failed" &&
+                  !retry &&
+                  testCatchUpStep({
+                    autoPipeline,
+                    updateFromMain,
+                    behind,
+                    tried: behind !== null && (yield* CardActivity.hasLine(card.id, testCatchUpLine(behind.main, behind.mainSha))),
+                  })
+                ) {
+                  // 2026-12-12: failed on an old main: the card stays in Test and is tested again
+                  // on main as it is now (the next run's update merges it). No round.
+                  if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                  yield* CardActivity.add(card.id, testCatchUpLine(behind!.main, behind!.mainSha));
+                  yield* logRun(run.id, "catch-up:retest");
+                  decided.step = { kind: "retest" };
                 } else if (outcome.kind === "failed") {
                   yield* placeCard(card, "in_progress", 0);
                   // Pipeline (not a background retry, which never starts a run): a fix run starts
                   // with the report while a round is left; else `rounds-exhausted` and no run.
-                  const next = autoPipeline && !retry ? nextRound(card.autoRounds, autoRounds) : null;
+                  const next = autoPipeline && !retry ? yield* nextRoundFor(card, autoRounds) : null;
                   if (next === null) {
                     yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
                   } else if (next.kind === "exhausted") {
@@ -3472,6 +3540,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           moves: refMoves,
           withGit: (effect) => withGit(run.projectId, effect),
           onMoved: recordBase,
+          // 2026-12-12: the agent's leftovers saved as a commit before the update: said on the card.
+          onSaved: (saved, files) =>
+            CardActivity.add(run.cardId, savedUncommittedLine(saved, files)).pipe(
+              withDb,
+              Effect.andThen(logRun(run.id, "main-update:saved-uncommitted")),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} saved-uncommitted line not recorded`),
+              ),
+            ),
         }).pipe(
           Effect.timeoutOption(Duration.millis(DISPATCH_WAIT_MS)),
           Effect.map((r) => Option.getOrElse(r, () => ({ kind: "skipped", reason: "timed out" }) as const)),
@@ -3528,10 +3605,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const current = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
           if (current === null || current.attention !== "main-conflict" || liveRunOf(run.cardId) !== undefined) return;
           const line = mainConflictStewardLine(conflict.main, conflict.mainSha);
-          const tried = yield* CardActivity.hasLine(run.cardId, line).pipe(withDb);
-          const next = mainConflictStep({ autoPipeline, tried, used: current.autoRounds, limit: autoRounds });
+          const lines = yield* CardActivity.list(run.cardId, STEWARD_LINES_READ).pipe(withDb);
+          const next = mainConflictStep({ autoPipeline, tries: stewardTries(lines, line) });
           if (next.kind === "owner") return;
-          yield* mainConflictStewardWrite(current, next.round, line).pipe(withDb);
+          yield* mainConflictStewardWrite(current, line).pipe(withDb);
           // Undo of this run leaves the card waiting in In progress with the conflict's message.
           yield* requestFix(
             { ...current, column: "in_progress", attention: "main-conflict", lastError: message },
@@ -4768,6 +4845,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* CardActivity.addAfter(card.id, LIGHT_DONE_LINE).pipe(withDb);
               // Card sub-chats: its agents end with the work, as after a passed suite.
               yield* cardThreads.doneCard(card.id);
+              return;
+            }
+            if (step.kind === "retest") {
+              if (card.column !== "test") return;
+              yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
+              yield* logRun(ended.id, "pipeline:retest");
               return;
             }
             if (step.kind === "test") {
