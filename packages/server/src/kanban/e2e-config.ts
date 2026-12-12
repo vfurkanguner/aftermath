@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { isAbsolute, join, normalize, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import {
   BOARD_APP_START_COMMAND_KEY_PREFIX,
   BOARD_APP_URL_KEY_PREFIX,
@@ -101,19 +101,34 @@ export const doctorCommand = (dir: string) =>
  * command only (Aftermath's own project: `node scripts/board-e2e.mjs`): `e2e mcp` has no config
  * to drive there and is usually not even installed, so the agent CLI saw it exit at start
  * ("Connection closed") on every test-writing turn (harness card, 2026-12-12).
+ *
+ * Also none when no `e2e` CLI is installed in `dir` or a folder above it up to `root` (the
+ * worktree): card worktrees get no install, and a package manager's exec of a missing bin exits at
+ * start just the same. The server runs the installed bin itself, so it never depends on which
+ * package manager's exec would have found it.
  */
-export const e2eMcpServer = (dir: string, configFile: string | null) =>
-  configFile === null
-    ? Effect.succeed(null)
-    : Effect.map(e2eArgv(dir), (argv): TurnMcpServer => {
-        const [command, ...rest] = argv;
-        return {
-          type: "stdio",
-          command: command ?? "e2e",
-          args: [...rest, E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
-          env: { ...E2E_TELEMETRY_ENV },
-        };
-      });
+export const e2eMcpServer = (dir: string, configFile: string | null, root: string = dir) =>
+  Effect.gen(function* () {
+    if (configFile === null) return null;
+    const bin = yield* installedE2e(dir, root);
+    if (bin === null) return null;
+    return {
+      type: "stdio",
+      command: bin,
+      args: [E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
+      env: { ...E2E_TELEMETRY_ENV },
+    } satisfies TurnMcpServer as TurnMcpServer;
+  });
+
+/** The installed `e2e` CLI in `dir` or the nearest folder above it, up to `root`; null when none. */
+export const installedE2e = (dir: string, root: string) =>
+  Effect.gen(function* () {
+    const top = resolve(root);
+    for (let at = resolve(dir); ; at = dirname(at)) {
+      if (yield* isFile(join(at, LOCAL_E2E_BIN))) return join(at, LOCAL_E2E_BIN);
+      if (at === top || !at.startsWith(top + sep) || dirname(at) === at) return null;
+    }
+  });
 
 // ---------------------------------------------------------------- settings
 

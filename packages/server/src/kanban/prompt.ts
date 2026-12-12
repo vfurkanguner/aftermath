@@ -34,12 +34,13 @@ const TEST_INSTRUCTIONS = [
   "If the e2e MCP server does not connect or the app does not start, report it with board_report_problem and write the tests from the code.",
 ].join("\n");
 /**
- * A project with no e2e config runs its tests with the owner's E2E command only: the turn gets no
- * `e2e mcp` (`e2eMcpServer`), so it is never told one is attached, nor to report one missing.
+ * A project with no e2e config (it runs its tests with the owner's E2E command only), or with no
+ * `e2e` CLI installed in the worktree: the turn gets no `e2e mcp` (`e2eMcpServer`), so it is never
+ * told one is attached, nor to report one missing.
  */
 const COMMAND_TEST_INSTRUCTIONS = [
   "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, following the project's existing e2e tests and their helpers.",
-  "This project runs its tests with its own E2E command, so no e2e MCP server is attached to this turn: write the tests from the code.",
+  "Write the tests from the code: no e2e MCP server is attached to this turn (the project runs its tests with its own E2E command, or has no e2e CLI installed here).",
   "Prefer assertions on what the user sees (locators, text) over timing. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
   "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
 ].join("\n");
