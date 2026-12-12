@@ -35,6 +35,7 @@ import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardToolbar } from "./board-toolbar";
+import { BoardJoinBanner } from "./board-join-banner";
 import {
   clearBoardFilters,
   getBoardFilter,
@@ -654,6 +655,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         className="board-root relative flex h-full min-h-0 flex-col outline-none"
       >
         <BoardToolbar projectId={projectId} meta={meta} onReveal={reveal} />
+        <BoardJoinBanner projectId={projectId} />
         <p id={instructionsId} hidden>
           {INSTRUCTIONS}
         </p>

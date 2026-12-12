@@ -101,6 +101,7 @@ export const BOARD_JOIN_COPY = {
   body: "Your local cards come along. Chats, worktrees, code and keys stay on this Mac.",
   joined: (orgName: string): string => `Joined ${orgName}'s board`,
   failed: "Couldn't join the board",
+  saveFailed: "Couldn't keep the board local",
 } as const;
 
 export const boardJoinTitle = (orgName: string): string => `${orgName} shares a board for this repo`;
