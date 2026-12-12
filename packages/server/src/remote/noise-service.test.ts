@@ -325,3 +325,22 @@ test.skipIf(!SH_WORKS)("the client link registers once, then every connection is
     });
   });
 });
+
+/*
+ * Main was red (phase 14, 2026-12-12): the e2e harness's `remoteSession` (e2e/helpers/remote-rpc.ts)
+ * opened a plaintext signed `/rpc`, which the guard refuses for a Mac since Noise; every spec that
+ * drives the host as a paired Mac failed with "/rpc upgrade refused: 401". The helper must go in as
+ * the client link does (register, then Noise), and a revoked Mac must still get the bare 401.
+ */
+test.skipIf(!SH_WORKS)("the e2e harness's remoteSession reaches a Mac's /rpc over Noise; a revoked Mac is still refused", async () => {
+  const { remoteSession } = await import("../../../../e2e/helpers/remote-rpc");
+  await withHost(async (host) => {
+    const mac = newDevice();
+    seed(host, mac);
+    const device = { deviceId: mac.deviceId, deviceKey: mac.key };
+    // `/rpc` is not mounted here: a 404 is the guard letting the upgrade through, a 401 refusing it.
+    await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 404");
+    revoke(host, mac);
+    await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 401");
+  });
+});
