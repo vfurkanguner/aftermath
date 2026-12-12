@@ -4,7 +4,7 @@ import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icon";
-import { ListItem } from "@/components/ui/list-item";
+import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui/status";
 import { Stepper } from "@/components/ui/stepper";
 import { call } from "@/data/connection";
@@ -90,25 +90,29 @@ function Choice({
   readonly badge?: ReactNode;
   readonly onSelect: () => void;
 }) {
+  // Not a `ListItem`: its meta line truncates, and a method's hint must be read whole.
   return (
-    <ListItem
-      asChild
-      selected={selected}
-      icon={icon}
-      title={<span className="font-medium">{title}</span>}
-      meta={meta}
-      trailing={badge ?? (selected ? <Icon name="check" size="md" className="text-tint" /> : undefined)}
-      className="w-full rounded-lg border border-border px-3 py-2.5 text-left disabled:opacity-60"
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onSelect}
+      className={cn(
+        "flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60",
+        selected ? "border-tint bg-tint/10" : "border-border hover:bg-control-hover",
+      )}
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        data-testid={testId}
-        disabled={disabled}
-        onClick={onSelect}
-      />
-    </ListItem>
+      {icon === undefined ? null : <span className="flex shrink-0 items-center text-text-muted">{icon}</span>}
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-ui-base font-medium text-text">{title}</span>
+        <span className="text-ui-sm text-text-muted">{meta}</span>
+      </span>
+      <span className="flex shrink-0 items-center">
+        {badge ?? (selected ? <Icon name="check" size="md" className="text-tint" /> : null)}
+      </span>
+    </button>
   );
 }
 
