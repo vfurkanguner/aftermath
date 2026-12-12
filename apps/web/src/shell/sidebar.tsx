@@ -1029,7 +1029,8 @@ function ActivitySummary({
                 const next = nextNeedsYou(waiting, activeThreadId);
                 if (next !== undefined) openThread(next.id, next.projectId);
               }}
-              className={cn("rounded-full", ROW_FOCUS)}
+              // 24 px tall around the 20 px badge: the hit-target floor (the audit's rule).
+              className={cn("flex h-6 items-center rounded-full", ROW_FOCUS)}
             >
               <StatusBadge tone="waiting" className="tabular-nums hover:border-status-waiting">
                 <Icon name="warning" weight="fill" />
