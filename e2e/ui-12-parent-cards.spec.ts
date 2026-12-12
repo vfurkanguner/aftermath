@@ -239,7 +239,7 @@ test("ui12-parent-card-keyboard-filters-lanes-and-drag", async () => {
         return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
       };
       const fg = rgb(getComputedStyle(el.querySelector('[data-testid="parent-card-title"]')!).color);
-      const bg = rgb(getComputedStyle(el.querySelector('[data-testid="parent-card-open"]')!).backgroundColor);
+      const bg = rgb(getComputedStyle(el.querySelector('[data-testid="parent-card-head"]')!).backgroundColor);
       const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
       return Math.round(((hi! + 0.05) / (lo! + 0.05)) * 100) / 100;
     });

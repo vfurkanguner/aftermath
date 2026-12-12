@@ -185,24 +185,23 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
       hidden={!matches}
       className="board-parent-card overflow-hidden rounded-lg border border-border bg-surface"
     >
-      <button
-        type="button"
-        data-testid="parent-card-open"
-        title={COPY.open(goal.title)}
-        onClick={() => actions.openDrawer(goalId)}
-        className={cn(
-          "group/head flex w-full min-w-0 flex-col gap-1.5 px-3 pt-2.5 pb-2 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
-          HUE_TINT[hue],
-        )}
-      >
-        <span className="flex w-full min-w-0 items-start gap-2">
+      {/* The tinted head: the goal's button (icon and title), then its progress outside the button
+          (a meter inside a button is a nested target, as the goal lanes keep theirs apart). */}
+      <div data-testid="parent-card-head" className={cn("flex min-w-0 flex-col gap-1 px-1.5 pt-1.5 pb-2", HUE_TINT[hue])}>
+        <button
+          type="button"
+          data-testid="parent-card-open"
+          title={COPY.open(goal.title)}
+          onClick={() => actions.openDrawer(goalId)}
+          className="group/head flex min-h-8 w-full min-w-0 items-start gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
           <Icon name="goal" size="sm" weight="fill" data-testid="parent-card-icon" className={cn("mt-0.5 shrink-0", HUE_TEXT[hue])} aria-hidden="true" />
           <span className="sr-only">Goal: </span>
           <span data-testid="parent-card-title" className="board-card-title min-w-0 flex-1 text-ui-base font-medium text-text underline-offset-2 group-hover/head:underline">
             {goal.title}
           </span>
-        </span>
-        <span className="flex w-full min-w-0 items-center gap-2">
+        </button>
+        <div className="flex w-full min-w-0 items-center gap-2 px-1.5">
           <Meter
             value={progress.done}
             max={Math.max(progress.total, 1)}
@@ -217,8 +216,8 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
           {needsYou > 0 ? (
             <StatusDot data-testid="parent-card-needs-you" data-count={needsYou} tone="warning" label={COPY.needsYou(needsYou)} />
           ) : null}
-        </span>
-      </button>
+        </div>
+      </div>
       {subtasks.length === 0 ? (
         <div data-testid="parent-subtasks-empty" className="px-3 py-2 text-ui-xs text-text-muted">
           {COPY.noCards}
