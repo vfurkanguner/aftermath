@@ -690,6 +690,32 @@
     opacity: 1;
   }
 }
+/*
+ * A running step's mark (components/ui/step-mark.tsx, UI 15): a ring of the tone's ink leaves the
+ * tile and fades, once every 1.6 s. Only where motion is allowed: under Reduce Motion the tile
+ * stays still (the spinner-free mark and the line's "Running" say it).
+ */
+@keyframes am-step-pulse {
+  from {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .animate-step-pulse::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    border: 1px solid currentColor;
+    pointer-events: none;
+    animation: am-step-pulse 1.6s var(--motion-easing) infinite;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .am-mark-animated .am-mark-ring {
     animation: am-mark-ring 2.4s var(--motion-easing) infinite;
@@ -959,6 +985,7 @@
   }
   /* `:root` lifts the specificity above the surfaces' own rules, whatever the file order. */
   :root [class*="animate-"],
+  :root [class*="animate-"]::after,
   :root .am-enter,
   :root .am-collapse,
   :root [data-testid="start-toast"],

@@ -25,6 +25,7 @@ import { Meter, Progress } from "@/components/ui/progress";
 import { Section } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { STATUS_TONES, StatusBadge, StatusDot } from "@/components/ui/status";
+import { STEP_TONE_LABEL, STEP_TONES, StepMark } from "@/components/ui/step-mark";
 import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
 import { ColorDot, TintedIcon } from "@/components/ui/tinted-icon";
@@ -223,9 +224,21 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
 const HUE_ICONS: readonly IconName[] = ["branch", "board", "terminal", "chat", "settings", "usage", "review", "test"];
 const PEOPLE = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Katherine Johnson", "Linus", "Margaret Hamilton", "Claude", "Barbara Liskov"];
 
+/** UI 15: a step kind per tone, as the activity timeline draws them. */
+const STEP_ICON: Readonly<Record<(typeof STEP_TONES)[number], IconName>> = {
+  neutral: "move",
+  running: "play",
+  success: "approve",
+  warning: "review",
+  danger: "test",
+  info: "auto",
+  accent: "account",
+};
+
 /**
  * UI 8: the categorical palette (each hue's text on its tint, its dot and badge), tinted icons
- * at every size, avatars and the illustration set, so the audit sees them in every theme.
+ * at every size, the step marks of every tone (UI 15), avatars and the illustration set, so the
+ * audit sees them in every theme.
  */
 function ColorFoundation() {
   return (
@@ -256,6 +269,22 @@ function ColorFoundation() {
           <TintedIcon hue="violet" name="board" size="md" />
           <TintedIcon hue="violet" name="board" size="lg" />
           <TintedIcon hue="green" name="success" size="lg" weight="fill" label="Done" />
+        </div>
+      </div>
+      <div data-testid="ds-step-marks" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          {STEP_TONES.map((tone) => (
+            <span key={tone} data-testid={`ds-step-${tone}`} data-tone={tone} className="inline-flex items-center gap-2 text-ui-sm text-text">
+              <StepMark name={STEP_ICON[tone]} tone={tone} />
+              {STEP_TONE_LABEL[tone]}
+            </span>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <StepMark name="terminal" tone="running" size="xs" pulse />
+          <StepMark name="fileEdit" tone="success" size="xs" />
+          <StepMark name="search" tone="danger" size="xs" />
+          <StepMark name="play" tone="running" pulse label="Running" />
         </div>
       </div>
       <div data-testid="ds-avatars" className="flex flex-col gap-3">
