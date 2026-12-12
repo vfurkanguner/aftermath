@@ -125,7 +125,7 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
           className={
             pinned
               ? "group/tab flex h-full items-center gap-1 px-2.5"
-              : "group/tab flex h-full max-w-[220px] items-center gap-2 pr-1.5 pl-3 text-[13px]"
+              : "group/tab flex h-full max-w-[220px] items-center gap-2 pr-1.5 pl-3 text-ui-base"
           }
           onMouseDown={(e) => {
             // No autoscroll cursor on a middle press.
