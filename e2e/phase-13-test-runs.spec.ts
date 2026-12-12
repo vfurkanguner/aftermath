@@ -962,6 +962,40 @@ test("test-run-no-config-no-e2e-mcp", async () => {
   evidence("test-run-no-config-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
 });
 
+/**
+ * Harness card 2026-12-12 (second batch): a project with an e2e config but no `e2e` CLI installed
+ * in its worktree (card worktrees get no install) was still handed the package manager's exec of
+ * `e2e mcp`, which exited at start the same way. It now gets no e2e server either.
+ */
+test("test-run-config-without-cli-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    writeFileSync(join(repo, "e2e.config.ts"), "export default {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "e2e config, no CLI installed");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options config no cli");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options config no cli", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(true);
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-config-without-cli-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
 test("test-run-settings-rows", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupP13E2e(tr);

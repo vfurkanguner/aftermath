@@ -2662,7 +2662,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* Effect.promise(loginPathReady);
         return {
           worktree: dir,
-          mcp: yield* e2eMcpServer(dir, configFile),
+          mcp: yield* e2eMcpServer(dir, configFile, worktree),
           command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir),
           app:
             settings.appStartCommand !== "" && settings.appUrl !== ""
