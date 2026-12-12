@@ -22,6 +22,7 @@ import { ArrowsInIcon } from "@phosphor-icons/react/ArrowsIn";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
+import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
 import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
@@ -270,6 +271,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   cloudOff: CloudSlashIcon,
   preview: EyeIcon,
   bookmark: BookmarkSimpleIcon,
+  docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,
   sleep: MoonIcon,
   runs: ListChecksIcon,

@@ -112,6 +112,7 @@ export const ICON_NAMES = [
   "cloudOff",
   "preview",
   "bookmark",
+  "docs",
   "keepAwake",
   "sleep",
   "runs",
