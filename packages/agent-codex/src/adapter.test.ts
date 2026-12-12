@@ -138,6 +138,48 @@ describe("Codex adapter against a fake app-server", () => {
     expect(server.requests("turn/start")).toHaveLength(2);
   });
 
+  test("a sandbox switched on mid-thread reaches Codex: a fresh child resumes the thread under the profile", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    // Sandbox off: full access, legacy mode.
+    await collect(adapter.startTurn(ctxOf({ sandbox: null })));
+    expect(server.requests("thread/start")[0]?.params).toMatchObject({ sandbox: "danger-full-access" });
+    // The owner turns it on: same env (an owner chat), the thread must not keep full access.
+    const events = await collect(adapter.startTurn(ctxOf({ turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+    expect(server.spawns).toHaveLength(2);
+    const resumed = server.requests("thread/resume")[0]?.params as Record<string, unknown>;
+    expect(resumed).toMatchObject({ threadId: "codex-thread-1", permissions: "aftermath" });
+    expect(resumed).not.toHaveProperty("sandbox");
+  });
+
+  test("plan mode ending, or new write roots, resume the thread with the new instructions and profile", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    await collect(adapter.startTurn(ctxOf({ planMode: true })));
+    const planned = server.requests("thread/start")[0]?.params as { developerInstructions?: string; config: { permissions: { aftermath: { extends: string } } } };
+    expect(planned.developerInstructions).toContain("plan mode");
+    expect(planned.config.permissions.aftermath.extends).toBe(":read-only");
+    // The plan is approved: the next turn implements it.
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+    const implementing = server.requests("thread/resume")[0]?.params as { developerInstructions?: string; config: { permissions: { aftermath: { extends: string } } } };
+    expect(implementing.developerInstructions).toBeUndefined();
+    expect(implementing.config.permissions.aftermath.extends).toBe(":workspace");
+    // A folder the owner allowed since: in the profile of the next resume.
+    await collect(
+      adapter.startTurn(
+        ctxOf({ turnId: "turn-c", resumeSessionId: "codex-thread-1", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: [], allowRead: [] } }),
+      ),
+    );
+    const widened = server.requests("thread/resume")[1]?.params as { config: { permissions: { aftermath: { filesystem: Record<string, string> } } } };
+    expect(widened.config.permissions.aftermath.filesystem["/extra"]).toBe("write");
+    expect(server.spawns).toHaveLength(3);
+    // Only the model changes: turn/start carries it, the child and thread are kept.
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-d", resumeSessionId: "codex-thread-1", model: "gpt-5.5", sandbox: { allowWrite: ["/repo", "/extra"], denyWrite: [], denyRead: [], allowRead: [] } })));
+    expect(server.spawns).toHaveLength(3);
+    expect(server.requests("turn/start").at(-1)?.params).toMatchObject({ model: "gpt-5.5" });
+  });
+
   test("approvals go through the gate: allow accepts, deny declines", async () => {
     for (const [answer, decision] of [
       ["allow", "accept"],

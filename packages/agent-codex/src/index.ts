@@ -457,9 +457,17 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       const env = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
       const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
       // The key itself is not part of the comparison string: only a digest of it.
+      // What Codex reads only at thread start or resume: the sandbox (profile or legacy mode, its
+      // write roots and read denies, read-only for plan mode or review), the developer
+      // instructions (plan mode, the column preset) and the turn's MCP servers. A change (the
+      // owner turns the sandbox on, plan mode ends) must reach the thread: it is part of the key,
+      // so the thread is resumed on a fresh child with it, and its profile is checked again.
+      // The model is not: turn/start sends it every turn.
+      const { model: _model, ...threadConfig } = threadParams(ctx, {}, key !== null);
       const envKey = JSON.stringify({
         env: { ...env, ...(key === null ? {} : { [API_KEY_ENV]: createHash("sha256").update(key).digest("hex") }) },
         tools: toolNames,
+        thread: threadConfig,
       });
       let session = sessions.get(ctx.threadId);
       // A changed account, env (sandbox switched, account moved, key set or cleared) or set of
