@@ -61,10 +61,37 @@ secret.
 boot is done and `503 {"status":"starting"}` before that. It says nothing else. The image's
 `HEALTHCHECK` uses it. Every other route still needs the token.
 
-### Reaching it (until Cloud 2)
+### Reaching it: the direct endpoint (Cloud 2)
 
-Use `docker exec -it aftermath bash`. Or run with `--network host` on the VM and tunnel the port
-over SSH: `ssh -L 4780:127.0.0.1:4780 <vm>`.
+Set a public port and the address clients dial; the server then serves one endpoint that answers
+nothing but a WebSocket on `/noise` carrying the Noise IK handshake (no status page, no banner).
+Its LAN listener stays on loopback and it is not advertised.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `AFTERMATH_DIRECT_PORT` | — | the endpoint's port (all interfaces); unset: no endpoint |
+| `AFTERMATH_DIRECT_PUBLIC` | — | required with the port: `host[:port]` clients dial (443 when omitted) |
+| `AFTERMATH_MACHINE_KIND` | `server` | `server` (an own server, claimed by its pair link) or `cloud` (a managed host, Cloud 3) |
+| `AFTERMATH_DIRECT_TLS_CERT`, `AFTERMATH_DIRECT_TLS_KEY` | — | absolute PEM paths: the endpoint terminates TLS itself. Without them put a TLS proxy (Caddy, a cloud load balancer) in front: clients always dial `wss://` |
+| `AFTERMATH_DIRECT_TRUST_PROXY` | — | `1` behind such a proxy: the per-IP limits read `X-Forwarded-For` |
+
+```sh
+docker run -d --name aftermath -p 443:8443 -v aftermath-data:/home/aftermath \
+  -e AFTERMATH_DIRECT_PORT=8443 -e AFTERMATH_DIRECT_PUBLIC=box.example.com \
+  -e AFTERMATH_DIRECT_TLS_CERT=/home/aftermath/tls/cert.pem -e AFTERMATH_DIRECT_TLS_KEY=/home/aftermath/tls/key.pem \
+  -e AFTERMATH_AUTH_URL=https://auth.example.com aftermath-host
+docker logs aftermath 2>&1 | grep -A1 "direct endpoint up"
+```
+
+An own server never signs in. At start it prints a pair link
+(`aftermath://server?h=…&k=…&a=…&c=…`) and a one-time claim code (30 minutes; restart for a new
+one). On a Mac signed in to your account: Machines → Add a machine → Own server, paste the link.
+That Mac's account token plus the code binds the server to the account; your other Macs and phones
+are then admitted by their account alone. Admission always needs a valid account token
+(`AFTERMATH_AUTH_URL` must be set); per IP at most 30 new connections a minute and 16 open.
+
+Without the endpoint: `docker exec -it aftermath bash`, or `--network host` and an SSH tunnel
+(`ssh -L 4780:127.0.0.1:4780 <vm>`).
 
 ## Agent credentials
 

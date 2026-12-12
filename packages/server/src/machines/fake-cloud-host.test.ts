@@ -1,10 +1,10 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DIRECT_CONNECTS_PER_IP_PER_MINUTE, DIRECT_NOISE_PATH, DIRECT_SOCKETS_PER_IP, SERVER_CLAIM_TTL_MS } from "@aftermath/contracts";
+import { DIRECT_CONNECTS_PER_IP_PER_MINUTE, DIRECT_NOISE_PATH, DIRECT_SOCKETS_PER_IP, NotFound, SERVER_CLAIM_TTL_MS, serverPairLinkText } from "@aftermath/contracts";
 import { Effect, Exit, Layer, ManagedRuntime, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -19,6 +19,8 @@ import { noiseStaticOf } from "../remote/noise-keys.js";
 import { x25519Generate } from "../remote/noise.js";
 import { AdmitFailed, admitToHost } from "./admit.js";
 import { makeServerClaim } from "./server-claim.js";
+import { makeMachinesService } from "./machines-service.js";
+import { makeSealer } from "../auth/sealed.js";
 
 /*
  * Cloud 2: a local fake cloud host. The real direct endpoint (a WebSocket on loopback), the real
@@ -235,5 +237,72 @@ describe("per-IP limits", () => {
     now += SERVER_CLAIM_TTL_MS;
     expect(await Effect.runPromise(claim.redeem(code!, { sub: "s", name: "n", email: "e" }))).toBe(false);
     expect(await Effect.runPromise(claim.currentCode)).not.toBe(code);
+  });
+});
+
+describe("the Machines service against the fake host", () => {
+  /** This Mac's side: its own database, a sealer, and a token for the owner's account. */
+  const startClient = async (issuer: string, directory: readonly { hostId: string; name: string; noisePub: string; routes: string[] }[] = []) => {
+    const dir = mkdtempSync(join(tmpdir(), "machines-client-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const service = makeMachinesService({
+      sql,
+      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+      sealer: makeSealer(randomBytes(32)),
+      dataDir: dir,
+      self: Effect.succeed({ hostId: null, name: "Studio" }),
+      workspace: () => Stream.empty,
+      localNetwork: Stream.empty,
+      auth: { machineIdToken: Effect.succeed(idToken(issuer)), directoryMachines: Effect.succeed(directory) },
+    });
+    return { service, sql: runtime };
+  };
+
+  test("AddServer claims an own server by its pair link; the list shows it, honestly unknown", async () => {
+    const host = await startHost({ owner: "unclaimed" });
+    const code = (await Effect.runPromise(host.claim.currentCode))!;
+    const client = await startClient(host.issuer);
+    const link = serverPairLinkText({ hostId: HOST_ID, noisePub: host.noisePub, address: "127.0.0.1", port: host.route.port, code });
+    expect(await Effect.runPromise(client.service.addServer(link))).toEqual({ machineId: HOST_ID });
+    const list = await Effect.runPromise(client.service.snapshot);
+    expect(list.map((m) => [m.kind, m.name, m.state, m.connected, m.routes])).toEqual([
+      ["this-mac", "Studio", "unknown", true, []],
+      ["server", "build-box", "unknown", true, ["direct"]],
+    ]);
+    // A pasted line that is not a pair link.
+    const bad = await Effect.runPromise(Effect.flip(client.service.addServer("hello")));
+    expect(bad).toMatchObject({ reason: "invalid-link" });
+  });
+
+  test("ConnectMachine admits by account a host the directory lists; a changed key is refused with both fingerprints", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const entry = { hostId: HOST_ID, name: "build-box", noisePub: host.noisePub, routes: [`ws://127.0.0.1:${host.route.port}`] };
+    const client = await startClient(host.issuer, [entry]);
+    expect((await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)).toMatchObject({ connected: false, kind: "server", state: "unknown" });
+    await Effect.runPromise(client.service.connect(HOST_ID));
+    expect((await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)).toMatchObject({ connected: true, kind: "cloud" });
+    // Another Mac pins the real key; then its directory names another static than the one pinned.
+    const changed = await startClient(host.issuer, [{ ...entry, noisePub: x25519Generate().publicKey.toString("base64url") }]);
+    // Pin the real key first, then the directory changes under it.
+    await Effect.runPromise(
+      makeMachinesService({
+        sql: await changed.sql.runPromise(Effect.service(SqlClient.SqlClient)),
+        links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+        sealer: makeSealer(randomBytes(32)),
+        dataDir: tmpdir(),
+        self: Effect.succeed({ hostId: null, name: "Studio" }),
+        workspace: () => Stream.empty,
+        localNetwork: Stream.empty,
+        auth: { machineIdToken: Effect.succeed(idToken(host.issuer)), directoryMachines: Effect.succeed([entry]) },
+      }).connect(HOST_ID),
+    );
+    const refused = await Effect.runPromise(Effect.flip(changed.service.connect(HOST_ID)));
+    expect(refused).toMatchObject({ reason: "identity-changed" });
+    const diagnosis = await Effect.runPromise(changed.service.diagnose(HOST_ID));
+    expect(diagnosis.identity?.saved).not.toBe(diagnosis.identity?.fresh);
+    expect(diagnosis.stages.find((s) => s.stage === "host")).toMatchObject({ status: "failed" });
   });
 });

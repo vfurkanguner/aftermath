@@ -1,0 +1,27 @@
+import { MachineRpcs } from "@aftermath/contracts";
+import { Context, Effect } from "effect";
+import { measureHealth } from "../machines/health.js";
+import type { MachinesService } from "../machines/machines-service.js";
+import { dbBoundary, dbBoundaryStream } from "./chat.js";
+
+/** The machines service, as the handlers find it. */
+export class Machines extends Context.Service<Machines, MachinesService>()("aftermath/Machines") {}
+
+/**
+ * Machines (Cloud 2): the owner's list, the staged check, connecting by account or pair link (all
+ * `host-only`: this Mac's own renderer); `GetHostHealth` is `open` to any signed device, so a client
+ * can show this machine's health notices.
+ */
+export const machineHandlersLayer = (dataDir: string) =>
+  MachineRpcs.toLayer(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      return {
+        WatchMachines: () => machines.watch.pipe(dbBoundaryStream("WatchMachines")),
+        DiagnoseMachine: ({ machineId }) => machines.diagnose(machineId).pipe(dbBoundary("DiagnoseMachine")),
+        ConnectMachine: ({ machineId }) => machines.connect(machineId).pipe(dbBoundary("ConnectMachine")),
+        AddServer: ({ link }) => machines.addServer(link).pipe(dbBoundary("AddServer")),
+        GetHostHealth: () => Effect.promise(() => measureHealth(dataDir)).pipe(dbBoundary("GetHostHealth")),
+      };
+    }),
+  );

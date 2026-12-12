@@ -10,6 +10,7 @@ export const SETTINGS_TABS = [
   "browser",
   "mcp",
   "accounts",
+  "machines",
   "remote",
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];

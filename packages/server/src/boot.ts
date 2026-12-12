@@ -5,6 +5,7 @@ import { startOrphanSuiteSweep } from "./agents/orphan-suites.js";
 import { type AccountTokenStore, makeAccountTokenStore } from "./auth/account-token.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
+import { directConfigOf } from "./machines/direct-config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
 import { followMcpSecretsKept, makeMcpSecretStore, type McpSecretStore } from "./mcp-servers/secrets.js";
@@ -110,7 +111,11 @@ export const boot = (
     yield* Effect.promise(() => openAgentPids(config.dataDir));
     // The floor under leaked harness fake suites (orphaned `whole-suite-*/suite.cjs`, temp dir gone).
     startOrphanSuiteSweep();
+    // Cloud 2: a cloud host's or own server's public endpoint, from its environment.
+    const direct = directConfigOf(env);
+    if (direct.problem !== undefined) console.error(`[server] direct endpoint off: ${direct.problem}`);
     const { port, close } = yield* startServer({
+      direct: direct.direct,
       token,
       dataDir: config.dataDir,
       version: config.version,

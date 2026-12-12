@@ -26,6 +26,7 @@ import {
   TAILNET_POLL_MS,
   LAN_HEADER_TIMEOUT_MS,
   LAN_PREAUTH_CONNECTIONS_MAX,
+  DIRECT_PENDING_MAX,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -65,7 +66,8 @@ import { makeNonceCache } from "./nonce-cache.js";
 import { secureAcceptor } from "./noise-acceptor.js";
 import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
-import { makeAccountAdmission } from "./account-admission.js";
+import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
+import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
@@ -91,6 +93,9 @@ import { makeTailscale, type Tailscale } from "./tailscale.js";
  * arrived on a tailnet address. A tailnet connection must also pass the silent same-user check
  * (`whois`, on by default; fail closed while on). Neither grants anything: signatures still decide.
  */
+
+/** Cloud 2: where a server with a direct endpoint binds its LAN listener (never a public interface). */
+const DIRECT_LAN_BIND = "127.0.0.1";
 
 export interface RemoteServiceConfig {
   /** The data key's sealer; undefined (standalone server): remote access is unavailable. */
@@ -138,6 +143,16 @@ export interface RemoteServiceConfig {
   readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
   /** iPhone M4: a device's socket carried bytes (`ThreadWatchers.heard`). */
   readonly heard?: ((deviceId: string) => void) | undefined;
+  /**
+   * Cloud 2: a cloud host's or own server's public endpoint (`direct-endpoint.ts`), served beside the
+   * LAN listener while remote access is on. Only the Noise handshake answers there; Macs are admitted
+   * by their account token (and, on an own server nobody owns yet, the claim code).
+   */
+  readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server" }) | undefined;
+  /** Cloud 2: an own server's claim (the headless server without a signed-in owner). */
+  readonly serverClaim?: ServerClaim | undefined;
+  /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
+  readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -423,6 +438,17 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         sealPushKey: config.sealer === undefined ? undefined : (key: Uint8Array) => config.sealer!.seal(key),
         notify: config.notifyAdmitted,
         log,
+        // Cloud 2: Macs over the direct endpoint, told this host's key, name and kind.
+        server: config.serverClaim,
+        hostFacts:
+          config.direct === undefined
+            ? undefined
+            : () =>
+                Effect.sync(() =>
+                  running === null || identity === undefined
+                    ? undefined
+                    : { hostPub: identity.publicKeyRaw, hostName, machineKind: config.direct!.machineKind },
+                ),
       });
       // This Mac's row in the account's directory: while remote access is on (its routes, its Noise static).
       auth.setDirectoryRow?.(() => {
@@ -495,7 +521,13 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       );
       /** Where to listen: the bind host, or (`tailscale-only`) the tailnet IPv4; null: no tailnet to bind. */
       const wantedHost = (): string | null =>
-        reach === "tailscale-only" ? (tailscale.addresses().find((a) => isIP(a) === 4) ?? null) : config.bindHost;
+        reach === "tailscale-only"
+          ? (tailscale.addresses().find((a) => isIP(a) === 4) ?? null)
+          : // Cloud 2: a public server's only public face is its direct endpoint (Noise only); the
+            // LAN listener (plaintext `/hello`, `/pair`) stays on loopback there.
+            config.direct !== undefined
+            ? DIRECT_LAN_BIND
+            : config.bindHost;
 
       const resetNow = (sealer: Sealer) =>
         Effect.gen(function* () {
@@ -592,15 +624,22 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         }
         const opened = yield* Effect.gen(function* () {
           // Noise spec: every connection is offered the IK responder first (after `admit` and the tap).
-          const acceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), {
+          const noiseOptions = {
             hostId: id.hostId,
             noise: id.noise,
-            findDevice: (pub) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
-            admit: (pub, payload) => Effect.runPromise(admission.admit(pub, payload)),
+            findDevice: (pub: string) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            admit: (pub: string, payload: Buffer) => Effect.runPromise(admission.admit(pub, payload)),
             timeoutMs: LAN_HEADER_TIMEOUT_MS,
             maxPending: LAN_PREAUTH_CONNECTIONS_MAX,
             plainTap: config.lanTap === undefined ? undefined : `${config.lanTap}.plain`,
-          });
+          };
+          const lanAcceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), noiseOptions);
+          // Cloud 2: the public endpoint's connections join the same app, Noise only (no plaintext route).
+          const direct =
+            config.direct === undefined
+              ? undefined
+              : secureAcceptor(yield* DirectAcceptor(config.direct).pipe(Scope.provide(scope)), { ...noiseOptions, maxPending: DIRECT_PENDING_MAX, noiseOnly: true });
+          const acceptor = direct === undefined ? lanAcceptor : { port: lanAcceptor.port, accept: Stream.merge(lanAcceptor.accept, direct.accept) };
           if (acceptor.port !== port) {
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));
@@ -644,8 +683,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
               withSql(deviceTransportOf(deviceId)).pipe(Effect.map((t) => t !== undefined && t.kind === "phone" && t.noisePub === null)),
           }).pipe(Scope.provide(scope));
           control = lan;
+          if (direct !== undefined) config.announceDirect?.({ hostId: id.hostId, noisePub: id.noise.publicKey.toString("base64url") });
           // `tailscale-only` is not advertised: Bonjour does not cross a tailnet, and the LAN must not hear of it.
-          const advert = reach === "tailscale-only" ? undefined : yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
+          // Cloud 2: a server with a direct endpoint is not advertised either (no LAN to tell; no `dns-sd` on Linux).
+          const advert = reach === "tailscale-only" || config.direct !== undefined ? undefined : yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
           return { advert, listenPort: acceptor.port };
         }).pipe(
           Effect.exit,
@@ -707,7 +748,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       });
 
       const turnOn = Effect.gen(function* () {
-        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+        // Cloud 2: a server with a direct endpoint serves it without a signed-in owner (an own server is
+        // claimed by its pair link; admission still needs an account token).
+        if (!(yield* auth.signedIn) && config.direct === undefined) return yield* new NotSignedIn();
         // Remote final wave I1: a device paired before the last sign-out never reconnects.
         if (!(yield* finishPendingEnd)) return yield* new RemoteUnavailable({ reason: "pairings-not-ended" });
         if (running === null) yield* start;
@@ -793,7 +836,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       ).pipe(Effect.forkScoped);
 
       // A relaunch while signed in, with remote access left on: back on, on the same port.
-      if (stored?.enabled === true && (yield* auth.signedIn)) {
+      if ((stored?.enabled === true && (yield* auth.signedIn)) || config.direct !== undefined) {
         yield* setOn(true).pipe(Effect.catch(() => Effect.sync(() => log("remote access could not resume"))));
       }
 
