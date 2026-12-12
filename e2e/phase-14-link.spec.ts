@@ -1924,6 +1924,15 @@ test("link-test-report-viewer", async () => {
   const hostUrl = new URL((hostAnswer as { value: { url: string } }).value.url, new URL((await windowConfig(r.a.page)).serverUrl).origin.replace(/^ws/, "http"));
   const hostServed = await fetch(hostUrl);
   expect(hostServed.status, `the host serves ${hostUrl.pathname}`).toBe(HTTP_OK);
+  // The same capability as B's copy fetches it: B's device key, signed, inside Noise, on the LAN port.
+  const bDevice = deviceOf(r.a, r.b, r.host.hostId);
+  const capPath = `${hostUrl.pathname}${hostUrl.search}`;
+  const viaLink = await noiseRequest(
+    { port: r.host.port, hostId: r.host.hostId, device: { deviceId: bDevice.deviceId, deviceKey: bDevice.deviceKey } },
+    capPath,
+    signedHeaders({ deviceKey: bDevice.deviceKey, deviceId: bDevice.deviceId, hostId: r.host.hostId, method: "GET", path: capPath }),
+  );
+  expect(viaLink.status, `the host serves the report to B's device over Noise: ${viaLink.body.toString("utf8").slice(0, 120)}`).toBe(HTTP_OK);
   const board = await openBoardViaKey(remote, r.alpha.id);
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
