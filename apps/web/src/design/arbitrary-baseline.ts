@@ -49,7 +49,6 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "remote/connection-chip.tsx": 1,
   "review/file-diff.tsx": 1,
   "review/review-pane.tsx": 14,
-  "shell/empty-thread.tsx": 2,
   "shell/remote-chip.tsx": 2,
   "shell/sidebar.tsx": 15,
   "shell/subagent-lines.tsx": 6,
