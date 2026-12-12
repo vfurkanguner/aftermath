@@ -1,0 +1,18 @@
+{
+  "firstPaintMs": 274,
+  "budgetFirstPaintMs": 1000,
+  "paneNodes": 8517,
+  "budgetNodes": 20000,
+  "files": 300,
+  "mounted": 2,
+  "mountedAfterScroll": 4,
+  "wheelStepPx": 300,
+  "movedPerStep": [
+    300,
+    300,
+    300,
+    300,
+    300,
+    300
+  ]
+}

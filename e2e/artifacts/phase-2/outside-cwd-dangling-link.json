@@ -1,0 +1,8 @@
+{
+  "fixturePath": "dang.txt",
+  "link": "dang.txt -> <repo>/../dangling-target.txt (missing)",
+  "mode": "Auto",
+  "reason": "Writes outside the project: <tmp>/aftermath-repo-5WdXv1/dangling-target.txt",
+  "approveOffered": true,
+  "approveAlwaysOffered": false
+}

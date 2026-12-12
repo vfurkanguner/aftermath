@@ -1,0 +1,15 @@
+{
+  "boardsWithoutProject": 0,
+  "columns": [
+    "backlog",
+    "todo",
+    "in_progress",
+    "review",
+    "test",
+    "done"
+  ],
+  "tabsAfterSecondKey": 2,
+  "boardTabsAfterSecondProject": 2,
+  "boardTabsAfterReload": 2,
+  "runningAfterReload": 0
+}

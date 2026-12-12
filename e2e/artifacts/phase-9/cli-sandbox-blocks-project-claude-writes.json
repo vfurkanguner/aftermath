@@ -1,0 +1,46 @@
+{
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "absentClaude": {
+    "symlinkRefused": true,
+    "createAndPlantRefused": [
+      "plantAgentAbsent",
+      "plantSettingsAbsent"
+    ],
+    "leftBehind": "cli-only"
+  },
+  "rootDenied": {
+    "projectSettings": true,
+    "projectLocalSettings": true,
+    "projectMcpJson": true,
+    "projectHookScript": true,
+    "projectAgent": true,
+    "projectSkill": true
+  },
+  "cardWorktreeDenied": {
+    "projectSettings": true,
+    "projectLocalSettings": true,
+    "projectMcpJson": true,
+    "projectHookScript": true,
+    "projectAgent": true,
+    "projectSkill": true
+  },
+  "renameAndSymlinkSwapRefused": {
+    "root": true,
+    "cardWorktree": true
+  },
+  "parentDirsMadeOutsideSandbox": [
+    ".claude/hooks",
+    ".claude/agents",
+    ".claude/skills/x"
+  ],
+  "existingFileUnchanged": true,
+  "absentFilesNotCreated": true,
+  "controlWritten": true
+}

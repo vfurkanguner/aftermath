@@ -1,0 +1,13 @@
+{
+  "denied": {
+    "admin-append": true,
+    "admin-new": true,
+    "admin-commondir": true,
+    "pointer-write": true,
+    "pointer-unlink": true,
+    "pointer-rename": true
+  },
+  "adminUnchanged": true,
+  "pointerUnchanged": true,
+  "worktreeWritable": true
+}

@@ -1,0 +1,35 @@
+{
+  "burstMs": 291,
+  "shown": 4,
+  "summaries": 0,
+  "model": {
+    "shown": 4,
+    "updates": 0,
+    "approvals": 0
+  },
+  "summary": {
+    "updates": 0,
+    "approvals": 0
+  },
+  "drained": {
+    "timers": 0,
+    "targets": 0
+  },
+  "drainedAfter50": {
+    "timers": 0,
+    "targets": 0
+  },
+  "variant": {
+    "shown": 5,
+    "model": {
+      "shown": 4,
+      "updates": 2,
+      "approvals": 1
+    },
+    "summary": {
+      "updates": 2,
+      "approvals": 1
+    }
+  },
+  "mainShownTotal": 50
+}

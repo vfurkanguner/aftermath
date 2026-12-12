@@ -1,0 +1,26 @@
+{
+  "rows": [
+    {
+      "status": "type-changed",
+      "kind": "symlink"
+    },
+    {
+      "status": "added",
+      "kind": "text"
+    },
+    {
+      "status": "renamed",
+      "kind": "text"
+    },
+    {
+      "status": "modified",
+      "kind": "text"
+    },
+    {
+      "status": "added",
+      "kind": "text"
+    }
+  ],
+  "consoleLines": 0,
+  "consoleLinesWithPatchText": 0
+}

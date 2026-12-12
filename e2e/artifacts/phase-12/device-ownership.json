@@ -1,0 +1,25 @@
+{
+  "inUse": {
+    "_tag": "DeviceInUse",
+    "reason": "in-use",
+    "chatKey": "419c394d-21dd-4934-bb4b-4888fddf1b5e",
+    "title": "Device chat one",
+    "deviceSessionId": "915fbd05-3b52-4144-9ced-5e6c89b93a95"
+  },
+  "androidInUse": "DeviceInUse",
+  "takenOver": {
+    "code": 4000,
+    "reason": "taken-over"
+  },
+  "staleCapStatus": 404,
+  "secondUnits": 3,
+  "unitsAfterHome": 0,
+  "bestSecond": 3,
+  "after": {
+    "_tag": "DeviceInUse",
+    "reason": "in-use",
+    "chatKey": "draft:device-chat-two",
+    "title": "New chat",
+    "deviceSessionId": "915fbd05-3b52-4144-9ced-5e6c89b93a95"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "windowMs": 4000,
+  "closesInMs": 4018,
+  "closedAfterMs": 4018,
+  "statuses": {
+    "before": 401,
+    "during": 101,
+    "after": 401,
+    "afterGet": 401
+  },
+  "pairingAfter": null,
+  "connectingWhileHeld": true
+}

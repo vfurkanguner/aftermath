@@ -1,0 +1,30 @@
+{
+  "test": "minors-finished-turn-visibility",
+  "thread": {
+    "turns": 30,
+    "virtualized": false
+  },
+  "skippedWhenOffscreen": true,
+  "find": {
+    "word": "Reply 002",
+    "matches": 6,
+    "activeMatchOrdinal": 1
+  },
+  "clipboardContainsWord": true,
+  "anchor": {
+    "turn": 3,
+    "startTop": 1532,
+    "maxMovePx": 0,
+    "budgetPx": 1,
+    "steps": 163
+  },
+  "lastTurnAtOpen": {
+    "top": 19226,
+    "height": 811
+  },
+  "keptHeight": {
+    "beforePx": 811,
+    "afterPx": 811,
+    "skippedWhileAway": true
+  }
+}

@@ -1,0 +1,443 @@
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+guard-shutdown-armed	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	shutdown	57621E19-9CC1-4B06-B129-49FDB9272F36
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	boot	57621E19-9CC1-4B06-B129-49FDB9272F36
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	bootstatus	57621E19-9CC1-4B06-B129-49FDB9272F36
+helper-spawn	--udid	57621E19-9CC1-4B06-B129-49FDB9272F36	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-oJhkaP/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-5UtpkY/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-sAAi5X/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-dEyGMk/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	launch	57621E19-9CC1-4B06-B129-49FDB9272F36	com.apple.Preferences
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-l6mJVa/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	openurl	57621E19-9CC1-4B06-B129-49FDB9272F36	http://127.0.0.1:59518/type?r=1796214273770
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-md6d4p/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-m1Qyb8/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-RIl7Ah/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-604m0M/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-LrUlJu/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	io	57621E19-9CC1-4B06-B129-49FDB9272F36	screenshot	--type=png	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-device-shot-uizUWi/screen.png
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+guard-cancel	15993
+emulator-keys	aftermath-e2e-adf7857b	aftermath
+emulator-env	aftermath-e2e-adf7857b	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd/aftermath-e2e-adf7857b.avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-e2e-kjwloz/data/android/.android
+emulator-spawn	~/Library/Android/sdk/emulator/emulator	-avd	aftermath-e2e-adf7857b	-no-window	-grpc	60199	-grpc-use-token	-no-snapshot-save	-no-audio	-no-boot-anim
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+grpc	getStatus	aftermath-e2e-adf7857b
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+grpc	streamScreenshot	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+adb-spawn	~/Library/Android/sdk/platform-tools/adb	-P	60271	nodaemon	server
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	streamScreenshot	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.android.settings -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'wall%'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'sp'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'wallpaper'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT KEYCODE_DPAD_LEFT; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'wa'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_MOVE_END; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text '1234'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'abc'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.example.notinstalled -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then pm path com.example.notinstalled; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then am start -W -a android.intent.action.VIEW -d 'tel:5550142'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendKey	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'hello'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	sendKey	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	sendKey	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+emulator-keys	aftermath-e2e-3780e267	aftermath
+emulator-env	aftermath-e2e-3780e267	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd/aftermath-e2e-3780e267.avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-e2e-kjwloz/data/android/.android
+emulator-spawn	~/Library/Android/sdk/emulator/emulator	-avd	aftermath-e2e-3780e267	-no-window	-grpc	60874	-grpc-use-token	-no-snapshot-save	-no-audio	-no-boot-anim
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.android.settings -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_HOME; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.android.settings -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_BACK; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.android.settings -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_HOME; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then monkey --pct-syskeys 0 -p com.android.settings -c android.intent.category.LAUNCHER 1; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_BACK; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then input text 'display'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-3780e267	127.0.0.1:5557	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then am start -W -a android.intent.action.VIEW -d 'http://127.0.0.1:59518/type?cut=1796214548420'; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+guard-cancel	16628
+adb-spawn	~/Library/Android/sdk/platform-tools/adb	-P	61405	nodaemon	server
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	streamScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendKey	aftermath-e2e-adf7857b
+grpc	setPhysicalModel	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+grpc	sendTouch	aftermath-e2e-adf7857b
+grpc	sendTouch	aftermath-e2e-adf7857b
+adb	aftermath-e2e-adf7857b	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then uiautomator dump /dev/tty; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+grpc	setPhysicalModel	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-adf7857b
+grpc	getScreenshot	aftermath-e2e-3780e267
+grpc	getScreenshot	aftermath-e2e-adf7857b
+guard-emulator-stop	16961
+guard-emulator-stop	17257
+guard-emulator-stop	16560
+emulator-keys	aftermath-e2e-3780e267	aftermath
+emulator-env	aftermath-e2e-3780e267	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd/aftermath-e2e-3780e267.avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-e2e-s35MJF/data/android/.android
+emulator-spawn	~/Library/Android/sdk/emulator/emulator	-avd	aftermath-e2e-3780e267	-no-window	-grpc	61595	-grpc-use-token	-no-snapshot-save	-no-audio	-no-boot-anim
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+adb-spawn	~/Library/Android/sdk/platform-tools/adb	-P	61672	nodaemon	server
+adb	aftermath-e2e-3780e267	127.0.0.1:5555	dumpsys window | grep -m1 mCurrentFocus= || true
+adb	aftermath-e2e-3780e267	127.0.0.1:5555	if [ "$(getprop sys.boot_completed)" = 1 ]; then input keyevent KEYCODE_HOME; else echo __AFTERMATH_ANDROID_NOT_READY__; fi
+guard-emulator-stop	17519
+guard-emulator-stop	17539
+sweep-checked	4	0	ps
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+emulator-keys	aftermath-e2e-3780e267	aftermath
+emulator-env	aftermath-e2e-3780e267	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-avd-Qx2HZv/avd/aftermath-e2e-3780e267.avd	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-e2e-f3UwBT/data/android/.android
+emulator-spawn	~/Library/Android/sdk/emulator/emulator	-avd	aftermath-e2e-3780e267	-no-window	-grpc	61727	-grpc-use-token	-no-snapshot-save	-no-audio	-no-boot-anim
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+grpc	getStatus	aftermath-e2e-3780e267
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+exec	/usr/bin/xcrun	simctl	--set	/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-p12-devices-QMvrq6	list	-j	devices
+grpc	streamScreenshot	aftermath-e2e-3780e267
+adb-spawn	~/Library/Android/sdk/platform-tools/adb	-P	61833	nodaemon	server
+guard-cancel	17706
+adb-scope-broken	emulator-5554
+guard-emulator-stop	17640

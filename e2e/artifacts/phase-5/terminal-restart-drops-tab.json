@@ -1,0 +1,10 @@
+{
+  "kindsBefore": [
+    "thread",
+    "terminal"
+  ],
+  "kindsAfter": [
+    "thread"
+  ],
+  "shellsAfterRelaunch": 0
+}

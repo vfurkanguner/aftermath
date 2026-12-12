@@ -1,0 +1,10 @@
+{
+  "outcomes": {
+    "commondir": "linked-checkout copy",
+    "tempInclude": "config copy",
+    "worktreeNoCommondir": "worktree-link copy",
+    "worktreeRestored": "ran"
+  },
+  "copiesExact": true,
+  "controlsRan": true
+}

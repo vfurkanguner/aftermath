@@ -1,0 +1,8 @@
+{
+  "fixturePath": "linked/escape.txt",
+  "link": "linked -> <repo>/..",
+  "mode": "Auto",
+  "reason": "Writes outside the project: <tmp>/aftermath-repo-UmSTT4/escape.txt",
+  "approveOffered": true,
+  "approveAlwaysOffered": false
+}

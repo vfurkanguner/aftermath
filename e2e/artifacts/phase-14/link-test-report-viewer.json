@@ -1,0 +1,6 @@
+{
+  "openedOrigin": "this Mac",
+  "path": "/test-report",
+  "csp": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts",
+  "tokenInUrl": false
+}

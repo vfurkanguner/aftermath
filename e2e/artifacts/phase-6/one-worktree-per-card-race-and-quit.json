@@ -1,0 +1,15 @@
+{
+  "race": {
+    "cancelledMidAdd": true,
+    "worktrees": 1,
+    "branches": 1,
+    "state": "active"
+  },
+  "quit": {
+    "quitAndRelaunchMs": 780,
+    "worktreeStateAfterBoot": "missing",
+    "worktreesAfterResume": 2,
+    "branchesAfterResume": 2,
+    "secondSlug": false
+  }
+}

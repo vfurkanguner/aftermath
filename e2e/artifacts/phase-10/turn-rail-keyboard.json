@@ -1,0 +1,16 @@
+{
+  "oneTabStop": true,
+  "focusRing": true,
+  "arrows": true,
+  "previewOnFocus": true,
+  "axeSerious": 0,
+  "enterReveals": true,
+  "bToggles": true,
+  "repeatIgnored": true,
+  "names": true,
+  "forwardTabTick": 59,
+  "forwardTabScrollPx": 0,
+  "tabOutScrollPx": 0,
+  "backwardPresses": 177,
+  "backwardTick": 0
+}

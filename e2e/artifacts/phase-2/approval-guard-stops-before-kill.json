@@ -1,0 +1,12 @@
+{
+  "facts": {
+    "path": "approved-card",
+    "approved": 1,
+    "denied": [],
+    "errors": [],
+    "bashCommands": [
+      "ls"
+    ],
+    "violations": []
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "owner": [
+    "mcp__ownacct__acct_ping",
+    "mcp__ownershared__shared_ping",
+    "mcp__ownproj__proj_ping"
+  ],
+  "ownerProjectServerLoaded": true,
+  "person": [],
+  "personAftermathServers": [
+    "aftermath-board"
+  ]
+}

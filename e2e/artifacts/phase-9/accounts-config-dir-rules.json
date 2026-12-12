@@ -1,0 +1,14 @@
+{
+  "homeOutsideTempRoots": true,
+  "outcomes": {
+    "equals-home-claude": "AccountInvalid:config-dir",
+    "inside-home-claude": "AccountInvalid:config-dir",
+    "inside-another-account": "AccountInvalid:config-dir",
+    "contains-home-claude": "AccountInvalid:config-dir",
+    "contains-an-account-dir": "AccountInvalid:config-dir",
+    "contains-a-project": "AccountInvalid:config-dir",
+    "under-a-temp-root": "AccountInvalid:config-dir",
+    "relative": "AccountInvalid:config-dir",
+    "picked-outside-everything": "accepted"
+  }
+}

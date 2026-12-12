@@ -1,0 +1,27 @@
+{
+  "dragUndo": "todo",
+  "menuUndo": "todo",
+  "pastWindow": {
+    "column": "test",
+    "runs": [
+      [
+        "test",
+        "failed"
+      ],
+      [
+        "test",
+        "cancelled"
+      ],
+      [
+        "test",
+        "cancelled"
+      ]
+    ],
+    "threadId": null,
+    "lastError": "Set up e2e for this project"
+  },
+  "movedOut": {
+    "column": "review",
+    "lastRun": "failed"
+  }
+}

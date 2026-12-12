@@ -1,0 +1,11 @@
+{
+  "cap": 700,
+  "shown": {
+    "width=\"abc\"": 420,
+    "width=\"\"": 420,
+    "width=\"NaN\"": 420,
+    "width=\"10\"": 320,
+    "width=\"99999\"": 700
+  },
+  "pageErrors": 0
+}

@@ -1,0 +1,17 @@
+{
+  "address": "127.0.0.1:55119",
+  "codes": {
+    "A": "137005",
+    "B": "137005"
+  },
+  "listed": {
+    "ok": true,
+    "value": [
+      {
+        "hostId": "etwxyubebtrhxnanup2asyt6ky",
+        "name": "Furkan’s MacBook Pro (2)",
+        "pairedAs": "owner"
+      }
+    ]
+  }
+}

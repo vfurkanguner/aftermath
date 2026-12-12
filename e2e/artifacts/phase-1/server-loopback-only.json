@@ -1,7 +1,7 @@
 {
-  "port": 49403,
+  "port": 65043,
   "lsofListenLines": [
-    "Electron  92792  <user>   29u  IPv4 0xc54046d6997d7792      0t0  TCP 127.0.0.1:49403 (LISTEN)",
-    "Electron  92792  <user>   33u  IPv6 0x4084a8ec5fa131da      0t0  TCP [::1]:49403 (LISTEN)"
+    "Electron  49296  <user>   36u  IPv4 0x841cd81d1a535321      0t0  TCP 127.0.0.1:65043 (LISTEN)",
+    "Electron  49296  <user>   40u  IPv6 0x76cb58413672364d      0t0  TCP [::1]:65043 (LISTEN)"
   ]
 }

@@ -1,0 +1,13 @@
+{
+  "users": [
+    {
+      "name": "Deniz Kaya",
+      "email": "deniz@e2e.aftermath.test"
+    }
+  ],
+  "sessions": 1,
+  "googleAccounts": 0,
+  "passkeys": 1,
+  "method": "passkey",
+  "secretHits": []
+}

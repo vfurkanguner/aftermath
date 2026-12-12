@@ -1,0 +1,19 @@
+{
+  "cycles": 50,
+  "baseline": {
+    "jsEventListeners": 858,
+    "nodes": 317,
+    "heapUsed": 28927876,
+    "serverHeapUsedBytes": 24125044,
+    "terminals": 0
+  },
+  "final": {
+    "jsEventListeners": 858,
+    "nodes": 317,
+    "heapUsed": 31346012,
+    "serverHeapUsedBytes": 26191276,
+    "terminals": 0
+  },
+  "pidsRecorded": 50,
+  "pidsAlive": 0
+}

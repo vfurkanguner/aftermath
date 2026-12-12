@@ -1,0 +1,43 @@
+{
+  "test": "query-plans-use-indexes",
+  "seededRows": 69491,
+  "index": "messages_type_thread_turn",
+  "sqliteVersions": {
+    "electron": "3.54.1",
+    "testRunnerNode": "3.53.4"
+  },
+  "plansElectron": {
+    "after": [
+      "SEARCH messages USING INDEX sqlite_autoindex_messages_1 (thread_id=? AND seq>?)"
+    ],
+    "openTurns": [
+      "SEARCH s USING INDEX messages_type_thread_turn (type=?)",
+      "CORRELATED SCALAR SUBQUERY 1",
+      "SEARCH t USING COVERING INDEX messages_type_thread_turn (type=? AND thread_id=? AND turn_id=?)",
+      "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"
+    ],
+    "pendingApprovals": [
+      "SEARCH r USING INDEX messages_type_thread_turn (type=? AND thread_id=? AND turn_id=?)",
+      "CORRELATED SCALAR SUBQUERY 1",
+      "SEARCH v USING INDEX messages_type_thread_turn (type=? AND thread_id=?)",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ]
+  },
+  "plansTestRunner": {
+    "after": [
+      "SEARCH messages USING INDEX sqlite_autoindex_messages_1 (thread_id=? AND seq>?)"
+    ],
+    "openTurns": [
+      "SEARCH s USING INDEX messages_type_thread_turn (type=?)",
+      "CORRELATED SCALAR SUBQUERY 1",
+      "SEARCH t USING COVERING INDEX messages_type_thread_turn (type=? AND thread_id=? AND turn_id=?)",
+      "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"
+    ],
+    "pendingApprovals": [
+      "SEARCH r USING INDEX messages_type_thread_turn (type=? AND thread_id=? AND turn_id=?)",
+      "CORRELATED SCALAR SUBQUERY 1",
+      "SEARCH v USING INDEX messages_type_thread_turn (type=? AND thread_id=?)",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ]
+  }
+}

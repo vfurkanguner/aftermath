@@ -1,0 +1,17 @@
+{
+  "threadId": "1e6b527b-e75c-4326-b0d2-9e5db8d38c15",
+  "recoveredLogLine": "[server] recovered 1 interrupted turn(s)",
+  "interruptedText": "Interrupted — the app restarted",
+  "turnRunningAfterWait": {
+    "waitMs": 3000,
+    "count": 0
+  },
+  "terminalsPerTurnAfterRecovery": [
+    1
+  ],
+  "terminalsPerTurnAfterNextTurn": [
+    1,
+    1
+  ],
+  "renderedUserMessages": 2
+}

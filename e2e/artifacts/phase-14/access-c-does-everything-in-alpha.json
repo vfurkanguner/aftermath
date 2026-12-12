@@ -1,0 +1,23 @@
+{
+  "thread": "b5ee2840-dc7d-41d5-a052-fb08b72b615c",
+  "approvalRequest": "313a9a64-d8ed-4e2c-809e-a68638973ae8",
+  "turnEnd": "turn-completed",
+  "attachmentBoundTo": [
+    {
+      "threadId": "b5ee2840-dc7d-41d5-a052-fb08b72b615c"
+    }
+  ],
+  "foreignUploadDenied": {
+    "_tag": "NotFound",
+    "what": "attachment",
+    "id": "01e5b6e1-ce5c-4619-944c-abba7a5e59c9"
+  },
+  "terminal": "t-0801f4b9-b0f5-4be5-9f0c-c41f7e54cfcd",
+  "terminalRefusals": {
+    "open": "OwnerOnlySetting",
+    "write": "OwnerOnlySetting",
+    "attach": "OwnerOnlySetting"
+  },
+  "card": "f9d90f5c-19bc-4d11-a3d1-63920497ace9",
+  "cardRuns": 1
+}

@@ -1,0 +1,13 @@
+{
+  "fromComposer": true,
+  "fromBoard": true,
+  "fromTerminal": true,
+  "focusRestored": true,
+  "arrows": true,
+  "metaEnterSplit": true,
+  "prefixes": [
+    ">",
+    "#",
+    "/"
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "results": [
+    {
+      "to": "landscape-left",
+      "ack": {
+        "ok": true,
+        "to": "landscape-left",
+        "type": "rotated"
+      },
+      "state": {
+        "callbacksRegistered": true,
+        "orientation": "landscape-left",
+        "paused": false,
+        "type": "state"
+      }
+    },
+    {
+      "to": "portrait",
+      "ack": {
+        "ok": true,
+        "to": "portrait",
+        "type": "rotated"
+      },
+      "state": {
+        "callbacksRegistered": true,
+        "orientation": "portrait",
+        "paused": false,
+        "type": "state"
+      }
+    },
+    {
+      "to": "sideways",
+      "ack": {
+        "ok": false,
+        "to": "sideways",
+        "type": "rotated"
+      },
+      "state": {
+        "callbacksRegistered": true,
+        "orientation": "portrait",
+        "paused": false,
+        "type": "state"
+      }
+    }
+  ]
+}

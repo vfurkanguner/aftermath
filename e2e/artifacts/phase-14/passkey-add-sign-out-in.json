@@ -1,0 +1,12 @@
+{
+  "passkeys": 1,
+  "passkeyOwnedByOwner": true,
+  "residentKey": true,
+  "rpId": "localhost",
+  "methodsAfterSignIn": [
+    "passkey"
+  ],
+  "sessions": 1,
+  "appCookiesAfterDone": 0,
+  "secretHits": []
+}

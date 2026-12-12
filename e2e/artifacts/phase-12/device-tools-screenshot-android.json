@@ -1,0 +1,14 @@
+{
+  "size": {
+    "width": 738,
+    "height": 1599
+  },
+  "screen": {
+    "width": 1080,
+    "height": 2340,
+    "scale": 2.75
+  },
+  "diffVsTab": 0,
+  "restRounds": 2,
+  "text": "The Android emulator's screen, 738×1599 pixels. device_tap and device_swipe take coordinates in these pixels."
+}

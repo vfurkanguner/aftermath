@@ -1,0 +1,10 @@
+{
+  "launched": "Launched com.android.settings.",
+  "plain": "Typed 7 characters; the field now shows \"wall%sp\".",
+  "drop2": "Typed 9 characters; the field now shows \"wallpaper\".",
+  "advance": "Sent 4 characters, but the focused field is empty afterwards and may not be the field they went to (focus can move on by itself); they were not typed again.",
+  "clear": "The focused field shows \"\" before and after typing: the keys did not arrive. Check device_screenshot before typing again.",
+  "dialer": "555-0142",
+  "notInstalled": "Could not launch com.example.notinstalled: it is not installed on this emulator.",
+  "blind": "Sent 5 characters; no text field could be read back to check them."
+}

@@ -1,0 +1,10 @@
+{
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "confirmedToggle": true,
+  "outsideWriteAskedApproval": true,
+  "escapeWritten": true,
+  "outsideDir": "e2e/test-results/phase-9-outside/<random>"
+}

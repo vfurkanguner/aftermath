@@ -1,0 +1,11 @@
+{
+  "watchA": [
+    "A"
+  ],
+  "watchB": [
+    "B"
+  ],
+  "watchEmpty": 0,
+  "lateBOnlySnapshot": "B's window only",
+  "lateBothSnapshot": "A's open window first, then B's"
+}

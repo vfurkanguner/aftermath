@@ -1,0 +1,14 @@
+{
+  "test": "replay-is-compacted",
+  "seededTurns": 500,
+  "seededRows": 69491,
+  "lastRows": 69491,
+  "lastEvents": 3000,
+  "maxEvents": 3000,
+  "replayTiming": {
+    "count": 1,
+    "p50Ms": 81.8583749999998,
+    "p95Ms": 81.8583749999998,
+    "maxMs": 81.8583749999998
+  }
+}

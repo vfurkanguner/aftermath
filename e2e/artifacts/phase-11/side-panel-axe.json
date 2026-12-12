@@ -1,0 +1,10 @@
+{
+  "violations": {
+    "launcher": [],
+    "twoTabs": [],
+    "maximised": []
+  },
+  "tabsOnlyInTablist": true,
+  "tabpanelNamedBy": "side-tab-st-7ccafde8-db60-4ab2-9845-7a60cf06dccf",
+  "deleteCloses": true
+}

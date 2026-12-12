@@ -1,0 +1,31 @@
+{
+  "socketCloseDrop": {
+    "partialBytesBeforeClose": 500,
+    "partialsAfter": 0,
+    "log": "dropped 1 upload(s): connection closed"
+  },
+  "pendingCap": {
+    "limit": 16,
+    "partialsAtCap": 16
+  },
+  "byteCap": {
+    "limitBytes": 1073741824,
+    "videosAccepted": 10
+  },
+  "calls": [
+    {
+      "step": "Begin 1000 B, then the socket closes after 500 B",
+      "tag": "Success"
+    },
+    {
+      "step": "Begin #17 with 16 in progress",
+      "tag": "AttachmentRejected",
+      "reason": "too-many"
+    },
+    {
+      "step": "Begin 100 MiB video #11 with 10 in progress",
+      "tag": "AttachmentRejected",
+      "reason": "too-many"
+    }
+  ]
+}

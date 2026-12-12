@@ -1,0 +1,14 @@
+{
+  "unknownModel": {
+    "model": "gpt-bogus",
+    "result": {
+      "ok": false,
+      "tag": "NotFound"
+    }
+  },
+  "knownModel": {
+    "model": "haiku",
+    "ok": true
+  },
+  "threadRows": 1
+}

@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "path": "src/app.ts",
+      "status": "modified",
+      "kind": "text"
+    },
+    {
+      "path": "untracked.md",
+      "status": "added",
+      "kind": "text"
+    }
+  ],
+  "statShown": "+4 −0",
+  "independentNumstat": {
+    "additions": 4,
+    "deletions": 0,
+    "files": 2,
+    "uncounted": 0
+  },
+  "stagedNumstat": "1\t0\tsrc/app.ts",
+  "indexUntouched": true
+}

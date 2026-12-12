@@ -1,0 +1,22 @@
+{
+  "requestsDisallowed": 0,
+  "scripts": 0,
+  "iframes": 0,
+  "onAttributes": 0,
+  "javascriptUrls": 0,
+  "foreignObjectUnsafe": 0,
+  "mermaidAnchors": 0,
+  "mermaidImages": 0,
+  "mermaidNonLocalRefs": 0,
+  "externalMedia": 0,
+  "hostileCounter": null,
+  "rootIntact": true,
+  "mermaidStates": {
+    "error": 13,
+    "rendered": 6,
+    "too-large": 1
+  },
+  "outsideSvgStyles": 0,
+  "cspViolations": 0,
+  "deepListRendered": true
+}

@@ -1,0 +1,28 @@
+{
+  "test": "long-thread-virtualizes",
+  "seededTurns": 500,
+  "turnOverscan": 4,
+  "maxMountedReplies": 30,
+  "atBottom": {
+    "replies": 5,
+    "items": 79,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 866
+  },
+  "atTop": {
+    "replies": 6,
+    "items": 84,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 988,
+    "wheels": 153
+  },
+  "backAtBottom": {
+    "replies": 5,
+    "items": 86,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 888
+  }
+}

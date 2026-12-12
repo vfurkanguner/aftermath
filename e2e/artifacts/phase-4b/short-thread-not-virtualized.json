@@ -1,0 +1,6 @@
+{
+  "test": "short-thread-not-virtualized",
+  "seededTurns": 10,
+  "replies": 10,
+  "virtualItems": 0
+}

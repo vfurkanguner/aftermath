@@ -1,0 +1,16 @@
+{
+  "ownerRemote": {
+    "_tag": "NotFound",
+    "what": "rpc",
+    "id": "GetBoardSettings"
+  },
+  "hostOnly": {
+    "_tag": "NotFound",
+    "what": "rpc",
+    "id": "GetDiagnostics"
+  },
+  "unknownTag": {
+    "ok": false,
+    "tag": "defect: [{\"_tag\":\"Die\",\"defect\":\"Unknown request tag: NoSuchTag\"}]"
+  }
+}

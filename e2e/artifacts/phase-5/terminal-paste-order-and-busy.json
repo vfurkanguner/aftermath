@@ -1,0 +1,8 @@
+{
+  "pasteBytes": 1800000,
+  "overInputQueueBy": 751424,
+  "linesExpected": 100002,
+  "linesReceived": 100002,
+  "firstMismatch": -1,
+  "inputLostShown": false
+}

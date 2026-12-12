@@ -1,0 +1,14 @@
+{
+  "spawner": "Agent",
+  "subagent": "project .claude/agents/probe.md, permissionMode: bypassPermissions",
+  "person": {
+    "asks": [
+      "Write:ask-mode"
+    ],
+    "written": false
+  },
+  "owner": {
+    "asks": [],
+    "written": true
+  }
+}

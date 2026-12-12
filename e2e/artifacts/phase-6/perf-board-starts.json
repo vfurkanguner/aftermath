@@ -1,0 +1,84 @@
+{
+  "test": "perf-board-starts",
+  "repoFiles": 2000,
+  "cards": 204,
+  "maxRunning": 4,
+  "runningAfterMs": 5128,
+  "cardWorktrees": 4,
+  "serverStats": {
+    "loopDelayMaxMs": 12.394495,
+    "loopDelayP99Ms": 12.132351
+  },
+  "host": {
+    "before": {
+      "at": "2026-12-02T13:27:25.031Z",
+      "loadAvg": [
+        2.43,
+        4.1,
+        11.65
+      ],
+      "top": [
+        {
+          "cpuPct": 91.2,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 11,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 2.4,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 1.1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 0.8,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-12-02T13:27:32.016Z",
+      "loadAvg": [
+        2.21,
+        4,
+        11.53
+      ],
+      "top": [
+        {
+          "cpuPct": 96.4,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 18.9,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 16.2,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 11.5,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 7.5,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

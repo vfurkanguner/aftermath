@@ -1,0 +1,16 @@
+{
+  "fileBytes": 524288000,
+  "readBytes": 11861669,
+  "rssBeforeBytes": 171474944,
+  "rssMaxBytes": 194510848,
+  "rssGrowthBytes": 23035904,
+  "rssGrowthMaxBytes": 67108864,
+  "socketsWhileStreaming": {
+    "bToA": 4,
+    "aFromB": 4
+  },
+  "windowLegEndedAfterMs": 1242,
+  "hostLegEndedAfterMs": 1890,
+  "lingerMs": 5000,
+  "allClosedAfterMs": 5993
+}

@@ -1,0 +1,7 @@
+{
+  "testTurn": [
+    "e2e"
+  ],
+  "testTurnDigestMatchesTelemetryOffConfig": true,
+  "nextTurn": []
+}

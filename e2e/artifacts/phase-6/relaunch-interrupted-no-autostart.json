@@ -1,0 +1,19 @@
+{
+  "before": {
+    "turnsOfR": 1
+  },
+  "after": {
+    "turnsOfR": 1,
+    "diagRunning": 0,
+    "diagTurns": 0,
+    "toasts": 0
+  },
+  "badges": {
+    "hang r": "interrupted",
+    "hang s": "interrupted",
+    "hang t": "interrupted"
+  },
+  "autoStarted": false,
+  "tHasThread": false,
+  "tHasBranch": false
+}

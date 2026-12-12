@@ -1,0 +1,11 @@
+{
+  "fixturePath": "L/../missing/../dang",
+  "links": [
+    "L -> sub/deep",
+    "sub/dang -> <repo>/../n1-outside.txt"
+  ],
+  "mode": "Auto",
+  "reason": "Writes outside the project: L/../missing/../dang",
+  "approveOffered": true,
+  "approveAlwaysOffered": false
+}

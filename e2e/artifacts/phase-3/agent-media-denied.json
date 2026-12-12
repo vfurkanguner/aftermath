@@ -1,0 +1,55 @@
+{
+  "codeSpans": [
+    {
+      "path": "{{cwd}}/../outside.png",
+      "rendered": false,
+      "refusal": "outside-roots"
+    },
+    {
+      "path": "shots/escape.png",
+      "rendered": false,
+      "refusal": "outside-roots"
+    },
+    {
+      "path": "shots/missing.png",
+      "rendered": false,
+      "refusal": "not-found"
+    },
+    {
+      "path": "shots/fake.png",
+      "rendered": false,
+      "refusal": "not-media"
+    }
+  ],
+  "markdownImages": [
+    {
+      "alt": "remote",
+      "src": "https://example.com/remote.png",
+      "rendered": false,
+      "shownAs": "remote https://example.com/remote.png"
+    },
+    {
+      "alt": "loopback",
+      "src": "http://127.0.0.1:9/probe.png",
+      "rendered": false,
+      "shownAs": "loopback http://127.0.0.1:9/probe.png"
+    },
+    {
+      "alt": "file url",
+      "src": "file:///etc/hosts.png",
+      "rendered": false,
+      "shownAs": "[Image blocked: file url]"
+    },
+    {
+      "alt": "escape",
+      "src": "shots/escape.png",
+      "rendered": false,
+      "shownAs": "escape shots/escape.png"
+    }
+  ],
+  "fencedPath": {
+    "path": "{{cwd}}/shots/screen.png",
+    "rendered": false
+  },
+  "offOriginRequests": 0
+}

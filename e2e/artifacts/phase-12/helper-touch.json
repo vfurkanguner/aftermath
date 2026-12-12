@@ -1,0 +1,23 @@
+{
+  "screen": {
+    "h": 874,
+    "scale": 3,
+    "w": 402
+  },
+  "tapPoints": {
+    "x": 201,
+    "y": 407
+  },
+  "band": {
+    "top": 0.42,
+    "bottom": 0.9
+  },
+  "settleRounds": 2,
+  "idleDiff": 0,
+  "maxIdleDiff": 0.005,
+  "tapDiff": 0.113,
+  "minTapDiff": 0.05,
+  "reference": "e2e/fixtures/phase-12/settings-general--iPhone-17--iOS-26-5.png",
+  "referenceDiff": 0,
+  "maxReferenceDiff": 0.01
+}

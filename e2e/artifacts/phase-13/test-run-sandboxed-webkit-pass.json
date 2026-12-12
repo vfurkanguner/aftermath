@@ -1,0 +1,6 @@
+{
+  "sandbox": "on",
+  "browser": "webkit",
+  "passed": 2,
+  "browserCheckFirst": true
+}

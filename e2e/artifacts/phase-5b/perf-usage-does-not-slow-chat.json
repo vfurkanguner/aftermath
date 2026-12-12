@@ -1,0 +1,177 @@
+{
+  "test": "perf-usage-does-not-slow-chat",
+  "seededRows": 69491,
+  "usageHistoryTurns": 10000,
+  "colds": [
+    430.2000000476837,
+    389,
+    398.09999990463257
+  ],
+  "warm": [
+    23.40000009536743,
+    23.90000009536743,
+    21.600000143051147,
+    22.300000190734863,
+    22
+  ],
+  "throttled": [
+    95.5,
+    92,
+    92.29999995231628
+  ],
+  "throttleRate": 4,
+  "seeded": [
+    542.89990234375,
+    530.900146484375,
+    528.800048828125
+  ],
+  "appendP95": [
+    0.40183300000001054,
+    0.6714999999999236,
+    0.641749999998865
+  ],
+  "summariesRead": 129,
+  "metrics": {
+    "coldOpenMs": 398.09999990463257,
+    "openMs": 22.300000190734863,
+    "throttledOpenMs": 92.29999995231628,
+    "launchToConnectedSeededMs": 530.900146484375,
+    "appendP95Ms": 0.641749999998865
+  },
+  "budgets": {
+    "coldOpenMs": 800,
+    "openMs": 800,
+    "throttledOpenMs": 300,
+    "launchToConnectedSeededMs": 1700,
+    "appendP95Ms": 5
+  },
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "machine": {
+    "before": {
+      "at": "2026-12-02T13:23:45.039Z",
+      "loadAvg": [
+        2.57,
+        5.39,
+        14.15
+      ],
+      "top": [
+        {
+          "cpuPct": 105.5,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 88.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 1.1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 0.6,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 0.3,
+          "owner": "other"
+        }
+      ]
+    },
+    "afterOpens": {
+      "at": "2026-12-02T13:23:53.746Z",
+      "loadAvg": [
+        2.85,
+        5.4,
+        14.1
+      ],
+      "top": [
+        {
+          "cpuPct": 132.4,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 8.4,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 0.9,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 0.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 0.6,
+          "owner": "ours"
+        }
+      ]
+    },
+    "afterStartup": {
+      "at": "2026-12-02T13:23:55.556Z",
+      "loadAvg": [
+        3.34,
+        5.46,
+        14.07
+      ],
+      "top": [
+        {
+          "cpuPct": 156.3,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 20.4,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 6.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 3.9,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 1.7,
+          "owner": "other"
+        }
+      ]
+    },
+    "afterStreams": {
+      "at": "2026-12-02T13:24:31.857Z",
+      "loadAvg": [
+        3.69,
+        5.31,
+        13.67
+      ],
+      "top": [
+        {
+          "cpuPct": 77.2,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 26,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 16.5,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 12.2,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 7,
+          "owner": "ours"
+        }
+      ]
+    }
+  }
+}

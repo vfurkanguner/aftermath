@@ -1,0 +1,6 @@
+{
+  "turns": 10000,
+  "rounds": 3,
+  "migrationMs": 15,
+  "chunkP95Ms": 7.4455840000000535
+}

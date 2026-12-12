@@ -1,0 +1,61 @@
+{
+  "boxesBefore": {
+    "3d302a1c-b0a5-494e-9e74-f56903768180": {
+      "x": 260,
+      "y": 64,
+      "width": 440,
+      "height": 836
+    },
+    "403b1ad2-a538-42de-994f-95b6290fccd5": {
+      "x": 700,
+      "y": 64,
+      "width": 740,
+      "height": 400
+    },
+    "dedca19d-4020-4a7e-950e-e8605571fc45": {
+      "x": 700,
+      "y": 500,
+      "width": 740,
+      "height": 400
+    }
+  },
+  "boxesAfter": {
+    "3d302a1c-b0a5-494e-9e74-f56903768180": {
+      "x": 260,
+      "y": 64,
+      "width": 440,
+      "height": 836
+    },
+    "403b1ad2-a538-42de-994f-95b6290fccd5": {
+      "x": 700,
+      "y": 64,
+      "width": 740,
+      "height": 400
+    },
+    "dedca19d-4020-4a7e-950e-e8605571fc45": {
+      "x": 700,
+      "y": 500,
+      "width": 740,
+      "height": 400
+    }
+  },
+  "maxDelta": 0,
+  "tabsBefore": [
+    [
+      "3d302a1c-b0a5-494e-9e74-f56903768180",
+      "draft"
+    ],
+    [
+      "403b1ad2-a538-42de-994f-95b6290fccd5"
+    ],
+    [
+      "dedca19d-4020-4a7e-950e-e8605571fc45"
+    ]
+  ],
+  "activeBefore": "403b1ad2-a538-42de-994f-95b6290fccd5",
+  "sashDraggedPx": 150,
+  "updatedAtBefore": "2026-12-02T12:10:26.453Z",
+  "updatedAtAfterRestore": "2026-12-02T12:10:26.453Z",
+  "bodyChangedAfterRestore": false,
+  "updatedAtUnchanged": true
+}

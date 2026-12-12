@@ -1,0 +1,13 @@
+{
+  "gone": {
+    "removed": true
+  },
+  "liveOtherCommand": {
+    "command": "/bin/sleep",
+    "startInNameDrifted": true,
+    "kept": true
+  },
+  "reusedPid": {
+    "removed": true
+  }
+}

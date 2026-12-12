@@ -1,0 +1,16 @@
+{
+  "facts": {
+    "path": "approved-card",
+    "approved": 1,
+    "denied": [],
+    "errors": [
+      "page.evaluate: Target page, context or browser has been closed\nBrowser logs:\n\n<launching> /Volumes/Development/aftermath/node_modules/.pnpm/electron@45.5.0_supports-color@7.2.0/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --inspect=0 --remote-debugging-port=0 /Volumes/Development/aftermath/apps/desktop/release/mac-arm64/Aftermath.app/Contents/Resources/app.asar\n<launched> pid=87324\n[pid=87324][err] Debugger listening on ws://127.0.0.1:52487/3e61f56b-97ae-4947-acf6-9d6448777cca\n[pid=87324][err] For help, see: https://nodejs.org/learn/getting-started/debugging\n[pid=87324][err] Debugger attached.\n[pid=87324][err] \n[pid=87324][err] DevTools listening on ws://127.0.0.1:52489/devtools/browser/d1c3c376-0442-479a-9e0c-43676b4e18ee\n[pid=87324][err] [server] agent claude: scripted\n[pid=87324][err] [server] accounts: loaded 1 account(s)\n[pid=87324][err] [server] recovered 0 interrupted turn(s)\n[pid=87324][err] [server] recovered 0 card run(s)\n[pid=87324][err] [server] collected 0 attachment file(s)\n[pid=87324][err] [server] login PATH: 24 dirs\n[pid=87324][err] [desktop] server ready on port 52491 (version 0.1.0)\n[pid=87324][err] [server] git: 2.50 (worktrees: yes)\n[pid=87324][err] [server] thread 13f3dc93-ff89-4fad-bc68-919ed347c96c turn 0edcd10b-7ce4-497e-8833-a999103196e7 started\n[pid=87324][err] [server] turn 0edcd10b-7ce4-497e-8833-a999103196e7 ended: turn-completed"
+    ],
+    "bashCommands": [
+      "ls"
+    ],
+    "violations": [
+      "the approval watcher failed"
+    ]
+  }
+}

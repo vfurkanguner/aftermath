@@ -1,0 +1,8 @@
+{
+  "controlHits": 1,
+  "canaryHits": {
+    "zqvreasoncanary": 0,
+    "zqvinputcanary": 0,
+    "zqvoutputcanary": 0
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "port": 51738,
+  "advertGoneAfterQuitMs": 1184,
+  "advertGoneAfterSigkillMs": 1131,
+  "killedAt": 1796213314684,
+  "dnsSdLeft": 0,
+  "advertsAfter": 0
+}

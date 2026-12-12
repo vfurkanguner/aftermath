@@ -1,0 +1,19 @@
+{
+  "timeline": {
+    "write-outside x": [
+      "todo:",
+      "in_progress:",
+      "in_progress:starting",
+      "in_progress:needs-approval",
+      "review:"
+    ],
+    "hang y": [
+      "todo:",
+      "in_progress:",
+      "in_progress:queued",
+      "in_progress:starting"
+    ]
+  },
+  "heldMs": 3055,
+  "promotedMs": 2
+}

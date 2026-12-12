@@ -1,0 +1,365 @@
+{
+  "before": {
+    "computerName": "Furkan’s MacBook Pro (2)",
+    "localHostName": "<host>"
+  },
+  "perTest": [
+    {
+      "test": "link-open-remote-window",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-owner-does-everything",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-renderer-holds-no-credential",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-layout-on-client",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-version-mismatch",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-proxy-not-parsing",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-identity-changed",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-transient-hello-and-dial",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-close-codes",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-host-says-unpaired",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-access-removed-banner",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-scoped-window-token",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-proxy-guard",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "replay-captured",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "replay-forged",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-socket-cap",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-reconnect-restart",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-port-taken-on-restart",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-host-frozen",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-clock-skew",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "remote-proxy-large-media",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "identity-reset-stops-signing",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "spoofed-advert",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-spoof-drain-not-final",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-repair-unwedges-window",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-window-token-revoked-on-close",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-window-close-mid-wait",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "replay-after-window-and-restart",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-reset-hint",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-untrusted-survives-restart",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-device-through-proxy",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    },
+    {
+      "test": "link-test-report-viewer",
+      "before": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      },
+      "after": {
+        "computerName": "Furkan’s MacBook Pro (2)",
+        "localHostName": "<host>"
+      }
+    }
+  ],
+  "final": {
+    "computerName": "Furkan’s MacBook Pro (2)",
+    "localHostName": "<host>"
+  },
+  "unchanged": true
+}

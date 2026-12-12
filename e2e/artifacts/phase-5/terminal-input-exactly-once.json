@@ -1,0 +1,24 @@
+{
+  "drops": [
+    {
+      "variant": "closed-right-after-send",
+      "seq": 1000001,
+      "marker": "ONCE-A"
+    },
+    {
+      "variant": "closed-after-apply",
+      "seq": 1000002,
+      "marker": "ONCE-B"
+    }
+  ],
+  "lastAppliedSeqAfterDrops": 2,
+  "resent": [
+    1,
+    2
+  ],
+  "outputLines": {
+    "a": 1,
+    "b": 1,
+    "end": 1
+  }
+}

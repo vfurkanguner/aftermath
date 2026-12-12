@@ -1,0 +1,8 @@
+{
+  "holdMs": 20000,
+  "shownWhileRunning": "Removing the worktree…",
+  "secondRemoval": "removing",
+  "startOfRemovedCard": "refused: removing",
+  "otherCardRunningAfterMs": 5636,
+  "finished": "removed"
+}

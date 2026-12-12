@@ -1,0 +1,31 @@
+{
+  "grantAt": 1796213142021,
+  "shownMs": 1,
+  "workspace": [
+    [
+      "d3f94150-8a02-4724-ba52-6c810352220c"
+    ],
+    [
+      "457709ca-3dc5-411e-a4c2-42edbcdf4e7d",
+      "d3f94150-8a02-4724-ba52-6c810352220c"
+    ]
+  ],
+  "selfEvents": [
+    {
+      "type": "self",
+      "accountId": "acct-3fd5b7477fd0a7d8",
+      "name": "Ayşe",
+      "isOwner": false,
+      "grants": [
+        "d3f94150-8a02-4724-ba52-6c810352220c"
+      ]
+    },
+    {
+      "type": "access-changed",
+      "granted": [
+        "457709ca-3dc5-411e-a4c2-42edbcdf4e7d"
+      ],
+      "removed": []
+    }
+  ]
+}

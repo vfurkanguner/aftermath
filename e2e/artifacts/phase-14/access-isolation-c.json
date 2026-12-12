@@ -1,0 +1,81 @@
+{
+  "alpha": "3220b9a9-ea41-4022-890a-d162f5657fe1",
+  "beta": "e359a763-80f3-49d0-acb1-d422c6b059fe",
+  "term": "zebra8d38ad",
+  "ownerSearchBetaHits": 3,
+  "personSearch": [],
+  "personSearchBeta": {
+    "ok": false,
+    "tag": "NotFound",
+    "error": {
+      "_tag": "NotFound",
+      "what": "project",
+      "id": "e359a763-80f3-49d0-acb1-d422c6b059fe"
+    }
+  },
+  "personWorkspace": [
+    "3220b9a9-ea41-4022-890a-d162f5657fe1"
+  ],
+  "ownerWorkspace": [
+    "3220b9a9-ea41-4022-890a-d162f5657fe1",
+    "e359a763-80f3-49d0-acb1-d422c6b059fe"
+  ],
+  "personBookmarks": [
+    {
+      "threadId": "a1650989-5f57-4577-8b3b-bc21b49f63eb",
+      "turnId": "6aa625bf-e548-4579-b432-cda9d62865e8",
+      "projectId": "3220b9a9-ea41-4022-890a-d162f5657fe1",
+      "threadTitle": "alpha chat",
+      "preview": "hello alpha",
+      "createdMs": 1796213124856
+    }
+  ],
+  "personBookmarksOfBeta": {
+    "ok": false,
+    "tag": "NotFound",
+    "error": {
+      "_tag": "NotFound",
+      "what": "thread",
+      "id": "3010040c-7849-464d-9711-cb5b1fb1ad01"
+    }
+  },
+  "personUsageByProject": [
+    "3220b9a9-ea41-4022-890a-d162f5657fe1"
+  ],
+  "personUsageTopThreads": [
+    "3220b9a9-ea41-4022-890a-d162f5657fe1"
+  ],
+  "ownerUsageByProject": [
+    "3220b9a9-ea41-4022-890a-d162f5657fe1",
+    "e359a763-80f3-49d0-acb1-d422c6b059fe"
+  ],
+  "personBoardAlpha": [
+    "alpha card"
+  ],
+  "personBoardBeta": {
+    "ok": false,
+    "tag": "NotFound",
+    "error": {
+      "_tag": "NotFound",
+      "what": "project",
+      "id": "e359a763-80f3-49d0-acb1-d422c6b059fe"
+    }
+  },
+  "personDockHeadAlpha": {
+    "ok": true,
+    "value": {
+      "state": "branch",
+      "name": "main"
+    }
+  },
+  "personDockHeadBeta": {
+    "ok": false,
+    "tag": "NotFound",
+    "error": {
+      "_tag": "NotFound",
+      "what": "project",
+      "id": "e359a763-80f3-49d0-acb1-d422c6b059fe"
+    }
+  },
+  "personTerminals": []
+}

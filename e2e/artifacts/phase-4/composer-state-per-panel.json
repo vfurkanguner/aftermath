@@ -1,0 +1,30 @@
+{
+  "typedA": {
+    "text": "draft for A — keep ✓ exactly, 42 chars?",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///d42269af-a652-42c6-86f1-2c1528b8de12"
+      }
+    ]
+  },
+  "bAfterSend": {
+    "text": "",
+    "chips": []
+  },
+  "afterTabSwitch": {
+    "text": "draft for A — keep ✓ exactly, 42 chars?",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///d42269af-a652-42c6-86f1-2c1528b8de12"
+      }
+    ]
+  },
+  "uploadsWhileHidden": 1,
+  "composerNodeKept": true,
+  "pendingAfterClose": 0,
+  "reopenedText": ""
+}

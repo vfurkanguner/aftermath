@@ -1,0 +1,36 @@
+{
+  "cOpenTerminal": "OwnerOnlySetting",
+  "terminal": "t-daf7c9e4-e9c3-42ad-91db-a9a4421cd1ae",
+  "listed": [
+    {
+      "terminalId": "t-daf7c9e4-e9c3-42ad-91db-a9a4421cd1ae",
+      "projectId": "349db07f-5fb1-4e96-8a9e-16d87a1b033a",
+      "threadId": null,
+      "pid": 75617,
+      "shell": "zsh",
+      "actor": {
+        "accountId": "TUK1OOWKQmIhs1Bsi0TaUg",
+        "name": "Deniz Owner",
+        "remote": true
+      }
+    },
+    {
+      "terminalId": "t-875756c7-4c48-4b0f-9f2e-f8b836a4da0b",
+      "projectId": "349db07f-5fb1-4e96-8a9e-16d87a1b033a",
+      "threadId": null,
+      "pid": 75618,
+      "shell": "zsh"
+    }
+  ],
+  "rows": [
+    {
+      "terminalId": "t-daf7c9e4-e9c3-42ad-91db-a9a4421cd1ae",
+      "projectId": "349db07f-5fb1-4e96-8a9e-16d87a1b033a",
+      "actor": {
+        "accountId": "TUK1OOWKQmIhs1Bsi0TaUg",
+        "name": "Deniz Owner",
+        "remote": true
+      }
+    }
+  ]
+}

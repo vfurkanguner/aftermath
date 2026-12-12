@@ -1,0 +1,15 @@
+{
+  "pairing": {
+    "closesAt": 1796213490515,
+    "connecting": false,
+    "pending": null
+  },
+  "audit": [
+    {
+      "event": "deny",
+      "reason": "mismatch"
+    }
+  ],
+  "pinsOnC": [],
+  "devicesOnA": []
+}

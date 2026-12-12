@@ -1,0 +1,15 @@
+{
+  "echoNames": [
+    "beta"
+  ],
+  "settingsCount": 1,
+  "fakeApiTurn": "turn-completed",
+  "mcpTools": [
+    "mcp__aftermath-board__board_create_card",
+    "mcp__aftermath-board__board_list_cards",
+    "mcp__aftermath-board__board_move_card",
+    "mcp__aftermath-board__board_update_card",
+    "mcp__alpha__own_ping",
+    "mcp__beta__beta_ping"
+  ]
+}

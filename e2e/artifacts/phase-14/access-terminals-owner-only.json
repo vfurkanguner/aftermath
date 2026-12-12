@@ -1,0 +1,18 @@
+{
+  "c": {
+    "list": [],
+    "open": "OwnerOnlySetting",
+    "write": "OwnerOnlySetting",
+    "attach": "OwnerOnlySetting",
+    "hold": "OwnerOnlySetting",
+    "resize": "OwnerOnlySetting",
+    "close": "OwnerOnlySetting"
+  },
+  "scrollbackReachedC": false,
+  "b": {
+    "list": "ok",
+    "attach": "replayed",
+    "resize": "ok",
+    "close": "ok"
+  }
+}

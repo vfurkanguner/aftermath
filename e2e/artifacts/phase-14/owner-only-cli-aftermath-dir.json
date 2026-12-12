@@ -1,0 +1,17 @@
+{
+  "targets": [
+    ".aftermath/worktrees/probe/package.json",
+    ".aftermath/e2e/probe.txt"
+  ],
+  "person": {
+    "asks": [],
+    "wrote": 0
+  },
+  "owner": {
+    "asks": [
+      "outside-cwd",
+      "outside-cwd"
+    ],
+    "wrote": 2
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "worktreeWriteOutside": {
+    "reason": "outside-cwd",
+    "decision": "approve"
+  },
+  "rootWriteIntoAftermath": {
+    "reason": "outside-cwd",
+    "decision": "deny",
+    "fileWritten": false
+  },
+  "grants": {
+    "ownCard": "ok",
+    "rootThread": "outside-roots",
+    "otherCard": "outside-roots"
+  },
+  "terminals": {
+    "rootCwdIsRoot": true,
+    "cardCwdIsWorktree": true,
+    "cardTerminalDistinct": true,
+    "reusedOnSecondKey": true
+  }
+}

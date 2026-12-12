@@ -1,0 +1,7 @@
+{
+  "test": "login-path-retries-after-timeout",
+  "profileSleepS": 8,
+  "retryableLogged": true,
+  "loginPathAfterRetry": true,
+  "loginOnlyDirInChildPath": true
+}

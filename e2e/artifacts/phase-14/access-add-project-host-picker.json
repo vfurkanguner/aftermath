@@ -1,0 +1,33 @@
+{
+  "home": "<tmp>/aftermath-e2e-4VzxaU/home",
+  "parent": "<tmp>/aftermath-repo-lvZTXm",
+  "entry": {
+    "name": "proj-FdoN4S",
+    "path": "<tmp>/aftermath-repo-lvZTXm/proj-FdoN4S",
+    "git": true
+  },
+  "added": {
+    "id": "59111cf8-c4bd-46c8-a36c-06f982702c34",
+    "name": "proj-FdoN4S",
+    "path": "<tmp>/aftermath-repo-lvZTXm/proj-FdoN4S",
+    "createdAt": "2026-12-02T12:05:37.322Z"
+  },
+  "personList": {
+    "_tag": "NotFound",
+    "what": "rpc",
+    "id": "ListHostDirectory"
+  },
+  "personAdd": {
+    "_tag": "NotFound",
+    "what": "rpc",
+    "id": "AddProject"
+  },
+  "relative": {
+    "ok": false,
+    "tag": "NotGitRepo",
+    "error": {
+      "_tag": "NotGitRepo",
+      "path": "proj-FdoN4S"
+    }
+  }
+}

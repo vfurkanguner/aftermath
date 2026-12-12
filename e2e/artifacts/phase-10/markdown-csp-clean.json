@@ -1,0 +1,16 @@
+{
+  "corpora": [
+    "rich",
+    "math",
+    "mermaid",
+    "alerts",
+    "footnotes",
+    "tables-wide",
+    "adversarial",
+    "currency"
+  ],
+  "violations": 0,
+  "consoleCsp": 0,
+  "consoleErrors": 0,
+  "pageErrors": 0
+}

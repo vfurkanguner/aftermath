@@ -1,0 +1,11 @@
+{
+  "afterCancel": "running",
+  "afterConfirm": {
+    "column": "todo",
+    "threadStatus": "idle",
+    "runState": "stopped",
+    "badge": null
+  },
+  "reentryKind": "continue",
+  "sameThread": true
+}

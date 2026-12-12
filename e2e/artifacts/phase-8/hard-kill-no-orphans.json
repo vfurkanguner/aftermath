@@ -1,0 +1,25 @@
+{
+  "watched": {
+    "server": 1,
+    "ptyProcesses": 2,
+    "sleep": true
+  },
+  "serverCommandHasUtilityFlag": true,
+  "serverParentIsMain": true,
+  "reapMs": 111,
+  "serverGoneMs": 111,
+  "budgetMs": 5000,
+  "H": true,
+  "survivorsAfterObserve": [],
+  "chromiumHelpersAliveAfterObserve": 0,
+  "relaunch": {
+    "dueTerminalKills": 0,
+    "dueAgentKills": 0,
+    "sweepKillsDueBranch": "not exercised by this test: the PTY children die by SIGHUP when the server's pty master closes (about 110 ms), so nothing recorded is alive at the relaunch; the branch requiring the sweep line with the due count is checked whenever kills are due",
+    "terminalSweepLineSeen": false,
+    "agentSweepLineSeen": false,
+    "terminalSweepKilled": null,
+    "agentSweepKilled": null,
+    "recordedAliveAfter": 0
+  }
+}

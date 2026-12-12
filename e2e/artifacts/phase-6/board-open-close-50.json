@@ -1,0 +1,129 @@
+{
+  "test": "board-open-close-50",
+  "cycles": 50,
+  "cards": 200,
+  "before": {
+    "renderer": {
+      "jsEventListeners": 348,
+      "nodes": 205,
+      "heapUsed": 26297020
+    },
+    "serverHeap": 18213068
+  },
+  "after": {
+    "renderer": {
+      "jsEventListeners": 348,
+      "nodes": 205,
+      "heapUsed": 30157960
+    },
+    "serverHeap": 18800296
+  },
+  "growth": {
+    "listeners": 0,
+    "nodes": 0,
+    "heapBytes": 3860940,
+    "serverHeapBytes": 587228
+  },
+  "countersAfter": {
+    "server": {
+      "watchers": 0,
+      "timers": 0,
+      "pending": 0,
+      "queued": 0,
+      "running": 0,
+      "snapshot": {
+        "count": 51,
+        "p50Ms": 0.7771250000005239,
+        "p95Ms": 1.1509580000001733,
+        "maxMs": 1.5457500000002256
+      }
+    },
+    "renderer": {
+      "subscriptions": 0,
+      "listeners": 0,
+      "cardRenders": 25268,
+      "cardRendersByColumn": {
+        "backlog": 4970,
+        "todo": 4970,
+        "in_progress": 5388,
+        "review": 4970,
+        "test": 0,
+        "done": 4970
+      },
+      "drawerMounted": 0,
+      "toastTimers": 0
+    }
+  },
+  "host": {
+    "before": {
+      "at": "2026-12-02T13:26:29.038Z",
+      "loadAvg": [
+        2.92,
+        4.53,
+        12.3
+      ],
+      "top": [
+        {
+          "cpuPct": 172.8,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 12.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 0.8,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 0.6,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 0.4,
+          "owner": "other"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-12-02T13:26:36.833Z",
+      "loadAvg": [
+        2.62,
+        4.41,
+        12.17
+      ],
+      "top": [
+        {
+          "cpuPct": 39.2,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 37.6,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 12.2,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 1.1,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 1,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

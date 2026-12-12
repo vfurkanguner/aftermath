@@ -1,0 +1,41 @@
+{
+  "reachMs": 32,
+  "audit": [
+    {
+      "event": "pair",
+      "accountId": "iULJ6DadywQeRBGY_EKU-w",
+      "deviceId": "Kee4qzkmiQApFytAX2EFtg",
+      "detail": "{\"kind\":\"owner\",\"verification\":\"google\",\"account\":\"new\",\"grants\":null}"
+    },
+    {
+      "event": "pair",
+      "accountId": "ryE4KvNTHfGjxCXclrSEIg",
+      "deviceId": "5Mdw54OAL7ThOyDQfjdmxQ",
+      "detail": "{\"kind\":\"person\",\"verification\":\"google\",\"account\":\"new\",\"grants\":1}"
+    },
+    {
+      "event": "connect",
+      "accountId": "ryE4KvNTHfGjxCXclrSEIg",
+      "deviceId": "5Mdw54OAL7ThOyDQfjdmxQ",
+      "detail": "{\"address\":\"127.0.0.1\"}"
+    },
+    {
+      "event": "signed-out",
+      "accountId": "ryE4KvNTHfGjxCXclrSEIg",
+      "deviceId": "5Mdw54OAL7ThOyDQfjdmxQ",
+      "detail": "{\"side\":\"client\"}"
+    },
+    {
+      "event": "disconnect",
+      "accountId": "ryE4KvNTHfGjxCXclrSEIg",
+      "deviceId": "5Mdw54OAL7ThOyDQfjdmxQ",
+      "detail": "{\"address\":\"127.0.0.1\"}"
+    },
+    {
+      "event": "connect",
+      "accountId": "iULJ6DadywQeRBGY_EKU-w",
+      "deviceId": "Kee4qzkmiQApFytAX2EFtg",
+      "detail": "{\"address\":\"127.0.0.1\"}"
+    }
+  ]
+}

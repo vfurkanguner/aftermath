@@ -1,0 +1,16 @@
+{
+  "forcedFailure": {
+    "pinKept": true,
+    "hostStillHasDevice": true,
+    "listed": 0,
+    "link": "NotFound"
+  },
+  "bootRetry": {
+    "pinGone": true,
+    "hostEnded": "signed-out"
+  },
+  "signInRetry": {
+    "pinGone": true,
+    "oldKey": 401
+  }
+}

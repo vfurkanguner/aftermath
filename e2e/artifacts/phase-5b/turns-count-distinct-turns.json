@@ -1,0 +1,10 @@
+{
+  "test": "turns-count-distinct-turns",
+  "usageRows": 3,
+  "distinctTurns": 2,
+  "threadUsage": {
+    "turns": 2,
+    "unknownCostTurns": 1
+  },
+  "tileTurns": 2
+}

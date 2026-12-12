@@ -1,0 +1,7 @@
+{
+  "fixturePath": "/tmp/aftermath-e2e-abs-outside.txt",
+  "mode": "Auto",
+  "reason": "Writes outside the project: /private/tmp/aftermath-e2e-abs-outside.txt",
+  "approveOffered": true,
+  "approveAlwaysOffered": false
+}

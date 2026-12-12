@@ -1,0 +1,308 @@
+[
+  {
+    "test": "perf-board-open-200",
+    "metric": "openMedianMs",
+    "value": 30.200000047683716,
+    "budget": 400,
+    "ok": true,
+    "H": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-board-open-200",
+    "metric": "openLongTaskMaxMs",
+    "value": 0,
+    "budget": 100,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-board-drag-200",
+    "metric": "pointerFrameP95Ms",
+    "value": 10.200000000000728,
+    "budget": 10.37499999999909,
+    "ok": true,
+    "H": true,
+    "unit": "ms",
+    "relativeTo": "idleFrameP50Ms",
+    "factor": 1.25
+  },
+  {
+    "test": "perf-board-drag-200",
+    "metric": "keyboardFrameP95Ms",
+    "value": 10.105000000001926,
+    "budget": 10.37499999999909,
+    "ok": true,
+    "H": true,
+    "unit": "ms",
+    "relativeTo": "idleFrameP50Ms",
+    "factor": 1.25
+  },
+  {
+    "test": "perf-board-drag-200",
+    "metric": "longTasks50",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "perf-board-drag-200",
+    "metric": "droppedFramePct",
+    "value": 0.563935317316767,
+    "budget": 5,
+    "ok": true,
+    "unit": "%"
+  },
+  {
+    "test": "perf-board-drag-200",
+    "metric": "foreignRenders",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "perf-board-drop-commit",
+    "metric": "dropConfirmP95Ms",
+    "value": 108.9350000858307,
+    "budget": 150,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-board-drop-commit",
+    "metric": "snapshotServerMaxMs",
+    "value": 1.7409170000000813,
+    "budget": 20,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-board-drop-commit",
+    "metric": "rebalanceColumnRenders",
+    "value": 40,
+    "budget": null,
+    "informational": true,
+    "unit": "count",
+    "ok": true,
+    "reason": "Task 5 M12: one rebalance re-renders its own column's cards (new ranks), no other column"
+  },
+  {
+    "test": "perf-board-drop-commit",
+    "metric": "rebalanceLongTaskMaxMs",
+    "value": 0,
+    "budget": null,
+    "informational": true,
+    "unit": "ms",
+    "ok": true,
+    "reason": "Task 5 M12: the longest task while the rebalanced column re-renders"
+  },
+  {
+    "test": "perf-board-idle",
+    "metric": "boardFrames",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "perf-board-idle",
+    "metric": "rafPerSec",
+    "value": 0,
+    "budget": 1,
+    "ok": true,
+    "unit": "calls/s"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "listenersGrowth",
+    "value": 0,
+    "budget": 10,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "nodesGrowth",
+    "value": 0,
+    "budget": 500,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "heapGrowthBytes",
+    "value": 3860940,
+    "budget": 4194304,
+    "ok": true,
+    "H": true,
+    "unit": "bytes"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "serverHeapGrowthBytes",
+    "value": 587228,
+    "budget": 8388608,
+    "ok": true,
+    "H": true,
+    "unit": "bytes"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "serverWatchersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "serverTimersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "rendererSubscriptionsAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "rendererToastTimersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "board-open-close-50",
+    "metric": "rendererDrawerMountedAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "listenersGrowth",
+    "value": 0,
+    "budget": 10,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "nodesGrowth",
+    "value": 0,
+    "budget": 500,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "heapGrowthBytes",
+    "value": 890896,
+    "budget": 4194304,
+    "ok": true,
+    "H": true,
+    "unit": "bytes"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "serverHeapGrowthBytes",
+    "value": 885808,
+    "budget": 8388608,
+    "ok": true,
+    "H": true,
+    "unit": "bytes"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "serverWatchersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "serverTimersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "rendererSubscriptionsAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "rendererToastTimersAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "rendererDrawerMountedAfter",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "serverGrantsGrowth",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "drawer-open-close-50",
+    "metric": "rendererGrantsMountedGrowth",
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "H": true,
+    "unit": "count"
+  },
+  {
+    "test": "perf-board-starts",
+    "metric": "serverLoopDelayMaxMs",
+    "value": 12.394495,
+    "budget": 50,
+    "ok": true,
+    "unit": "ms"
+  }
+]

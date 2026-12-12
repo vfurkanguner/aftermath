@@ -1,0 +1,12 @@
+{
+  "windowWidth": 1400,
+  "afterSmallDrag": 620,
+  "clampedMax": 700,
+  "expectedCap": 700,
+  "clampedMin": 320,
+  "persisted": 520,
+  "mainWidth": 1140,
+  "maximisedWidth": 1140,
+  "restored": 520,
+  "afterRelaunch": 520
+}

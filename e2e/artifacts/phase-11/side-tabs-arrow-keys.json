@@ -1,0 +1,12 @@
+{
+  "tabs": 3,
+  "steps": [
+    "ArrowRight",
+    "ArrowLeft",
+    "ArrowLeft",
+    "Home",
+    "End",
+    "ArrowLeft"
+  ],
+  "closeButtonKeysIgnored": true
+}

@@ -1,0 +1,8 @@
+{
+  "cycles": 20,
+  "turns": 200,
+  "outside": {
+    "children": 0,
+    "mermaid": 0
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "reporter": "@e2e-dev/html-reporter",
+  "inlineModuleScript": true,
+  "rendered": [
+    "the card says goodbye",
+    "the home page greets",
+    "tests failed"
+  ],
+  "failedTestOpened": true,
+  "embeddedScreenshotDecoded": true,
+  "origin": "null",
+  "network": "blocked",
+  "cspRefusals": 0
+}

@@ -1,0 +1,16 @@
+{
+  "killedServerPid": 85591,
+  "decisionText": "Cancelled",
+  "interruptedText": "Interrupted — the app restarted",
+  "threadStatus": "idle",
+  "persistedApprovalResolutions": [
+    "cancelled"
+  ],
+  "terminalsPerTurnAfterRecovery": [
+    1
+  ],
+  "terminalsPerTurnAfterNextTurn": [
+    1,
+    1
+  ]
+}

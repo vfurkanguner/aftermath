@@ -1,0 +1,22 @@
+{
+  "test": "cumulative-usage-differenced",
+  "perTurnCost": [
+    0.3,
+    0.45,
+    0.2,
+    null
+  ],
+  "perTurnTokens": [
+    150,
+    270,
+    110,
+    160
+  ],
+  "resumedSameSession": true,
+  "freshSessionAfterMissingResume": true,
+  "zeroUsageRows": 0,
+  "dropTurnCostNull": true,
+  "threadKnownCost": 0.95,
+  "lastReportedCumulative": 0.1,
+  "threadTotalIsSumOfTurns": true
+}

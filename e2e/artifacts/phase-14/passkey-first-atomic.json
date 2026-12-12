@@ -1,0 +1,8 @@
+{
+  "failedSignUpLeft": {
+    "users": 0,
+    "passkeys": 0,
+    "sessions": 0
+  },
+  "ownerSlotOpenAfterFailure": true
+}

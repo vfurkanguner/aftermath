@@ -1,0 +1,31 @@
+{
+  "fileSize": 8624,
+  "rangeHead": {
+    "status": 206,
+    "headerNames": [
+      "accept-ranges",
+      "cache-control",
+      "connection",
+      "content-length",
+      "content-range",
+      "content-security-policy",
+      "content-type",
+      "date",
+      "keep-alive",
+      "x-content-type-options"
+    ]
+  },
+  "rangeSuffix": 206,
+  "rangePastEnd": 416,
+  "multiRange": 200,
+  "head": 200,
+  "post": 405,
+  "noCap": 404,
+  "tamperedCap": 404,
+  "specPathTokenForm": 404,
+  "trailingSlashPath": 401,
+  "contentTypeOptions": "nosniff",
+  "contentType": "video/webm",
+  "cacheControl": "no-store",
+  "cspHasSandbox": true
+}

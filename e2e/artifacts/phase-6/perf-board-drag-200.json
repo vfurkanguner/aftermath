@@ -1,0 +1,291 @@
+{
+  "test": "perf-board-drag-200",
+  "cards": 200,
+  "window": {
+    "width": 1920,
+    "height": 1080
+  },
+  "idle": {
+    "frameP50Ms": 8.299999999999272,
+    "reports": [
+      {
+        "durationMs": 2004.8000001907349,
+        "frames": 240,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 10.110000000000309,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 145.87900000000002,
+        "mainBusyPct": 7.276486431869573,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      {
+        "durationMs": 2002,
+        "frames": 240,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 10.100000000000364,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 48.24499999999998,
+        "mainBusyPct": 2.409840159840159,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      {
+        "durationMs": 2003,
+        "frames": 240,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 43.38,
+        "mainBusyPct": 2.1657513729405893,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      }
+    ]
+  },
+  "frameBudgetMs": 10.37499999999909,
+  "rounds": [
+    {
+      "kind": "pointer",
+      "title": "Todo 00",
+      "frameP50Ms": 8.300000000001091,
+      "frameP95Ms": 10,
+      "droppedFramePct": 0.5210622136194776,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 27.598405426547796,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 41,
+        "in_progress": 0,
+        "review": 46,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 01",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10.200000000000728,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 26.270648102249446,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 40,
+        "in_progress": 0,
+        "review": 46,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "title": "Todo 02",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10.200000000000728,
+      "droppedFramePct": 0.564894847905032,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 30.558565304197337,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 39,
+        "in_progress": 0,
+        "review": 48,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 03",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10.105000000001926,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 28.47052174268836,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 38,
+        "in_progress": 0,
+        "review": 48,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "title": "Todo 04",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10.200000000000728,
+      "droppedFramePct": 0.563935317316767,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 29.18881641621947,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 37,
+        "in_progress": 0,
+        "review": 50,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 05",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10.099999999998545,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 26.23110789608683,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 36,
+        "in_progress": 0,
+        "review": 49,
+        "test": 0,
+        "done": 0
+      },
+      "foreignRenders": 0
+    }
+  ],
+  "metrics": {
+    "pointerFrameP95Ms": 10.200000000000728,
+    "keyboardFrameP95Ms": 10.105000000001926,
+    "longTasks50": 0,
+    "droppedFramePct": 0.563935317316767,
+    "foreignRenders": 0
+  },
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "host": {
+    "before": {
+      "at": "2026-12-02T13:24:56.884Z",
+      "loadAvg": [
+        4.19,
+        5.3,
+        13.42
+      ],
+      "top": [
+        {
+          "cpuPct": 49.6,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 38.8,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 9.2,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 5,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 4.4,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-12-02T13:25:13.841Z",
+      "loadAvg": [
+        3.48,
+        5.09,
+        13.2
+      ],
+      "top": [
+        {
+          "cpuPct": 182.1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 27.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 10.3,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 6.8,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 6,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

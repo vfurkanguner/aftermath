@@ -1,0 +1,12 @@
+{
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "reason": "account-login-required",
+  "requestsBeforeFailure": 3,
+  "requestsAfterFailure": 0,
+  "quietMs": 4000,
+  "claudeChildrenLeft": 0,
+  "transcriptsOnA": 0
+}

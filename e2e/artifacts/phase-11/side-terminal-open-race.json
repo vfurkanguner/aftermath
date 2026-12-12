@@ -1,0 +1,11 @@
+{
+  "baseline": 0,
+  "inFlight": {
+    "threadIsA": true,
+    "bHadNone": true
+  },
+  "sameTask": {
+    "threadIsB": true
+  },
+  "serverCount": 2
+}

@@ -1,0 +1,22 @@
+{
+  "space": {
+    "width": 738,
+    "height": 1599
+  },
+  "elements": 28,
+  "head": "UI elements on screen (28), coordinates in device_screenshot's pixels (738×1599):",
+  "sample": [
+    "UI elements on screen (28), coordinates in device_screenshot's pixels (738×1599):",
+    "Apps: com.google.android.apps.nexuslauncher",
+    "    FrameLayout id=content [0,0][738,1599] center=(369,800)",
+    "      FrameLayout id=launcher [0,0][738,1599] center=(369,800)",
+    "        FrameLayout id=drag_layer [0,0][738,1599] center=(369,800)",
+    "          View id=scrim_view [0,0][738,1599] center=(369,800)",
+    "          ScrollView id=workspace [0,0][738,1599] center=(369,800)",
+    "                FrameLayout id=search_container_workspace [40,107][698,293] center=(369,200)",
+    "                  FrameLayout id=bc_smartspace_view [40,107][698,293] center=(369,200)",
+    "                    ViewPager id=smartspace_card_pager [40,107][698,293] center=(369,200)",
+    "                      ViewGroup clickable focused [40,107][698,293] center=(369,200)",
+    "                        RelativeLayout id=text_group [40,154][698,247] center=(369,201)"
+  ]
+}

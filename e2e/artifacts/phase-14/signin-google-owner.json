@@ -1,0 +1,32 @@
+{
+  "instances": {
+    "A": {
+      "account": "owner",
+      "users": 1,
+      "sessions": 1,
+      "idTokenStored": false,
+      "attemptIdLength": 43
+    },
+    "B": {
+      "account": "owner",
+      "users": 1,
+      "sessions": 1,
+      "idTokenStored": false,
+      "attemptIdLength": 43
+    },
+    "C": {
+      "account": "ayse",
+      "users": 1,
+      "sessions": 1,
+      "idTokenStored": false,
+      "attemptIdLength": 43
+    }
+  },
+  "sessionTokensSeen": 3,
+  "idTokensIssued": 3,
+  "secretHits": {
+    "A": [],
+    "B": [],
+    "C": []
+  }
+}

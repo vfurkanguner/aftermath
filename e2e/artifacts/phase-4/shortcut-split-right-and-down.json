@@ -1,0 +1,58 @@
+{
+  "a": {
+    "x": 260,
+    "y": 64,
+    "width": 590,
+    "height": 836
+  },
+  "right": {
+    "x": 850,
+    "y": 64,
+    "width": 590,
+    "height": 836
+  },
+  "rightAfterDown": {
+    "x": 850,
+    "y": 64,
+    "width": 590,
+    "height": 400
+  },
+  "below": {
+    "x": 850,
+    "y": 500,
+    "width": 590,
+    "height": 400
+  },
+  "fourPanels": {
+    "41afa214-aef6-4bad-a960-3e369a61ccb1": {
+      "x": 260,
+      "y": 64,
+      "width": 393,
+      "height": 836
+    },
+    "draft:1": {
+      "x": 653,
+      "y": 64,
+      "width": 393,
+      "height": 836
+    },
+    "draft:2": {
+      "x": 1046,
+      "y": 64,
+      "width": 394,
+      "height": 400
+    },
+    "draft:3": {
+      "x": 1046,
+      "y": 500,
+      "width": 394,
+      "height": 400
+    }
+  },
+  "headerHeights": [
+    36,
+    36,
+    36,
+    36
+  ]
+}

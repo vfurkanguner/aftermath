@@ -1,0 +1,11 @@
+{
+  "pendingWhileStreaming": true,
+  "states": [
+    "rendered",
+    "error"
+  ],
+  "rendersWhileStreaming": 0,
+  "copiedSourceHasDiagram": true,
+  "downloadControls": 0,
+  "tooLarge": 1
+}

@@ -1,0 +1,43 @@
+{
+  "simulatorAppRunning": {
+    "atStart": true,
+    "atEnd": true
+  },
+  "simulatorAppOnscreen": {
+    "before": 0,
+    "whileStreaming": 0
+  },
+  "simulatorWindowAppeared": false,
+  "windowProof": "proven (Simulator.app running)",
+  "hidden": {
+    "visible": false,
+    "windows": 1,
+    "onscreen": 0,
+    "dockVisible": false,
+    "applicationType": "UIElement"
+  },
+  "set": "<HOME>/Library/Application Support/Aftermath/simulators",
+  "units": 146,
+  "decodedPictures": 146,
+  "picture": "sim-set-packaged-ios--decoded.png",
+  "helper": {
+    "path": "<probe>/Contents/Resources/aftermath-device-helper",
+    "args": [
+      "--udid",
+      "<created>",
+      "--set",
+      "<aftermath set>"
+    ]
+  },
+  "inDefaultSet": false,
+  "devTestSetHonoured": false,
+  "ownerDefaultSet": {
+    "before": 12,
+    "after": 12,
+    "stateChangesElsewhere": 0
+  },
+  "afterQuit": {
+    "helper": "gone",
+    "simulator": "shutdown"
+  }
+}

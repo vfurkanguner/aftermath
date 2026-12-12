@@ -1,0 +1,53 @@
+{
+  "launcherFocus": "mCurrentFocus=Window{e9b22ca u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}",
+  "window": {
+    "ms": 3767,
+    "cycles": 4,
+    "minCycles": 3
+  },
+  "framesDirRecreated": {
+    "before": 1,
+    "removed": true,
+    "after": 1,
+    "picturesAfter": 20
+  },
+  "screen": {
+    "width": 1080,
+    "height": 2340,
+    "scale": 2.75
+  },
+  "flags": [
+    "-avd",
+    "-no-window",
+    "-grpc",
+    "-grpc-use-token",
+    "-no-snapshot-save",
+    "-no-audio",
+    "-no-boot-anim"
+  ],
+  "grpcListeners": [
+    "127.0.0.1:62896"
+  ],
+  "windows": {
+    "windows": 0,
+    "onscreen": 0
+  },
+  "named": {
+    "windows": 123,
+    "titled": 2,
+    "matching": 0,
+    "onscreenMatching": 0
+  },
+  "refusedStatus": {
+    "none": 404,
+    "wrong": 404
+  },
+  "pictures": 30,
+  "bestSecond": 10,
+  "distinct": 22,
+  "lastStats": {
+    "mean": 233,
+    "stddev": 29.8,
+    "levels": 25
+  }
+}

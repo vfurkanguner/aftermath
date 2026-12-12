@@ -1,0 +1,21 @@
+{
+  "branch": "aftermath/card-write-task",
+  "pathMatches": true,
+  "excludeLines": 1,
+  "gitignoreUnchanged": true,
+  "rootClean": true,
+  "fileInWorktree": true,
+  "fileInRoot": false,
+  "columnTimeline": [
+    "todo:",
+    "in_progress:",
+    "in_progress:starting",
+    "in_progress:running",
+    "review:"
+  ],
+  "toastMs": 305,
+  "stat": "+1 −0",
+  "reviewBase": "Changes vs main @<sha7>",
+  "indicatorShownBeforeDrop": true,
+  "listsUnchangedBeforeDrop": true
+}

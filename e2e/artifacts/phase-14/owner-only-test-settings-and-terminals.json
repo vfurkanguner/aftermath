@@ -1,0 +1,15 @@
+{
+  "c": {
+    "e2eCommand": "OwnerOnlySetting",
+    "appStartCommand": "OwnerOnlySetting",
+    "projectFolder": "OwnerOnlySetting",
+    "timeoutMin": "ok",
+    "openTerminal": "OwnerOnlySetting",
+    "writeTerminal": "OwnerOnlySetting"
+  },
+  "b": {
+    "e2eCommand": "ok",
+    "openTerminal": "ok",
+    "writeTerminal": "ok"
+  }
+}

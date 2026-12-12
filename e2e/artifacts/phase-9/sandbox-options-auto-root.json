@@ -1,0 +1,63 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false
+  },
+  "allowWrite0IsRealProject": true,
+  "allowWrite": [
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<scratch>/home/.cache",
+    "<scratch>/home/Library/Caches",
+    "<scratch>/home/Library/pnpm",
+    "<scratch>/home/.local/share/pnpm"
+  ],
+  "denyWrite": [
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<scratch>/home/.claude",
+    "<scratch>/home/.claude",
+    "<scratch>/home/.claude.json",
+    "<scratch>/home/.claude.json",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<scratch>/data/accounts/acc-636548d2-4558-4feb-84f7-8c5de71ccdda/config",
+    "<scratch>/data/accounts/acc-636548d2-4558-4feb-84f7-8c5de71ccdda/config",
+    "<scratch>/data/accounts/acc-59c1c6a6-8d8c-4e40-be4b-9d6db3b41bb5/config",
+    "<scratch>/data/accounts/acc-59c1c6a6-8d8c-4e40-be4b-9d6db3b41bb5/config",
+    "<scratch>/data",
+    "<scratch>/data",
+    "<outside scratch>",
+    "<outside scratch>"
+  ],
+  "envKeys": [],
+  "envKeysB": [
+    "CLAUDE_CONFIG_DIR"
+  ],
+  "serverEnvPremise": true,
+  "network": {
+    "allowedDomains": [
+      "*"
+    ],
+    "allowLocalBinding": true
+  },
+  "removedAccountDirDenied": true,
+  "configDirNull": true,
+  "settingSources": [
+    "user",
+    "project",
+    "local"
+  ],
+  "turnSetupMaxMs": 3.6621659999999565
+}

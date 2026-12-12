@@ -1,0 +1,143 @@
+{
+  "minors-virtualize-switch-no-hitch": {
+    "recordedAt": "2026-12-02T13:27:40.643Z",
+    "metrics": {
+      "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+        "value": 0,
+        "budget": 50,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS": {
+        "value": 1,
+        "budget": 1,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "followMaxMovePx": 0,
+      "mountedAtFlip": 6,
+      "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]",
+      "longTaskControlMs": 120
+    }
+  },
+  "minors-virtualize-switch-after-reshow": {
+    "recordedAt": "2026-12-02T13:27:51.064Z",
+    "metrics": {
+      "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+        "value": 0,
+        "budget": 50,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW": {
+        "value": 1,
+        "budget": 3,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "followMaxMovePx": 0,
+      "mountedAtFlip": 6,
+      "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]",
+      "longTaskControlMs": 120
+    }
+  },
+  "bundle-layout": {
+    "recordedAt": "2026-12-02T13:27:52.019Z",
+    "metrics": {
+      "APP_SIZE_BYTES": {
+        "value": 696492032,
+        "budget": null,
+        "ok": true,
+        "hard": false,
+        "informational": true
+      }
+    },
+    "measured": {}
+  },
+  "hard-kill-no-orphans": {
+    "recordedAt": "2026-12-02T13:27:55.012Z",
+    "metrics": {
+      "HARD_KILL_REAP_MS": {
+        "value": 111,
+        "budget": 5000,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "survivorsAfterObserveMs": 0
+    }
+  },
+  "packaged-startup": {
+    "recordedAt": "2026-12-02T13:28:07.071Z",
+    "metrics": {
+      "PACKAGED_CONNECTED_MAX_MS": {
+        "value": 512.699951171875,
+        "budget": 1500,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_FCP_MAX_MS": {
+        "value": 520.199951171875,
+        "budget": 900,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_COLD_CONNECTED_MAX_MS": {
+        "value": 526,
+        "budget": 3000,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_VS_PAYLOAD_CONNECTED_RATIO": {
+        "value": 0.9618235092729253,
+        "budget": 1.5,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "payloadLaunchToConnectedMs": 533.0499267578125
+    }
+  }
+}

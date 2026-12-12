@@ -1,0 +1,67 @@
+{
+  "test": "perf-remote-soak",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "cycles": 20,
+      "base": {
+        "hostHeapMb": 21.01871109008789,
+        "clientHeapMb": 20.894222259521484,
+        "hostFds": 59,
+        "clientFds": 57,
+        "hostSockets": 2,
+        "clientSockets": 2,
+        "hostListeners": 3,
+        "clientListeners": 2,
+        "renderer": {
+          "heapUsed": 26663508,
+          "nodes": 684,
+          "jsEventListeners": 2470
+        }
+      },
+      "end": {
+        "hostHeapMb": 21.77185821533203,
+        "clientHeapMb": 21.63390350341797,
+        "hostFds": 59,
+        "clientFds": 57,
+        "hostSockets": 2,
+        "clientSockets": 2,
+        "hostListeners": 3,
+        "clientListeners": 2,
+        "renderer": {
+          "heapUsed": 26846552,
+          "nodes": 684,
+          "jsEventListeners": 2470
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "heapGrowthPct": 0.6864963154885696,
+    "heapGrowthMb": 0.17456436157226562,
+    "domNodesGrowthPct": 0,
+    "listenersBaseline": 2470,
+    "listenersGrowth": 0,
+    "hostHeapBaselineMb": 21.01871109008789,
+    "hostHeapGrowthMb": 0.7531471252441406,
+    "clientHeapBaselineMb": 20.894222259521484,
+    "clientHeapGrowthMb": 0.7396812438964844,
+    "hostFdsGrowth": 0,
+    "clientFdsGrowth": 0,
+    "hostSocketsGrowth": 0,
+    "clientSocketsGrowth": 0,
+    "hostListenersGrowth": 0,
+    "clientListenersGrowth": 0
+  }
+}

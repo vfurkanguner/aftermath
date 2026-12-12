@@ -1,0 +1,14 @@
+{
+  "spellings": [
+    ".claude/settings.local.json",
+    "src/../.mcp.json",
+    "cfg (-> .claude)/hooks.json"
+  ],
+  "person": {
+    "asks": [],
+    "wrote": 0
+  },
+  "owner": {
+    "wrote": 3
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "pageAfterSignOut": "This sign-in didn't finish",
+  "registerRoute": 404,
+  "authStartWhileSignedOut": "not-signed-in",
+  "passkeys": 0
+}

@@ -1,0 +1,16 @@
+{
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "targetsUnderTempAllowRoot": true,
+  "deniedEach": {
+    "otherAccountSettings": true,
+    "removedAccountSettings": true,
+    "ownAccountSettings": true,
+    "homeClaudeSettings": true,
+    "homeClaudeJson": true,
+    "dataDirProbe": true
+  },
+  "controlWritten": true
+}

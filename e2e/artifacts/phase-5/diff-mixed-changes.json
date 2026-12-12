@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "path": "assets/pixel.png",
+      "status": "added",
+      "kind": "binary",
+      "name": "assets/pixel.png"
+    },
+    {
+      "path": "notes/a b.md",
+      "status": "added",
+      "kind": "text",
+      "name": "notes/a b.md"
+    },
+    {
+      "path": "src/gone.ts",
+      "status": "deleted",
+      "kind": "text",
+      "name": "src/gone.ts"
+    },
+    {
+      "path": "src/main.ts",
+      "status": "renamed",
+      "kind": "text",
+      "name": "src/app.ts → src/main.ts"
+    }
+  ],
+  "statShown": "~+3 −1",
+  "independentNumstat": {
+    "additions": 3,
+    "deletions": 1,
+    "files": 4,
+    "uncounted": 1
+  },
+  "indexUntouched": true,
+  "indexAndObjectsSameAsBeforeLaunch": true,
+  "objectCount": 8
+}

@@ -1,0 +1,1016 @@
+[
+  {
+    "metric": "perf-side.toggleFrameP95Ms",
+    "baseline": null,
+    "value": 10.099999999998545,
+    "budget": 10.375000000000227,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-side.toggleLongTasks50",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-side.switchFrameP95Ms",
+    "baseline": null,
+    "value": 9.710000000003491,
+    "budget": 10.375000000000227,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-side.heapGrowthPct",
+    "baseline": null,
+    "value": 4.600255157443493,
+    "budget": 10,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-side.domNodesGrowthPct",
+    "baseline": null,
+    "value": 0,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-side.listenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 21.5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-side.serverTerminalsAfterCloseGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device.iosFpsP50",
+    "baseline": null,
+    "value": 60.396039603960396,
+    "budget": 55,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device.iosInputP95Ms",
+    "baseline": null,
+    "value": 36.5,
+    "budget": 80,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device.helperCpuPct",
+    "baseline": null,
+    "value": 4.662698412698413,
+    "budget": 8,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-device.androidFpsP50",
+    "baseline": null,
+    "value": 42.74353876739563,
+    "budget": 30,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device.androidInputP95Ms",
+    "baseline": null,
+    "value": 61.5,
+    "budget": 120,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.heapGrowthPct",
+    "baseline": null,
+    "value": 1.408502914717873,
+    "budget": 10,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.domNodesGrowthPct",
+    "baseline": null,
+    "value": 0,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.listenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 14.08,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.serverHeapGrowthMb",
+    "baseline": null,
+    "value": 0.6963081359863281,
+    "budget": 4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.serverRssGrowthMb",
+    "baseline": null,
+    "value": -9.890625,
+    "budget": 30,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-device-soak.serverFdsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-device-soak.helpersAfter",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-board.openMedianMs",
+    "baseline": null,
+    "value": 135.10000014305115,
+    "budget": 400,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-board.openLongTaskMaxMs",
+    "baseline": null,
+    "value": 0,
+    "budget": 100,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-kanban-board.pointerFrameP95Ms",
+    "baseline": null,
+    "value": 10.050000000000182,
+    "budget": 10.37499999999909,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-board.keyboardFrameP95Ms",
+    "baseline": null,
+    "value": 10.100000000001819,
+    "budget": 10.37499999999909,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-board.longTasks50",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-board.droppedFramePct",
+    "baseline": null,
+    "value": 1.6369732428937027,
+    "budget": 5,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-kanban-board.foreignRenders",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.fdsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.childrenGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.suitePidsAfter",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.reportDirsExtra",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.reportDirsAfterDelete",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.listenersGrowth",
+    "baseline": null,
+    "value": 5,
+    "budget": 10,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.nodesGrowth",
+    "baseline": null,
+    "value": 46,
+    "budget": 500,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.heapGrowthBytes",
+    "baseline": null,
+    "value": 567936,
+    "budget": 4194304,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-kanban-test-runs.serverHeapGrowthBytes",
+    "baseline": null,
+    "value": 1174468,
+    "budget": 8388608,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.openToFirstRpcP95Ms",
+    "baseline": null,
+    "value": 208.99002685546873,
+    "budget": 300,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.proxyOverheadP95Ms",
+    "baseline": null,
+    "value": 0.12476315003004856,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.hostCheckP95Ms",
+    "baseline": null,
+    "value": 0.31999899999846093,
+    "budget": 1,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.terminalEchoP95Ms",
+    "baseline": null,
+    "value": 6.309489250025945,
+    "budget": 30,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.chatExtraGapsOver100Ms",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.revokeCloseP95Ms",
+    "baseline": null,
+    "value": 3.5,
+    "budget": 1000,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.deviceFpsDeficit",
+    "baseline": null,
+    "value": 0,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote.deviceInputExtraP95Ms",
+    "baseline": null,
+    "value": 0,
+    "budget": 20,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.openToFirstRpcP95Ms",
+    "baseline": null,
+    "value": 205.00989990234376,
+    "budget": 300,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.proxyOverheadP95Ms",
+    "baseline": null,
+    "value": 0.1177857499977108,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.hostCheckP95Ms",
+    "baseline": null,
+    "value": 0.3119169999990845,
+    "budget": 1,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.terminalEchoP95Ms",
+    "baseline": null,
+    "value": 6.650889250001637,
+    "budget": 30,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.chatExtraGapsOver100Ms",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.revokeCloseP95Ms",
+    "baseline": null,
+    "value": 4,
+    "budget": 1000,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.deviceFpsDeficit",
+    "baseline": null,
+    "value": 0.22803058571284396,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-two-clients.deviceInputExtraP95Ms",
+    "baseline": null,
+    "value": 0,
+    "budget": 20,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-idle.hostCpuPct",
+    "baseline": null,
+    "value": 0.1649675014022239,
+    "budget": 0.5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-idle.mdnsSendsOverSchedule",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-idle.nonceSetMax",
+    "baseline": null,
+    "value": 1162,
+    "budget": 1181,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-idle-existing.rafCallsPerSec",
+    "baseline": null,
+    "value": 0,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-remote-idle-existing.rendererCpuPct",
+    "baseline": null,
+    "value": 0.29656904097896963,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-remote-idle-existing.mainCpuPct",
+    "baseline": null,
+    "value": 0.02036133957431147,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-remote-idle-existing.serverCpuPct",
+    "baseline": null,
+    "value": 0.29691211401425205,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-remote-idle-existing.longTasks",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-remote-soak.heapGrowthPct",
+    "baseline": null,
+    "value": 0.6864963154885696,
+    "budget": 10,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.domNodesGrowthPct",
+    "baseline": null,
+    "value": 0,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.listenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 49.4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.hostHeapGrowthMb",
+    "baseline": null,
+    "value": 0.7531471252441406,
+    "budget": 4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.clientHeapGrowthMb",
+    "baseline": null,
+    "value": 0.7396812438964844,
+    "budget": 4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.hostFdsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.clientFdsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.hostSocketsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.clientSocketsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.hostListenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-remote-soak.clientListenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-idle.rafCallsPerSec",
+    "baseline": 0,
+    "value": 0,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-idle.rendererCpuPct",
+    "baseline": 0.26833,
+    "value": 0.29994160323854585,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-idle.mainCpuPct",
+    "baseline": 0.016307,
+    "value": 0.022506035124075417,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-idle.serverCpuPct",
+    "baseline": 0.099147,
+    "value": 0.5935305173607671,
+    "budget": 1,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-idle.longTasks",
+    "baseline": 0,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-startup.launchToFcpMs",
+    "baseline": 422.1,
+    "value": 553.0999755859375,
+    "budget": 900,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-startup.launchToConnectedMs",
+    "baseline": 400.4,
+    "value": 533.0499267578125,
+    "budget": 1500,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-startup.launchToConnectedSeededMs",
+    "baseline": 1865.6,
+    "value": 698.099853515625,
+    "budget": 1700,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.longTasks50",
+    "baseline": 0,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-four-streams.loafMaxBlockingMs",
+    "baseline": 0,
+    "value": 0,
+    "budget": 50,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.frameP95Ms",
+    "baseline": 10.1,
+    "value": 10.100000000002183,
+    "budget": 10.375000000000227,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.droppedFramePct",
+    "baseline": 0.13545,
+    "value": 0.09484792905806112,
+    "budget": 5,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.typingLatencyP95Ms",
+    "baseline": 4.8,
+    "value": 4,
+    "budget": 16,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-four-streams.typingLatencyMaxMs",
+    "baseline": 6.3,
+    "value": 9.5,
+    "budget": 50,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.keyToFrameP95Ms",
+    "baseline": 8.4,
+    "value": 8.900000047680805,
+    "budget": 33,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.wsFramesPerSecPerStream",
+    "baseline": 56.432,
+    "value": 25.49200561665723,
+    "budget": 35,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-four-streams.rowsPerTurn",
+    "baseline": 1006,
+    "value": 435,
+    "budget": 503,
+    "ok": true,
+    "hard": false,
+    "relaxedFrom": 0.25,
+    "reason": "Owner ruling (Task 5): DELTA_COALESCE_MS stays 32 for smooth streaming; rows are bounded below by stream length / window (measured 415-430 at 32 ms vs 1006 baseline), so 0.25x needs a ~64 ms window."
+  },
+  {
+    "metric": "perf-four-streams.appendP95Ms",
+    "baseline": 0.30275,
+    "value": 0.2695830000011483,
+    "budget": 5,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.openMs",
+    "baseline": null,
+    "value": 27.950000047683716,
+    "budget": 800,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.coldOpenMs",
+    "baseline": null,
+    "value": 398.5,
+    "budget": 800,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.throttledOpenMs",
+    "baseline": null,
+    "value": 92.10000014305115,
+    "budget": 300,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.openDomNodes",
+    "baseline": null,
+    "value": 1430,
+    "budget": 1787,
+    "ok": true,
+    "hard": false,
+    "tightenedFrom": 8000,
+    "reason": "Rule 5: median 1191 nodes, spread 1.00; ceil(median x 1.5)."
+  },
+  {
+    "metric": "perf-long-thread.openHeapDeltaMb",
+    "baseline": null,
+    "value": 2.3335914611816406,
+    "budget": 3,
+    "ok": true,
+    "hard": false,
+    "tightenedFrom": 60,
+    "reason": "Rule 5: median 1.61 MB, spread 1.04; ceil(median x 1.5)."
+  },
+  {
+    "metric": "perf-long-thread.scrollLongTasks50",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.scrollFrameP95Ms",
+    "baseline": null,
+    "value": 10.19999999999709,
+    "budget": 10.375000000000227,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.closeHeapDeltaMb",
+    "baseline": null,
+    "value": 1.6119213104248047,
+    "budget": 4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-long-thread.closeHeapDriftMb",
+    "baseline": null,
+    "value": 0.26332855224609375,
+    "budget": 0.5,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.replayMsP95",
+    "baseline": null,
+    "value": 0.10962499999914144,
+    "budget": 150,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-long-thread.replayPageMsMax",
+    "baseline": null,
+    "value": 8.139292000000012,
+    "budget": 30,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-soak.heapGrowthPct",
+    "baseline": null,
+    "value": 6.3624750399980154,
+    "budget": 10,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.domNodesGrowthPct",
+    "baseline": null,
+    "value": 0,
+    "budget": 5,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.listenersGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 10.3,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverHeapGrowthMb",
+    "baseline": null,
+    "value": 1.266021728515625,
+    "budget": 4,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverRssGrowthMb",
+    "baseline": null,
+    "value": 5.28125,
+    "budget": 30,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-soak.serverHubEntries",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverHubSubscribers",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverStatuses",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverTurns",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverApprovalsPending",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverApprovalsOpenTurns",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.serverUploads",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererThreadEntries",
+    "baseline": null,
+    "value": 8,
+    "budget": 8,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererLiveThreads",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererProjectHeads",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererGrantMounts",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererKeptText",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererTraySlots",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererObjectUrls",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererClaimedThreads",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererConnectionRegistrationsGrowth",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  },
+  {
+    "metric": "perf-soak.rendererIdleViewBytes",
+    "baseline": null,
+    "value": 914468,
+    "budget": 4194304,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-soak.rendererHiddenViewBytes",
+    "baseline": null,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-soak.rendererMediaPathBytes",
+    "baseline": null,
+    "value": 409664,
+    "budget": 1048576,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-respawn-under-load.reconnectMs",
+    "baseline": 2021.1,
+    "value": 2021,
+    "budget": 4000,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-respawn-under-load.catchUpLongTaskMaxMs",
+    "baseline": 0,
+    "value": 0,
+    "budget": 100,
+    "ok": true,
+    "hard": false
+  },
+  {
+    "metric": "perf-respawn-under-load.duplicatedBlocks",
+    "baseline": 0,
+    "value": 0,
+    "budget": 0,
+    "ok": true,
+    "hard": true
+  }
+]

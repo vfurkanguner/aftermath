@@ -1,7 +1,12 @@
 {
-  "refused": "in_progress → test",
-  "refusal": "The card's current changes have no approved review: move it to Code Review, and the pipeline takes it on from there.",
+  "moved": "in_progress → test",
+  "toast": "Testing “agent-own card”…",
   "runs": [
-    "first:0:completed"
+    "first:0",
+    "test:1"
+  ],
+  "undoRuns": [
+    "first:completed",
+    "test:cancelled"
   ]
 }

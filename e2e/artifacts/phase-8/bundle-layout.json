@@ -1,0 +1,17 @@
+{
+  "postChecksPassed": true,
+  "stampCommitIsHead": true,
+  "headIsTheRunsAcceptedHead": true,
+  "stampDirty": false,
+  "stampEqualsStage": true,
+  "asarEntries": 4399,
+  "sdkPlatformPackages": [
+    "claude-agent-sdk-darwin-arm64"
+  ],
+  "nodePtyPrebuilds": [
+    "darwin-arm64"
+  ],
+  "nodePtyForeignPrebuilds": 0,
+  "reactVirtualUnderServer": 0,
+  "APP_SIZE_BYTES": 696492032
+}

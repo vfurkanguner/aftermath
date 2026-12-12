@@ -1,0 +1,21 @@
+{
+  "tries": [
+    {
+      "waitMs": 2500,
+      "landed": [
+        {
+          "at": 1796214051822,
+          "session": "70b883c6-f8c1-422f-8361-5e7f04dbec89"
+        },
+        {
+          "at": 1796214057892,
+          "session": "70b883c6-f8c1-422f-8361-5e7f04dbec89"
+        }
+      ],
+      "cancelAt": 1796214051607,
+      "viewSession": "70b883c6-f8c1-422f-8361-5e7f04dbec89",
+      "race": true
+    }
+  ],
+  "stillLive": true
+}

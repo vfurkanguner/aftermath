@@ -1,0 +1,11 @@
+{
+  "noGit": {
+    "pane": "no-git",
+    "statShown": false
+  },
+  "missing": {
+    "pane": "missing",
+    "folderMissingShown": true,
+    "statShown": false
+  }
+}

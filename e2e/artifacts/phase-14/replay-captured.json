@@ -1,0 +1,28 @@
+{
+  "replayAttempts": [
+    {
+      "what": "captured upgrade, byte for byte",
+      "status": 401
+    },
+    {
+      "what": "captured HTTP request, byte for byte",
+      "status": 401
+    },
+    {
+      "what": "captured ?cap= request, fresh ts and nonce, its old signature",
+      "status": 401
+    },
+    {
+      "what": "captured ?cap= URL, unsigned",
+      "status": 401
+    }
+  ],
+  "capturedAgesMs": [
+    71,
+    6
+  ],
+  "capturedFrom": [
+    "GET /rpc HTTP/1.1",
+    "/files?cap=<cap>"
+  ]
+}

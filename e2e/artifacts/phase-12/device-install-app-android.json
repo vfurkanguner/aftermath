@@ -1,0 +1,18 @@
+{
+  "refusals": {
+    "app-on-android": "This chat's device is an Android emulator: give the path of an .apk file.",
+    "missing": "There is no build at <tmp>/aftermath-p12-avd-h4RHex/missing.apk.",
+    "relative": "\"build/app.apk\" is not an absolute path to a build."
+  },
+  "installed": "Installed the .apk on this chat's emulator. Launch it with device_launch_app and its package name.",
+  "launched": "Launched io.aftermath.e2e.typing.",
+  "audit": {
+    "emulator-keys": 1,
+    "emulator-env": 1,
+    "emulator-spawn": 1,
+    "grpc": 33,
+    "adb-spawn": 1,
+    "adb": 11,
+    "exec": 1
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "test": "idle-views-evicted",
+  "opened": 12,
+  "idleViewsMax": 8,
+  "closed": {
+    "entries": 8,
+    "live": 0,
+    "retained": 0,
+    "idle": 8,
+    "idleBytes": 392,
+    "hidden": 0,
+    "hiddenBytes": 0,
+    "hiddenDropped": 0
+  },
+  "reopened": {
+    "entries": 9,
+    "live": 1,
+    "retained": 1,
+    "idle": 8,
+    "idleBytes": 392,
+    "hidden": 0,
+    "hiddenBytes": 0,
+    "hiddenDropped": 0
+  }
+}

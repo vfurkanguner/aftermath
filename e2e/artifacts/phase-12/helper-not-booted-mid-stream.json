@@ -1,0 +1,13 @@
+{
+  "exit": {
+    "code": 2,
+    "signal": null
+  },
+  "units": 96,
+  "lastMessage": {
+    "detail": "the device shut down",
+    "reason": "not-booted",
+    "type": "error"
+  },
+  "trailingBytes": 0
+}

@@ -1,0 +1,9 @@
+{
+  "cancelChangedNothing": true,
+  "offOptions": {
+    "enabled": false
+  },
+  "runningTurnKeptSandbox": true,
+  "survivedRelaunch": true,
+  "backOnEnabled": true
+}

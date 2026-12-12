@@ -1,0 +1,11 @@
+{
+  "outcomes": {
+    "tempDataOnly": "refused (config copy)",
+    "tempMissing": "refused (config copy)",
+    "extraWritePathDataOnly": "refused (config copy)",
+    "workingTreeDataOnly": "ran",
+    "noInclude": "ran"
+  },
+  "copiesExact": true,
+  "controlsRan": true
+}

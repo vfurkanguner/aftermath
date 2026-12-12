@@ -1,0 +1,18 @@
+{
+  "port": 52610,
+  "portAfterOffOn": 52610,
+  "portAfterRestart": 52610,
+  "statesB": [
+    "online",
+    "reconnecting",
+    "online"
+  ],
+  "statesC": [
+    "online",
+    "reconnecting",
+    "online"
+  ],
+  "threadId": "0c6ee7fd-35cf-4c9b-86af-fcef89493245",
+  "runLastSeq": 131,
+  "devices": 2
+}

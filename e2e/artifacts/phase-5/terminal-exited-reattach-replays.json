@@ -1,0 +1,9 @@
+{
+  "rawEventTypes": [
+    "replay",
+    "exit"
+  ],
+  "rawReplayHasMarker": true,
+  "rawExitCode": 3,
+  "uiShowsMarkerAndExit": true
+}

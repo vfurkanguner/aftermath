@@ -1,0 +1,14 @@
+{
+  "contrast": {
+    "toastUndo": 13.3,
+    "cardUndo": 14.73,
+    "min": 4.5
+  },
+  "cardUndoWithoutToast": {
+    "serverRunShown": true,
+    "back": "todo",
+    "branches": 0,
+    "turns": 0
+  },
+  "resumeToastUndoButtons": 0
+}
