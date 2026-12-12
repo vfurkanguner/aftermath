@@ -10,6 +10,7 @@ import { Icon } from "./icon";
 /** A titled region. `title` names it for assistive tech too. */
 function Section({
   title,
+  icon,
   description,
   actions,
   grouped = true,
@@ -18,6 +19,8 @@ function Section({
   ...props
 }: Omit<React.ComponentProps<"section">, "title"> & {
   readonly title: string;
+  /** What kind of rows these are, before the title (a `TintedIcon`). */
+  readonly icon?: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
   /** Rows in one bordered surface with hairlines between them (default), or free content. */
@@ -25,26 +28,29 @@ function Section({
 }) {
   return (
     <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-3", className)} {...props}>
-      <SectionHeader title={title} description={description} actions={actions} />
+      <SectionHeader title={title} icon={icon} description={description} actions={actions} />
       {grouped ? <SectionGroup>{children}</SectionGroup> : children}
     </section>
   );
 }
 
-/** A section's title line: title, optional description, optional trailing actions. */
+/** A section's title line: optional icon, title, optional description, optional trailing actions. */
 function SectionHeader({
   title,
+  icon,
   description,
   actions,
   className,
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   readonly title: React.ReactNode;
+  readonly icon?: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
 }) {
   return (
-    <div data-slot="section-header" className={cn("flex items-end gap-3", className)} {...props}>
+    <div data-slot="section-header" className={cn("flex gap-3", icon === undefined ? "items-end" : "items-center", className)} {...props}>
+      {icon === undefined ? null : <span className="flex shrink-0 items-center">{icon}</span>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <h3 className="text-ui-base font-semibold text-text">{title}</h3>
         {description === undefined ? null : <p className="text-ui-sm text-text-muted">{description}</p>}
