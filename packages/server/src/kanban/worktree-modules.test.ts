@@ -1,5 +1,18 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -215,6 +228,32 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
     const calls: string[] = [];
     expect((await sync(root, wt, passing(calls))).kind).toBe("mirrored");
     expect(calls).toEqual([]);
+  });
+
+  test("after its own install (no lifecycle scripts), node-pty's spawn-helper gets the exec bit", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# pty\n`);
+    const pkg = join(wt, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty");
+    const helper = join(pkg, "prebuilds/darwin-arm64/spawn-helper");
+    const linux = join(pkg, "prebuilds/linux-x64/pty.node");
+    // A helper outside the worktree, reached by a link: never touched.
+    const outside = join(dir, `outside${n}/spawn-helper`);
+    const install = (cwd: string) =>
+      Effect.sync(() => {
+        write(helper, "#!/bin/sh\n");
+        write(linux, "x");
+        chmodSync(helper, 0o644);
+        chmodSync(linux, 0o644);
+        write(outside, "#!/bin/sh\n");
+        chmodSync(outside, 0o644);
+        mkdirSync(join(cwd, "node_modules/.pnpm/node-pty@9.9.9/node_modules/node-pty/prebuilds/darwin-x64"), { recursive: true });
+        symlinkSync(outside, join(cwd, "node_modules/.pnpm/node-pty@9.9.9/node_modules/node-pty/prebuilds/darwin-x64/spawn-helper"));
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await sync(root, wt, install)).toEqual({ kind: "installed" });
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    expect(statSync(linux).mode & 0o777).toBe(0o644);
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
   });
 
   test("a failed install is a clear harness error, never a build failure", async () => {
