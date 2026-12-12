@@ -13,7 +13,7 @@ export function ConnectionChip({ state, via }: { readonly state: RemoteLinkState
     <div className="no-drag pointer-events-auto absolute right-12 top-1 z-30 flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
       <span aria-hidden className={cn("size-1.5 rounded-full", tone)} />
       <span data-testid="connection-chip" data-state={state} data-via={via ?? "lan"}>
-        {via === "tailnet" ? TAILNET_COPY.chip : LINK_COPY.chip}
+        {via === "tailnet" ? TAILNET_COPY.chip : via === "direct" ? LINK_COPY.directChip : LINK_COPY.chip}
       </span>
     </div>
   );

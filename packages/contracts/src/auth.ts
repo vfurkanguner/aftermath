@@ -44,6 +44,14 @@ export const ACCOUNT_DISCOVERY_PATH = "/.well-known/openid-configuration";
 export const ACCOUNT_SCOPES = ["openid", "email", "directory"] as const;
 /** The directory's Mac rows (`GET` the list, `PUT`/`DELETE` one by host id). */
 export const ACCOUNT_DIRECTORY_PATH = "/directory/macs";
+/**
+ * Cloud 2: a host admission token (`POST /host-token` with an access token, `{ hostId, nonce }`):
+ * `aud` is `aftermath-host:<hostId>` alone, `nonce` the client's SHA-256 of its Noise static
+ * (base64url), `typ` `aftermath-host+jwt`, two minutes. What a cloud host or own server admits by.
+ */
+export const ACCOUNT_HOST_TOKEN_PATH = "/host-token";
+export const HOST_TOKEN_AUDIENCE_PREFIX = "aftermath-host:";
+export const HOST_TOKEN_TYP = "aftermath-host+jwt";
 /** The Mac rewrites its directory row this often while signed in (the Worker drops rows unrefreshed for 30 days). */
 export const ACCOUNT_DIRECTORY_REFRESH_MS = 24 * 60 * 60 * 1000;
 

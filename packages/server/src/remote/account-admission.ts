@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { ACCOUNT_IOS_CLIENT, DEVICE_ID_BITS, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
+import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_IOS_CLIENT, HOST_TOKEN_AUDIENCE_PREFIX, HOST_TOKEN_TYP, DEVICE_ID_BITS, type DeviceKeyAlg, type MachineKind, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
-import { type Invalid, type VerifiedAccount, verifyAccountIdToken } from "./account-verify.js";
+import { hostTokenNonce, type Invalid, type VerifiedAccount, verifyAccountIdToken } from "./account-verify.js";
 import { derivePushKey, makePushKex } from "./sas.js";
 
 /*
@@ -24,6 +24,17 @@ import { derivePushKey, makePushKex } from "./sas.js";
  * overruled). Anything else refuses (the handshake is dropped, nothing written, nothing sent).
  *
  * The token, its claims and the email are never logged or stored; an audit row records the admission.
+ *
+ * Cloud 2 (direct connections): a **Mac** is admitted the same way by a cloud host or an own server,
+ * over its public endpoint: `keyAlg: "ed25519"` with a 32-byte `devicePub` (its Ed25519 signing key
+ * for this host), its host admission token (`/host-token`: `aud` this host, `nonce` its Noise static), `deviceKind` `mac`. The reply also carries the
+ * host's Ed25519 key, name and machine kind (`hostPub`, `hostName`, `machineKind`): authenticated by
+ * the handshake (the client pinned the host's static from the account directory or the pair link),
+ * so the client can keep an ordinary pairing row.
+ *
+ * An own server that nobody signed in to (`server` deps): message 1 may carry `claim`, the one-time
+ * code the server printed; a valid code plus a valid token binds the server to that token's account
+ * (its owner from then on) and admits the device. Later devices of that account need no code.
  */
 
 export const ADMISSION_VERSION = 1;
@@ -48,8 +59,15 @@ interface Request {
   readonly idToken: string;
   readonly deviceName: string;
   readonly devicePub: string;
+  /** `p256`: a phone (the default); `ed25519`: a Mac (Cloud 2). */
+  readonly keyAlg: DeviceKeyAlg;
   readonly push: { readonly pushKexPub: string; readonly clientNonce: string } | undefined;
+  /** An own server's one-time claim code. */
+  readonly claim: string | undefined;
 }
+
+const ED25519_PUB_BYTES = 32;
+const CLAIM_MAX = 32;
 
 /** Message 1's payload, or undefined when it is not an admission request. */
 export const parseAdmission = (payload: Buffer): Request | undefined => {
@@ -65,19 +83,43 @@ export const parseAdmission = (payload: Buffer): Request | undefined => {
   if (m.v !== ADMISSION_VERSION) return undefined;
   if (typeof m.idToken !== "string" || m.idToken === "" || m.idToken.length > ID_TOKEN_MAX) return undefined;
   if (typeof m.deviceName !== "string" || m.deviceName.trim() === "" || m.deviceName.length > PAIR_NAME_MAX) return undefined;
-  if (!isB64url(m.devicePub, P256_POINT_BYTES)) return undefined;
+  if (m.keyAlg !== undefined && m.keyAlg !== "p256" && m.keyAlg !== "ed25519") return undefined;
+  const keyAlg: DeviceKeyAlg = m.keyAlg === "ed25519" ? "ed25519" : "p256";
+  if (!isB64url(m.devicePub, keyAlg === "ed25519" ? ED25519_PUB_BYTES : P256_POINT_BYTES)) return undefined;
+  if (m.claim !== undefined && (typeof m.claim !== "string" || m.claim === "" || m.claim.length > CLAIM_MAX)) return undefined;
   const wantsPush = m.pushKexPub !== undefined || m.clientNonce !== undefined;
   if (wantsPush && (!isB64url(m.pushKexPub, P256_POINT_BYTES) || !isB64url(m.clientNonce, NONCE_BYTES))) return undefined;
   return {
     idToken: m.idToken,
     deviceName: m.deviceName.trim(),
     devicePub: m.devicePub,
+    keyAlg,
+    claim: m.claim as string | undefined,
     push: wantsPush ? { pushKexPub: m.pushKexPub as string, clientNonce: m.clientNonce as string } : undefined,
   };
 };
 
+/** The owner an own server was claimed by (Cloud 2), and the claim itself. */
+export interface ServerClaim {
+  /** The account that claimed this server; undefined while unclaimed. */
+  readonly owner: Effect.Effect<{ readonly sub: string; readonly name: string; readonly email: string } | undefined>;
+  /** Redeems a one-time code for `account`; false when the code is wrong, used or expired. */
+  readonly redeem: (code: string, account: { readonly sub: string; readonly name: string; readonly email: string }) => Effect.Effect<boolean>;
+}
+
+/** What the reply tells a Mac about this host (Cloud 2), so it can keep an ordinary pairing row. */
+export interface HostFacts {
+  readonly hostPub: string;
+  readonly hostName: string;
+  readonly machineKind: MachineKind;
+}
+
 export interface AdmissionDeps {
   readonly auth: Pick<AuthServiceShape, "connectedAccount" | "accountVerification">;
+  /** An own server's claim (headless servers only). */
+  readonly server?: ServerClaim | undefined;
+  /** The host's key, name and kind, for a Mac's reply; undefined: Macs are not admitted here. */
+  readonly hostFacts?: (() => Effect.Effect<HostFacts | undefined>) | undefined;
   readonly sql: SqlClient.SqlClient;
   /** The host id (push key derivation); undefined while remote access is off. */
   readonly hostId: () => string | undefined;
@@ -87,7 +129,7 @@ export interface AdmissionDeps {
   readonly notify?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
   readonly log: (line: string) => void;
   /** Tests: the token check (the Worker's JWKS otherwise). */
-  readonly verify?: ((token: string, discoveryUrl: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
+  readonly verify?: ((token: string, discoveryUrl: string, clientId: string, nonce?: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
 }
 
 export interface Admitted {
@@ -97,11 +139,15 @@ export interface Admitted {
 }
 
 /** Why a request was refused, for the audit row (never the token or its claims). */
-type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host" | "removed";
+type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host" | "removed" | "bad-claim" | "mac-not-accepted";
 
 export const makeAccountAdmission = (deps: AdmissionDeps) => {
+  const kindOf = (request: Request): "mac" | "phone" => (request.keyAlg === "ed25519" ? "mac" : "phone");
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
-  const verify = deps.verify ?? ((token: string, discoveryUrl: string) => verifyAccountIdToken(token, { discoveryUrl, clientId: ACCOUNT_IOS_CLIENT }));
+  const verify =
+    deps.verify ??
+    ((token: string, discoveryUrl: string, clientId: string, nonce?: string) =>
+      verifyAccountIdToken(token, { discoveryUrl, clientId, ...(nonce === undefined ? {} : { expectedNonce: nonce, typ: HOST_TOKEN_TYP }) }));
 
   const deny = (reason: Refusal, deviceName: string) =>
     withSql(
@@ -139,7 +185,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
         }
         const deviceId = randomBytes(DEVICE_ID_BYTES).toString(B64URL);
         yield* sql`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, key_alg, device_kind, noise_pub)
-          VALUES (${deviceId}, ${accountId}, ${request.deviceName}, ${request.devicePub}, ${now}, 'p256', 'phone', ${noisePub})`;
+          VALUES (${deviceId}, ${accountId}, ${request.deviceName}, ${request.devicePub}, ${now}, ${request.keyAlg}, ${kindOf(request)}, ${noisePub})`;
         let push: { hostPushKexPub: string; hostNonce: string } | undefined;
         if (request.push !== undefined && deps.sealPushKey !== undefined) {
           const kex = makePushKex();
@@ -150,7 +196,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           push = { hostPushKexPub: kex.pub, hostNonce };
         }
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
-          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: "owner", verification: "account", account: live[0] === undefined ? "new" : "existing", grants: null, deviceKind: "phone" })})`;
+          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: "owner", verification: request.claim === undefined ? "account" : "claim", account: live[0] === undefined ? "new" : "existing", grants: null, deviceKind: kindOf(request) })})`;
         return { refused: undefined, deviceId, push };
       }).pipe((effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect))),
     );
@@ -163,19 +209,37 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
     Effect.gen(function* () {
       const request = parseAdmission(payload);
       if (request === undefined) return undefined;
-      const account = yield* deps.auth.connectedAccount;
+      // A Mac is admitted only where the host can tell it who it is (Cloud 2: the direct endpoint).
+      const facts = request.keyAlg === "ed25519" ? yield* (deps.hostFacts?.() ?? Effect.succeed(undefined)) : undefined;
+      if (request.keyAlg === "ed25519" && facts === undefined) return yield* deny("mac-not-accepted", request.deviceName);
       const { discoveryUrl } = yield* deps.auth.accountVerification;
-      if (account === undefined || discoveryUrl === undefined) return yield* deny("not-connected", request.deviceName);
-      const verified = yield* verify(request.idToken, discoveryUrl).pipe(Effect.option);
-      if (verified._tag === "None") return yield* deny("invalid-token", request.deviceName);
-      if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
+      if (discoveryUrl === undefined) return yield* deny("not-connected", request.deviceName);
+      const connected = yield* deps.auth.connectedAccount;
+      const claimed = connected === undefined && deps.server !== undefined ? yield* deps.server.owner : undefined;
+      const owner = connected ?? claimed;
+      // A claim code is only for a server nobody owns yet.
+      if (owner === undefined && (request.claim === undefined || deps.server === undefined)) return yield* deny("not-connected", request.deviceName);
       const hostId = deps.hostId();
       if (hostId === undefined) return yield* deny("no-host", request.deviceName);
+      // Cloud 2: a host with a direct endpoint admits only a token minted for it and for this very
+      // Noise static (`/host-token`): one it received can never be replayed at another host, nor
+      // with another key. A Mac's plain ID token is good for phones' Macs only (the LAN, unchanged).
+      const hostBound = deps.hostFacts !== undefined;
+      const clientId = hostBound ? `${HOST_TOKEN_AUDIENCE_PREFIX}${hostId}` : request.keyAlg === "ed25519" ? ACCOUNT_DESKTOP_CLIENT : ACCOUNT_IOS_CLIENT;
+      const verified = yield* verify(request.idToken, discoveryUrl, clientId, hostBound ? hostTokenNonce(noisePub) : undefined).pipe(Effect.option);
+      if (verified._tag === "None") return yield* deny("invalid-token", request.deviceName);
+      let account = owner;
+      if (account === undefined) {
+        const claimant = { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Owner", email: verified.value.email ?? "" };
+        if (!(yield* deps.server!.redeem(request.claim!, claimant))) return yield* deny("bad-claim", request.deviceName);
+        account = claimant;
+      }
+      if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
       const registered = yield* register(noisePub, request, account, hostId);
       if (registered.refused !== undefined) return yield* deny("removed", request.deviceName);
       const { deviceId, push } = registered;
       if (deps.notify !== undefined) yield* deps.notify(request.deviceName, account.name).pipe(Effect.ignore);
-      const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: "owner", ...(push ?? {}) }), "utf8");
+      const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: "owner", ...(push ?? {}), ...(facts ?? {}) }), "utf8");
       return { deviceId, reply };
     }).pipe(
       Effect.catchCause(() =>

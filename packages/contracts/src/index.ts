@@ -21,6 +21,7 @@ export * from "./notes.js";
 export * from "./device.js";
 export * from "./auth.js";
 export * from "./remote.js";
+export * from "./machines.js";
 export * from "./access.js";
 export * from "./push.js";
 export * from "./mcp-guard.js";

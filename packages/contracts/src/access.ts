@@ -405,6 +405,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetHostRoutes: OPEN,
   // iPhone spec §3: the contract version and host name, re-checked over the signed channel.
   GetHostInfo: OPEN,
+  // Machines (Cloud 2): the owner's own list and connections (this Mac only); any signed device may read its health.
+  WatchMachines: HOST_ONLY,
+  DiagnoseMachine: HOST_ONLY,
+  ConnectMachine: HOST_ONLY,
+  AddServer: HOST_ONLY,
+  GetHostHealth: OPEN,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,

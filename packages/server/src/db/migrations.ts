@@ -9,7 +9,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportsMigration } from "./problem-reports.js";
-import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
+import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
@@ -1348,4 +1348,5 @@ export const migrations = {
   "0063_outcomes": outcomesMigration,
   "0064_problem_reports": problemReportsMigration,
   "0065_card_fields": cardFieldsMigration,
+  "0066_machines": machinesMigration,
 };

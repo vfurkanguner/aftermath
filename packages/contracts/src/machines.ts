@@ -1,0 +1,308 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * Machines (Cloud 2, spec 2026-12-11 "UX decisions" 1 and 3): one list of every machine Aftermath can
+ * use — this Mac, other Macs, cloud hosts, own servers — each with an honest state, the route in use,
+ * health notices and, when it cannot be reached, a staged diagnosis. Browser-safe: Schema and
+ * constants only.
+ */
+
+// ---------------------------------------------------------------- kinds, states, routes
+
+/** `cloud`: a managed host (Cloud 3 provisions them); `server`: the owner's own Linux server. */
+export const MACHINE_KINDS = ["this-mac", "mac", "cloud", "server"] as const;
+export const MachineKind = Schema.Literals(MACHINE_KINDS);
+export type MachineKind = typeof MachineKind.Type;
+
+/**
+ * What the machine is doing, as last **observed** (never "done" when nobody saw it finish):
+ * - `working`: a turn or a card run is running there;
+ * - `waiting`: something there waits for the owner (an approval, a question);
+ * - `done`: reachable, and the last turn seen there ended (nothing running, nothing waiting);
+ * - `asleep`: a cloud host stopped to save cost (opening it wakes it);
+ * - `offline`: it was reached before and cannot be reached now;
+ * - `unknown`: never reached from here (or not since this app started and no link is up).
+ */
+export const MACHINE_STATES = ["working", "waiting", "done", "asleep", "offline", "unknown"] as const;
+export const MachineState = Schema.Literals(MACHINE_STATES);
+export type MachineState = typeof MachineState.Type;
+
+/**
+ * How a machine is reached, in the order they are tried: `direct` (a public wss endpoint, Noise
+ * inside: cloud hosts and own servers), `lan`, `tailnet`, `relay` (later: Macs without Tailscale).
+ */
+export const MACHINE_ROUTES = ["direct", "lan", "tailnet", "relay"] as const;
+export const MachineRoute = Schema.Literals(MACHINE_ROUTES);
+export type MachineRoute = typeof MachineRoute.Type;
+
+/** A route that failed is tried again only after this long, unless every route failed. */
+export const ROUTE_FAILOVER_COOLDOWN_MS = 30 * 1000;
+
+// ---------------------------------------------------------------- the direct endpoint (cloud hosts, own servers)
+
+/**
+ * The one path a cloud host's public endpoint answers: a WebSocket upgrade whose binary messages
+ * carry the Noise IK handshake and then the encrypted transport. Every other request, and every
+ * upgrade elsewhere, is dropped without an answer.
+ */
+export const DIRECT_NOISE_PATH = "/noise";
+/** New connections one IP address may open per minute (each costs a handshake). */
+export const DIRECT_CONNECTS_PER_IP_PER_MINUTE = 30;
+/** Connections one IP address may hold open at once. */
+export const DIRECT_SOCKETS_PER_IP = 16;
+/** Handshakes in flight across every address. */
+export const DIRECT_PENDING_MAX = 32;
+/** The largest WebSocket message the endpoint takes (a Noise transport frame is at most 64 KiB + framing). */
+export const DIRECT_WS_MAX_PAYLOAD = 128 * 1024;
+
+// ---------------------------------------------------------------- health
+
+export const HEALTH_NOTICE_KINDS = ["memory", "disk", "overload"] as const;
+export const HealthNoticeKind = Schema.Literals(HEALTH_NOTICE_KINDS);
+export type HealthNoticeKind = typeof HealthNoticeKind.Type;
+export const HealthNotice = Schema.Struct({
+  kind: HealthNoticeKind,
+  level: Schema.Literals(["warn", "critical"]),
+  /** Ready to show: "Memory 93% used", "Disk 2.1 GB free", "Load 9.2 on 4 cores". */
+  text: Schema.String,
+});
+export type HealthNotice = typeof HealthNotice.Type;
+
+/** A machine's raw health, as its own server measures it (`GetHostHealth`). */
+export const HostHealth = Schema.Struct({
+  memTotal: Schema.Number,
+  memFree: Schema.Number,
+  /** The data volume's free and total bytes; null when the platform cannot say. */
+  diskFree: Schema.NullOr(Schema.Number),
+  diskTotal: Schema.NullOr(Schema.Number),
+  /** 1-minute load average and the core count. */
+  load1: Schema.Number,
+  cores: Schema.Number,
+});
+export type HostHealth = typeof HostHealth.Type;
+
+/** Thresholds (plan-chosen): memory used, disk free, load per core. */
+export const HEALTH_LIMITS = {
+  memoryWarn: 0.9,
+  memoryCritical: 0.97,
+  diskWarnBytes: 5 * 1024 ** 3,
+  diskCriticalBytes: 1024 ** 3,
+  loadWarnPerCore: 1.5,
+  loadCriticalPerCore: 3,
+} as const;
+
+// ---------------------------------------------------------------- the list
+
+/**
+ * Why a machine needs the owner before it can be used again (the link's final states), shown beside
+ * its state: its identity changed, its access was removed, it signed out, it runs another version,
+ * the clocks differ.
+ */
+export const MACHINE_PROBLEMS = ["identity-changed", "removed", "host-signed-out", "version-mismatch", "clock-skew"] as const;
+export const MachineProblem = Schema.Literals(MACHINE_PROBLEMS);
+export type MachineProblem = typeof MachineProblem.Type;
+
+export const Machine = Schema.Struct({
+  /** The host id (this Mac's own too, once it has one; `this-mac` before). */
+  id: Schema.String,
+  kind: MachineKind,
+  name: Schema.String,
+  state: MachineState,
+  /** The route the live connection runs over; null when none is up. */
+  route: Schema.NullOr(MachineRoute),
+  /** Every route this Mac knows for it, in the order they are tried. */
+  routes: Schema.Array(MachineRoute),
+  notices: Schema.Array(HealthNotice),
+  problem: Schema.NullOr(MachineProblem),
+  /** When it was last reached from here (ISO); null: never. */
+  lastSeenAt: Schema.NullOr(Schema.String),
+  /**
+   * False for a machine the account directory lists but this Mac has not connected to yet (a cloud
+   * host or server signed in to the same account): "Connect" admits this Mac by its account.
+   */
+  connected: Schema.Boolean,
+});
+export type Machine = typeof Machine.Type;
+
+// ---------------------------------------------------------------- diagnosis
+
+/** The stages, in order: this device → network → host → Aftermath on the host. */
+export const DIAGNOSIS_STAGES = ["device", "network", "host", "aftermath"] as const;
+export const DiagnosisStage = Schema.Literals(DIAGNOSIS_STAGES);
+export type DiagnosisStage = typeof DiagnosisStage.Type;
+
+export const StageResult = Schema.Struct({
+  stage: DiagnosisStage,
+  /** `skipped`: an earlier stage failed, so this one could not be checked. */
+  status: Schema.Literals(["ok", "failed", "skipped"]),
+  /** What was seen (ready to show). */
+  text: Schema.String,
+  /** What to do about it (failed stages only). */
+  fix: Schema.optionalKey(Schema.String),
+});
+export type StageResult = typeof StageResult.Type;
+
+/** A host key fingerprint: SHA-256 of the raw public key, as 8 groups of 4 (base32). */
+export const IdentityChange = Schema.Struct({ saved: Schema.String, fresh: Schema.String });
+export type IdentityChange = typeof IdentityChange.Type;
+
+export const Diagnosis = Schema.Struct({
+  machineId: Schema.String,
+  at: Schema.String,
+  stages: Schema.Array(StageResult),
+  /** The host answered with another key than the one saved for it. */
+  identity: Schema.NullOr(IdentityChange),
+});
+export type Diagnosis = typeof Diagnosis.Type;
+
+// ---------------------------------------------------------------- own servers (pair link)
+
+/**
+ * An own server's pair link (printed by the server, shown as a QR code): its host id, Noise static,
+ * public endpoint and a one-time claim code. `aftermath://server?h=<hostId>&k=<noisePub>&a=<host:port>&c=<code>`.
+ * Pasting it (or scanning it) on a signed-in Mac admits that Mac and binds the server to its account;
+ * the server itself never signs in.
+ */
+export const SERVER_PAIR_URL_PREFIX = "aftermath://server";
+/** The claim code: this many base32 characters (shown as two groups of 4). */
+export const SERVER_CLAIM_CODE_CHARS = 8;
+/** A claim code is good this long after the server printed it. */
+export const SERVER_CLAIM_TTL_MS = 30 * 60 * 1000;
+
+export const ServerPairLink = Schema.Struct({ hostId: Schema.String, noisePub: Schema.String, address: Schema.String, port: Schema.Number, code: Schema.String });
+export type ServerPairLink = typeof ServerPairLink.Type;
+
+const B64URL_32 = /^[A-Za-z0-9_-]{43}$/;
+const HOST_ID = /^[a-z2-7]{1,64}$/;
+const CODE = /^[A-Z2-7]{8}$/;
+
+/** Parses a pasted pair link (spaces and a dash in the code tolerated); undefined when it is not one. */
+export const parseServerPairLink = (text: string): ServerPairLink | undefined => {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(`${SERVER_PAIR_URL_PREFIX}?`)) return undefined;
+  const params = new URLSearchParams(trimmed.slice(SERVER_PAIR_URL_PREFIX.length + 1));
+  const hostId = params.get("h") ?? "";
+  const noisePub = params.get("k") ?? "";
+  const endpoint = params.get("a") ?? "";
+  const code = (params.get("c") ?? "").replace(/[\s-]/g, "").toUpperCase();
+  const colon = endpoint.lastIndexOf(":");
+  const address = colon > 0 ? endpoint.slice(0, colon).replace(/^\[|\]$/g, "") : "";
+  const port = colon > 0 ? Number(endpoint.slice(colon + 1)) : Number.NaN;
+  if (!HOST_ID.test(hostId) || !B64URL_32.test(noisePub) || !CODE.test(code)) return undefined;
+  if (address === "" || address.length > 255 || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return { hostId, noisePub, address, port, code };
+};
+
+export const serverPairLinkText = (l: ServerPairLink): string => {
+  const a = l.address.includes(":") ? `[${l.address}]:${l.port}` : `${l.address}:${l.port}`;
+  return `${SERVER_PAIR_URL_PREFIX}?${new URLSearchParams({ h: l.hostId, k: l.noisePub, a, c: l.code }).toString()}`;
+};
+
+// ---------------------------------------------------------------- the directory row of a direct host
+
+/**
+ * How a cloud host or own server names its direct endpoint in the account directory (its row's
+ * `routes`): `wss://<address>:<port>/noise?kind=<cloud|server>`, instead of the loopback LAN
+ * address its LAN listener has there. Macs keep their `host:port` routes.
+ */
+export const directoryRouteText = (r: { readonly address: string; readonly port: number; readonly kind: "cloud" | "server" }): string =>
+  `wss://${r.address.includes(":") ? `[${r.address}]` : r.address}:${r.port}${DIRECT_NOISE_PATH}?kind=${r.kind}`;
+
+/** A directory route naming a direct endpoint, else undefined (a Mac's `host:port`). */
+export const parseDirectoryRoute = (text: string): { readonly address: string; readonly port: number; readonly kind: "cloud" | "server" } | undefined => {
+  const m = /^wss?:\/\/(\[[^\]]+\]|[^:/?#\s]+)(?::(\d+))?(\/[^?#]*)?(?:\?kind=(cloud|server))?$/.exec(text.trim());
+  if (m === null) return undefined;
+  const port = m[2] === undefined ? 443 : Number(m[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return { address: m[1]!.replace(/^\[|\]$/g, ""), port, kind: m[4] === "cloud" ? "cloud" : "server" };
+};
+
+// ---------------------------------------------------------------- errors
+
+/**
+ * Connecting to a machine did not finish: `not-signed-in` (this Mac has no account), `unreachable`
+ * (no route answered), `refused` (the host dropped the handshake: another account, a used or expired
+ * code, a removed device), `identity-changed` (the directory's key differs from the one saved),
+ * `invalid-link` (not a pair link).
+ */
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link"] as const;
+export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
+  reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
+}) {}
+
+// ---------------------------------------------------------------- copy (plan-chosen; owner may reword)
+
+export const MACHINES_COPY = {
+  title: "Machines",
+  note: "Every machine Aftermath can use. Routes are picked automatically and switch when one stops working.",
+  add: "Add a machine",
+  addTitle: "Add a machine",
+  kinds: { "this-mac": "This Mac", mac: "Mac", cloud: "Cloud host", server: "Own server" },
+  states: { working: "Working", waiting: "Waiting for you", done: "Done", asleep: "Asleep", offline: "Offline", unknown: "Unknown" },
+  stateHints: {
+    asleep: "Asleep to save cost. Opening it wakes it.",
+    unknown: "Not reached from here yet.",
+    offline: "Reached before, not reachable now.",
+  },
+  routes: { direct: "Direct · Noise", lan: "LAN", tailnet: "Tailscale", relay: "Relay" },
+  noRoute: "Not connected",
+  problems: {
+    "identity-changed": "Its identity changed",
+    removed: "This Mac's access was removed",
+    "host-signed-out": "It signed out",
+    "version-mismatch": "Runs another version of Aftermath",
+    "clock-skew": "Clocks differ by more than 30 s",
+  },
+  lastSeen: "Last seen {date}",
+  never: "Never reached from here",
+  open: "Open",
+  connect: "Connect",
+  diagnose: "Diagnose",
+  forget: "Forget",
+  notConnectedYet: "Signed in to your account · not connected from this Mac yet",
+  addOptions: {
+    cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed. Coming with Aftermath Cloud." },
+    server: { label: "Own server", note: "A Linux server running the Aftermath image. Paste the link it printed, or scan its QR code." },
+    mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
+  },
+  cloudPlaceholder: "Cloud hosts are not available yet. When they are, one click here makes one for you.",
+  serverLinkLabel: "Pair link",
+  serverLinkPlaceholder: "aftermath://server?h=…",
+  serverLinkHelp: "Run the server once; it prints this link and a QR code. The server never needs your password: this Mac vouches for it.",
+  serverLinkInvalid: "That isn't a server pair link. Copy the whole line that starts with aftermath://server",
+  connectFailures: {
+    "not-signed-in": "Sign in on this Mac first: the server is bound to your account.",
+    unreachable: "Couldn't reach it. Run Diagnose to see where it stops.",
+    refused: "It refused this Mac: the code may be used or expired, or it belongs to another account.",
+    "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
+    "invalid-link": "That isn't a server pair link.",
+  },
+  diagnosis: {
+    title: "Connection check",
+    stages: { device: "This device", network: "Network", host: "Host", aftermath: "Aftermath on the host" },
+    run: "Check again",
+    running: "Checking…",
+    identityTitle: "The host's identity changed",
+    identityNote: "The key it answers with is not the one saved here. If you did not reinstall or reset it, someone may be in between.",
+    saved: "Saved",
+    fresh: "Now",
+    trust: "Forget and connect again",
+  },
+} as const;
+
+// ---------------------------------------------------------------- RPCs
+
+export const MachineRpcs = RpcGroup.make(
+  /** Every machine, at once and on every change. Never opens a connection (a cloud host is not woken). */
+  Rpc.make("WatchMachines", { payload: {}, success: Schema.Array(Machine), error: DbError, stream: true }),
+  /** Runs the staged check for one machine (dials it: a sleeping cloud host wakes). */
+  Rpc.make("DiagnoseMachine", { payload: { machineId: Schema.String }, success: Diagnosis, error: Schema.Union([NotFound, DbError]) }),
+  /** Admits this Mac to a machine the account directory lists (a cloud host or server on the same account). */
+  Rpc.make("ConnectMachine", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, MachineConnectFailed, DbError]) }),
+  /** Own server: the pasted or scanned pair link; answers the server's host id once this Mac is admitted. */
+  Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
+  /** Any signed device (`open`): this machine's memory, disk and load. */
+  Rpc.make("GetHostHealth", { payload: {}, success: HostHealth, error: DbError }),
+);

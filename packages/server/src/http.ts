@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach } from "@aftermath/contracts";
+import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkText } from "@aftermath/contracts";
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -19,6 +19,10 @@ import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
+import { machineHandlersLayer, Machines } from "./handlers/machines.js";
+import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
+import type { DirectConfig } from "./machines/direct-config.js";
+import { claimCodeText, makeServerClaim } from "./machines/server-claim.js";
 import { RemoteService, remoteServiceLayer } from "./remote/remote-service.js";
 import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
@@ -223,6 +227,8 @@ export interface StartServerOptions {
   readonly testTailscaleCli?: string | undefined;
   /** The headless VPS (C5): remote access is always `tailscale-only`. */
   readonly remoteFixedReach?: RemoteReach | undefined;
+  /** Cloud 2: the headless server's public endpoint (`machines/direct-config.ts`); none on a Mac. */
+  readonly direct?: DirectConfig | undefined;
   /** E2E only: each LAN device lookup waits this long. */
   readonly testRemoteVerifyDelayMs?: number | undefined;
   /** E2E only: the pairing window lasts this long. */
@@ -708,6 +714,8 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
+    const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -738,6 +746,22 @@ export const startServer = (
         // Tailscale spec: the installed client's view; an E2E run (test bind) never uses the real one.
         tailscale: makeTailscale({ e2e: opts.testRemoteBind !== undefined, testIface: opts.testTailnetIface, testCli: opts.testTailscaleCli }),
         fixedReach: opts.remoteFixedReach,
+        // Cloud 2: the public endpoint, an own server's claim, and its pair link printed at start.
+        direct: opts.direct,
+        serverClaim: directClaim,
+        announceDirect: (host) => {
+          if (opts.direct === undefined || directClaim === undefined) return;
+          const direct = opts.direct;
+          Effect.runFork(
+            directClaim.currentCode.pipe(
+              Effect.map((code) => {
+                if (code === undefined) return console.error("[server] direct endpoint up; this server is claimed");
+                const link = serverPairLinkText({ hostId: host.hostId, noisePub: host.noisePub, address: direct.publicAddress, port: direct.publicPort, code });
+                console.error(`[server] direct endpoint up. On a signed-in Mac: Machines → Add a machine → Own server, paste:\n${link}\n[server] claim code ${claimCodeText(code)} (good for 30 minutes; restart for a new one)`);
+              }),
+            ),
+          );
+        },
         tailnetPollMs: opts.testTailnetIface === undefined ? undefined : TEST_TAILNET_POLL_MS,
         // iPhone M4: a phone counts as watching a thread only while its socket keeps talking.
         heard: Context.get(push, ThreadWatchers).heard,
@@ -843,6 +867,18 @@ export const startServer = (
         moveMe = { name: s.hostName, hostId: s.hostId ?? moveMe.hostId };
       }),
     ).pipe(Effect.forkIn(scope));
+    // Machines (Cloud 2): every machine this Mac can use, its honest state and the staged check.
+    const machines = makeMachinesService({
+      sql: Context.get(db, SqlClient.SqlClient),
+      links: Context.get(links, LinkManager),
+      sealer: opts.secrets?.sealer,
+      dataDir: opts.dataDir,
+      self: Effect.sync(() => ({ hostId: moveMe.hostId, name: moveMe.name })),
+      workspace: () => chatService.watchWorkspace(),
+      localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
+      auth: Context.get(auth, AuthService),
+    });
+    yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
     const threadMove = yield* Layer.buildWithScope(
       threadMoveLayer({
         dataDir: opts.dataDir,
@@ -973,6 +1009,7 @@ export const startServer = (
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
+      machineHandlersLayer(opts.dataDir).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(remote)),
