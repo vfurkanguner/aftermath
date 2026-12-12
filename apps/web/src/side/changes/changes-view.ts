@@ -5,18 +5,6 @@ import { type DiffBase, type DiffBaseChoice, type DiffFile, parsePatch, type Scm
  * needed"): pure helpers, tested without a DOM.
  */
 
-/** A file's status letter (M/A/D/R…) and the word a screen reader hears. */
-export const STATUS_BADGE: Readonly<
-  Record<DiffFile["status"], { readonly letter: string; readonly tone: "success" | "warning" | "danger" | "info"; readonly label: string }>
-> = {
-  added: { letter: "A", tone: "success", label: "Added" },
-  modified: { letter: "M", tone: "warning", label: "Modified" },
-  deleted: { letter: "D", tone: "danger", label: "Deleted" },
-  renamed: { letter: "R", tone: "info", label: "Renamed" },
-  "type-changed": { letter: "T", tone: "warning", label: "Type changed" },
-  unmerged: { letter: "U", tone: "danger", label: "Unmerged (conflict)" },
-};
-
 const SHA_SHOWN = 7;
 
 /** What the listing is compared with, in a few words. */

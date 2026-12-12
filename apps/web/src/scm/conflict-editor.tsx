@@ -5,7 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Textarea } from "@/components/ui/textarea";
-import { fileIconOf } from "./file-icon";
+import { ChangeBadge, FileIcon } from "./git-file";
 import { type ConflictChoice, conflictCount, conflictSideLabels, hasMarkers, parseConflicts, resolveSegments } from "./scm-part2-view";
 
 /*
@@ -56,8 +56,9 @@ export default function ConflictEditor({
   return (
     <div data-testid="scm-conflict-editor" data-path={sides.path} className="flex flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <Icon name={fileIconOf(sides.path)} className="text-text-muted" />
+        <FileIcon path={sides.path} />
         <span className="min-w-0 flex-1 truncate font-mono text-ui-base text-text">{sides.path}</span>
+        <ChangeBadge change="conflicted" />
         <Button type="button" size="xs" variant="secondary" data-testid="scm-conflict-ours" disabled={readOnly} onClick={() => onResolve({ kind: "ours" })}>
           {labels.takeOurs}
         </Button>
