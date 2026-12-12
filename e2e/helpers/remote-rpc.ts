@@ -125,27 +125,64 @@ const registerNoise = (o: { port: number; hostId: string; device: RemoteDevice }
  * fresh TCP connection. A Mac never gets plaintext app traffic, so this is the only way in for one.
  */
 const openNoiseRpc = async (o: { port: number; hostId: string; device: RemoteDevice }): Promise<WebSocket> => {
+  const noise = await noiseConnection(o);
+  if ("refused" in noise) throw new Error(`/rpc upgrade refused: ${noise.refused}${noise.why === undefined ? "" : ` (Noise handshake: ${noise.why})`}`);
+  return openRpc(o, () => noise.duplex);
+};
+
+/**
+ * A fresh Noise IK connection to the host as `o.device` (its static registered first, idempotent):
+ * the duplex, or the refusal: the registration's status (a refused device), or 401 when the host
+ * dropped the handshake (how it refuses an unknown or revoked static). Any other handshake failure
+ * (a timeout, a bad answer, a wrong key) is a broken Noise path and throws, never mistaken for an
+ * expected 401.
+ */
+const noiseConnection = async (o: { port: number; hostId: string; device: RemoteDevice }): Promise<{ duplex: Duplex } | { refused: number; why?: string }> => {
   const noiseStatic = noiseStaticOf(o.device.deviceKey);
   const registered = await registerNoise(o, noiseStatic.publicKey);
-  if (registered.hostPub === undefined) throw upgradeRefused(registered.status);
+  if (registered.hostPub === undefined) return { refused: registered.status };
   const socket = await new Promise<Socket>((resolve, reject) => {
     const s = connect({ host: "127.0.0.1", port: o.port });
     s.once("connect", () => resolve(s));
     s.once("error", reject);
   });
-  let duplex: Duplex;
   try {
-    duplex = await initiate(socket, { prologue: noisePrologue(o.hostId), s: noiseStatic, rs: registered.hostPub, timeoutMs: OPEN_TIMEOUT_MS });
+    return { duplex: await initiate(socket, { prologue: noisePrologue(o.hostId), s: noiseStatic, rs: registered.hostPub, timeoutMs: OPEN_TIMEOUT_MS }) };
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    // Only the host dropping the connection mid-handshake (how it refuses an unknown or revoked
-    // static) is the bare refusal; a timeout, a bad answer or a wrong key is a broken Noise path,
-    // never mistaken for an expected 401.
-    if (HOST_DROPPED.test(why)) throw new Error(`/rpc upgrade refused: 401 (Noise handshake: ${why})`, { cause: e });
+    if (HOST_DROPPED.test(why)) return { refused: 401, why };
     throw new Error(`/rpc over Noise failed: ${why}`, { cause: e });
   }
-  return openRpc(o, () => duplex);
 };
+
+/**
+ * One request with the given (signed) `headers`, sent as a Mac sends it: inside Noise (a Mac's
+ * plaintext signed request is always a bare 401). Its status and body; a refused device answers the
+ * refusal's status with an empty body. The headers go over the wire once, so a replay test can send
+ * the same headers twice.
+ */
+export async function noiseRequest(
+  o: { port: number; hostId: string; device: RemoteDevice },
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: Buffer }> {
+  const noise = await noiseConnection(o);
+  if ("refused" in noise) return { status: noise.refused, body: Buffer.alloc(0) };
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { host: "127.0.0.1", port: o.port, path, method: "GET", headers: { ...headers, connection: "close" }, createConnection: (() => noise.duplex) as never, timeout: OPEN_TIMEOUT_MS },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));
+        res.on("error", reject);
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error(`${path} over Noise: no answer within ${OPEN_TIMEOUT_MS} ms`)));
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 /**
  * Opens a signed `/rpc` socket on the host's LAN port (loopback in tests). A phone (no registered

@@ -343,15 +343,22 @@ test.skipIf(!SH_WORKS)("the e2e harness's remoteSession reaches a Mac's /rpc ove
   // tsc does not compile the harness; its own signature is restated here.
   type RemoteSessionFn = (o: { port: number; hostId: string; device: { deviceId: string; deviceKey: KeyObject } }) => Promise<unknown>;
   const helper = new URL("../../../../e2e/helpers/remote-rpc.ts", import.meta.url).href;
-  const { remoteSession } = (await import(/* @vite-ignore */ helper)) as { remoteSession: RemoteSessionFn };
+  type NoiseRequestFn = (o: { port: number; hostId: string; device: { deviceId: string; deviceKey: KeyObject } }, path: string, headers: Record<string, string>) => Promise<{ status: number; body: Buffer }>;
+  const { remoteSession, noiseRequest } = (await import(/* @vite-ignore */ helper)) as { remoteSession: RemoteSessionFn; noiseRequest: NoiseRequestFn };
   await withHost(async (host) => {
     const mac = newDevice();
     seed(host, mac);
     const device = { deviceId: mac.deviceId, deviceKey: mac.key };
+    const via = { port: host.port, hostId: host.hostId, device };
     // `/rpc` is not mounted here: a 404 is the guard letting the upgrade through, a 401 refusing it.
-    await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 404");
+    await expect(remoteSession(via)).rejects.toThrow("/rpc upgrade refused: 404");
+    // The specs' signed probes, as a Mac sends them: through, then the same headers again are a replay.
+    const headers = headersFor(host, mac, "GET", rpcPath);
+    expect((await noiseRequest(via, rpcPath, headers)).status).toBe(404);
+    expect(await noiseRequest(via, rpcPath, headers)).toEqual({ status: 401, body: Buffer.alloc(0) });
     revoke(host, mac);
-    await expect(remoteSession({ port: host.port, hostId: host.hostId, device })).rejects.toThrow("/rpc upgrade refused: 401");
+    await expect(remoteSession(via)).rejects.toThrow("/rpc upgrade refused: 401");
+    expect((await noiseRequest(via, rpcPath, headersFor(host, mac, "GET", rpcPath))).status).toBe(401);
   });
 });
 

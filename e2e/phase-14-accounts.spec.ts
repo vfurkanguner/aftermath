@@ -120,7 +120,6 @@ const HOST_END_PENDING_KEY = "remote.pairingsEndPending";
 /** `ENDED_HOST_SIGNED_OUT`: a pairing the host's sign-out ended. */
 const HOST_SIGNED_OUT_REASON = "host-signed-out";
 const CLIENT_UNPAIR_PENDING_KEY = "remote.unpairAllPending";
-const HTTP_UNAUTHORIZED = 401;
 const COPY_PAIRINGS_NOT_ENDED = "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.";
 
 // ---------------------------------------------------------------- the rig
@@ -730,13 +729,16 @@ test("client-notifies-host-threads", async () => {
 
 const settingValue = (inst: Instance, key: string): string => String(query(inst, `SELECT value FROM settings WHERE key = ?`, key)[0]?.value ?? "");
 /**
- * `d`'s signed request gets past the device check: anything but the 401 a refused device gets (a
- * plain signed GET of `/rpc` is not an upgrade, so an accepted device reads 400). A refused
- * connection (nothing listening) counts as not served.
+ * `d` can open its signed `/rpc` again, the way its Mac would: `remoteSession` goes in over Noise
+ * (a Mac's plaintext signed request is always a bare 401 since Noise, so a plain signed GET can no
+ * longer tell a live pairing from an ended one). A refusal or a refused connection (nothing
+ * listening) counts as not served.
  */
 const reconnects = async (r: Rig, d: PairedDevice): Promise<boolean> => {
   try {
-    return (await signedGet(r, d)).status !== HTTP_UNAUTHORIZED;
+    const session = await remoteSession({ port: r.host.port, hostId: r.host.hostId, device: d });
+    session.close();
+    return true;
   } catch {
     return false;
   }
