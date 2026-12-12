@@ -381,10 +381,17 @@ const confirmAndApprove = async (t: string, a: Instance, client: Instance, scree
   await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await expect(prompt.getByTestId("pairing-prompt-waiting")).toHaveCount(0);
+  // UI 14: A's prompt shows the same steps (at "Confirm the code"), the countdown, and the asking
+  // Mac's short key fingerprint.
+  await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
+  await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
+  await expect(prompt.getByTestId("pairing-prompt-fingerprint")).toHaveText(/^Key [A-Z2-7]{4} [A-Z2-7]{4}$/);
   await screenshot(a.page, t, "a-prompt-confirmed");
   await approve.click();
   await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
   await expect(prompt).toBeHidden({ timeout: UI_MS });
+  // UI 14: the client's Add a device dialog ends on Done.
+  await expect(client.page.getByTestId("add-device-dialog")).toHaveAttribute("data-step", "done", { timeout: UI_MS });
   await screenshot(client.page, t, `${client.name.toLowerCase()}-paired`);
   return (await remoteHost(a.page, (h) => h.pairing === null)).pairing;
 };
