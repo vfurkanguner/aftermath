@@ -1559,7 +1559,8 @@ test("pairing-rogue-host-unconfirmed", async () => {
 // ---------------------------------------------------------------- 2026-12-11: say why it failed
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`), restated so a drift fails. */
-const COPY_ACCEPTING = "The other Mac isn't accepting pairings. Click “Pair a device” there first";
+/** The old generic refusal (UI 14: never shown for a Mac that cannot be reached). */
+const COPY_ACCEPTING = "isn't waiting for a pairing";
 const COPY_COULD_NOT_REACH = (name: string): string => `Couldn't reach ${name}`;
 const COPY_CONN_REFUSED = "Nothing answered on that port (connection refused). Is remote access on there?";
 const COPY_OPEN_LOCAL_NETWORK = "Open Local Network settings";

@@ -75,7 +75,7 @@ const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaire
 /** Copy (spec, exact). */
 const COPY = {
   accounts: "Accounts",
-  revokeDevice: "Revoke device",
+  revokeDevice: "Remove",
   revokeAccount: "Revoke account",
   resetIdentity: "Reset identity",
   verifiedByAccount: "verified by Aftermath account",

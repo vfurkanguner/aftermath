@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
+import { TintedIcon } from "@/components/ui/tinted-icon";
 import { call, onConnected } from "@/data/connection";
-import { ConnectDialog } from "@/remote/connect-dialog";
+import { AddDeviceDialog } from "@/remote/add-device-dialog";
+import type { DevicePath } from "@/remote/add-device-model";
 import { RowNote } from "@/settings/row-note";
 import { machineSubtitle, primaryAction, routeText, stageTone, stateTone } from "./machine-words";
 
@@ -27,8 +28,8 @@ const failureText = (error: unknown): string => {
 
 export function MachinesSection() {
   const [machines, setMachines] = useState<readonly Machine[] | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [pairing, setPairing] = useState(false);
+  /** UI 14: the one Add a device dialog, open on a path (null: the choice). */
+  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null } | null>(null);
   const [diagnosing, setDiagnosing] = useState<Machine | null>(null);
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -50,7 +51,7 @@ export function MachinesSection() {
       title={MACHINES_COPY.title}
       description={MACHINES_COPY.note}
       actions={
-        <Button data-testid="machines-add" variant="secondary" size="sm" onClick={() => setAdding(true)}>
+        <Button data-testid="machines-add" variant="secondary" size="sm" onClick={() => setAdding({ initial: null })}>
           <Icon name="add" size="sm" />
           {MACHINES_COPY.add}
         </Button>
@@ -71,7 +72,7 @@ export function MachinesSection() {
               data-state={m.state}
               data-route={m.route ?? "none"}
               className="rounded-none px-4 py-2.5"
-              icon={<Icon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "remote"} size="md" />}
+              icon={<TintedIcon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "cloud"} hue={m.kind === "this-mac" || m.kind === "mac" ? "violet" : "blue"} size="md" />}
               title={
                 <span className="flex items-center gap-2">
                   <span data-testid="machine-name" className="truncate">
@@ -115,7 +116,7 @@ export function MachinesSection() {
                     </Button>
                   ) : null}
                   {action === "pair" ? (
-                    <Button data-testid="machine-pair" variant="secondary" size="sm" onClick={() => setPairing(true)}>
+                    <Button data-testid="machine-pair" variant="secondary" size="sm" onClick={() => setAdding({ initial: "mac" })}>
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
@@ -135,101 +136,9 @@ export function MachinesSection() {
           );
         })
       )}
-      <AddMachineDialog open={adding} onClose={() => setAdding(false)} onPairMac={() => (setAdding(false), setPairing(true))} />
-      <ConnectDialog open={pairing} onClose={() => setPairing(false)} onPaired={() => setPairing(false)} />
+      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
       <DiagnosisDialog machine={diagnosing} onClose={() => setDiagnosing(null)} onForget={(m) => (forget(m), setDiagnosing(null))} />
     </Section>
-  );
-}
-
-type AddChoice = "cloud" | "server" | "mac";
-
-/** "Add a machine": a cloud host (placeholder until Cloud 3), an own server (its pair link), another Mac. */
-export function AddMachineDialog({ open, onClose, onPairMac }: { readonly open: boolean; readonly onClose: () => void; readonly onPairMac: () => void }) {
-  const [choice, setChoice] = useState<AddChoice | null>(null);
-  const [link, setLink] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!open) {
-      setChoice(null);
-      setLink("");
-      setError(null);
-    }
-  }, [open]);
-  const pick = (c: AddChoice) => (c === "mac" ? onPairMac() : setChoice(c));
-  const addServer = () => {
-    setBusy(true);
-    setError(null);
-    void call((c) => c.AddServer({ link })).then((r) => {
-      setBusy(false);
-      if (r.ok) onClose();
-      else setError(failureText(r.error));
-    });
-  };
-  return (
-    <Dialog open={open} onOpenChange={(o) => (o ? undefined : onClose())}>
-      <DialogContent data-testid="add-machine-dialog" showCloseButton={false} className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{MACHINES_COPY.addTitle}</DialogTitle>
-          <DialogDescription>{MACHINES_COPY.note}</DialogDescription>
-        </DialogHeader>
-        {choice === null ? (
-          <ul className="flex flex-col gap-1">
-            {(["cloud", "server", "mac"] as const).map((c) => (
-              <li key={c}>
-                <button
-                  type="button"
-                  data-testid={`add-machine-${c}`}
-                  onClick={() => pick(c)}
-                  className="flex w-full flex-col rounded-md bg-surface-2 px-3 py-2 text-left text-sm text-text outline-none hover:bg-border focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <span>{MACHINES_COPY.addOptions[c].label}</span>
-                  <span className="text-xs text-text-muted">{MACHINES_COPY.addOptions[c].note}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : choice === "cloud" ? (
-          <p data-testid="add-machine-cloud-placeholder" className="text-sm text-text-muted">
-            {MACHINES_COPY.cloudPlaceholder}
-          </p>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs text-text-muted">{MACHINES_COPY.serverLinkLabel}</span>
-            <div className="flex gap-2">
-              <Input
-                data-testid="add-server-link"
-                value={link}
-                placeholder={MACHINES_COPY.serverLinkPlaceholder}
-                spellCheck={false}
-                onChange={(e) => {
-                  setLink(e.target.value);
-                  setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && link.trim() !== "") addServer();
-                }}
-              />
-              <Button type="button" data-testid="add-server-go" disabled={busy || link.trim() === ""} onClick={addServer}>
-                {MACHINES_COPY.connect}
-              </Button>
-            </div>
-            <span className="text-xs text-text-muted">{MACHINES_COPY.serverLinkHelp}</span>
-            {error === null ? null : (
-              <span data-testid="add-server-error" className="text-xs text-danger">
-                {error}
-              </span>
-            )}
-          </div>
-        )}
-        <DialogFooter>
-          <Button type="button" variant="outline" data-testid="add-machine-close" onClick={onClose}>
-            Close
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 

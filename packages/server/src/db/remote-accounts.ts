@@ -27,6 +27,8 @@ export interface DeviceRow {
   readonly name: string;
   readonly pairedAt: string;
   readonly lastSeenAt: string | null;
+  /** `paired_devices.device_kind`: a Mac or a phone (the row's icon). */
+  readonly kind?: string;
 }
 
 /** Accounts not revoked, their live devices and the people's grants. */
@@ -35,7 +37,7 @@ export const readAccounts = Effect.gen(function* () {
   const accounts = yield* sql<{ accountId: string; kind: string; name: string; email: string | null; verified: number }>`
     SELECT id AS accountId, kind, name, email, verified FROM remote_accounts WHERE revoked_at IS NULL ORDER BY kind = 'person', created_at, id`;
   const devices = yield* sql<DeviceRow>`
-    SELECT id AS deviceId, account_id AS accountId, name, paired_at AS pairedAt, last_seen_at AS lastSeenAt
+    SELECT id AS deviceId, account_id AS accountId, name, paired_at AS pairedAt, last_seen_at AS lastSeenAt, device_kind AS kind
     FROM paired_devices WHERE revoked_at IS NULL ORDER BY paired_at, id`;
   const grants = yield* sql<{ accountId: string; projectId: string }>`
     SELECT account_id AS accountId, project_id AS projectId FROM remote_grants ORDER BY project_id`;
