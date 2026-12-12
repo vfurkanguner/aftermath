@@ -83,7 +83,11 @@ export type SharedSetupEntry = (typeof SHARED_SETUP_ENTRIES)[number];
 export const LINK_STATES = ["linked", "missing-source", "replaced", "absent"] as const;
 export type LinkState = (typeof LINK_STATES)[number];
 
-export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout"] as const;
+/**
+ * `install` (Codex as a second agent): a terminal that installs the agent's CLI with the owner's
+ * own package manager (`npm install -g @openai/codex`); an agent without one refuses it.
+ */
+export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout", "install"] as const;
 export type AccountTerminalAction = (typeof ACCOUNT_TERMINAL_ACTIONS)[number];
 
 export const AccountLink = Schema.Struct({

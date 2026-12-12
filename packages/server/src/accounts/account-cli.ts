@@ -28,7 +28,15 @@ const PATH_CLAUDE = "claude";
 /** The Codex CLI, found on PATH (Settings offers to install it when missing). */
 const PATH_CODEX = "codex";
 
-export type AuthAction = "login" | "logout" | "status";
+export type AuthAction = "login" | "logout" | "status" | "install";
+
+/**
+ * The CLI's install command per agent (the owner's own npm, in a terminal they watch). Claude's
+ * CLI ships with the app's SDK: none.
+ */
+const INSTALL_COMMANDS: Partial<Record<AccountKind, { readonly file: string; readonly args: ReadonlyArray<string> }>> = {
+  codex: { file: "npm", args: ["install", "-g", "@openai/codex"] },
+};
 
 type CliConfig = Pick<ServerConfig, "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli">;
 
@@ -98,8 +106,14 @@ export const authCommand = (
   recipe: AccountRecipe,
   config: CliConfig,
 ): AccountCommand | null => {
-  const args = recipe.authArgv(action);
   const file = cliFile(account.kind, config);
+  if (action === "install") {
+    const install = INSTALL_COMMANDS[account.kind];
+    // A test run (no CLI may run, or only the stand-in) never installs anything.
+    if (install === undefined || file === null || testSwitchesActive(config)) return null;
+    return { file: install.file, args: [...install.args], env: withoutCredentials(shellEnv(process.env)) };
+  }
+  const args = recipe.authArgv(action);
   if (args === null || file === null) return null;
   return { file, args, env: { ...withoutCredentials(shellEnv(process.env)), ...recipe.env(account) } };
 };

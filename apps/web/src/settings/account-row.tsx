@@ -142,6 +142,9 @@ const RELOGIN_NOTE =
   "Logging in again replaces this account's login. To use another login side by side, add another account below and log in there.";
 
 /** One account: name, kind, status, default, setup links and its actions. */
+/** Shown while a Codex account is not logged in: the CLI may simply be missing. */
+const INSTALL_CLI_HINT = "Not installed yet? Runs `npm install -g @openai/codex` in a terminal; then Log in.";
+
 const API_KEY_COPY = {
   title: "Sign in",
   hint: "Use your own Codex CLI login (Log in runs `codex login`: browser or device code), or an OpenAI API key. Aftermath never reads the CLI's credential files; a key is stored sealed and never shown again.",
@@ -436,6 +439,17 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             >
               Log out
             </Button>
+            {account.kind === "codex" && account.status !== "ok" ? (
+              <Button
+                data-testid={`account-install-${account.id}`}
+                variant="secondary"
+                size="sm"
+                title={INSTALL_CLI_HINT}
+                onClick={() => openAccountTerminal(account.id, "install")}
+              >
+                Install Codex CLI
+              </Button>
+            ) : null}
             <Button
               data-testid={`account-check-${account.id}`}
               variant="secondary"
