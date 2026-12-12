@@ -8,9 +8,7 @@ import {
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
-import { StatusBadge } from "@/components/ui/status";
 import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { AccountRow, failureCopy } from "./account-row";
@@ -19,9 +17,8 @@ import { RowNote } from "./row-note";
 const SECTION_NOTE = "Each account is its own login. A chat starts on the default account; switch a chat's account from its composer.";
 const LOADING_COPY = "Loading accounts…";
 const ADD_HINT = "Opens a login in a new terminal. The account is named after who logs in.";
-const COMING_SOON = "Coming soon";
-/** Providers shown as coming soon under the live ones (not account kinds yet). */
-const UPCOMING_PROVIDERS = [{ id: "codex", label: "Codex" }] as const;
+const ADD_CODEX_HINT =
+  "A Codex account: opens `codex login` in a new terminal (needs the Codex CLI: npm install -g @openai/codex), or set an OpenAI API key on its row.";
 
 /**
  * A stored name no live account of `kind` has yet ("Claude 2", "Claude 3", …). It is only the
@@ -35,19 +32,6 @@ export const nextAccountName = (accounts: ReadonlyArray<Account>, kind: AccountK
     if (!taken.has(name.toLowerCase())) return name;
   }
 };
-
-/** The provider's mark in its row. */
-function ProviderMark({ kind }: { readonly kind: AccountKind | "codex" }) {
-  return kind === "claude" ? (
-    <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-claude-bg text-brand-claude">
-      <Icon name="claude" size="md" />
-    </span>
-  ) : (
-    <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text-muted">
-      <Icon name="code" size="md" />
-    </span>
-  );
-}
 
 /**
  * One provider's "Add account": no name and no options. Creating makes a new account with its own
@@ -88,6 +72,7 @@ export function AccountsSection({
   readonly accounts: ReadonlyArray<Account> | null;
 }) {
   const adder = useAddAccount("claude", accounts ?? []);
+  const codexAdder = useAddAccount("codex", accounts ?? []);
   const canAdd = accounts !== null && accounts.length < ACCOUNTS_MAX;
   return (
     <>
@@ -101,6 +86,17 @@ export function AccountsSection({
               <Button data-testid="account-add" variant="default" size="sm" title={ADD_HINT} disabled={adder.busy} onClick={() => void adder.add()}>
                 <Icon name="add" size="sm" />
                 {adder.busy ? "Adding…" : "Add account"}
+              </Button>
+              <Button
+                data-testid="account-add-codex"
+                variant="secondary"
+                size="sm"
+                title={ADD_CODEX_HINT}
+                disabled={codexAdder.busy}
+                onClick={() => void codexAdder.add()}
+              >
+                <Icon name="add" size="sm" />
+                {codexAdder.busy ? "Adding…" : "Add Codex account"}
               </Button>
             </span>
           ) : undefined
@@ -121,18 +117,11 @@ export function AccountsSection({
             {adder.error}
           </RowNote>
         )}
-      </Section>
-      <Section title="Other agents">
-        {UPCOMING_PROVIDERS.map((p) => (
-          <ListItem
-            key={p.id}
-            data-testid={`account-upcoming-${p.id}`}
-            className="rounded-none px-4 py-2.5"
-            icon={<ProviderMark kind={p.id} />}
-            title={p.label}
-            trailing={<StatusBadge tone="neutral">{COMING_SOON}</StatusBadge>}
-          />
-        ))}
+        {codexAdder.error === null ? null : (
+          <RowNote data-testid="account-create-codex-error" tone="danger">
+            {codexAdder.error}
+          </RowNote>
+        )}
       </Section>
     </>
   );

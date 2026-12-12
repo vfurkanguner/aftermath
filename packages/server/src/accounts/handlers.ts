@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { dbBoundary, dbBoundaryStream } from "../handlers/chat.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { AccountService } from "./account-service.js";
+import { CodexKeys } from "./codex-keys.js";
 
 /**
  * Account RPCs (phase 9). Task 5 composes this layer in `http.ts` in place of the stub. Names,
@@ -12,6 +13,7 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
   Effect.gen(function* () {
     const accounts = yield* AccountService;
     const terminals = yield* TerminalService;
+    const codexKeys = yield* CodexKeys;
     return {
       WatchAccounts: () => accounts.changes.pipe(dbBoundaryStream("WatchAccounts")),
       CreateAccount: ({ kind, name, configDir, shareSetup }) =>
@@ -23,6 +25,8 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
       RelinkAccountSetup: ({ accountId, entry }) =>
         accounts.relink(accountId, entry).pipe(dbBoundary("RelinkAccountSetup")),
       CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
+      SetAccountApiKey: ({ accountId, apiKey }) => codexKeys.set(accountId, apiKey).pipe(dbBoundary("SetAccountApiKey")),
+      GetAccountApiKey: ({ accountId }) => codexKeys.state(accountId).pipe(dbBoundary("GetAccountApiKey")),
       OpenAccountTerminal: ({ accountId, action, cols, rows }) =>
         Effect.gen(function* () {
           const { account, command } = yield* accounts.terminalCommand(accountId, action);

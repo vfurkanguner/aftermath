@@ -343,6 +343,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveAccount: HOST_ONLY,
   RelinkAccountSetup: HOST_ONLY,
   CheckAccountLogin: HOST_ONLY,
+  SetAccountApiKey: HOST_ONLY,
+  GetAccountApiKey: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
   // settings and the shell
   WatchSettings: OWNER_REMOTE,

@@ -819,8 +819,8 @@ test("accounts-add-opens-login", async () => {
   const t = "accounts-add-opens-login";
   const { page } = await setup();
   const settings = await openSettings(page, "accounts");
-  // No name and no options: Codex is listed as coming soon, and one click adds a Claude account.
-  await expect(settings.getByTestId("account-upcoming-codex")).toContainText("Coming soon");
+  // No name and no options: Codex has its own add button, and one click adds a Claude account.
+  await expect(settings.getByTestId("account-add-codex")).toContainText("Add Codex account");
   await settings.getByTestId("account-add").click();
   await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Claude 2"), { timeout: UI_MS }).toBe(true);
   const second = (await accounts(page)).find((a) => a.name === "Claude 2")!;

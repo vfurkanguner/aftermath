@@ -47,6 +47,12 @@ export class AgentRegistry extends Context.Service<
      * top of this registry and so cannot be one of its dependencies); a later call replaces it.
      */
     readonly onMcpShare: (listener: (accountId: string, share: AccountMcpShare) => void) => void;
+    /**
+     * Codex as a second agent: where the Codex adapter gets an account's API key (sealed by
+     * `CodexKeys`, opened at each app-server start); `null`: the CLI's own login. One source; a
+     * later call replaces it. Absent: every Codex account uses its CLI login.
+     */
+    readonly setApiKeySource: (source: (account: AccountContext) => Promise<string | null>) => void;
   }
 >()("aftermath/AgentRegistry") {}
 
@@ -120,9 +126,14 @@ export const agentRegistryLayer = (
       console.error(`[server] agent claude: ${mode}`);
       // Codex: the real `codex app-server`, or (E2E) the scripted agent under Codex's name, so a
       // Codex chat or card replays the same fixtures. Its children go into `agent-pids` as Claude's.
+      let apiKeySource: ((account: AccountContext) => Promise<string | null>) | undefined;
       const codex =
         scriptedAgentDir === undefined
-          ? makeCodexAdapter({ ...agentChildHooks, endProcessTree: endThreadTree })
+          ? makeCodexAdapter({
+              ...agentChildHooks,
+              endProcessTree: endThreadTree,
+              apiKey: (account) => apiKeySource?.(account) ?? Promise.resolve(null),
+            })
           : makeScriptedAdapter(scriptedAgentDir, {
               info: { ...CODEX_INFO, scripted: true },
               accountRecipe: codexAccountRecipe,
@@ -139,6 +150,9 @@ export const agentRegistryLayer = (
         },
         onMcpShare: (listener) => {
           mcpShareListener = listener;
+        },
+        setApiKeySource: (source) => {
+          apiKeySource = source;
         },
       });
     }),

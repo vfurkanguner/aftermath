@@ -7,11 +7,12 @@ import type {
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
-import { ACCOUNT_KIND_INFO, accountLabel } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, accountLabel, API_KEY_MAX } from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { type CallResult, call } from "@/data/connection";
@@ -41,6 +42,7 @@ export const INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
   kind: "That account is not for this agent.",
   removed: "This account was removed.",
   "in-use": "This account is in use and cannot be changed that way.",
+  "api-key": "That API key cannot be stored (no spaces; it needs Aftermath's data key).",
 };
 /** Why the default account's MCP servers are not shared (spec §11.9), after "MCP servers not shared: ". */
 export const MCP_SHARE_REASON_COPY: Readonly<Record<McpShareReason, string>> = {
@@ -140,6 +142,89 @@ const RELOGIN_NOTE =
   "Logging in again replaces this account's login. To use another login side by side, add another account below and log in there.";
 
 /** One account: name, kind, status, default, setup links and its actions. */
+const API_KEY_COPY = {
+  title: "Sign in",
+  hint: "Use your own Codex CLI login (Log in runs `codex login`: browser or device code), or an OpenAI API key. Aftermath never reads the CLI's credential files; a key is stored sealed and never shown again.",
+  placeholder: "OpenAI API key (sk-…)",
+  set: "An API key is set: Codex uses it instead of the CLI login.",
+  save: "Save key",
+  clear: "Remove key",
+} as const;
+
+/** A Codex account's API-key sign-in: write-only (the server says only whether one is set). */
+function CodexApiKey({ accountId, onError }: { accountId: string; onError: (copy: string | null) => void }) {
+  const [set, setSet] = useState<boolean | null>(null);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetAccountApiKey({ accountId })).then((r) => {
+      if (live && r.ok) setSet(r.value.set);
+    });
+    return () => {
+      live = false;
+    };
+  }, [accountId]);
+  const save = async (apiKey: string): Promise<void> => {
+    setBusy(true);
+    onError(null);
+    const r = await call((c) => c.SetAccountApiKey({ accountId, apiKey }));
+    setBusy(false);
+    if (!r.ok) {
+      onError(failureCopy(r.error));
+      return;
+    }
+    setSet(r.value.set);
+    setValue("");
+  };
+  return (
+    <div data-testid={`account-api-key-${accountId}`} className="flex flex-col gap-1.5">
+      <span className="text-ui-sm text-text">{API_KEY_COPY.title}</span>
+      <span className="text-ui-xs text-text-muted">{API_KEY_COPY.hint}</span>
+      {set === true ? (
+        <span data-testid={`account-api-key-set-${accountId}`} className="text-ui-xs text-text-muted">
+          {API_KEY_COPY.set}
+        </span>
+      ) : null}
+      <div className="flex items-center gap-2">
+        <Input
+          type="password"
+          data-testid={`account-api-key-input-${accountId}`}
+          aria-label={API_KEY_COPY.placeholder}
+          placeholder={API_KEY_COPY.placeholder}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={API_KEY_MAX}
+          value={value}
+          disabled={busy}
+          onChange={(e) => setValue(e.target.value)}
+          className="h-7 flex-1 text-ui-sm"
+        />
+        <Button
+          data-testid={`account-api-key-save-${accountId}`}
+          variant="secondary"
+          size="sm"
+          disabled={busy || value.trim() === ""}
+          onClick={() => void save(value)}
+        >
+          {API_KEY_COPY.save}
+        </Button>
+        {set === true ? (
+          <Button
+            data-testid={`account-api-key-clear-${accountId}`}
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void save("")}
+          >
+            {API_KEY_COPY.clear}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export const AccountRow = memo(function AccountRow({ account }: { readonly account: Account }) {
   const [mode, setMode] = useState<Mode>("view");
   const label = accountLabel(account);
@@ -377,6 +462,11 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           </div>
         )}
       </div>
+      {account.kind === "codex" ? (
+        <div className="pl-10">
+          <CodexApiKey accountId={account.id} onError={setError} />
+        </div>
+      ) : null}
       {error === null ? null : (
         <p data-testid={`account-error-${account.id}`} role="alert" className="pl-10 text-ui-sm text-status-danger">
           {error}

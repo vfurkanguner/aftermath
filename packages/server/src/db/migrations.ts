@@ -9,6 +9,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportsMigration } from "./problem-reports.js";
+import { accountApiKeysMigration } from "./account-api-keys.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -1364,4 +1365,5 @@ export const migrations = {
   "0065_card_fields": cardFieldsMigration,
   "0066_machines": machinesMigration,
   "0067_codex_default": codexDefaultAccountMigration,
+  "0068_account_api_keys": accountApiKeysMigration,
 };

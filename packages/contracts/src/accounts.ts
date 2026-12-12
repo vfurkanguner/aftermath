@@ -182,9 +182,10 @@ export class AccountNotFound extends Schema.TaggedError<AccountNotFound>()("Acco
  * `name`: empty or over `ACCOUNT_NAME_MAX`. `limit`: `ACCOUNTS_MAX` reached. `config-dir`: not
  * absolute, unusable, inside `~/.claude`, another account's dir or a sandbox allow-write root.
  * `kind`: not the agent's kind. `removed`: the account is soft-deleted. `in-use`: the account of
- * a card that already has a thread, or the default account on remove.
+ * a card that already has a thread, or the default account on remove. `api-key`: an empty or
+ * over-long key, or no data key to seal it with (a Codex account's OpenAI API key).
  */
-export const ACCOUNT_INVALID_REASONS = ["name", "limit", "config-dir", "kind", "removed", "in-use"] as const;
+export const ACCOUNT_INVALID_REASONS = ["name", "limit", "config-dir", "kind", "removed", "in-use", "api-key"] as const;
 export type AccountInvalidReason = (typeof ACCOUNT_INVALID_REASONS)[number];
 
 export class AccountInvalid extends Schema.TaggedError<AccountInvalid>()("AccountInvalid", {
@@ -199,6 +200,12 @@ const Rows = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(TERMINAL_MIN_ROWS),
   Schema.isLessThanOrEqualTo(TERMINAL_MAX_ROWS),
 );
+
+/** The longest API key accepted (OpenAI keys are far shorter). */
+export const API_KEY_MAX = 512;
+/** A Codex account's sign-in: `api-key` once a key is stored, else the CLI's own login. */
+export const AccountApiKeyState = Schema.Struct({ set: Schema.Boolean });
+export type AccountApiKeyState = typeof AccountApiKeyState.Type;
 
 export const AccountRpcs = RpcGroup.make(
   /** Emits on subscribe and on every change; never polls. Removed accounts are left out. */
@@ -248,6 +255,22 @@ export const AccountRpcs = RpcGroup.make(
     payload: { accountId: Schema.String, identityOnly: Schema.optionalKey(Schema.Boolean) },
     success: Account,
     error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /**
+   * Codex as a second agent: a Codex account signs in with an OpenAI API key instead of the CLI's
+   * own login. The key is sealed at rest (the Keychain-held data key) and handed to the Codex
+   * app-server at its start; it is never returned, logged or shown again. Empty clears it.
+   */
+  Rpc.make("SetAccountApiKey", {
+    payload: { accountId: Schema.String, apiKey: Schema.String.check(Schema.isMaxLength(API_KEY_MAX)) },
+    success: AccountApiKeyState,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** Whether the account holds an API key (never the key). */
+  Rpc.make("GetAccountApiKey", {
+    payload: { accountId: Schema.String },
+    success: AccountApiKeyState,
+    error: Schema.Union([AccountNotFound, DbError]),
   }),
   /** A PTY running the agent's `auth login|logout` with the account's env. */
   Rpc.make("OpenAccountTerminal", {
