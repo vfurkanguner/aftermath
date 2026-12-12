@@ -1437,3 +1437,56 @@ test("agent-problem-done-harness-not-reopened", async () => {
     reopenedHolds: ["c", "d"],
   });
 });
+
+test("agent-problem-stale-build-not-reopened", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Harness card -7 (2026-12-12): the installed app, built hours before six merged "MCP did not
+  // connect" fixes, kept reporting the failure they fixed and reopened the card each round. An app
+  // built before the last Done "Harness: agents report …" card of a kind cannot hold its fix: its
+  // reports are still stored (card activity, Metrics) but open no new harness card.
+  const STALE_BUILT_AT = new Date(Date.now() - 60 * 60_000).toISOString();
+  const e = await setupP13(tr, launchEnv({ AFTERMATH_BUILT_AT: STALE_BUILT_AT }));
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string }>(
+      e,
+      `SELECT id, column_id AS "column" FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportCount = () =>
+    readDb<{ n: number }>(e, "SELECT COUNT(*) AS n FROM problem_reports WHERE project_id = ? AND kind = 'mcp'", e.projectId)[0]!.n;
+  const reportFrom = async (word: string) => {
+    const c = await rpcCard(e.page, e.projectId, `problem-mcp ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual([false]);
+    return c;
+  };
+
+  // No harness card has reached Done yet: two reports open it as before.
+  await reportFrom("a");
+  await reportFrom("b");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  // Its fix merges: the card reaches Done, after this app was built.
+  await rpcMove(e.page, harnessRows()[0]!.id, "done", 0);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: UI_MS, ...POLL }).toEqual(["done"]);
+
+  // The same stale build reports it twice more: both are on record, and no card reopens.
+  const c = await reportFrom("c");
+  await reportFrom("d");
+  expect(reportCount()).toBe(4);
+  expect(harnessRows().map((r) => r.column)).toEqual(["done"]);
+  const activity = (await detailOf(e, c.id)).activity.map((a) => a.text);
+  expect(activity.some((t) => t.startsWith("Agent reported a problem (mcp:"))).toBe(true);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toHaveCount(0);
+  await screenshot(e.page, "agent-problem-stale-build-not-reopened", "no-reopen");
+  evidence("agent-problem-stale-build-not-reopened", {
+    builtAt: STALE_BUILT_AT,
+    afterDoneTwoStaleReports: ["done"],
+    reportsStored: 4,
+  });
+});
