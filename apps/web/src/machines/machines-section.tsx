@@ -11,6 +11,7 @@ import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { ConnectDialog } from "@/remote/connect-dialog";
+import { agentAuthLine } from "@/settings/agent-account-section";
 import { RowNote } from "@/settings/row-note";
 import { canRemoveCloud, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
@@ -115,6 +116,12 @@ export function MachinesSection() {
               meta={
                 <span className="flex flex-col gap-0.5">
                   <span data-testid="machine-subtitle">{machineSubtitle(m)}</span>
+                  {/* How its agents sign in (its Settings › Agent account); a needed sign-in is a notice below. */}
+                  {m.agentAuth === undefined || m.agentAuth.state === "needed" ? null : (
+                    <span data-testid="machine-agent-auth" data-method={m.agentAuth.method ?? "none"} data-state={m.agentAuth.state}>
+                      {agentAuthLine(m.agentAuth)}
+                    </span>
+                  )}
                   {m.notices.map((n) => (
                     <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-danger" : "text-warn"}>
                       {n.text}

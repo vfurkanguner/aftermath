@@ -7,6 +7,7 @@ import { MachinesSection } from "@/machines/machines-section";
 import { PairedHostsSection } from "@/remote/paired-hosts";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
+import { AgentAccountSection } from "./agent-account-section";
 import { AppearanceSection } from "./appearance-section";
 import { BrowserSection } from "./browser-section";
 import { ComputerSection } from "./computer-section";
@@ -48,6 +49,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
+  // How this machine's agents sign in: a host's own setting, so its window shows it too.
+  agent: { label: "Agent account", icon: "key", localOnly: false },
   // Cloud 2: every machine this Mac can use (its own list and connections).
   machines: { label: "Machines", icon: "computer", localOnly: true },
   remote: { label: "Remote access", icon: "remote", localOnly: true },
@@ -139,6 +142,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         <AccountsSection accounts={accounts} />
       </>
     ),
+    agent: () => <AgentAccountSection />,
     machines: () => <MachinesSection />,
     remote: () => (
       <>
