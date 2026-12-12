@@ -61,6 +61,7 @@ export const fakeCloud = () => {
       calls.push({ op: "snapshot", id: host.volumeId });
       return { snapshotId: `snap-${calls.length}` };
     },
+    hostIds: async () => [...new Set([...[...servers.values()].map((s) => s.hostId), ...[...volumes.values()].map((v) => v.hostId)])],
     find: async (hostId) => {
       const volume = [...volumes].find(([, v]) => v.hostId === hostId)?.[0] ?? null;
       return { machineId: serverOf(hostId) ?? null, volumeId: volume, publicHost: volume === null ? null : `${hostId}.cloud.example.test` };

@@ -151,7 +151,8 @@ export const cloudInit = (o: { volumeId: string; image: string; publicHost: stri
     `docker pull ${sq(o.image)}`,
     `docker run -d --name aftermath --restart unless-stopped --network aftermath -v "$MNT/home:/home/aftermath" ${envFlags} ${sq(o.image)}`,
     // TLS in front (Let's Encrypt for the public name); its state lives on the volume too.
-    // A bare IP gets no public certificate: Caddy's own then (clients pin the host's Noise key anyway).
+    // A bare IP gets no public certificate, only Caddy's own, which the apps' TLS does not accept:
+    // the deployment always names hosts (`CLOUD_HOST_DOMAIN`, default sslip.io).
     `docker run -d --name caddy --restart unless-stopped --network aftermath -p 80:80 -p 443:443 -v "$MNT/caddy:/data" caddy:2 caddy reverse-proxy --from ${sq(o.publicHost)} --to aftermath:8443${/^[0-9.]+$|:/.test(o.publicHost) ? " --internal-certs" : ""}`,
     "",
   ].join("\n");
@@ -376,6 +377,26 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
           labels: labels(host.hostId),
         });
         return { snapshotId: String(made.image.id) };
+      }),
+
+    hostIds: () =>
+      wrap(async () => {
+        const ids = new Set<string>();
+        const selector = `label_selector=${encodeURIComponent(HOST_LABEL)}`;
+        for (const kind of ["servers", "volumes", "primary_ips", "images"] as const) {
+          for (let page = 1; page <= 20; page++) {
+            const listed = await api<Record<string, { labels?: Record<string, string> }[]> & { meta?: { pagination?: { next_page?: number | null } } }>(
+              "GET",
+              `/${kind}?${selector}&per_page=50&page=${page}${kind === "images" ? "&type=snapshot" : ""}`,
+            );
+            for (const item of listed[kind] ?? []) {
+              const id = item.labels?.[HOST_LABEL];
+              if (typeof id === "string" && id !== "") ids.add(id);
+            }
+            if (!listed.meta?.pagination?.next_page) break;
+          }
+        }
+        return [...ids];
       }),
 
     find: (hostId: string) =>

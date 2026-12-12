@@ -242,6 +242,13 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
   falls to the next type; none left: "No server of the sizes … is available in fsn1 right now".
 - A wake that never reports in within 10 minutes has its server removed by the cron (a host that
   cannot boot does not bill), and the apps offer Try again.
+  A host that never reported in even once (its first boot did not finish, maybe before it wrote
+  the control token to the volume) is marked not created instead: no later server could get the
+  token, so it is removed and created again, not retried.
+- The cron also sweeps resources labelled `aftermath-host=<id>` whose id has no host any more (a
+  wake or update still running when its host was removed can land a server afterwards).
+- Host ids are `c-` and 16 lowercase hex digits: Hetzner label values and server names must begin
+  and end with a letter or digit.
 - Usage counts running hours (servers) and, while asleep, storage only: `asleepHours` and
   `storageGbHours` (volume size × asleep hours) in `GET /cloud/usage`.
 
@@ -251,7 +258,7 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
 | `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |
-| `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate. Unset: clients dial the IP and Caddy uses its own certificate (clients pin the host's Noise key either way). |
+| `CLOUD_HOST_DOMAIN` | var | Hosts are named `<ip with dashes>.<domain>` (e.g. `sslip.io`, which resolves that name to the IP, or your own wildcard DNS) and Caddy gets a public certificate the apps verify. Default `sslip.io`. A bare IP would get only Caddy's own certificate, which the apps' TLS refuses, so hosts are always named. |
 | `CLOUD_IMAGE` | var | The Aftermath host image, pullable from the servers (a public registry or one the OS image is logged in to). |
 
 **Exercising the real API by hand** (the unit tests use a fake Hetzner API, `test/fake-hetzner.ts`;

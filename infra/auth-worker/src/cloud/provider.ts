@@ -78,6 +78,8 @@ export interface CloudProvider {
    * or wake whose answer never reached the control plane.
    */
   find(hostId: string): Promise<{ machineId: string | null; volumeId: string | null; publicHost: string | null }>;
+  /** Every host id the provider has any resource for (servers, volumes, addresses, snapshots). */
+  hostIds(): Promise<string[]>;
   /** Deletes everything the host has there: server, volume, address, snapshots. Idempotent. */
   destroy(host: HostRef): Promise<void>;
 }

@@ -163,6 +163,10 @@ describe("cloud hosts: lifecycle", () => {
   it("a host that never reports in after waking is marked as a failed wake", async () => {
     const t = await world();
     const { host } = await t.create();
+    // It ran once (its first boot wrote the control token), then slept; now it is woken and hangs.
+    await t.beat(t.controlToken(), { active: false });
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
     t.w.advance(9 * 60);
     await t.tick();
     expect((await t.host(host.hostId)).state).toBe("waking");
@@ -487,6 +491,9 @@ describe("cloud hosts: what a sleeping host costs", () => {
   it("a wake that never reports in has its server removed (no billing for a host that cannot boot)", async () => {
     const t = await world();
     const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: false });
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
     expect(t.fake.servers.size).toBe(1);
     t.w.advance(11 * 60);
     await t.tick();
@@ -603,5 +610,45 @@ describe("cloud hosts: interrupted creations never leave a host that cannot repo
     expect((await t.host(host.hostId)).state).toBe("failed");
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
     expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
+  });
+});
+
+describe("cloud hosts: review of 2026-12-12 (ids, first boots, orphans)", () => {
+  it("host ids are c- and 16 lowercase hex digits: valid label values and server names at the provider", async () => {
+    const t = await world();
+    for (let i = 0; i < 3; i++) {
+      const { host } = await t.create();
+      expect(host.hostId).toMatch(/^c-[0-9a-f]{16}$/);
+      await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE");
+      t.w.advance(6 * 60);
+      await t.tick();
+    }
+  });
+
+  it("a host whose first boot never reported in is not created (no later wake could give it its control token)", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    expect(t.fake.servers.size).toBe(1);
+    t.w.advance(11 * 60);
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "failed", stateDetail: "Its first start did not finish. Remove it and create it again." });
+    expect(t.fake.servers.size).toBe(0);
+    // No Try again: waking a host that is not created does nothing.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    expect(t.fake.servers.size).toBe(0);
+  });
+
+  it("resources the provider still has for a removed host (a wake still running at removal) are swept by the tick", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: false });
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}`)).status).toBe(404);
+    // The in-flight wake lands its server after the removal deleted everything it found.
+    await t.fake.provider.start({ hostId: host.hostId, region: "fra", size: SIZES.standard!, machineId: null, volumeId: "", env: {} }, IMAGE);
+    expect(t.fake.servers.size).toBe(1);
+    await t.tick();
+    expect(t.fake.servers.size).toBe(0);
+    expect(t.fake.calls.at(-1)).toMatchObject({ op: "destroy", id: host.hostId });
   });
 });

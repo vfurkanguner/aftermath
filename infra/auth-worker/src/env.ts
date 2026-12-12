@@ -70,8 +70,8 @@ export interface Env {
   /**
    * The suffix of hosts' public names: `<ip with dashes>.<suffix>` (e.g. `203-0-113-10.sslip.io`),
    * which must resolve to that IP — `sslip.io` does so by itself, or a wildcard record of your own.
-   * Caddy then gets a public certificate for it. Unset: clients dial the IP itself (Caddy's own
-   * certificate; clients pin the host's Noise key either way).
+   * Caddy then gets a public certificate for it, which clients verify. Unset: `sslip.io` (the
+   * apps' TLS checks the certificate, so a bare IP with Caddy's own certificate is unreachable).
    */
   CLOUD_HOST_DOMAIN?: string;
 }

@@ -176,4 +176,24 @@ describe("the boot script", () => {
     expect(script).toContain(`ExecStartPost=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j DROP 2>/dev/null || ${rule}'`);
     expect(script.lastIndexOf(rule)).toBeLessThan(script.indexOf("docker run -d --name aftermath"));
   });
+
+  it("refuses (as Hetzner does) a label value or a server name that ends in - or _", async () => {
+    const t = setup();
+    await expect(t.provider.create({ ...t.spec, hostId: "c-abcdef0123456_" })).rejects.toThrow("invalid_input");
+    expect([t.api.servers.size, t.api.volumes.size, t.api.ips.size]).toEqual([0, 0, 0]);
+  });
+
+  it("lists every host id it has resources for (the tick sweeps those without a host)", async () => {
+    const t = setup();
+    await t.provider.create(t.spec);
+    await t.provider.create({ ...t.spec, hostId: "c-0123456789abcdef" });
+    expect((await t.provider.hostIds()).sort()).toEqual(["c-0123456789abcdef", "c-Host_0001"]);
+  });
+
+  it("names hosts <ip with dashes>.sslip.io by default", async () => {
+    const api = fakeHetzner();
+    const p = providerFromEnv({ HETZNER_TOKEN: TOKEN } as Env, api.fetch)!;
+    const made = await p.create({ hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: {} });
+    expect(made.publicHost).toMatch(/^203-0-113-\d+\.sslip\.io$/);
+  });
 });

@@ -50,6 +50,12 @@ export interface HostRow {
   created_at: number;
 }
 
+/**
+ * A host id: `c-` and 16 lowercase hex digits. It is a provider label value and part of a server
+ * name, which must begin and end with a letter or digit (a base64url id could end in `-` or `_`).
+ */
+export const newHostId = (): string => `c-${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
 export const DEFAULT_IDLE_MINUTES = 30;
 export const IDLE_MINUTES_MIN = 5;
 export const IDLE_MINUTES_MAX = 24 * 60;
@@ -140,7 +146,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   const count = await db.prepare("SELECT COUNT(*) AS n FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ?").bind(owner.kind, owner.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= HOSTS_PER_OWNER) return json(409, { error: "too_many_hosts", error_description: `At most ${HOSTS_PER_OWNER} cloud hosts.` });
 
-  const id = `c-${randomToken(12)}`;
+  const id = newHostId();
   const controlToken = randomToken(32);
   const name = (body.name as string).trim();
   const idle = Number(ctx.env.CLOUD_IDLE_MINUTES ?? DEFAULT_IDLE_MINUTES);
@@ -490,6 +496,27 @@ const reconcile = async (db: D1Database, provider: CloudProvider, nowS: number):
 };
 
 /**
+ * Deletes what the provider still has for host ids no row knows: a wake or update still running
+ * when its host was removed can land a server after the removal deleted everything it found. The
+ * row is written before any provider work, so an id without a row is never one being created.
+ */
+const sweepOrphans = async (db: D1Database, provider: CloudProvider): Promise<void> => {
+  let ids: string[];
+  try {
+    ids = await provider.hostIds();
+  } catch {
+    return; // the provider did not answer: next tick
+  }
+  for (const id of ids) {
+    const known = await db.prepare("SELECT 1 FROM cloud_hosts WHERE id = ?").bind(id).first();
+    if (known !== null) continue;
+    await provider
+      .destroy({ hostId: id, region: "", size: SIZES[DEFAULT_SIZE]!, machineId: null, volumeId: "", env: {} })
+      .catch(() => undefined);
+  }
+};
+
+/**
  * The tick (cron, every 5 minutes): idle hosts go to sleep, sleeping hosts with a schedule due wake,
  * and a wake that never reported in is marked failed (the apps show a retry).
  */
@@ -498,6 +525,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
   await reconcile(db, provider, nowS);
+  await sweepOrphans(db, provider);
   // Only a schedule still ahead (within the grace) keeps an idle host up. One already past is no
   // reason: a host running it reports itself active, and one that went silent or cannot run it
   // (a limit reached) would otherwise run and bill for ever.
@@ -530,6 +558,13 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
     const ref = refOf(row);
     let kept = row.machine_id;
     if (ref !== null) kept = await provider.stop(ref).then((r) => r.machineId, () => row.machine_id);
+    // Never reported in, not even once: its first boot did not finish, and may have died before it
+    // wrote the control token to the volume (only that first boot ever had it). No later wake could
+    // give a server the token, so it is not offered a retry: it is not created.
+    if (row.last_seen_at === null) {
+      await setState(db, row.id, "failed", "Its first start did not finish. Remove it and create it again.", nowS, ", machine_id = ?", [kept]);
+      continue;
+    }
     await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, nowS]);
   }
 

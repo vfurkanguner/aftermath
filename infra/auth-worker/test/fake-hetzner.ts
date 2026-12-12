@@ -66,9 +66,15 @@ export const fakeHetzner = () => {
   const matches = (labels: Record<string, string>, query: URLSearchParams) => {
     const sel = query.get("label_selector");
     if (sel === null) return true;
+    if (!sel.includes("==")) return labels[sel] !== undefined;
     const [k, v] = sel.split("==");
     return labels[k!] === v;
   };
+  /** Hetzner's rules: a label value begins and ends with a letter or digit (63 at most); a server name is a hostname label. */
+  const LABEL_VALUE = /^(?:[a-zA-Z0-9](?:[-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9])?)?$/;
+  const SERVER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  const badLabels = (labels: unknown): boolean =>
+    typeof labels === "object" && labels !== null && Object.values(labels).some((v) => typeof v !== "string" || !LABEL_VALUE.test(v));
 
   const handle = async (method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): Promise<Response> => {
     let m: RegExpExecArray | null;
@@ -87,18 +93,22 @@ export const fakeHetzner = () => {
       return s === undefined ? err(404, "not_found") : Response.json({ server: s });
     }
     if (method === "POST" && path === "/volumes") {
+      if (badLabels(body.labels)) return err(422, "invalid_input", "label values must begin and end with an alphanumeric character");
       if ([...volumes.values()].some((v) => v.name === body.name)) return err(409, "uniqueness_error");
       const v: Volume = { id: nextId++, name: String(body.name), size: Number(body.size), location: String(body.location), labels: body.labels as Record<string, string>, server: null, assignee: null };
       volumes.set(v.id, v);
       return Response.json({ volume: v, action: action(), next_actions: [] }, { status: 201 });
     }
     if (method === "POST" && path === "/primary_ips") {
+      if (badLabels(body.labels)) return err(422, "invalid_input", "label values must begin and end with an alphanumeric character");
       if (body.datacenter !== undefined) return err(422, "invalid_input", "datacenter was removed");
       const p: PrimaryIp = { id: nextId++, ip: `203.0.113.${ips.size + 10}`, location: String(body.location), labels: body.labels as Record<string, string>, auto_delete: body.auto_delete === true, assignee_id: null };
       ips.set(p.id, p);
       return Response.json({ primary_ip: p, action: null }, { status: 201 });
     }
     if (method === "POST" && path === "/servers") {
+      if (badLabels(body.labels)) return err(422, "invalid_input", "label values must begin and end with an alphanumeric character");
+      if (!SERVER_NAME.test(String(body.name))) return err(422, "invalid_input", "server name must be a valid hostname");
       const type = String(body.server_type);
       const location = String(body.location);
       if (unavailable.has(`${type}@${location}`)) return err(412, "resource_unavailable", `server type ${type} is not available in ${location}`);
