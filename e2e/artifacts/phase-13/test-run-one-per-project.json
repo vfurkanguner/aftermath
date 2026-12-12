@@ -1,6 +1,0 @@
-{
-  "secondWaited": true,
-  "waitingFor": "test-run",
-  "movedOutWhileWaiting": "test:cancelled",
-  "secondAfter": "test:completed"
-}

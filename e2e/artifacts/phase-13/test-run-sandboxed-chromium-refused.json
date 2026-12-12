@@ -1,5 +1,0 @@
-{
-  "browser": "chromium",
-  "outcome": "test-error",
-  "copy": "Sandboxed test runs use WebKit; set the e2e browser to webkit (or turn the sandbox off for this card)"
-}

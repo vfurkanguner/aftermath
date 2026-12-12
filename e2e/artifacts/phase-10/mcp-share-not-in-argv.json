@@ -1,9 +1,0 @@
-{
-  "delivery": "initialize (stdin)",
-  "processesSampled": 5,
-  "claudeSamples": 2,
-  "canaryInArgv": 0,
-  "mcpConfigFlag": 0,
-  "sharedToolOffered": true,
-  "turn": "turn-completed"
-}

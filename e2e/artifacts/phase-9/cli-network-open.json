@@ -1,9 +1,0 @@
-{
-  "keychainLookups": [
-    "find-generic-password:<hashed item>",
-    "find-generic-password:<hashed item>"
-  ],
-  "markerHits": 1,
-  "approvalRequests": 0,
-  "replyReachedTool": true
-}

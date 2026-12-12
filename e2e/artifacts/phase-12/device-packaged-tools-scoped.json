@@ -1,9 +1,0 @@
-{
-  "noDevice": [],
-  "midTurn": [
-    "image",
-    "This chat's device is now in use by \"Packaged device B\". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab."
-  ],
-  "aAfter": 0,
-  "bAfter": 9
-}

@@ -1,6 +1,0 @@
-{
-  "folder": "apps/web",
-  "detectedBefore": null,
-  "detectedAfter": "e2e.config.ts",
-  "outcome": "done"
-}

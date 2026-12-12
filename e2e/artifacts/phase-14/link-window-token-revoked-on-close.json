@@ -1,8 +1,0 @@
-{
-  "whileOpen": 101,
-  "afterClose": 401,
-  "heldSocketsEndedAfterMs": {
-    "local": 2,
-    "proxy": 3
-  }
-}

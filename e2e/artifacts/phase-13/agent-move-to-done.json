@@ -1,0 +1,15 @@
+{
+  "allowedFromInProgress": [
+    "created card → done",
+    "create in done"
+  ],
+  "refusedWithoutApproval": [
+    "own card → done"
+  ],
+  "refusedInTestTurn": [
+    "own card → done",
+    "own card → in_progress"
+  ],
+  "refusal": "Aftermath runs the suite after this turn; finish your reply.",
+  "mergeColumn": "passed through (queue off)"
+}

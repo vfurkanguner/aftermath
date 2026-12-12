@@ -27,6 +27,7 @@ import {
   LAN_HEADER_TIMEOUT_MS,
   LAN_PREAUTH_CONNECTIONS_MAX,
   DIRECT_PENDING_MAX,
+  directoryRouteText,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -94,6 +95,21 @@ import { makeTailscale, type Tailscale } from "./tailscale.js";
  * (`whois`, on by default; fail closed while on). Neither grants anything: signatures still decide.
  */
 
+/**
+ * Cloud 2: the routes this host's directory row names. A host with a direct endpoint names that
+ * endpoint alone (`directoryRouteText`, with its kind): its LAN listener is on loopback, and a
+ * loopback address would send other devices to themselves. Anything else: its LAN/tailnet routes.
+ */
+export const directoryRoutes = (
+  direct: RemoteServiceConfig["direct"],
+  lanRoutes: () => readonly string[],
+): readonly string[] =>
+  direct === undefined
+    ? lanRoutes()
+    : direct.publicAddress === undefined
+      ? []
+      : [directoryRouteText({ address: direct.publicAddress, port: direct.publicPort ?? 443, kind: direct.machineKind })];
+
 /** Cloud 2: where a server with a direct endpoint binds its LAN listener (never a public interface). */
 const DIRECT_LAN_BIND = "127.0.0.1";
 
@@ -148,7 +164,7 @@ export interface RemoteServiceConfig {
    * LAN listener while remote access is on. Only the Noise handshake answers there; Macs are admitted
    * by their account token (and, on an own server nobody owns yet, the claim code).
    */
-  readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server" }) | undefined;
+  readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server"; readonly publicAddress?: string; readonly publicPort?: number }) | undefined;
   /** Cloud 2: an own server's claim (the headless server without a signed-in owner). */
   readonly serverClaim?: ServerClaim | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
@@ -454,7 +470,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       auth.setDirectoryRow?.(() => {
         const id = identity;
         if (running === null || id === undefined) return undefined;
-        return { hostId: id.hostId, name: hostName, noisePub: id.noise.publicKey.toString("base64url"), routes: phoneRoutes() };
+        // Cloud 2: a host with a direct endpoint is reached there (its LAN listener is on loopback).
+        return { hostId: id.hostId, name: hostName, noisePub: id.noise.publicKey.toString("base64url"), routes: directoryRoutes(config.direct, phoneRoutes) };
       });
 
       // The advert carries the Computer Name: an On waits for it (≤ the `scutil` timeout).

@@ -1,8 +1,0 @@
-{
-  "cards": 200,
-  "steps": 60,
-  "downAnnounced": 60,
-  "upAnnounced": 60,
-  "landedDown": 60,
-  "landedUp": 0
-}

@@ -1,9 +1,0 @@
-{
-  "recorded": true,
-  "survivorsAfterCrash": 2,
-  "portHeldAfterCrash": true,
-  "afterRelaunch": {
-    "alive": 0,
-    "portFree": true
-  }
-}

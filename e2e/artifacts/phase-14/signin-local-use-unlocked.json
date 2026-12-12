@@ -1,8 +1,0 @@
-{
-  "signedIn": false,
-  "chat": true,
-  "board": true,
-  "terminal": true,
-  "sessions": 0,
-  "secretHits": []
-}

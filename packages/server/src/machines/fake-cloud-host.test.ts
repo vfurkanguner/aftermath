@@ -11,6 +11,8 @@ import { afterEach, describe, expect, test } from "vite-plus/test";
 import WebSocket from "ws";
 import { dbLayer } from "../db/client.js";
 import { makeAccountAdmission } from "../remote/account-admission.js";
+import { healthOf, type HostLink } from "../remote/link-manager.js";
+import { directoryRoutes } from "../remote/remote-service.js";
 import { dialDirect, type DirectRoute } from "../remote/dialer.js";
 import { DirectAcceptor, makeIpLimiter } from "../remote/direct-endpoint.js";
 import { initiate, noiseDeviceOf, noisePrologue } from "../remote/noise-duplex.js";
@@ -36,8 +38,8 @@ const OWNER = "acct-owner-0001";
 const KID = "kid-1";
 const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("base64url");
-const jwt = (claims: Record<string, unknown>): string => {
-  const head = `${b64({ alg: "ES256", kid: KID, typ: "JWT" })}.${b64(claims)}`;
+const jwt = (claims: Record<string, unknown>, typ = "JWT"): string => {
+  const head = `${b64({ alg: "ES256", kid: KID, typ })}.${b64(claims)}`;
   return `${head}.${sign("sha256", Buffer.from(head), { key: keys.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
 };
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -108,7 +110,11 @@ const startHost = async (o: { owner: "signed-in" | "unclaimed" }) => {
   return { route, noisePub: noise.publicKey.toString("base64url"), issuer: worker.issuer, claim, devices };
 };
 
-const idToken = (issuer: string, sub = OWNER) => jwt({ iss: issuer, aud: "aftermath-desktop", sub, email: "deniz@example.com", name: "Deniz", iat: nowS(), exp: nowS() + 600 });
+/** What the Worker's `/host-token` mints: for one host and one client static (`nonce`), two minutes. */
+const hostToken =
+  (issuer: string, sub = OWNER, hostId = HOST_ID) =>
+  async (nonce: string): Promise<string> =>
+    jwt({ iss: issuer, aud: `aftermath-host:${hostId}`, sub, email: "deniz@example.com", nonce, iat: nowS(), exp: nowS() + 120 }, "aftermath-host+jwt");
 
 /** One request over a fresh Noise session as the admitted device. */
 const whoami = async (host: { route: DirectRoute; noisePub: string }, deviceKey: import("node:crypto").KeyObject): Promise<string | null> => {
@@ -128,7 +134,7 @@ const whoami = async (host: { route: DirectRoute; noisePub: string }, deviceKey:
 describe("a fake cloud host over its direct endpoint", () => {
   test("admits a Mac by its account token, answers the host's facts, then knows it by its key", async () => {
     const host = await startHost({ owner: "signed-in" });
-    const admitted = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio" });
+    const admitted = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer), deviceName: "Studio" });
     expect(admitted).toMatchObject({ hostPub: HOST_PUB, hostName: "build-box", machineKind: "cloud" });
     expect(await host.devices()).toEqual([{ id: admitted.deviceId, kind: "mac", keyAlg: "ed25519", sub: OWNER }]);
     expect(await whoami(host, admitted.deviceKey)).toBe(admitted.deviceId);
@@ -136,15 +142,27 @@ describe("a fake cloud host over its direct endpoint", () => {
 
   test("refuses another account's token; nothing is registered", async () => {
     const host = await startHost({ owner: "signed-in" });
-    const attempt = admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer, "acct-stranger"), deviceName: "Stranger" });
+    const attempt = admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer, "acct-stranger"), deviceName: "Stranger" });
     await expect(attempt).rejects.toMatchObject({ reason: "refused" });
     expect(await host.devices()).toEqual([]);
   });
 
-  test("refuses a phone audience token from a Mac key", async () => {
+  test("a token is good for its own host and key only: another host's, another key's, or a plain ID token is refused", async () => {
     const host = await startHost({ owner: "signed-in" });
-    const token = jwt({ iss: host.issuer, aud: "aftermath-ios", sub: OWNER, iat: nowS(), exp: nowS() + 600 });
-    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: token, deviceName: "Studio" })).rejects.toBeInstanceOf(AdmitFailed);
+    const admit = (token: (nonce: string) => Promise<string>) =>
+      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token, deviceName: "Replayed" });
+    // Minted for host A, presented to this host (B): what a malicious host that received it would try.
+    await expect(admit(hostToken(host.issuer, OWNER, "anotherhostaaaa"))).rejects.toMatchObject({ reason: "refused" });
+    // Minted for this host but for another client static (a token taken from another Mac's admission).
+    await expect(admit(() => hostToken(host.issuer)("B".repeat(43)))).rejects.toMatchObject({ reason: "refused" });
+    // A plain desktop ID token, or one for the phone audience.
+    const plain = async () => jwt({ iss: host.issuer, aud: "aftermath-desktop", sub: OWNER, iat: nowS(), exp: nowS() + 600 });
+    await expect(admit(plain)).rejects.toMatchObject({ reason: "refused" });
+    const phone = async () => jwt({ iss: host.issuer, aud: "aftermath-ios", sub: OWNER, iat: nowS(), exp: nowS() + 600 });
+    await expect(admit(phone)).rejects.toMatchObject({ reason: "refused" });
+    // The right header type matters too: the same claims as an ID token are refused.
+    await expect(admit(async (nonce) => jwt({ iss: host.issuer, aud: `aftermath-host:${HOST_ID}`, sub: OWNER, nonce, iat: nowS(), exp: nowS() + 120 }))).rejects.toMatchObject({ reason: "refused" });
+    expect(await host.devices()).toEqual([]);
   });
 
   test("an own server nobody signed in to is claimed once by its code; later devices need none", async () => {
@@ -152,28 +170,28 @@ describe("a fake cloud host over its direct endpoint", () => {
     const code = await Effect.runPromise(host.claim.currentCode);
     expect(code).toMatch(/^[A-Z2-7]{8}$/);
     // No code: refused (the server has no owner yet).
-    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio" })).rejects.toMatchObject({ reason: "refused" });
+    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer), deviceName: "Studio" })).rejects.toMatchObject({ reason: "refused" });
     // A wrong code: refused.
     await expect(
-      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", claim: "AAAAAAAA" }),
+      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer), deviceName: "Studio", claim: "AAAAAAAA" }),
     ).rejects.toMatchObject({ reason: "refused" });
-    const first = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", claim: `${code!.slice(0, 4)}-${code!.slice(4)}` });
+    const first = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer), deviceName: "Studio", claim: `${code!.slice(0, 4)}-${code!.slice(4)}` });
     expect(first.machineKind).toBe("server");
     expect(await Effect.runPromise(host.claim.owner)).toMatchObject({ sub: OWNER });
     expect(await Effect.runPromise(host.claim.currentCode)).toBeUndefined();
     // The used code makes nobody else the owner.
     await expect(
-      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer, "acct-stranger"), deviceName: "Stranger", claim: code! }),
+      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer, "acct-stranger"), deviceName: "Stranger", claim: code! }),
     ).rejects.toMatchObject({ reason: "refused" });
     // The owner's next Mac: by its account alone.
-    const second = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Laptop" });
+    const second = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, token: hostToken(host.issuer), deviceName: "Laptop" });
     expect((await host.devices()).map((d) => d.id).sort()).toEqual([first.deviceId, second.deviceId].sort());
   });
 
   test("a client that pinned another key learns nothing and registers nothing", async () => {
     const host = await startHost({ owner: "signed-in" });
     const wrong = x25519Generate().publicKey.toString("base64url");
-    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: wrong, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", timeoutMs: 1000 })).rejects.toBeInstanceOf(
+    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: wrong, route: host.route, token: hostToken(host.issuer), deviceName: "Studio", timeoutMs: 1000 })).rejects.toBeInstanceOf(
       AdmitFailed,
     );
     expect(await host.devices()).toEqual([]);
@@ -240,26 +258,31 @@ describe("per-IP limits", () => {
   });
 });
 
+/** This Mac's side: its own database, a sealer, and a token for the owner's account. */
+const startClient = async (
+  issuer: string,
+  directory: readonly { hostId: string; name: string; noisePub: string; routes: string[] }[] = [],
+  existing: (hostId: string) => HostLink | undefined = () => undefined,
+) => {
+  const dir = mkdtempSync(join(tmpdir(), "machines-client-"));
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+  closers.push(() => runtime.dispose());
+  const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+  const service = makeMachinesService({
+    sql,
+    links: { existing, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+    sealer: makeSealer(randomBytes(32)),
+    dataDir: dir,
+    self: Effect.succeed({ hostId: null, name: "Studio" }),
+    workspace: () => Stream.empty,
+    localNetwork: Stream.empty,
+    auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed(directory) },
+  });
+  return { service, sql: runtime };
+};
+
 describe("the Machines service against the fake host", () => {
-  /** This Mac's side: its own database, a sealer, and a token for the owner's account. */
-  const startClient = async (issuer: string, directory: readonly { hostId: string; name: string; noisePub: string; routes: string[] }[] = []) => {
-    const dir = mkdtempSync(join(tmpdir(), "machines-client-"));
-    closers.push(() => rmSync(dir, { recursive: true, force: true }));
-    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
-    closers.push(() => runtime.dispose());
-    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
-    const service = makeMachinesService({
-      sql,
-      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
-      sealer: makeSealer(randomBytes(32)),
-      dataDir: dir,
-      self: Effect.succeed({ hostId: null, name: "Studio" }),
-      workspace: () => Stream.empty,
-      localNetwork: Stream.empty,
-      auth: { machineIdToken: Effect.succeed(idToken(issuer)), directoryMachines: Effect.succeed(directory) },
-    });
-    return { service, sql: runtime };
-  };
 
   test("AddServer claims an own server by its pair link; the list shows it, honestly unknown", async () => {
     const host = await startHost({ owner: "unclaimed" });
@@ -279,9 +302,14 @@ describe("the Machines service against the fake host", () => {
 
   test("ConnectMachine admits by account a host the directory lists; a changed key is refused with both fingerprints", async () => {
     const host = await startHost({ owner: "signed-in" });
-    const entry = { hostId: HOST_ID, name: "build-box", noisePub: host.noisePub, routes: [`ws://127.0.0.1:${host.route.port}`] };
+    // The row as the host's remote service writes it: its direct endpoint, never its loopback LAN listener.
+    const routes = [
+      ...directoryRoutes({ host: "0.0.0.0", port: 8443, machineKind: "cloud", publicAddress: "127.0.0.1", publicPort: host.route.port }, () => ["127.0.0.1:52345"]),
+    ];
+    expect(routes).toEqual([`wss://127.0.0.1:${host.route.port}/noise?kind=cloud`]);
+    const entry = { hostId: HOST_ID, name: "build-box", noisePub: host.noisePub, routes };
     const client = await startClient(host.issuer, [entry]);
-    expect((await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)).toMatchObject({ connected: false, kind: "server", state: "unknown" });
+    expect((await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)).toMatchObject({ connected: false, kind: "cloud", state: "unknown", routes: ["direct"] });
     await Effect.runPromise(client.service.connect(HOST_ID));
     expect((await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)).toMatchObject({ connected: true, kind: "cloud" });
     // Another Mac pins the real key; then its directory names another static than the one pinned.
@@ -296,7 +324,7 @@ describe("the Machines service against the fake host", () => {
         self: Effect.succeed({ hostId: null, name: "Studio" }),
         workspace: () => Stream.empty,
         localNetwork: Stream.empty,
-        auth: { machineIdToken: Effect.succeed(idToken(host.issuer)), directoryMachines: Effect.succeed([entry]) },
+        auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(host.issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed([entry]) },
       }).connect(HOST_ID),
     );
     const refused = await Effect.runPromise(Effect.flip(changed.service.connect(HOST_ID)));
@@ -304,5 +332,37 @@ describe("the Machines service against the fake host", () => {
     const diagnosis = await Effect.runPromise(changed.service.diagnose(HOST_ID));
     expect(diagnosis.identity?.saved).not.toBe(diagnosis.identity?.fresh);
     expect(diagnosis.stages.find((s) => s.stage === "host")).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("remote health notices", () => {
+  test("a host's own health answer, over its live link, becomes that machine's notices", async () => {
+    const host = await startHost({ owner: "unclaimed" });
+    const code = (await Effect.runPromise(host.claim.currentCode))!;
+    const health = { memTotal: 8e9, memFree: 0.2e9, diskFree: 0.5 * 1024 ** 3, diskTotal: 100e9, load1: 2, cores: 4 };
+    let online = false;
+    const link = {
+      current: () => (online ? "online" : "reconnecting"),
+      via: () => (online ? "direct" : undefined),
+      activity: () => (online ? { running: 1, waiting: 0 } : undefined),
+      health: () => (online ? health : undefined),
+    } as unknown as HostLink;
+    const client = await startClient(host.issuer, [], () => link);
+    const link0 = serverPairLinkText({ hostId: HOST_ID, noisePub: host.noisePub, address: "127.0.0.1", port: host.route.port, code });
+    await Effect.runPromise(client.service.addServer(link0));
+    const server = async () => (await Effect.runPromise(client.service.snapshot)).find((m) => m.id === HOST_ID)!;
+    expect((await server()).notices).toEqual([]);
+    online = true;
+    expect(await server()).toMatchObject({ state: "working", route: "direct" });
+    expect((await server()).notices.map((n) => [n.kind, n.level])).toEqual([
+      ["memory", "critical"],
+      ["disk", "critical"],
+    ]);
+  });
+
+  test("healthOf takes a well-formed answer only", () => {
+    expect(healthOf({ memTotal: 1, memFree: 1, diskFree: null, diskTotal: null, load1: 0, cores: 2 })).toBeDefined();
+    expect(healthOf({ memTotal: -1, memFree: 1, diskFree: null, diskTotal: null, load1: 0, cores: 2 })).toBeUndefined();
+    expect(healthOf("nope")).toBeUndefined();
   });
 });

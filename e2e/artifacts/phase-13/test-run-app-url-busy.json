@@ -1,6 +1,0 @@
-{
-  "busy": "test-error",
-  "lastError": "Something else is already serving the App URL.",
-  "afterFree": "done",
-  "appStoppedAfter": true
-}

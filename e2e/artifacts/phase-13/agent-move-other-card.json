@@ -1,0 +1,16 @@
+{
+  "allowed": [
+    "mcp__aftermath-board__board_move_card",
+    "mcp__aftermath-board__board_update_card",
+    "mcp__aftermath-board__board_move_card"
+  ],
+  "ownersCard": {
+    "column": "backlog",
+    "title": "taken over",
+    "activity": [
+      "Moved to Done by Claude (card “agent-other card”)",
+      "Edited by Claude (card “agent-other card”)",
+      "Moved to Backlog by Claude (card “agent-other card”)"
+    ]
+  }
+}

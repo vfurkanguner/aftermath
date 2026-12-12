@@ -1,7 +1,0 @@
-{
-  "label": "Run tests again",
-  "undo": true,
-  "runs": [
-    "test:cancelled"
-  ]
-}

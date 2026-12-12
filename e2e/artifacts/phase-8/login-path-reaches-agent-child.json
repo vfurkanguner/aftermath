@@ -1,8 +1,0 @@
-{
-  "test": "login-path-reaches-agent-child",
-  "serverStartPath": "/usr/bin:/bin:/usr/sbin:/sbin",
-  "loginPathDirs": 13,
-  "childPathDirCount": 13,
-  "loginOnlyDirInChildPath": true,
-  "loginOnlyDirIndex": 12
-}

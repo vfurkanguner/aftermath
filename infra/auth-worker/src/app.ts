@@ -4,7 +4,7 @@ import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./e
 import type { Env } from "./env.js";
 import { clientIp, json, notFound, page } from "./http.js";
 import { signingKeys } from "./jose.js";
-import { authorize, discovery, jwks, revoke, token, userinfo } from "./oidc.js";
+import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 
 /*
@@ -37,12 +37,12 @@ const route = async (ctx: Ctx): Promise<Response> => {
   if (pathname === "/email/verify" && method === "POST") return emailVerify(ctx);
   if (pathname === "/userinfo" && (get || method === "POST")) return userinfo(ctx);
 
-  if ((pathname === "/token" || pathname === "/revoke") && method === "POST") {
+  if ((pathname === "/token" || pathname === "/revoke" || pathname === "/host-token") && method === "POST") {
     const limiter = ctx.env.TOKEN_LIMITER;
     if (limiter !== undefined && !(await limiter.limit({ key: `token:${clientIp(ctx.request)}` })).success) {
       return json(429, { error: "temporarily_unavailable", error_description: "too many requests" }, { "retry-after": "60" });
     }
-    return pathname === "/token" ? token(ctx, nativeApple) : revoke(ctx);
+    return pathname === "/token" ? token(ctx, nativeApple) : pathname === "/host-token" ? hostToken(ctx) : revoke(ctx);
   }
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);

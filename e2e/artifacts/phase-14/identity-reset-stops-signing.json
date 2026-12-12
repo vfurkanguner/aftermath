@@ -1,8 +1,0 @@
-{
-  "hostId": "wwr6bo3gil4prlmnr6bxppun34",
-  "pinChanged": true,
-  "requestsAfterReset": [
-    "GET /hello"
-  ],
-  "signedAfterReset": 0
-}

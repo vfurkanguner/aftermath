@@ -1,7 +1,7 @@
 {
-  "processesScanned": 678,
-  "appProcesses": 15,
-  "rendererProcesses": 3,
+  "processesScanned": 616,
+  "appProcesses": 21,
+  "rendererProcesses": 4,
   "serverPidSeen": true,
   "argvLinesContainingToken": 0,
   "serverEnvVisible": true,

@@ -11,6 +11,7 @@ import {
   type MachineKind,
   type MachineRoute,
   NotFound,
+  parseDirectoryRoute,
   parseServerPairLink,
   REMOTE_DIAL_TIMEOUT_MS,
   type Workspace,
@@ -23,7 +24,7 @@ import type { LinkManagerShape } from "../remote/link-manager.js";
 import { routesOf } from "../remote/link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
-import { AdmitFailed, admitToHost, directRouteOf } from "./admit.js";
+import { AdmitFailed, admitToHost } from "./admit.js";
 import { diagnose, type NetworkProbe, type Probes } from "./diagnosis.js";
 import { makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
@@ -80,7 +81,7 @@ export interface MachinesDeps {
   readonly workspace: () => Stream.Stream<Workspace>;
   readonly localNetwork: Stream.Stream<LocalNetworkState>;
   readonly auth: {
-    readonly machineIdToken: Effect.Effect<string | undefined>;
+    readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
     readonly directoryMachines: Effect.Effect<readonly DirectoryEntry[] | undefined>;
   };
   readonly now?: () => number;
@@ -91,11 +92,15 @@ const kindsOf = (routes: readonly RemoteRoute[]): MachineRoute[] => MACHINE_ROUT
 const connectErrorOf = (e: unknown): ConnectError =>
   e instanceof DialError ? (e.reason === "unresolved" ? "not-found" : e.reason === "timeout" ? "timeout" : "refused") : "other";
 
-/** A directory row's direct route (`wss://host:port`), if it has one. */
-const directOf = (routes: readonly string[]): RemoteRoute | undefined => {
-  const wss = routes.find((r) => /^wss?:\/\//.test(r));
-  return wss === undefined ? undefined : directRouteOf(wss);
+/** A directory row's direct endpoint (`directoryRouteText`) and the kind it names, if it has one. */
+const directEntryOf = (routes: readonly string[]): { route: RemoteRoute; kind: "cloud" | "server" } | undefined => {
+  for (const text of routes) {
+    const parsed = parseDirectoryRoute(text);
+    if (parsed !== undefined) return { route: { kind: "direct", address: parsed.address, port: parsed.port }, kind: parsed.kind };
+  }
+  return undefined;
 };
+const directOf = (routes: readonly string[]): RemoteRoute | undefined => directEntryOf(routes)?.route;
 
 export const makeMachinesService = (deps: MachinesDeps) => {
   const now = deps.now ?? Date.now;
@@ -161,6 +166,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (online) markSeen(row.hostId);
       const { routes, learned } = routesOf(row.lastAddresses);
       const via = link?.via();
+      const health = link?.health();
       return {
         id: row.hostId,
         kind: row.kind,
@@ -168,7 +174,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         state: machineState({ kind: row.kind, link: linkState, activity: link?.activity(), everSeen: row.lastSeenAt !== null || online }),
         route: online && via !== undefined ? via : null,
         routes: kindsOf([...routes, ...learned]),
-        notices: [],
+        // Cloud 2: what the host itself measured, over its live link (none while it is not online).
+        notices: health === undefined ? [] : healthNotices(health),
         problem: problemOf(linkState),
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,
@@ -178,10 +185,10 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     const listed = dir
       .filter((d) => !known.has(d.hostId))
       .map((d): Machine => {
-        const direct = directOf(d.routes);
+        const direct = directEntryOf(d.routes);
         return {
           id: d.hostId,
-          kind: direct === undefined ? "mac" : "server",
+          kind: direct === undefined ? "mac" : direct.kind,
           name: d.name,
           state: "unknown",
           route: null,
@@ -271,12 +278,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
 
   const admit = (o: { hostId: string; noisePub: string; route: RemoteRoute; claim?: string }) =>
     Effect.gen(function* () {
-      const token = yield* deps.auth.machineIdToken;
-      if (token === undefined) return yield* Effect.fail(new MachineConnectFailed({ reason: "not-signed-in" }));
       const self = yield* deps.self;
+      const token = (nonce: string) => Effect.runPromise(deps.auth.machineHostToken(o.hostId, nonce));
       const admitted = yield* Effect.tryPromise({
-        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, idToken: token, deviceName: self.name, claim: o.claim }),
-        catch: (e) => new MachineConnectFailed({ reason: e instanceof AdmitFailed && e.reason === "unreachable" ? "unreachable" : "refused" }),
+        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, token, deviceName: self.name, claim: o.claim }),
+        catch: (e) =>
+          new MachineConnectFailed({
+            reason: e instanceof AdmitFailed && e.reason === "unreachable" ? "unreachable" : e instanceof AdmitFailed && e.reason === "no-token" ? "not-signed-in" : "refused",
+          }),
       });
       yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, admitted });
       directory = undefined;

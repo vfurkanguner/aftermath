@@ -1,5 +1,0 @@
-{
-  "failureKeptAcrossSwitch": true,
-  "opensBeforeRetry": 1,
-  "retryTerminal": true
-}

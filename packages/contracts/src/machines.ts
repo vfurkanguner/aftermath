@@ -200,6 +200,25 @@ export const serverPairLinkText = (l: ServerPairLink): string => {
   return `${SERVER_PAIR_URL_PREFIX}?${new URLSearchParams({ h: l.hostId, k: l.noisePub, a, c: l.code }).toString()}`;
 };
 
+// ---------------------------------------------------------------- the directory row of a direct host
+
+/**
+ * How a cloud host or own server names its direct endpoint in the account directory (its row's
+ * `routes`): `wss://<address>:<port>/noise?kind=<cloud|server>`, instead of the loopback LAN
+ * address its LAN listener has there. Macs keep their `host:port` routes.
+ */
+export const directoryRouteText = (r: { readonly address: string; readonly port: number; readonly kind: "cloud" | "server" }): string =>
+  `wss://${r.address.includes(":") ? `[${r.address}]` : r.address}:${r.port}${DIRECT_NOISE_PATH}?kind=${r.kind}`;
+
+/** A directory route naming a direct endpoint, else undefined (a Mac's `host:port`). */
+export const parseDirectoryRoute = (text: string): { readonly address: string; readonly port: number; readonly kind: "cloud" | "server" } | undefined => {
+  const m = /^wss?:\/\/(\[[^\]]+\]|[^:/?#\s]+)(?::(\d+))?(\/[^?#]*)?(?:\?kind=(cloud|server))?$/.exec(text.trim());
+  if (m === null) return undefined;
+  const port = m[2] === undefined ? 443 : Number(m[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return { address: m[1]!.replace(/^\[|\]$/g, ""), port, kind: m[4] === "cloud" ? "cloud" : "server" };
+};
+
 // ---------------------------------------------------------------- errors
 
 /**

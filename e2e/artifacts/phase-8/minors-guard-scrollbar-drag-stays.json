@@ -1,9 +1,0 @@
-{
-  "test": "minors-guard-scrollbar-drag-stays",
-  "held": {
-    "first": 30015,
-    "min": 30015,
-    "client": 656,
-    "running": true
-  }
-}

@@ -1,8 +1,0 @@
-{
-  "command": "echo $((6*7))",
-  "sawLine": "42",
-  "spawnHelperMode": {
-    "shipped": "0o755",
-    "probe": "0o755"
-  }
-}

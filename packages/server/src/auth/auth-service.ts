@@ -194,10 +194,10 @@ export interface AuthServiceShape {
   readonly setDirectoryRow: (row: () => MacRow | undefined) => void;
   readonly directoryChanged: () => void;
   /**
-   * Cloud 2 (Machines): this Mac's ID token for a cloud host's or server's admission, and the
+   * Cloud 2 (Machines): a host admission token for a cloud host or server (`/host-token`), and the
    * account's directory (its Macs, cloud hosts and servers). Undefined without a Worker token.
    */
-  readonly machineIdToken: Effect.Effect<string | undefined>;
+  readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
@@ -982,7 +982,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           void syncDirectory(false);
         },
         directoryChanged: () => void syncDirectory(false),
-        machineIdToken: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.idToken())),
+        machineHostToken: (hostId, nonce) =>
+          Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>

@@ -1,4 +1,4 @@
-import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_DIRECTORY_PATH, ACCOUNT_DISCOVERY_PATH } from "@aftermath/contracts";
+import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_DIRECTORY_PATH, ACCOUNT_DISCOVERY_PATH, ACCOUNT_HOST_TOKEN_PATH } from "@aftermath/contracts";
 import type { AccountTokenStore } from "./account-token.js";
 
 /*
@@ -44,11 +44,10 @@ export interface AccountClient {
   /** Deletes this Mac's row (best effort). */
   readonly deleteMac: (hostId: string) => Promise<boolean>;
   /**
-   * Cloud 2: an ID token for this Mac's client (`aftermath-desktop`) with at least a minute left, from
-   * the refresh grant (one is refreshed when the cached one is about to end); undefined when this Mac
-   * is not connected. What a cloud host or own server checks to admit this Mac.
+   * Cloud 2: a host admission token (`/host-token`) for `hostId` and `nonce` (the SHA-256 of this
+   * Mac's Noise static for that host); undefined when this Mac is not connected or the Worker refused.
    */
-  readonly idToken: () => Promise<string | undefined>;
+  readonly hostToken: (hostId: string, nonce: string) => Promise<string | undefined>;
   /** Cloud 2: the account's directory (Macs, cloud hosts and servers); undefined when it could not be read. */
   readonly listMachines: () => Promise<readonly DirectoryRow[] | undefined>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
@@ -59,15 +58,6 @@ export interface AccountClient {
 
 const FETCH_TIMEOUT_MS = 10_000;
 
-/** A JWT's `exp` in ms (unverified: only to know when to ask for a new one); 0 when unreadable. */
-const jwtExpMs = (token: string): number => {
-  try {
-    const exp = (JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { exp?: unknown }).exp;
-    return typeof exp === "number" ? exp * 1000 : 0;
-  } catch {
-    return 0;
-  }
-};
 /** An access token is renewed this long before it ends. */
 const ACCESS_MARGIN_MS = 60_000;
 const DEFAULT_ACCESS_TTL_S = 3600;
@@ -91,8 +81,6 @@ export const makeAccountClient = (opts: {
   const discoveryUrl = `${opts.authUrl}${ACCOUNT_DISCOVERY_PATH}`;
   let discovered: Discovered | undefined;
   let access: { token: string; until: number; for: string } | undefined;
-  /** The ID token of the last refresh and when it ends (ms). */
-  let id: { token: string; until: number } | undefined;
   /** The one refresh in flight (the chain every refresh waits on). */
   let chain: Promise<unknown> = Promise.resolve();
 
@@ -129,7 +117,7 @@ export const makeAccountClient = (opts: {
       opts.log("[account] the auth Worker did not answer (refresh)");
       return undefined;
     }
-    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; id_token?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown } | null;
     if (!response.ok || typeof body?.access_token !== "string" || typeof body.refresh_token !== "string") {
       // Revoked, expired or reused: this Mac is no longer connected to the account.
       opts.log(`[account] the auth Worker refused the refresh token (${response.status}); disconnected`);
@@ -141,7 +129,6 @@ export const makeAccountClient = (opts: {
     opts.tokens.set(body.refresh_token);
     const ttlS = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : DEFAULT_ACCESS_TTL_S;
     access = { token: body.access_token, until: now() + ttlS * MS_PER_SECOND - ACCESS_MARGIN_MS, for: body.refresh_token };
-    id = typeof body.id_token === "string" ? { token: body.id_token, until: jwtExpMs(body.id_token) } : undefined;
     return access.token;
   };
 
@@ -180,11 +167,17 @@ export const makeAccountClient = (opts: {
       if (response?.ok !== true) opts.log(`[account] this Mac's directory row was not written (${response?.status ?? "no answer"})`);
       return response?.ok === true;
     },
-    idToken: async () => {
-      if (id === undefined || id.until - ACCESS_MARGIN_MS <= now()) access = undefined;
-      const token = await accessToken();
-      if (token === undefined || id === undefined || id.until - ACCESS_MARGIN_MS <= now()) return undefined;
-      return id.token;
+    hostToken: async (hostId, nonce) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_HOST_TOKEN_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ hostId, nonce }),
+        }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : undefined;
     },
     listMachines: async () => {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_DIRECTORY_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
@@ -215,7 +208,6 @@ export const makeAccountClient = (opts: {
     },
     reset: () => {
       access = undefined;
-      id = undefined;
     },
   };
 };

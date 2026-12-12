@@ -1,0 +1,36 @@
+{
+  "kinds": [
+    "pdf",
+    "text",
+    "text",
+    "file"
+  ],
+  "icons": [
+    "filePdf",
+    "fileData",
+    "fileText",
+    "fileZip"
+  ],
+  "stored": [
+    {
+      "kind": "pdf",
+      "mime": "application/pdf",
+      "size": 295
+    },
+    {
+      "kind": "file",
+      "mime": "application/zip",
+      "size": 74
+    },
+    {
+      "kind": "text",
+      "mime": "application/json",
+      "size": 45
+    },
+    {
+      "kind": "text",
+      "mime": "text/plain",
+      "size": 2145024
+    }
+  ]
+}

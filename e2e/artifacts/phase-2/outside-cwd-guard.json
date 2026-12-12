@@ -1,7 +1,0 @@
-{
-  "fixturePath": "../outside.txt",
-  "mode": "Auto",
-  "reason": "Writes outside the project: <tmp>/aftermath-repo-kHrEIA/outside.txt",
-  "approveOffered": true,
-  "approveAlwaysOffered": false
-}

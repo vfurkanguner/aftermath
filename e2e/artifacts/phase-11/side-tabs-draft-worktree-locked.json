@@ -1,5 +1,0 @@
-{
-  "lockedWhileTerminal": true,
-  "tooltip": "Close this chat's side panel terminals first: they run in the project folder",
-  "unlockedAfterClose": true
-}

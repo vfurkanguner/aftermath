@@ -1,8 +1,0 @@
-{
-  "noToken": 401,
-  "noTokenDevice": 401,
-  "foreignOrigin": 401,
-  "foreignHost": 401,
-  "coldLink": 503,
-  "hostConnections": 0
-}

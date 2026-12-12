@@ -1,11 +1,11 @@
 {
-  "serverPid": 50007,
-  "port": 65174,
+  "serverPid": 93655,
+  "port": 50510,
   "listeningBefore": [
-    "Electron  50007  <user>   36u  IPv4 0x10ea3ea9a0910c42      0t0  TCP 127.0.0.1:65174 (LISTEN)",
-    "Electron  50007  <user>   40u  IPv6 0xd758f6623d6981d4      0t0  TCP [::1]:65174 (LISTEN)"
+    "Electron  93655  <user>   38u  IPv4 0x913474e96274d4bc      0t0  TCP 127.0.0.1:50510 (LISTEN)",
+    "Electron  93655  <user>   42u  IPv6 0xc27f393e99874ac8      0t0  TCP [::1]:50510 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 60,
+  "goneWithinMs": 68,
   "listeningAfter": []
 }

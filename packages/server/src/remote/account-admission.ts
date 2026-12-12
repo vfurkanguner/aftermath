@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_IOS_CLIENT, DEVICE_ID_BITS, type DeviceKeyAlg, type MachineKind, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
+import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_IOS_CLIENT, HOST_TOKEN_AUDIENCE_PREFIX, HOST_TOKEN_TYP, DEVICE_ID_BITS, type DeviceKeyAlg, type MachineKind, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
-import { type Invalid, type VerifiedAccount, verifyAccountIdToken } from "./account-verify.js";
+import { hostTokenNonce, type Invalid, type VerifiedAccount, verifyAccountIdToken } from "./account-verify.js";
 import { derivePushKey, makePushKex } from "./sas.js";
 
 /*
@@ -27,7 +27,7 @@ import { derivePushKey, makePushKex } from "./sas.js";
  *
  * Cloud 2 (direct connections): a **Mac** is admitted the same way by a cloud host or an own server,
  * over its public endpoint: `keyAlg: "ed25519"` with a 32-byte `devicePub` (its Ed25519 signing key
- * for this host), its ID token for `aftermath-desktop`, `deviceKind` `mac`. The reply also carries the
+ * for this host), its host admission token (`/host-token`: `aud` this host, `nonce` its Noise static), `deviceKind` `mac`. The reply also carries the
  * host's Ed25519 key, name and machine kind (`hostPub`, `hostName`, `machineKind`): authenticated by
  * the handshake (the client pinned the host's static from the account directory or the pair link),
  * so the client can keep an ordinary pairing row.
@@ -129,7 +129,7 @@ export interface AdmissionDeps {
   readonly notify?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
   readonly log: (line: string) => void;
   /** Tests: the token check (the Worker's JWKS otherwise). */
-  readonly verify?: ((token: string, discoveryUrl: string, clientId: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
+  readonly verify?: ((token: string, discoveryUrl: string, clientId: string, nonce?: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
 }
 
 export interface Admitted {
@@ -145,7 +145,9 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
   const kindOf = (request: Request): "mac" | "phone" => (request.keyAlg === "ed25519" ? "mac" : "phone");
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
   const verify =
-    deps.verify ?? ((token: string, discoveryUrl: string, clientId: string) => verifyAccountIdToken(token, { discoveryUrl, clientId }));
+    deps.verify ??
+    ((token: string, discoveryUrl: string, clientId: string, nonce?: string) =>
+      verifyAccountIdToken(token, { discoveryUrl, clientId, ...(nonce === undefined ? {} : { expectedNonce: nonce, typ: HOST_TOKEN_TYP }) }));
 
   const deny = (reason: Refusal, deviceName: string) =>
     withSql(
@@ -217,8 +219,14 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       const owner = connected ?? claimed;
       // A claim code is only for a server nobody owns yet.
       if (owner === undefined && (request.claim === undefined || deps.server === undefined)) return yield* deny("not-connected", request.deviceName);
-      const clientId = request.keyAlg === "ed25519" ? ACCOUNT_DESKTOP_CLIENT : ACCOUNT_IOS_CLIENT;
-      const verified = yield* verify(request.idToken, discoveryUrl, clientId).pipe(Effect.option);
+      const hostId = deps.hostId();
+      if (hostId === undefined) return yield* deny("no-host", request.deviceName);
+      // Cloud 2: a host with a direct endpoint admits only a token minted for it and for this very
+      // Noise static (`/host-token`): one it received can never be replayed at another host, nor
+      // with another key. A Mac's plain ID token is good for phones' Macs only (the LAN, unchanged).
+      const hostBound = deps.hostFacts !== undefined;
+      const clientId = hostBound ? `${HOST_TOKEN_AUDIENCE_PREFIX}${hostId}` : request.keyAlg === "ed25519" ? ACCOUNT_DESKTOP_CLIENT : ACCOUNT_IOS_CLIENT;
+      const verified = yield* verify(request.idToken, discoveryUrl, clientId, hostBound ? hostTokenNonce(noisePub) : undefined).pipe(Effect.option);
       if (verified._tag === "None") return yield* deny("invalid-token", request.deviceName);
       let account = owner;
       if (account === undefined) {
@@ -227,8 +235,6 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
         account = claimant;
       }
       if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
-      const hostId = deps.hostId();
-      if (hostId === undefined) return yield* deny("no-host", request.deviceName);
       const registered = yield* register(noisePub, request, account, hostId);
       if (registered.refused !== undefined) return yield* deny("removed", request.deviceName);
       const { deviceId, push } = registered;

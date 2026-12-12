@@ -1,9 +1,0 @@
-{
-  "outcomes": {
-    "relative": "turn-failed:sandbox-unavailable",
-    "empty": "turn-failed:sandbox-unavailable",
-    "too-long": "turn-failed:sandbox-unavailable",
-    "not-normalised": "turn-failed:sandbox-unavailable"
-  },
-  "optionsEchoed": false
-}

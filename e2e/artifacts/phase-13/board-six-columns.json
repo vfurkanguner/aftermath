@@ -5,38 +5,42 @@
     "in_progress",
     "review",
     "test",
+    "merge",
     "done"
   ],
   "labels": [
     "Backlog",
     "To do",
     "In progress",
-    "Review",
+    "Code Review",
     "Test (e2e)",
+    "Merge",
     "Done"
   ],
   "running": "Running 0 of 3",
   "sizes": {
     "wide": {
-      "overflow": 0,
+      "overflow": 604,
       "widths": [
-        181,
-        181,
-        181,
-        181,
-        181,
-        181
+        240,
+        240,
+        240,
+        240,
+        240,
+        240,
+        240
       ]
     },
     "window-min": {
-      "overflow": 0,
+      "overflow": 1084,
       "widths": [
-        181,
-        181,
-        181,
-        181,
-        181,
-        181
+        240,
+        240,
+        240,
+        240,
+        240,
+        240,
+        240
       ]
     }
   },

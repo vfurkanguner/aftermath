@@ -1,13 +1,15 @@
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { MACHINE_KINDS, type MachineKind, REMOTE_DIAL_TIMEOUT_MS } from "@aftermath/contracts";
-import { type DirectRoute, dialRoute, type RemoteRoute } from "../remote/dialer.js";
+import { dialRoute, type RemoteRoute } from "../remote/dialer.js";
 import { initiateWith, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
+import { hostTokenNonce } from "../remote/account-verify.js";
 
 /*
  * This Mac admitted by a cloud host or own server (Cloud 2): the client half of
  * `account-admission.ts`. A fresh Ed25519 device key is made for that host (its Noise static derived
- * from it, as for a paired Mac); message 1 carries this Mac's ID token, name, device key and (an own
+ * from it, as for a paired Mac); message 1 carries a host admission token minted for this host and
+ * this static (`/host-token`), this Mac's name, device key and (an own
  * server nobody claimed yet) the claim code, encrypted to the host static pinned from the account
  * directory or the pair link. Message 2 answers the device id and the host's Ed25519 key, name and
  * kind. The handshake authenticates the host: only the holder of the pinned static can answer. What
@@ -19,7 +21,8 @@ export interface AdmitRequest {
   /** The host's Noise static (base64url), from the directory or the pair link. */
   readonly hostNoisePub: string;
   readonly route: RemoteRoute;
-  readonly idToken: string;
+  /** The host admission token for this host and the given nonce (the SHA-256 of this Mac's new Noise static). */
+  readonly token: (nonce: string) => Promise<string | undefined>;
   readonly deviceName: string;
   readonly claim?: string | undefined;
   readonly timeoutMs?: number | undefined;
@@ -37,7 +40,7 @@ export interface Admitted {
 
 /** Why the admission did not finish: the route never answered, or the host dropped the handshake. */
 export class AdmitFailed extends Error {
-  constructor(readonly reason: "unreachable" | "refused" | "bad-key") {
+  constructor(readonly reason: "unreachable" | "refused" | "bad-key" | "no-token") {
     super(`admission ${reason}`);
   }
 }
@@ -63,8 +66,11 @@ export const admitToHost = async (r: AdmitRequest): Promise<Admitted> => {
   if (rs === undefined) throw new AdmitFailed("bad-key");
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const devicePub = (publicKey.export({ format: "jwk" }) as { x: string }).x;
+  const s = noiseStaticOf(privateKey);
+  const idToken = await r.token(hostTokenNonce(s.publicKey.toString("base64url")));
+  if (idToken === undefined) throw new AdmitFailed("no-token");
   const payload = Buffer.from(
-    JSON.stringify({ v: 1, keyAlg: "ed25519", idToken: r.idToken, deviceName: r.deviceName, devicePub, ...(r.claim === undefined ? {} : { claim: r.claim }) }),
+    JSON.stringify({ v: 1, keyAlg: "ed25519", idToken, deviceName: r.deviceName, devicePub, ...(r.claim === undefined ? {} : { claim: r.claim }) }),
     "utf8",
   );
   let socket;
@@ -76,7 +82,7 @@ export const admitToHost = async (r: AdmitRequest): Promise<Admitted> => {
   try {
     const { duplex, reply } = await initiateWith(socket, {
       prologue: noisePrologue(r.hostId),
-      s: noiseStaticOf(privateKey),
+      s,
       rs,
       timeoutMs: r.timeoutMs ?? REMOTE_DIAL_TIMEOUT_MS,
       payload,
@@ -91,15 +97,4 @@ export const admitToHost = async (r: AdmitRequest): Promise<Admitted> => {
     // host that is not the pinned one (it cannot answer message 1 at all).
     throw new AdmitFailed(e instanceof NoiseRefused ? "refused" : "unreachable");
   }
-};
-
-/** A direct route from a pair link's or directory's `host:port` (a bare host is port 443). */
-export const directRouteOf = (endpoint: string): DirectRoute | undefined => {
-  const text = endpoint.replace(/^wss?:\/\//, "").replace(/\/.*$/, "");
-  const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(text);
-  if (m === null) return undefined;
-  const address = m[1]!.replace(/^\[|\]$/g, "");
-  const port = m[2] === undefined ? 443 : Number(m[2]);
-  if (address === "" || !Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-  return { kind: "direct", address, port };
 };

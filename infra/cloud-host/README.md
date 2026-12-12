@@ -87,8 +87,12 @@ An own server never signs in. At start it prints a pair link
 (`aftermath://server?h=…&k=…&a=…&c=…`) and a one-time claim code (30 minutes; restart for a new
 one). On a Mac signed in to your account: Machines → Add a machine → Own server, paste the link.
 That Mac's account token plus the code binds the server to the account; your other Macs and phones
-are then admitted by their account alone. Admission always needs a valid account token
-(`AFTERMATH_AUTH_URL` must be set); per IP at most 30 new connections a minute and 16 open.
+are then admitted by their account alone. Admission always needs a host admission token
+from the auth Worker (`POST /host-token`: its audience is this host alone and it is bound to the
+connecting device's key, so a host that receives one cannot replay it elsewhere; deploy the Worker
+with that route first). `AFTERMATH_AUTH_URL` must be set. Per IP at most 30 new connections a
+minute and 16 open. When the server is signed in to the account, its directory row names
+`wss://<AFTERMATH_DIRECT_PUBLIC>/noise?kind=<kind>`, so the account's Macs list it and connect.
 
 Without the endpoint: `docker exec -it aftermath bash`, or `--network host` and an SSH tunnel
 (`ssh -L 4780:127.0.0.1:4780 <vm>`).

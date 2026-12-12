@@ -1,7 +1,0 @@
-{
-  "test": "scroll-kept-across-tab-switch",
-  "before": 123273,
-  "after": 123273,
-  "scrollHeight": 247120,
-  "budgetPx": 4
-}

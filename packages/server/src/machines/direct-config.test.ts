@@ -1,4 +1,5 @@
-import { parseServerPairLink, serverPairLinkText } from "@aftermath/contracts";
+import { directoryRouteText, parseDirectoryRoute, parseServerPairLink, serverPairLinkText } from "@aftermath/contracts";
+import { directoryRoutes } from "../remote/remote-service.js";
 import { describe, expect, test } from "vite-plus/test";
 import { directConfigOf } from "./direct-config.js";
 
@@ -41,5 +42,19 @@ describe("server pair links", () => {
     expect(parseServerPairLink(serverPairLinkText({ ...link, noisePub: "short" }))).toBeUndefined();
     expect(parseServerPairLink(serverPairLinkText({ ...link, code: "SHORT" }))).toBeUndefined();
     expect(parseServerPairLink(serverPairLinkText({ ...link, port: 0 }))).toBeUndefined();
+  });
+});
+
+describe("a direct host's directory row", () => {
+  const lan = () => ["127.0.0.1:52345"];
+  test("names the public wss endpoint and its kind, never the loopback LAN listener", () => {
+    const { direct } = directConfigOf({ AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: "box.example.com", AFTERMATH_MACHINE_KIND: "cloud" });
+    expect(directoryRoutes(direct, lan)).toEqual(["wss://box.example.com:443/noise?kind=cloud"]);
+    expect(directoryRoutes(undefined, lan)).toEqual(["127.0.0.1:52345"]);
+  });
+  test("parses back; a Mac's host:port is not a direct route", () => {
+    expect(parseDirectoryRoute(directoryRouteText({ address: "2001:db8::1", port: 9443, kind: "server" }))).toEqual({ address: "2001:db8::1", port: 9443, kind: "server" });
+    expect(parseDirectoryRoute("wss://box.example.com")).toEqual({ address: "box.example.com", port: 443, kind: "server" });
+    expect(parseDirectoryRoute("192.168.1.20:52345")).toBeUndefined();
   });
 });
