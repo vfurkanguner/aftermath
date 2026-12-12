@@ -2,7 +2,10 @@ import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext }
 import { Effect, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import { FakeAppServer } from "./fake-app-server.js";
-import { codexEnv, makeCodexAdapter } from "./index.js";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { API_KEY_ENV, apiKeyConfig, codexEnv, makeCodexAdapter } from "./index.js";
 
 const account: AccountContext = { id: "codex-default", kind: "codex", configDir: null };
 
@@ -223,15 +226,35 @@ describe("Codex adapter against a fake app-server", () => {
     expect(JSON.stringify(exit)).toContain("exited");
   });
 
-  test("an API-key account logs the app-server in with its key; a CLI-login account does not", async () => {
-    const server = happyTurn(new FakeAppServer()).on("account/login/start", () => ({ type: "apiKey" }));
-    const keyed = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {}, apiKey: async () => "sk-test" });
-    await collect(keyed.startTurn(ctxOf()));
-    expect(server.requests("account/login/start")[0]?.params).toEqual({ type: "apiKey", apiKey: "sk-test" });
+  test("an API key reaches Codex only in the app-server's env: never sent, never saved, cleared by a new child", async () => {
+    // A real CODEX_HOME: the adapter (and the fake, as a stand-in for Codex) must leave it empty.
+    const codexHome = mkdtempSync(join(tmpdir(), "codex-home-"));
+    try {
+      const keyedAccount: AccountContext = { ...account, configDir: codexHome };
+      let key: string | null = "sk-test-secret";
+      const server = happyTurn(new FakeAppServer()).on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId } }));
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" }, apiKey: async () => key });
+      await collect(adapter.startTurn(ctxOf({ account: keyedAccount })));
+      // No login request, and the key is in no message the adapter sent.
+      expect(server.requests("account/login/start")).toHaveLength(0);
+      expect(JSON.stringify(server.sent)).not.toContain("sk-test-secret");
+      // The child's env holds it, and the thread reads it through its own provider.
+      expect(server.spawns[0]?.env).toMatchObject({ [API_KEY_ENV]: "sk-test-secret", CODEX_HOME: codexHome });
+      const config = (server.requests("thread/start")[0]?.params as { config: Record<string, unknown> }).config;
+      expect(config).toMatchObject(apiKeyConfig);
+      expect(readdirSync(codexHome)).toEqual([]);
 
-    const cli = happyTurn(new FakeAppServer());
-    await collect(makeCodexAdapter({ spawnServer: cli.spawn, baseEnv: {}, apiKey: async () => null }).startTurn(ctxOf()));
-    expect(cli.requests("account/login/start")).toHaveLength(0);
+      // Cleared: the next turn runs on a fresh child without it, the CLI login's provider again.
+      key = null;
+      await collect(adapter.startTurn(ctxOf({ account: keyedAccount, turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+      expect(server.spawns).toHaveLength(2);
+      expect(server.spawns[1]?.env).not.toHaveProperty(API_KEY_ENV);
+      expect(server.requests("thread/start")).toHaveLength(1);
+      expect((server.requests("thread/resume")[0]?.params as { config?: Record<string, unknown> }).config ?? {}).not.toHaveProperty("model_provider");
+      expect(readdirSync(codexHome)).toEqual([]);
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
   });
 
   test("plan mode and review turns read only (their read denies kept); an unsandboxed thread has full access", async () => {
@@ -261,6 +284,13 @@ describe("Codex adapter against a fake app-server", () => {
     const keyed = new FakeAppServer().on("account/read", () => ({ account: { type: "apiKey" } }));
     const report = await Effect.runPromise(makeCodexAdapter({ spawnServer: keyed.spawn, baseEnv: {} }).planUsage!(account));
     expect(report).toEqual({ available: false, windows: [], extraUsage: null });
+    // A key set in Aftermath: said without starting Codex at all.
+    const aftermathKey = new FakeAppServer();
+    const keyedReport = await Effect.runPromise(
+      makeCodexAdapter({ spawnServer: aftermathKey.spawn, baseEnv: {}, apiKey: async () => "sk-x" }).planUsage!(account),
+    );
+    expect(keyedReport).toEqual({ available: false, windows: [], extraUsage: null });
+    expect(aftermathKey.spawns).toHaveLength(0);
 
     const plan = new FakeAppServer()
       .on("account/read", () => ({ account: { type: "chatgpt", planType: "plus" } }))

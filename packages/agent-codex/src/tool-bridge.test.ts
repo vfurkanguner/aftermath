@@ -123,4 +123,39 @@ describe("tool bridge: the turn's in-process tools as a loopback MCP server for 
     expect(toolResult).toEqual({ content: [{ type: "text", text: "cards in done" }], isError: false });
     adapter.closeAll?.();
   });
+
+  test("a later turn that brings tool servers gets them: a fresh child resumes the thread with the bridge", async () => {
+    const server = new FakeAppServer().on("thread/resume", (p) => ({ thread: { id: (p as { threadId: string }).threadId } }));
+    const done = () => ({ turn: { id: "codex-turn-1" } });
+    server.on("turn/start", () => {
+      setTimeout(() => server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-1", status: "completed" } }), 5);
+      return done();
+    });
+    const account: AccountContext = { id: "codex-default", kind: "codex", configDir: null };
+    const base: TurnContext = {
+      threadId: "t1",
+      turnId: "turn-a",
+      cwd: "/repo",
+      model: "default",
+      resumeSessionId: null,
+      usageBaseline: null,
+      input: { text: "hi", attachments: [] },
+      approve: () => Effect.succeed("allow" as const),
+      isOutsideCwd: () => false,
+      account,
+      sandbox: null,
+      agentEnv: {},
+    };
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    await Effect.runPromise(Stream.runCollect(adapter.startTurn(base)));
+    expect((server.requests("thread/start")[0]?.params as { config?: unknown }).config).toBeUndefined();
+    await Effect.runPromise(
+      Stream.runCollect(adapter.startTurn({ ...base, turnId: "turn-b", resumeSessionId: "codex-thread-1", turnToolServers: [board] })),
+    );
+    expect(server.spawns).toHaveLength(2);
+    const resumed = server.requests("thread/resume")[0]?.params as { threadId: string; config: { mcp_servers: Record<string, Entry> } };
+    expect(resumed.threadId).toBe("codex-thread-1");
+    expect(resumed.config.mcp_servers["aftermath-board"]?.url).toMatch(/\/mcp\/aftermath-board$/);
+    adapter.closeAll?.();
+  });
 });

@@ -4,9 +4,10 @@
  * Codex thread id is the thread's session id, so a restart resumes it with `thread/resume`).
  *
  * Credentials: the account's `CODEX_HOME` holds Codex's own login (`codex login`, run by the
- * account service in a terminal); Aftermath never reads it. An API-key account hands its key
- * (sealed by the server, given here per spawn) to the app-server with `account/login/start`; the
- * key is never logged or put in an event.
+ * account service in a terminal); Aftermath never reads it. An API-key account's key (sealed by
+ * the server, opened per spawn) reaches the app-server only in its env (`API_KEY_ENV`), read
+ * through a per-thread model provider (`apiKeyConfig`): Codex never writes it to `CODEX_HOME`, and
+ * the commands Codex runs do not inherit it. Never logged or put in an event or request.
  *
  * Tools: every Codex command and file change Codex wants approved comes to the server's gate
  * (`ctx.approve`), which decides by the thread's mode and rules as it does for Claude
@@ -14,7 +15,7 @@
  * per-thread permission profile (write roots, read denies).
  */
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type AccountContext,
   type AccountRecipe,
@@ -229,6 +230,33 @@ export const turnInput = (ctx: Pick<TurnContext, "input">): ReadonlyArray<UserIn
 };
 
 /**
+ * The env variable an API-key account's key reaches the app-server in. Named only by the model
+ * provider below; Codex's command env leaves it out (`shell_environment_policy.exclude`, beside
+ * Codex's own default exclusion of `*KEY*` names).
+ */
+export const API_KEY_ENV = "AFTERMATH_OPENAI_API_KEY";
+const API_KEY_PROVIDER = "aftermath-openai";
+
+/**
+ * An API-key account's thread config: OpenAI's Responses API as a model provider whose key Codex
+ * reads from `API_KEY_ENV` at each request. Unlike `account/login/start` (which saves the key in
+ * `CODEX_HOME/auth.json`, the owner's own `~/.codex` for the default account), nothing is written:
+ * clearing the key in Aftermath is the end of it, and the CLI's own login is untouched.
+ */
+export const apiKeyConfig: Readonly<Record<string, unknown>> = {
+  model_provider: API_KEY_PROVIDER,
+  model_providers: {
+    [API_KEY_PROVIDER]: {
+      name: "OpenAI (API key in Aftermath)",
+      base_url: "https://api.openai.com/v1",
+      env_key: API_KEY_ENV,
+      wire_api: "responses",
+    },
+  },
+  shell_environment_policy: { exclude: [API_KEY_ENV] },
+};
+
+/**
  * Turn-scoped stdio MCP servers and the bridged in-process tool servers (`bridged`: their
  * `mcp_servers` entries, from `ToolBridge.config`) as Codex `mcp_servers` config.
  */
@@ -240,10 +268,15 @@ const mcpConfig = (ctx: TurnContext, bridged: Record<string, unknown>): Record<s
   return Object.keys(servers).length === 0 ? undefined : { mcp_servers: servers };
 };
 
-export const threadParams = (ctx: TurnContext, bridged: Record<string, unknown> = {}): ThreadStartParams => {
+export const threadParams = (
+  ctx: TurnContext,
+  bridged: Record<string, unknown> = {},
+  apiKey = false,
+): ThreadStartParams => {
   const policy = codexPolicy(ctx);
   const mcp = mcpConfig(ctx, bridged);
-  const config = mcp === undefined && policy.profile === undefined ? undefined : { ...policy.profile, ...mcp };
+  const parts = { ...policy.profile, ...mcp, ...(apiKey ? apiKeyConfig : {}) };
+  const config = Object.keys(parts).length === 0 ? undefined : parts;
   const developer = [
     ctx.planMode === true
       ? "You are in plan mode: read and plan only, change nothing, and end with your plan for the user to approve."
@@ -267,7 +300,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const spawnServer = opts.spawnServer ?? defaultSpawn;
   const baseEnv = opts.baseEnv ?? process.env;
 
-  const connect = async (account: AccountContext, cwd: string, env: Record<string, string>, threadId: string | null) => {
+  const connect = async (cwd: string, env: Record<string, string>, threadId: string | null) => {
     const child = spawnServer({ cwd, env });
     if (child.pid !== undefined && threadId !== null) {
       const pid = child.pid;
@@ -279,8 +312,6 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       clientInfo: { name: CLIENT_NAME, title: CLIENT_TITLE, version: opts.version ?? "0.0.0" },
     });
     client.notify("initialized");
-    const key = opts.apiKey === undefined ? null : await opts.apiKey(account);
-    if (key !== null) await client.request("account/login/start", { type: "apiKey", apiKey: key });
     // The picker's catalog: read once, from the first connection that answers (never blocks).
     if (models === null) {
       models = "loading";
@@ -366,16 +397,24 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     const feed = new Feed<AgentEvent>();
     const started = Date.now();
     void (async () => {
-      const env = codexEnv(ctx, baseEnv);
-      const envKey = JSON.stringify(env);
+      const key = opts.apiKey === undefined ? null : await opts.apiKey(ctx.account);
+      const env = { ...codexEnv(ctx, baseEnv), ...(key === null ? {} : { [API_KEY_ENV]: key }) };
+      const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
+      // The key itself is not part of the comparison string: only a digest of it.
+      const envKey = JSON.stringify({
+        env: { ...env, ...(key === null ? {} : { [API_KEY_ENV]: createHash("sha256").update(key).digest("hex") }) },
+        tools: toolNames,
+      });
       let session = sessions.get(ctx.threadId);
-      // A changed account or env (sandbox switched, account moved) starts a fresh child.
+      // A changed account, env (sandbox switched, account moved, key set or cleared) or set of
+      // turn tool servers starts a fresh child: the thread is then resumed with that config (its
+      // bridge in `mcp_servers`, its key's provider), which Codex reads only at thread start.
       if (session !== undefined && (session.accountId !== ctx.account.id || session.envKey !== envKey || session.client.closed)) {
         closeSession(ctx.threadId);
         session = undefined;
       }
       if (session === undefined) {
-        const client = await connect(ctx.account, ctx.cwd, env, ctx.threadId);
+        const client = await connect(ctx.cwd, env, ctx.threadId);
         const mcpItems = new Map<string, string[]>();
         // Every call runs the running turn's tool, after that turn's gate allowed it.
         let holder: Session | undefined;
@@ -393,7 +432,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       }
       const s = session;
       const bridged = s.bridge === null ? {} : s.bridge.config((ctx.turnToolServers ?? []).map((t) => t.name));
-      const params = threadParams(ctx, bridged);
+      const params = threadParams(ctx, bridged, key !== null);
       if (s.codexThreadId === null) {
         if (ctx.resumeSessionId !== null) {
           try {
@@ -483,8 +522,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const planUsage = (account: AccountContext): Effect.Effect<PlanUsageReport, AgentError> =>
     Effect.tryPromise({
       try: async () => {
+        // An API key has no plan limits: said without starting Codex.
+        if (opts.apiKey !== undefined && (await opts.apiKey(account)) !== null) {
+          return { available: false, windows: [], extraUsage: null } satisfies PlanUsageReport;
+        }
         const env = codexEnv({ account, agentEnv: {} }, baseEnv);
-        const client = await connect(account, process.cwd(), env, null);
+        const client = await connect(process.cwd(), env, null);
         try {
           const read = await client.request<{ account?: CodexAccount }>("account/read", {});
           if (read?.account === null || read?.account?.type !== "chatgpt") {
