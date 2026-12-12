@@ -28,6 +28,7 @@ import { createReporter } from "./helpers/report";
  *    asks the computer-use helper (its own macOS identity) for its permissions, never Aftermath's
  *    main; and a child process of Aftermath (as an agent's Bash) can do no more than before: its own
  *    Screen Recording and Accessibility, read by the device helper's `--tcc-probe`, are unchanged.
+ *    Never skipped: both this and the next test need `pnpm build:device-helper` to have run.
  *  - computer-use-app-refuses-other-callers (review rounds 4-5): a command the server itself spawns
  *    (as for an MCP server from a repo's .mcp.json) that `exec`s the real "Aftermath Computer Use"
  *    launcher, fd 3 on another server pipe, gets no request through the handshake: refused ("caller").
@@ -234,7 +235,8 @@ test("computer-stop-halts", async () => {
 });
 
 test("computer-permissions-belong-to-helper", async () => {
-  test.skip(!existsSync(TCC_PROBE), "needs the device helper build (pnpm build:device-helper) for its --tcc-probe");
+  // Never skipped (review): the probe is the device helper's own build (pnpm build:device-helper).
+  expect(existsSync(TCC_PROBE), `${TCC_PROBE} is missing: run pnpm build:device-helper`).toBe(true);
   // Every way Aftermath's main could ask macOS for these permissions, counted from now on.
   await launched!.app.evaluate(({ systemPreferences, desktopCapturer }) => {
     const g = globalThis as unknown as { __tccAsks: string[] };
