@@ -26,7 +26,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { card, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, setResumeAfterRestart, startToast, workspace } from "./helpers/board";
+import { card, diag, dragCard, git, makeBoardRepo, rpcCard, rpcMove, setResumeAfterRestart, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { addProject, serverPid } from "./helpers/project";
 import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -909,6 +909,91 @@ test("test-run-mcp-only-this-turn", async () => {
     testTurnDigestMatchesTelemetryOffConfig: true,
     nextTurn: after.mcp?.names ?? [],
   });
+});
+
+/**
+ * Harness card 2026-12-12: a project with no e2e config runs its tests with the owner's E2E
+ * command only (Aftermath's own project). Its test-writing turn used to get `pnpm exec e2e mcp`,
+ * which exited at start ("Connection closed"). It now gets no e2e server, and its prompt neither
+ * says one is attached nor asks the agent to report one missing.
+ */
+const COMMAND_ONLY_REPORT = `// E2E command stand-in suite (written by the spec): one passing test.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+writeFileSync(join(output, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 10, results: [
+    { titlePath: ["the page opens"], file: "tests/app.e2e.ts", status: "passed", attempts: [{}] },
+  ], summary: { selected: 1, passed: 1, failed: 0, flaky: 0 } },
+}));
+process.exit(0);
+`;
+const makeCommandOnlyRepo = (): string => {
+  const repo = makeBoardRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "command-report.mjs"), COMMAND_ONLY_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "e2e command");
+  return repo;
+};
+
+test("test-run-no-config-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeCommandOnlyRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  // No e2e.config in the repo: the owner's E2E command is the whole setup. The turn always runs
+  // (the suite outside the sandbox, as Aftermath's own project has it).
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options no config");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options no config", "done", TEST_RUN_MS);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-no-config-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
+/**
+ * Harness card 2026-12-12 (second batch): a project with an e2e config but no `e2e` CLI installed
+ * in its worktree (card worktrees get no install) was still handed the package manager's exec of
+ * `e2e mcp`, which exited at start the same way. It now gets no e2e server either.
+ */
+test("test-run-config-without-cli-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    writeFileSync(join(repo, "e2e.config.ts"), "export default {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "e2e config, no CLI installed");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options config no cli");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options config no cli", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(true);
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-config-without-cli-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
 });
 
 test("test-run-settings-rows", async () => {

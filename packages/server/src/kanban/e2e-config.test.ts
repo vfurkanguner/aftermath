@@ -1,0 +1,78 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { afterEach, expect, test } from "vite-plus/test";
+import { detectConfig, e2eMcpServer, LOCAL_E2E_BIN } from "./e2e-config.js";
+import { testPrompt } from "./prompt.js";
+
+/*
+ * Harness card 2026-12-12: Test (e2e) turns of a project that runs its tests with its own E2E
+ * command (no e2e config, no `e2e` CLI: Aftermath's own project) were handed `pnpm exec e2e mcp`,
+ * which exited at start, so every turn reported "Connection closed".
+ */
+
+const dirs: string[] = [];
+const project = (files: Record<string, string>) => {
+  const dir = mkdtempSync(join(tmpdir(), "e2e-config-"));
+  dirs.push(dir);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const mcpOf = (dir: string) =>
+  Effect.runPromise(Effect.flatMap(detectConfig(dir), (config) => e2eMcpServer(dir, config)));
+
+test("a project with only an E2E command gets no e2e MCP server", async () => {
+  const dir = project({ "pnpm-lock.yaml": "" });
+  expect(await mcpOf(dir)).toBeNull();
+});
+
+/** Installs a stand-in `e2e` CLI at `dir`'s node_modules/.bin. */
+const installE2e = (dir: string) => {
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(dir, LOCAL_E2E_BIN), "#!/bin/sh\n");
+};
+
+test("a project with an e2e config gets its installed `e2e mcp` pinned to that config", async () => {
+  const dir = project({ "pnpm-lock.yaml": "", "e2e.config.ts": "export default {};" });
+  installE2e(dir);
+  expect(await mcpOf(dir)).toEqual({
+    type: "stdio",
+    command: join(dir, LOCAL_E2E_BIN),
+    args: ["mcp", "--config", join(dir, "e2e.config.ts")],
+    env: expect.any(Object),
+  });
+});
+
+/*
+ * Harness card 2026-12-12 (second report batch): a project with an e2e config whose worktree has
+ * no installed `e2e` CLI (card worktrees get no install) was still handed `pnpm exec e2e mcp`,
+ * which exits at start ("Connection closed") the same way.
+ */
+test("a project with an e2e config but no installed e2e CLI gets no e2e MCP server", async () => {
+  const dir = project({ "pnpm-lock.yaml": "", "e2e.config.ts": "export default {};" });
+  expect(await mcpOf(dir)).toBeNull();
+});
+
+test("an e2e project folder inside the worktree finds the CLI installed at the worktree root", async () => {
+  const root = project({ "pnpm-lock.yaml": "" });
+  installE2e(root);
+  const dir = join(root, "web");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "e2e.config.ts"), "export default {};");
+  const mcp = await Effect.runPromise(Effect.flatMap(detectConfig(dir), (config) => e2eMcpServer(dir, config, root)));
+  expect(mcp).toMatchObject({ command: join(root, LOCAL_E2E_BIN), args: ["mcp", "--config", join(dir, "e2e.config.ts")] });
+});
+
+test("a test turn without the server is never told one is attached", () => {
+  const card = { title: "T", description: "D" };
+  expect(testPrompt(card)).toContain("The e2e MCP server is attached");
+  const without = testPrompt(card, [], false);
+  expect(without).not.toContain("The e2e MCP server is attached");
+  expect(without).not.toContain("does not connect");
+  expect(without).toContain("no e2e MCP server is attached");
+});
