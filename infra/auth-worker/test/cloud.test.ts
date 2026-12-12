@@ -434,10 +434,13 @@ describe("cloud teams: consent", () => {
     await t.create(t.ada, { name: "Team box", teamId: team.teamId });
     expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" })).status).toBe(202);
 
-    type Teams = { teams: { members: { accountId: string; email: string | null }[]; invited: { accountId: string }[] }[]; invites: { teamId: string; name: string }[] };
+    type Teams = {
+      teams: { members: { accountId: string; email: string | null }[]; invites: { accountId: string | null; email: string | null; role: string; status: string }[] }[];
+      invites: { teamId: string; name: string; role: string }[];
+    };
     let mine = (await (await t.api(t.ada, "/cloud/teams")).json()) as Teams;
     expect(mine.teams[0]!.members.map((m) => m.email)).toEqual(["ada@example.com"]);
-    expect(mine.teams[0]!.invited).toEqual([{ accountId: bob.id, role: "member" }]);
+    expect(mine.teams[0]!.invites).toEqual([expect.objectContaining({ accountId: bob.id, email: null, role: "member", status: "pending" })]);
     expect(JSON.stringify(mine)).not.toContain("bob@example.com");
     const beat = (await (await t.beat(t.controlToken(), { active: false })).json()) as { members: { accountId: string }[] };
     expect(beat.members.map((m) => m.accountId)).toEqual([t.ada.id]);
@@ -445,11 +448,11 @@ describe("cloud teams: consent", () => {
     expect(((await (await t.api(bob, "/cloud/hosts")).json()) as { hosts: unknown[] }).hosts).toEqual([]);
 
     const theirs = (await (await t.api(bob, "/cloud/teams")).json()) as Teams;
-    expect(theirs.invites).toEqual([{ teamId: team.teamId, name: "Lab", role: "member" }]);
+    expect(theirs.invites).toEqual([expect.objectContaining({ teamId: team.teamId, name: "Lab", role: "member", permissions: ["project.read", "project.write"] })]);
     expect((await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(200);
     mine = (await (await t.api(t.ada, "/cloud/teams")).json()) as Teams;
     expect(mine.teams[0]!.members.map((m) => m.email)).toEqual(["ada@example.com", "bob@example.com"]);
-    expect(mine.teams[0]!.invited).toEqual([]);
+    expect(mine.teams[0]!.invites.map((i) => i.status)).toEqual(["accepted"]);
   });
 
   it("an invite can be withdrawn before it is accepted", async () => {
