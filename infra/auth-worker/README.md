@@ -169,15 +169,17 @@ provider ids, team roles, host time and spend counters; never code, chats, keys 
 | `POST /cloud/hosts/<id>/sleep` | member+ | Stops it now; the disk is kept. |
 | `POST /cloud/hosts/<id>/snapshot` | owner/admin | A volume snapshot at the provider. |
 | `POST /cloud/hosts/<id>/update` | owner/admin | A running host restarts on `CLOUD_IMAGE`; a sleeping one gets it when it wakes. |
-| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, spend?: [{ accountId, model, usd }] }` about once a minute. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
+| `POST /cloud/host/heartbeat` | the host (control token) | `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }` about once a minute. `seq` (required with spend) grows with every report, e.g. the host's Unix milliseconds; a report whose `seq` is not above the last counted one adds no spend, so a resent report counts once. Answers `idleMinutes`, the accounts it admits (`members`), and `limitsReached`: the host starts no new runs for whom a reached limit covers until `resetsAt`. Health only. |
 | `GET /cloud/usage?teamId=&from=` | view | Host hours and model spend since `from` (default: this month) per host, member and model, and every limit with what was spent in its period. |
 | `PUT /cloud/limits` | owner/admin | `{ teamId?, accountId?, period: daily\|weekly\|monthly, usd }` (`usd: null` removes it). Without `accountId` the limit covers the whole owner; with it, one team member. UTC periods; ISO weeks. |
-| `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>` | members / owner, admin | Teams and roles (owner, admin, member, viewer). A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
+| `GET`, `POST /cloud/teams`; `PUT`, `DELETE /cloud/teams/<id>/members/<accountId>`; `POST /cloud/teams/<id>/join` | members / owner, admin / the invited account | Teams and roles (owner, admin, member, viewer). `PUT` on an account that is not a member only invites it (202); it joins by accepting (`/join`). Until then the team's hosts do not admit it and its email is not shown (`GET` lists it under `invited`, and the invited account sees it under `invites`). `DELETE` removes a member or withdraws an invite. A team keeps one owner; only an owner changes owners. Invites by email are phase 4. |
 
 Sleep and wake: the host reports `active` while a turn, a test or a schedule runs or a person is
 using it. After `idleMinutes` without activity the 5-minute cron (`*/5 * * * *`) stops it, unless
-it has a schedule due within 10 minutes (`nextWakeAt`); a sleeping host with a schedule due is
-started by the cron. Nothing else starts a sleeping host: listing it, reading it or a connection
+it has a schedule due within the next 10 minutes (`nextWakeAt`). A schedule time already past keeps
+nothing up: a host running it reports itself active, and one that went silent or cannot run it is
+put to sleep. A sleeping host is started by the cron only for a schedule that fell due after it
+went to sleep, so putting a host to sleep by hand sticks. Nothing else starts a sleeping host: listing it, reading it or a connection
 attempt never does (the provider adapter must turn the provider's own start-on-traffic off). A
 wake that does not report in within 10 minutes becomes `wake_failed`.
 

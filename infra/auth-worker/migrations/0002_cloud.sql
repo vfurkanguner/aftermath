@@ -18,6 +18,17 @@ CREATE TABLE team_members (
 );
 CREATE INDEX team_members_account ON team_members(account_id);
 
+-- An account invited to a team, not yet a member: it joins only by accepting (`/join`).
+CREATE TABLE team_invites (
+  team_id TEXT NOT NULL REFERENCES teams(id),
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  role TEXT NOT NULL,
+  invited_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (team_id, account_id)
+);
+CREATE INDEX team_invites_account ON team_invites(account_id);
+
 -- A cloud host: one VM and its volume at the provider, owned by an account or a team.
 -- state: waking (created or being started), running, asleep (stopped, disk kept), wake_failed,
 -- failed (creation failed), removing. `control_hash` is the SHA-256 of the host's control token
@@ -41,6 +52,8 @@ CREATE TABLE cloud_hosts (
   last_seen_at INTEGER,
   wake_at INTEGER,
   control_hash TEXT NOT NULL,
+  -- The `seq` of the last heartbeat whose spend was counted (a resent one is not counted again).
+  spend_seq INTEGER NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );

@@ -45,8 +45,12 @@ const world = async () => {
   const host = async (id: string, user: User = ada) => ((await (await api(user, `/cloud/hosts/${id}`)).json()) as { host: Host }).host;
   /** The control token the provider was given for the n-th created machine. */
   const controlToken = (n = 0) => [...fake.machines.values()][n]!.spec.secret.AFTERMATH_CONTROL_TOKEN!;
-  const beat = (token: string, body: unknown = { active: false }) =>
-    w.call("/cloud/host/heartbeat", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  /** A heartbeat; one carrying spend gets the next `seq` unless the test gives one. */
+  let seq = 0;
+  const beat = (token: string, body: Record<string, unknown> = { active: false }) => {
+    const sent = Array.isArray(body.spend) && body.spend.length > 0 && body.seq === undefined ? { ...body, seq: ++seq } : body;
+    return w.call("/cloud/host/heartbeat", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(sent) });
+  };
   const tick = () => cloudTick(w.env, fake.provider, w.nowS());
   return { w, fake, ada, signIn, api, create, host, controlToken, beat, tick };
 };
@@ -234,8 +238,11 @@ describe("cloud hosts: teams and roles", () => {
     const cy = await t.signIn("g-cy", "cy@example.com");
     const eve = await t.signIn("g-eve", "eve@example.com");
     const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
-    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" })).status).toBe(200);
-    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${cy.id}`, "PUT", { role: "viewer" })).status).toBe(200);
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" })).status).toBe(202);
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${cy.id}`, "PUT", { role: "viewer" })).status).toBe(202);
+    expect((await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(200);
+    expect((await t.api(cy, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(200);
+    expect((await t.api(eve, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(404);
     expect((await t.api(bob, `/cloud/teams/${team.teamId}/members/${eve.id}`, "PUT", { role: "member" })).status).toBe(403);
     expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/nobody-here`, "PUT", { role: "member" })).status).toBe(404);
 
@@ -296,6 +303,7 @@ describe("cloud hosts: usage and spend limits", () => {
     const bob = await t.signIn("g-bob", "bob@example.com");
     const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
     await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" });
+    await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST");
     const { host } = await t.create(t.ada, { name: "Team box", teamId: team.teamId });
 
     expect((await t.api(bob, "/cloud/limits", "PUT", { teamId: team.teamId, period: "daily", usd: 1 })).status).toBe(403);
@@ -337,5 +345,103 @@ describe("cloud hosts: usage and spend limits", () => {
     expect(periodOf("monthly", wed)).toEqual({ from: "2026-12-01", resetsAt: Date.UTC(2027, 0, 1) / 1000 });
     const sunday = Date.UTC(2026, 11, 13, 23, 59) / 1000;
     expect(periodOf("weekly", sunday).from).toBe("2026-12-07");
+  });
+
+  it("a resent heartbeat does not count its spend twice", async () => {
+    const t = await world();
+    await t.create();
+    const report = { active: true, seq: 1_700_000_000_000, spend: [{ accountId: t.ada.id, model: "claude-opus-5-5", usd: 3 }] };
+    expect((await t.beat(t.controlToken(), report)).status).toBe(200);
+    expect((await t.beat(t.controlToken(), report)).status).toBe(200);
+    expect((await t.beat(t.controlToken(), { ...report, seq: report.seq - 1 })).status).toBe(200);
+    expect((await t.beat(t.controlToken(), { active: true, seq: null, spend: report.spend })).status).toBe(400);
+    expect(((await (await t.api(t.ada, "/cloud/usage")).json()) as { total: { usd: number } }).total.usd).toBe(3);
+    expect((await t.beat(t.controlToken(), { ...report, seq: report.seq + 1 })).status).toBe(200);
+    expect(((await (await t.api(t.ada, "/cloud/usage")).json()) as { total: { usd: number } }).total.usd).toBe(6);
+  });
+});
+
+describe("cloud hosts: schedules never keep a host up for ever", () => {
+  it("a host whose reported schedule has passed and that went silent is put to sleep", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true, nextWakeAt: t.w.nowS() + 5 * 60 });
+    // The host hangs: no more heartbeats. Its schedule time passes; it still goes to sleep.
+    t.w.advance(31 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    // And the schedule that was already due when it went to sleep does not wake it.
+    t.w.advance(5 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+  });
+
+  it("a host that keeps reporting an overdue schedule (it cannot run it) still sleeps", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    const due = t.w.nowS() + 60;
+    await t.beat(t.controlToken(), { active: true, nextWakeAt: due });
+    for (let i = 0; i < 7; i++) {
+      t.w.advance(5 * 60);
+      await t.beat(t.controlToken(), { active: false, nextWakeAt: due });
+      await t.tick();
+    }
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+  });
+
+  it("putting a host to sleep by hand sticks even with a schedule due; a later schedule still wakes it", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await t.beat(t.controlToken(), { active: true, nextWakeAt: t.w.nowS() + 60 });
+    t.w.advance(120);
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST");
+    for (let i = 0; i < 3; i++) {
+      t.w.advance(5 * 60);
+      await t.tick();
+    }
+    expect((await t.host(host.hostId)).state).toBe("asleep");
+    expect(t.fake.calls.filter((c) => c.op === "start")).toEqual([]);
+
+    // A schedule reported for later (the host told us before it slept) wakes it when due.
+    await t.w.sqlite.prepare("UPDATE cloud_hosts SET wake_at = ? WHERE id = ?").run(t.w.nowS() + 3600, host.hostId);
+    t.w.advance(3600);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("waking");
+  });
+});
+
+describe("cloud teams: consent", () => {
+  it("adding an account only invites it: not admitted, no email shown, until it joins", async () => {
+    const t = await world();
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
+    await t.create(t.ada, { name: "Team box", teamId: team.teamId });
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "member" })).status).toBe(202);
+
+    type Teams = { teams: { members: { accountId: string; email: string | null }[]; invited: { accountId: string }[] }[]; invites: { teamId: string; name: string }[] };
+    let mine = (await (await t.api(t.ada, "/cloud/teams")).json()) as Teams;
+    expect(mine.teams[0]!.members.map((m) => m.email)).toEqual(["ada@example.com"]);
+    expect(mine.teams[0]!.invited).toEqual([{ accountId: bob.id, role: "member" }]);
+    expect(JSON.stringify(mine)).not.toContain("bob@example.com");
+    const beat = (await (await t.beat(t.controlToken(), { active: false })).json()) as { members: { accountId: string }[] };
+    expect(beat.members.map((m) => m.accountId)).toEqual([t.ada.id]);
+    expect((await t.api(bob, "/cloud/hosts")).status).toBe(200);
+    expect(((await (await t.api(bob, "/cloud/hosts")).json()) as { hosts: unknown[] }).hosts).toEqual([]);
+
+    const theirs = (await (await t.api(bob, "/cloud/teams")).json()) as Teams;
+    expect(theirs.invites).toEqual([{ teamId: team.teamId, name: "Lab", role: "member" }]);
+    expect((await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(200);
+    mine = (await (await t.api(t.ada, "/cloud/teams")).json()) as Teams;
+    expect(mine.teams[0]!.members.map((m) => m.email)).toEqual(["ada@example.com", "bob@example.com"]);
+    expect(mine.teams[0]!.invited).toEqual([]);
+  });
+
+  it("an invite can be withdrawn before it is accepted", async () => {
+    const t = await world();
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const team = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team;
+    await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "PUT", { role: "admin" });
+    expect((await t.api(t.ada, `/cloud/teams/${team.teamId}/members/${bob.id}`, "DELETE")).status).toBe(204);
+    expect((await t.api(bob, `/cloud/teams/${team.teamId}/join`, "POST")).status).toBe(404);
   });
 });

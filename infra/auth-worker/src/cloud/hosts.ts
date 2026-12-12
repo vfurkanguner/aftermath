@@ -293,7 +293,9 @@ const SPEND_USD_MAX = 10_000;
 
 /**
  * `POST /cloud/host/heartbeat` (the host, about once a minute, `Authorization: Bearer <control
- * token>`): `{ active, nextWakeAt?, spend?: [{ accountId, model, usd }] }`. Health only: whether
+ * token>`): `{ active, nextWakeAt?, seq?, spend?: [{ accountId, model, usd }] }`. `seq` grows with
+ * every report that carries spend (the host's Unix milliseconds will do); a report with a `seq` not
+ * above the last counted one adds no spend, so a resent report is not counted twice. Health only: whether
  * anything is happening and what its agents spent; never content. Answers what the host needs:
  * its idle policy, the accounts it admits, and the spend limits reached (no new runs for them).
  */
@@ -311,6 +313,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   if (nextWakeAt !== undefined && nextWakeAt !== null && (typeof nextWakeAt !== "number" || !Number.isInteger(nextWakeAt))) return badRequest("nextWakeAt is a Unix time or null");
   const spend = body.spend ?? [];
   if (!Array.isArray(spend) || spend.length > SPEND_MAX) return badRequest(`spend is a list (up to ${SPEND_MAX})`);
+  const seq = body.seq;
+  if (spend.length > 0 && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0)) return badRequest("seq (a positive integer that grows with every report) is required with spend");
   const owner: Owner = { kind: row.owner_kind, id: row.owner_id };
   const members = await membersOf(db, owner);
   const memberIds = new Set(members.map((m) => m.accountId));
@@ -334,18 +338,22 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
         .bind(owner.kind, owner.id, row.id, row.name, day, counted),
     );
   }
+  // Spend is counted once per report: each insert runs only while the host's last counted report is
+  // older than this one, and the batch then records this one (a resent report is a no-op).
   for (const s of spend as { accountId: string; model: string; usd: number }[]) {
     const micro = Math.round(s.usd * 1_000_000);
     if (micro === 0) continue;
     statements.push(
       db
         .prepare(
-          `INSERT INTO cloud_spend (owner_kind, owner_id, host_id, account_id, model, day, micro_usd) VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO cloud_spend (owner_kind, owner_id, host_id, account_id, model, day, micro_usd)
+           SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM cloud_hosts WHERE id = ? AND spend_seq < ?)
            ON CONFLICT (host_id, account_id, model, day) DO UPDATE SET micro_usd = micro_usd + excluded.micro_usd`,
         )
-        .bind(owner.kind, owner.id, row.id, s.accountId, s.model, day, micro),
+        .bind(owner.kind, owner.id, row.id, s.accountId, s.model, day, micro, row.id, seq),
     );
   }
+  if (spend.length > 0) statements.push(db.prepare("UPDATE cloud_hosts SET spend_seq = ? WHERE id = ? AND spend_seq < ?").bind(seq, row.id, seq));
   // A heartbeat means the host is up: waking (or asleep, if it was started at the provider) → running.
   const up = row.state === "running" || row.state === "waking" || row.state === "asleep" || row.state === "wake_failed";
   statements.push(
@@ -376,15 +384,24 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   if (provider === null) return;
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
+  // Only a schedule still ahead (within the grace) keeps an idle host up. One already past is no
+  // reason: a host running it reports itself active, and one that went silent or cannot run it
+  // (a limit reached) would otherwise run and bill for ever.
   const { results: idle } = await db
     .prepare(
-      `SELECT * FROM cloud_hosts WHERE state = 'running' AND last_active_at + idle_minutes * 60 <= ? AND (wake_at IS NULL OR wake_at > ?)`,
+      `SELECT * FROM cloud_hosts WHERE state = 'running' AND last_active_at + idle_minutes * 60 <= ?
+       AND (wake_at IS NULL OR wake_at <= ? OR wake_at > ?)`,
     )
-    .bind(nowS, nowS + SCHEDULE_GRACE_S)
+    .bind(nowS, nowS, nowS + SCHEDULE_GRACE_S)
     .all<HostRow>();
   for (const row of idle) await sleepRow(ctx, row, provider);
 
-  const { results: due } = await db.prepare("SELECT * FROM cloud_hosts WHERE state = 'asleep' AND wake_at IS NOT NULL AND wake_at <= ?").bind(nowS).all<HostRow>();
+  // A schedule wakes a host only when it falls due after the host went to sleep (`state_at`): one
+  // that was already due then (a person put it to sleep, or it went idle) does not undo that sleep.
+  const { results: due } = await db
+    .prepare("SELECT * FROM cloud_hosts WHERE state = 'asleep' AND wake_at IS NOT NULL AND wake_at > state_at AND wake_at <= ?")
+    .bind(nowS)
+    .all<HostRow>();
   for (const row of due) await wakeRow(ctx, row, provider);
 
   await db
