@@ -68,8 +68,8 @@ test("ds-color-every-theme", async () => {
           return { id: `${kind}:${el.dataset.hue}`, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
         });
       return {
-        hues: read('[data-testid^="ds-hue-"]', "hue"),
-        badges: read('[data-testid="ds-hue-badges"] [data-slot="badge"]', "badge"),
+        hues: read('[data-testid="ds-palette"] > [data-testid^="ds-hue-"]', "hue"),
+        badges: read('[data-testid="ds-badges"] [data-slot="badge"]', "badge"),
         tiles: read('[data-testid="ds-tinted-icons"] [data-slot="tinted-icon"]', "tile"),
         avatars: read('[data-testid="ds-avatars"] [data-slot="avatar"]', "avatar"),
       };

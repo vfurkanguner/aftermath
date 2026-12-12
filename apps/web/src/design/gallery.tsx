@@ -238,7 +238,7 @@ function ColorFoundation() {
           </div>
         ))}
       </div>
-      <div data-testid="ds-hue-badges" className="flex flex-wrap items-center gap-2">
+      <div data-testid="ds-badges" className="flex flex-wrap items-center gap-2">
         {HUES.map((hue) => (
           <Badge key={hue} hue={hue}>
             {hue}
