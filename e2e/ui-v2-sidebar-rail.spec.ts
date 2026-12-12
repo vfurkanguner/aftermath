@@ -1,0 +1,149 @@
+// Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
+// current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
+// (scripted agent), one chat waiting for approval.
+//  - rail-v2-layout: top to bottom the logo, the workspace tile (caret badge), All, a tile per
+//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, Machines, the bell and
+//    Settings. Hovering the workspace tile opens its menu with "Create an organization" and
+//    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
+//    every project back.
+//  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward and its row opens the
+//    chat.
+//  - rail-v2-themes: the rail in every theme.
+//
+// Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
+// interrupted before the app closes.
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { rawRpc } from "./helpers/observe";
+import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
+import { createReporter } from "./helpers/report";
+
+const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-rail");
+const tr = newTracker();
+const TURN_MS = 30_000;
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+const row = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+
+/** The demo workspace, launched; with `waiting`, one chat waiting for approval. */
+async function setup(waiting: boolean): Promise<{ page: Page; seed: DemoSeed; waitingId: string | null }> {
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  const seed = seedDemoWorkspace(h.dataDir, h.home);
+  const { page } = await launchTracked(tr, h);
+  await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
+  if (!waiting) return { page, seed, waitingId: null };
+  const t = await createThread(page, seed.projectIds.comet!, "Rail waiting chat", { permissionMode: "ask" });
+  await expect(row(page, t.id)).toBeVisible({ timeout: UI_MS });
+  await row(page, t.id).click();
+  const panel = page.locator(`[data-testid="chat-panel"][data-thread-id="${t.id}"]`);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await panel.getByTestId("composer-input").fill("ask approval demo");
+  await panel.getByTestId("composer-send").click();
+  await expect(row(page, t.id)).toHaveAttribute("data-status", "awaiting-approval", { timeout: TURN_MS });
+  return { page, seed, waitingId: t.id };
+}
+
+const topOf = async (l: Locator): Promise<number> => (await l.boundingBox())!.y;
+
+test("rail-v2-layout", async () => {
+  test.setTimeout(120_000);
+  const { page, seed } = await setup(false);
+  const rail = page.getByTestId("rail");
+  // Top to bottom, in the card's order.
+  const order = [
+    rail.getByTestId("rail-logo"),
+    rail.getByTestId("rail-workspace"),
+    rail.getByTestId("rail-all"),
+    rail.getByTestId("rail-project").first(),
+    rail.getByTestId("rail-add-project"),
+    rail.getByTestId("open-spotlight"),
+    rail.getByTestId("rail-skills"),
+    rail.getByTestId("rail-plugins"),
+    rail.getByTestId("open-scheduled"),
+    rail.getByTestId("open-machines"),
+    rail.getByTestId("rail-needs-you"),
+    rail.getByTestId("open-settings"),
+  ];
+  const ys: number[] = [];
+  for (const l of order) {
+    await expect(l).toBeVisible({ timeout: UI_MS });
+    ys.push(await topOf(l));
+  }
+  expect([...ys].sort((a, b) => a - b)).toEqual(ys);
+  // A tile per project, no local/cloud marker; the workspace tile carries its caret badge.
+  const projects = Object.values(seed.projectIds);
+  await expect(rail.getByTestId("rail-project")).toHaveCount(projects.length);
+  await expect(rail.getByTestId("rail-workspace-caret")).toBeVisible();
+  await screenshot(page, "rail-v2-layout", "rail");
+
+  // Hover opens the workspace menu.
+  await rail.getByTestId("rail-workspace").hover();
+  const menu = page.getByTestId("rail-workspace-menu");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  await expect(menu.getByTestId("rail-workspace-item")).toContainText(["Personal"]);
+  await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
+  await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
+  await screenshot(page, "rail-v2-layout", "workspace-menu");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden({ timeout: UI_MS });
+
+  // A project tile narrows the panel to that project; All brings every project back.
+  const comet = seed.projectIds.comet!;
+  await rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
+  await expect(page.getByTestId("project-group")).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("project-group")).toHaveAttribute("data-project-id", comet);
+  await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveAttribute("aria-pressed", "true");
+  await screenshot(page, "rail-v2-layout", "one-project");
+  await rail.getByTestId("rail-all").click();
+  await expect(page.getByTestId("project-group")).toHaveCount(projects.length, { timeout: UI_MS });
+  evidence("rail-v2-layout", { projects: projects.length, order: order.length });
+});
+
+test("rail-v2-bell", async () => {
+  test.setTimeout(150_000);
+  const { page, waitingId } = await setup(true);
+  try {
+    const bell = page.getByTestId("rail-needs-you");
+    await expect(bell).toHaveAttribute("data-count", "1", { timeout: UI_MS });
+    await expect(bell.getByTestId("rail-needs-you-count")).toHaveText("1");
+    // Open another place first, so opening the waiting chat is visible.
+    await page.getByTestId("open-usage").click();
+    await bell.click();
+    const pop = page.getByTestId("rail-needs-you-popover");
+    await expect(pop).toBeVisible({ timeout: UI_MS });
+    // Upward: the popover ends above the bell.
+    const popBox = (await pop.boundingBox())!;
+    const bellBox = (await bell.boundingBox())!;
+    expect(popBox.y + popBox.height).toBeLessThanOrEqual(bellBox.y + 1);
+    await screenshot(page, "rail-v2-bell", "popover");
+    await pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`).click();
+    await expect(pop).toBeHidden({ timeout: UI_MS });
+    await expect(row(page, waitingId!)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
+    evidence("rail-v2-bell", { needsYou: 1 });
+  } finally {
+    if (waitingId !== null) await rawRpc(page, "InterruptTurn", { threadId: waitingId }).catch(() => undefined);
+  }
+});
+
+test("rail-v2-themes", async () => {
+  test.setTimeout(120_000);
+  const { page } = await setup(false);
+  const rail = page.getByTestId("rail");
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    await expect(rail.getByTestId("rail-workspace")).toBeVisible();
+    await rail.screenshot({ path: test.info().outputPath(`rail-${theme.id}.png`) });
+  }
+  evidence("rail-v2-themes", { themes: DS_THEMES.length });
+});

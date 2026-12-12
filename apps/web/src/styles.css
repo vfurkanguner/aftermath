@@ -10,6 +10,8 @@
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   --sidebar-width: 260px;
+  /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
+  --rail-width: 56px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
   --tabs-strip-height: 36px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
@@ -195,6 +197,10 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
+  --workspace-tile-from: #4a4a4a;
+  --workspace-tile-to: #0a0a0a;
+  --workspace-tile-fg: #ffffff;
   /* Account avatars: calm fills, readable under white initials in both schemes. */
   --avatar-1: #3f9d5b;
   --avatar-2: #3b82c4;
@@ -549,6 +555,9 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-workspace-tile-from: var(--workspace-tile-from);
+  --color-workspace-tile-to: var(--workspace-tile-to);
+  --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-avatar-fg: var(--avatar-fg);
   --color-knob: var(--knob);
   --color-terminal-bg: var(--terminal-bg);
