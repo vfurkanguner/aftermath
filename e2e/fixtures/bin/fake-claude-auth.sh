@@ -5,6 +5,7 @@
 # an account terminal. Exits with the number in $CLAUDE_CONFIG_DIR/.fake-status, or 1.
 # `auth status` with $CLAUDE_CONFIG_DIR/.fake-identity present prints that file instead (the
 # `--json` login the server reads as the account's identity).
+# The default account (no $CLAUDE_CONFIG_DIR: the CLI's own ~/.claude) reads $HOME/.claude/.fake-status.
 identity_file="$CLAUDE_CONFIG_DIR/.fake-identity"
 if [ "$1 $2" = "auth status" ] && [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$identity_file" ]; then
   cat "$identity_file"
@@ -20,5 +21,8 @@ echo "ENVKEYS-END"
 status_file="$CLAUDE_CONFIG_DIR/.fake-status"
 if [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$status_file" ]; then
   exit "$(cat "$status_file")"
+fi
+if [ -z "$CLAUDE_CONFIG_DIR" ] && [ -f "$HOME/.claude/.fake-status" ]; then
+  exit "$(cat "$HOME/.claude/.fake-status")"
 fi
 exit 1
