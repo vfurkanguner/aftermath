@@ -1,4 +1,5 @@
-import type { CardAttention, CardKind } from "@aftermath/contracts";
+import { type CardAttention, type CardKind, type CardPriority, DEFAULT_CARD_PRIORITY, priorityIndex } from "@aftermath/contracts";
+import { agedPriority } from "./card-fields.js";
 
 /*
  * The dispatcher's picker: which Todo cards start now, and why every other Todo card waits.
@@ -154,7 +155,14 @@ export interface DispatchTodo {
   readonly dependsOn: ReadonlyArray<string>;
   /** Created by an agent run already at the `agentRunDepth` limit. */
   readonly overDepth: boolean;
+  /** Card fields: the card's priority (absent: Medium) and when it last entered To do (aging). */
+  readonly priority?: CardPriority | undefined;
+  readonly waitingSinceMs?: number | null | undefined;
 }
+
+/** The priority a To do card is picked by: its own, raised one level after `PRIORITY_AGING_MS`. */
+export const pickPriority = (todo: Pick<DispatchTodo, "priority" | "waitingSinceMs">, nowMs: number): CardPriority =>
+  agedPriority(todo.priority ?? DEFAULT_CARD_PRIORITY, todo.waitingSinceMs ?? null, nowMs);
 
 export interface DispatchProject {
   readonly id: string;
@@ -205,27 +213,35 @@ const waitingFor = (todo: DispatchTodo, input: DispatchInput): TodoWaiting | nul
 };
 
 /**
- * Picks the Todo cards to start. Within a project, rank order; across projects, turns — the
- * project dispatched longest ago (never = longest) first, ties in input order — one card per turn
- * until the slots run out or nothing is left to start.
+ * Picks the Todo cards to start. Card fields: by priority first (`pickPriority`, aging included),
+ * then within a project rank order. Among the projects whose next ready card has the best priority
+ * left, turns — the project that took the fewest picks this pass, then the one dispatched longest
+ * ago (never = longest), ties in input order — one card per turn until the slots run out or
+ * nothing is left to start. With equal priorities this is the plain round-robin across projects.
  */
 export const pickNext = (input: DispatchInput): DispatchPick => {
   const waiting = new Map<string, TodoWaiting>();
-  const queues: Array<{ readonly order: number; readonly lastDispatchedAt: number | null; readonly ready: string[] }> =
-    [];
+  const queues: Array<{
+    readonly order: number;
+    readonly lastDispatchedAt: number | null;
+    readonly ready: Array<{ readonly id: string; readonly priority: number }>;
+    taken: number;
+  }> = [];
 
   input.projects.forEach((project, order) => {
     if (!project.autoPull) {
       for (const todo of project.todo) waiting.set(todo.id, { kind: "auto-pull-off" });
       return;
     }
-    const ready: string[] = [];
-    for (const todo of project.todo) {
+    const ready: Array<{ readonly id: string; readonly priority: number; readonly rank: number }> = [];
+    project.todo.forEach((todo, rank) => {
       const reason = waitingFor(todo, input);
-      if (reason === null) ready.push(todo.id);
+      if (reason === null) ready.push({ id: todo.id, priority: priorityIndex(pickPriority(todo, input.nowMs)), rank });
       else waiting.set(todo.id, reason);
-    }
-    if (ready.length > 0) queues.push({ order, lastDispatchedAt: project.lastDispatchedAt, ready });
+    });
+    // Priority, then rank (the input order). `sort` is stable, but the rank says it outright.
+    ready.sort((a, b) => a.priority - b.priority || a.rank - b.rank);
+    if (ready.length > 0) queues.push({ order, lastDispatchedAt: project.lastDispatchedAt, ready, taken: 0 });
   });
 
   queues.sort((a, b) => {
@@ -236,16 +252,22 @@ export const pickNext = (input: DispatchInput): DispatchPick => {
 
   const start: string[] = [];
   const slots = Math.max(0, Math.floor(input.freeSlots));
-  for (let round = 0; start.length < slots; round++) {
-    let took = false;
+  while (start.length < slots) {
+    let best: (typeof queues)[number] | null = null;
     for (const queue of queues) {
-      if (start.length >= slots) break;
-      const id = queue.ready[round];
-      if (id === undefined) continue;
-      start.push(id);
-      took = true;
+      const head = queue.ready[queue.taken];
+      if (head === undefined) continue;
+      if (best === null) {
+        best = queue;
+        continue;
+      }
+      const bestHead = best.ready[best.taken]!;
+      // Queues are in idle order: a later one wins only with a better head, or fewer picks.
+      if (head.priority < bestHead.priority || (head.priority === bestHead.priority && queue.taken < best.taken)) best = queue;
     }
-    if (!took) break;
+    if (best === null) break;
+    start.push(best.ready[best.taken]!.id);
+    best.taken += 1;
   }
 
   return { start, waiting };

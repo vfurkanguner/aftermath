@@ -39,6 +39,7 @@ import { BoardService } from "../kanban/board-service.js";
 import { GoalPlanner } from "../kanban/goal-planner.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
+import { riskRaisedLine } from "../kanban/risk-policy.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
@@ -174,6 +175,29 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("SetCardArchived"),
         ),
+      // Risk policy (owner only): the owner's raise of the card's level, read at its next step.
+      SetCardRisk: ({ cardId, raised }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const projectId = row.value.projectId;
+          yield* engine.withProject(
+            projectId,
+            Effect.gen(function* () {
+              const now = yield* Cards.get(cardId);
+              if (Option.isNone(now) || now.value.riskRaised === raised) return;
+              yield* Cards.setRiskRaised(cardId, raised);
+              yield* CardActivity.add(cardId, riskRaisedLine(raised));
+            }),
+          );
+          yield* engine.changed(projectId);
+          return yield* board.cardView(cardId);
+        }).pipe(Effect.provideContext(db), dbBoundary("SetCardRisk")),
+      // Card fields (owner only): the card's priority (Urgent included) and type.
+      SetCardFields: ({ cardId, priority, type }) =>
+        board
+          .setFields({ cardId, priority, type, by: "by the owner" })
+          .pipe(Effect.provideContext(db), dbBoundary("SetCardFields")),
       UndoStart: ({ cardId, runId }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => engine.undo(cardId, runId, actor)),

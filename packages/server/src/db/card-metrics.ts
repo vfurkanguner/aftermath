@@ -1,4 +1,4 @@
-import { BoardColumn, type BoardMetrics, CardMetrics } from "@aftermath/contracts";
+import { BoardColumn, type BoardMetrics, CardMetrics, CardPriority, CardType, RiskLevel } from "@aftermath/contracts";
 import { Cause, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -11,6 +11,11 @@ import {
   type MetricsRun,
   type MetricsTransition,
 } from "../kanban/metrics.js";
+import { outcomeMetrics } from "../kanban/outcomes.js";
+import { cardRiskOfRow } from "../kanban/risk-policy.js";
+import * as Outcomes from "./outcomes.js";
+import { PROBLEMS_LISTED_MAX } from "../kanban/problem-reports.js";
+import * as ProblemReports from "./problem-reports.js";
 
 /*
  * Metrics 1 (roadmap C4). Two tables:
@@ -111,6 +116,12 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const num = (v: unknown): number => (typeof v === "number" ? v : v === null || v === undefined ? 0 : Number(v));
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const isColumn = Schema.is(BoardColumn);
+const isRiskLevel = Schema.is(RiskLevel);
+const isPriority = Schema.is(CardPriority);
+const isCardType = Schema.is(CardType);
+/** Risk policy: the card's level from its row (null: never read nor raised). */
+const riskLevelOfRow = (risk: string | null, raised: string | null): RiskLevel | null =>
+  cardRiskOfRow({ risk, riskRaised: raised !== null && isRiskLevel(raised) ? raised : null })?.level ?? null;
 
 /** Which cards to read: one project's, or one card. Goals never run, so they have no metrics. */
 type Scope = { readonly projectId: string } | { readonly cardId: string };
@@ -128,7 +139,9 @@ const loadInputs = (scope: Scope) =>
   Effect.gen(function* () {
     const [cond, param] = where(scope);
     const cards = yield* query(
-      `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState
+      `SELECT c.id, c.title, c.column_id AS col, c.created_at AS createdAt, c.merge_state AS mergeState,
+         c.risk AS risk, c.risk_raised AS riskRaised,
+         COALESCE(c.priority, 'medium') AS priority, c.card_type AS cardType
        FROM cards c WHERE ${cond}`,
       [param],
     );
@@ -227,7 +240,16 @@ const loadInputs = (scope: Scope) =>
       if (!isColumn(c.col)) return [];
       return [
         {
-          card: { id, title: String(c.title), column: c.col, createdAt: String(c.createdAt), mergeState: str(c.mergeState) },
+          card: {
+            id,
+            title: String(c.title),
+            column: c.col,
+            createdAt: String(c.createdAt),
+            mergeState: str(c.mergeState),
+            risk: riskLevelOfRow(str(c.risk), str(c.riskRaised)),
+            ...(isPriority(c.priority) ? { priority: c.priority } : {}),
+            type: isCardType(c.cardType) ? c.cardType : null,
+          },
           transitions: transitionsOf.get(id) ?? [],
           runs: runsOf.get(id) ?? [],
           ownerLines: ownerOf.get(id) ?? [],
@@ -279,6 +301,21 @@ export const recordBeforeDelete = (cardId: string, projectId: string, now = Date
   );
 
 /**
+ * 2026-12-12 (outcome metrics): the project's outcomes in (since, until] (epoch ms; since null: no
+ * window): its red events, its findings, and `cards`' reverts.
+ */
+export const projectOutcomes = (projectId: string, cards: ReadonlyArray<CardMetrics>, since: number | null, until: number) =>
+  Effect.gen(function* () {
+    return outcomeMetrics({
+      findings: yield* Outcomes.listFindings(projectId),
+      events: yield* Outcomes.listMainRed(projectId),
+      cards,
+      since,
+      until,
+    });
+  });
+
+/**
  * The project's metrics at `now`: live rows for its cards (recording the finished ones), plus the
  * newest recorded row of each card that is gone; `since` (epoch ms) keeps the window's rows.
  */
@@ -304,12 +341,17 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
       ...live.filter((m) => inWindow(m, since)),
       ...[...gone.values()].filter((g) => inWindow(g.m, since, g.at)).map((g) => g.m),
     ].sort(byNewest);
+    // 2026-12-12: the window's outcomes (every card's revert counts by its own time, so all rows).
+    const outcomes = yield* projectOutcomes(projectId, [...live, ...[...gone.values()].map((g) => g.m)], since, now);
+    const sinceIso = since === null ? null : new Date(since).toISOString();
+    // 2026-12-12: the problems card agents reported in the window (`board_report_problem`).
+    const problems = yield* ProblemReports.list(projectId, sinceIso, PROBLEMS_LISTED_MAX);
     const result: BoardMetrics = {
       projectId,
-      since: since === null ? null : new Date(since).toISOString(),
+      since: sinceIso,
       at,
       cards,
-      aggregates: aggregateMetrics(cards),
+      aggregates: { ...aggregateMetrics(cards, outcomes), problems },
     };
     return result;
   }).pipe(Effect.orDie);

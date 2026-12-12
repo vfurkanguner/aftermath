@@ -136,6 +136,19 @@ describe("needsYouOf: the strip's row per attention kind", () => {
     expect(needsYouOf(boardCard({ column: "merge", badge: "running", merge: merge({ state: "conflict" }) }))).toBeNull();
   });
 
+  test("risk policy: a strict change held in Merge needs your approval; an unheld or queued one does not", () => {
+    const risk = { level: "strict" as const, computed: "strict" as const, reasons: [], raised: null, ownerApproval: true };
+    expect(needsYouOf(boardCard({ column: "merge", merge: null, risk }))).toEqual({
+      kind: "merge",
+      reason: "Strict change: needs your approval to merge",
+      action: "merge",
+      actionLabel: "Approve & merge",
+    });
+    expect(needsYouOf(boardCard({ column: "merge", merge: null, risk: { ...risk, ownerApproval: false } }))).toBeNull();
+    expect(needsYouOf(boardCard({ column: "merge", merge: merge({ state: "queued" }), risk }))).toBeNull();
+    expect(needsYouOf(boardCard({ column: "test", merge: null, risk }))).toBeNull();
+  });
+
   test("every kind is reachable", () => {
     const seen = new Set(rows.map((r) => r[2]));
     seen.add("merge");
@@ -199,5 +212,17 @@ describe("findingRounds: a finding's state across rounds", () => {
       ],
     };
     expect(findingRounds(report)).toEqual(["new", "not-fixed", "not-fixed"]);
+  });
+});
+
+describe("card fields: Urgent cards sit at the top of Needs you", () => {
+  test("urgent rows first, the rest in board order", () => {
+    const cards = [
+      boardCard({ id: "a", badge: "failed" }),
+      boardCard({ id: "b", badge: "failed", priority: "urgent" }),
+      boardCard({ id: "c", badge: "interrupted" }),
+      boardCard({ id: "d", badge: "interrupted", priority: "urgent" }),
+    ];
+    expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "d", "a", "c"]);
   });
 });

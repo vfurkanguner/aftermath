@@ -40,7 +40,11 @@ export type NotifySettings = typeof NotifySettings.Type;
  * Goals 3: `goal-planned`: a goal's plan was applied automatically ("Approve goal plans
  * automatically"), under the needs-you switch.
  */
-export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned"] as const;
+/**
+ * Card fields (2026-12-12): `urgent-stalled`: an Urgent card is not moving (it waits in To do, or
+ * its run waits for a slot, a login or a rate limit), under the needs-you switch.
+ */
+export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned", "urgent-stalled"] as const;
 export type BoardNoticeKind = (typeof BOARD_NOTICE_KINDS)[number];
 
 /** Whether the owner's switches let a board notice of `kind` through (the master switch included). */

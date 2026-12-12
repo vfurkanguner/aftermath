@@ -22,6 +22,9 @@ import {
   type GoalPlanSummary,
   type BoardColumn,
   type CardBadge,
+  type CardRisk,
+  type CardPriority,
+  type CardType,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -111,6 +114,28 @@ import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
 import { syncGoalFollowUp } from "./follow-ups.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
+import { cardRiskOfRow } from "./risk-policy.js";
+import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+
+/** `BoardCard.risk`: present once the card's level was read or raised. */
+const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?: CardRisk } => {
+  const risk = cardRiskOfRow(card);
+  return risk === null ? {} : { risk };
+};
+
+/** Card fields on `BoardCard`: priority (always), aged priority, type and bug proof when set. */
+const fieldsOf = (
+  card: Pick<CardRow, "priority" | "cardType" | "bugProof">,
+  aged: CardPriority | null,
+): Pick<BoardCard, "priority" | "agedPriority" | "type" | "bugProof"> => {
+  const proof = card.cardType === "bug" ? parseStoredBugProof(card.bugProof) : null;
+  return {
+    priority: card.priority,
+    ...(aged !== null && aged !== card.priority ? { agedPriority: aged } : {}),
+    ...(card.cardType === null ? {} : { type: card.cardType }),
+    ...(proof === null ? {} : { bugProof: proof }),
+  };
+};
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -206,7 +231,23 @@ export interface BoardServiceShape {
      * `CardInvalid("goal-level" | "goal-full")`, nothing made. The caller has checked who may.
      */
     readonly parentId?: string | undefined;
+    /**
+     * Card fields: absent priority → `defaultPriority` (a goal's card takes its goal's); the caller
+     * has refused Urgent where it is not allowed (an agent's create). Absent type: not set.
+     */
+    readonly priority?: CardPriority | undefined;
+    readonly cardType?: CardType | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
+  /**
+   * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
+   * with an activity line naming who (`by`: "by the owner", "by Claude", …). Unchanged: nothing written.
+   */
+  readonly setFields: (p: {
+    readonly cardId: string;
+    readonly priority?: CardPriority | undefined;
+    readonly type?: CardType | null | undefined;
+    readonly by: string;
+  }) => Effect.Effect<BoardCard, CardNotFound>;
   readonly update: (p: {
     readonly cardId: string;
     readonly title?: string;
@@ -509,6 +550,8 @@ export const boardServiceLayer = (
           ? { attentionNote: attentionNote(card.lastError) }
           : {}),
         ...(harnessCard !== null ? { harnessCard } : {}),
+        ...riskField(card),
+        ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
         updatedAt: card.updatedAt,
       };
     };
@@ -932,9 +975,11 @@ export const boardServiceLayer = (
             return yield* Effect.fail(new CardInvalid({ reason: "column" }));
           }
           const parentId = p.parentId ?? null;
+          let parentPriority: CardPriority | null = null;
           if (parentId !== null) {
             const parent = yield* Cards.get(parentId).pipe(withDb);
             const found = Option.isSome(parent) && parent.value.projectId === p.projectId ? parent.value : null;
+            parentPriority = found?.priority ?? null;
             const refusal = placementRefusal({
               kind,
               parent: found ?? { kind: null, parentId: null },
@@ -973,6 +1018,8 @@ export const boardServiceLayer = (
                   ...(p.createdByTask === undefined ? {} : { createdByTask: p.createdByTask }),
                   ...(kind === null ? {} : { kind }),
                   parentId,
+                  priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
+                  ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -1149,6 +1196,35 @@ export const boardServiceLayer = (
         const card = yield* getCard(cardId);
         yield* Cards.setProgress(cardId, text).pipe(withDb);
         yield* engine.changed(card.projectId);
+      });
+
+    const setFields: BoardServiceShape["setFields"] = (p) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(p.cardId);
+        const changedAny = yield* engine.withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const card = yield* getCard(p.cardId);
+            let changedAny = false;
+            if (p.priority !== undefined && p.priority !== card.priority) {
+              yield* Cards.setPriority(card.id, p.priority).pipe(withDb);
+              yield* CardActivity.add(card.id, priorityLine(p.priority, p.by)).pipe(withDb);
+              changedAny = true;
+            }
+            if (p.type !== undefined && p.type !== card.cardType) {
+              yield* Cards.setCardType(card.id, p.type).pipe(withDb);
+              yield* CardActivity.add(card.id, typeLine(p.type, p.by)).pipe(withDb);
+              changedAny = true;
+            }
+            return changedAny;
+          }),
+        );
+        if (changedAny) {
+          yield* engine.changed(first.projectId);
+          // A higher priority may make a To do card the next to start.
+          if (first.column === "todo") yield* engine.requestDispatch();
+        }
+        return yield* cardView(p.cardId);
       });
 
     const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor, nonOwnerAuthor) =>
@@ -1716,6 +1792,7 @@ export const boardServiceLayer = (
       interruptTurn: engine.interruptWithStopIntent,
       setDependsOn,
       setProgress,
+      setFields,
       addImage,
       removeImage,
       removeWorktree: removeWorktree_,

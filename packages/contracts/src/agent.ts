@@ -235,6 +235,12 @@ export interface TurnContext {
    * scheduled chat's task setting. Absent: no cap.
    */
   readonly maxTurns?: number;
+  /**
+   * A board run's time limit (the watchdog's total for its kind) and how long the turn has run so
+   * far (the Mac's sleep left out, as the watchdog counts it). The adapter shows both to the agent
+   * while it works, so it can pace itself. Absent: the turn has no limit.
+   */
+  readonly timeLimit?: { readonly limitMs: number; readonly elapsedMs: () => number };
 }
 
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */

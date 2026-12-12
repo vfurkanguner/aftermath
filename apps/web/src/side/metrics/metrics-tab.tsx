@@ -9,12 +9,17 @@ import { Switch } from "@/components/ui/switch";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import {
   cardsBehind,
+  findingRows,
   loadMetrics,
   loadReports,
   METRICS_RANGE_LABELS,
   METRICS_RANGES,
   type MetricsRange,
   panelNumbers,
+  problemRows,
+  riskRows,
+  priorityRows,
+  bugRows,
   setReportTaskEnabled,
   stallRows,
 } from "@/data/board-metrics";
@@ -27,7 +32,7 @@ import { onTabClosed, type SideTab } from "../side-tabs-store";
  * Metrics 2 (roadmap C4): the side panel's Metrics tab: the current project's board numbers for
  * Today, 7 days or 30 days (first-pass yield, merged / reverted / stuck, waits from review approved
  * to test and to merged, test time by scope, $, rate-limit pauses, the top stall reasons), each
- * opening the list of cards behind it; and the daily report (its newest one, earlier ones, and the
+ * opening the list of cards behind it; first-pass yield and $ by risk level; and the daily report (its newest one, earlier ones, and the
  * switch of its scheduled task).
  */
 
@@ -69,6 +74,11 @@ function CardList({ cards, projectId }: { cards: readonly CardMetrics[]; project
 function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; onOpen: (key: string | null) => void }) {
   const numbers = panelNumbers(m);
   const stalls = stallRows(m);
+  const risks = riskRows(m);
+  const priorities = priorityRows(m);
+  const bugs = bugRows(m);
+  const findings = findingRows(m);
+  const problems = problemRows(m);
   const opened = open === null ? null : cardsBehind(m, open);
   const toggle = (key: string) => onOpen(open === key ? null : key);
   return (
@@ -96,6 +106,132 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
         <div className="rounded-lg border border-border">
           <CardList cards={opened} projectId={m.projectId} />
         </div>
+      )}
+      {risks.length === 0 ? null : (
+        <section aria-label="By risk level" data-testid="metrics-risk" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">By risk level</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Level</th>
+                <th className="px-2 py-1 text-right font-normal">Cards</th>
+                <th className="px-2 py-1 text-right font-normal">First pass</th>
+                <th className="px-2 py-1 text-right font-normal">Per finished card</th>
+              </tr>
+            </thead>
+            <tbody>
+              {risks.map((r) => (
+                <tr key={r.level} data-testid="metrics-risk-row" data-level={r.level} title={`${r.spent} spent`}>
+                  <td className="px-2 py-1 text-text">{r.label}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.cards}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.firstPass}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{r.perCard}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {priorities.length === 0 ? null : (
+        <section aria-label="Time to start by priority" data-testid="metrics-priority" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Time to start by priority</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Priority</th>
+                <th className="px-2 py-1 text-right font-normal">Cards</th>
+                <th className="px-2 py-1 text-right font-normal">Started</th>
+                <th className="px-2 py-1 text-right font-normal">Median wait</th>
+              </tr>
+            </thead>
+            <tbody>
+              {priorities.map((p) => (
+                <tr key={p.priority} data-testid="metrics-priority-row" data-priority={p.priority} title={`p90 ${p.p90}`}>
+                  <td className="px-2 py-1 text-text">{p.label}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.cards}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.started}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{p.median}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {bugs.length === 0 ? null : (
+        <section aria-label="Bugs" data-testid="metrics-bugs" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Bugs</h3>
+          <ul className="flex flex-col">
+            {bugs.map((b) => (
+              <li key={b.cardId} data-testid="metrics-bug" data-traced={b.causedBy.length > 0 ? "true" : "false"}>
+                <button
+                  type="button"
+                  title="Open the card"
+                  onClick={() => openCardTarget(b.cardId, m.projectId)}
+                  className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left text-ui-sm hover:bg-surface-2"
+                >
+                  <span className="min-w-0 truncate text-text">{b.title}</span>
+                  <span className="text-ui-xs text-text-muted">
+                    {b.causedBy.length === 0 ? "Cause not traced" : `Caused by ${b.causedBy.map((c) => `“${c.title}”`).join(", ")}`}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {findings.length === 0 ? null : (
+        <section aria-label="Review findings" data-testid="metrics-findings" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Review findings</h3>
+          <table className="w-full text-ui-sm">
+            <thead>
+              <tr className="text-left text-ui-xs text-text-muted">
+                <th className="px-2 py-1 font-normal">Severity</th>
+                <th className="px-2 py-1 text-right font-normal">Left open</th>
+                <th className="px-2 py-1 text-right font-normal">Follow-up</th>
+                <th className="px-2 py-1 text-right font-normal">Led to a change</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr
+                  key={f.severity}
+                  data-testid="metrics-finding-row"
+                  data-severity={f.severity}
+                  title={`${f.worked}${f.note > 0 ? ` · ${f.note} kept in the progress note` : ""}`}
+                >
+                  <td className="px-2 py-1 text-text">{f.severity}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.raised}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.followUp}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-text">{f.ledToChange}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      {problems.length === 0 ? null : (
+        <section aria-label="Harness problems" data-testid="metrics-problems" className="flex flex-col gap-1">
+          <h3 className="text-ui-sm font-medium text-text">Harness problems</h3>
+          <ul className="flex flex-col">
+            {problems.map((p) => (
+              <li key={p.id} data-testid="metrics-problem" data-kind={p.kind}>
+                <button
+                  type="button"
+                  title={`${p.meaning}: open the card`}
+                  onClick={() => openCardTarget(p.cardId, m.projectId)}
+                  className="flex w-full flex-col items-start gap-0.5 rounded-md px-2 py-1 text-left text-ui-sm hover:bg-surface-2"
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="shrink-0 rounded bg-surface-2 px-1 text-ui-xs text-text-muted">{p.kind}</span>
+                    <span className="min-w-0 flex-1 truncate text-text">{p.cardTitle}</span>
+                    <span className="shrink-0 text-ui-xs text-text-muted">{agoText(Date.parse(p.at), Date.parse(m.at))}</span>
+                  </span>
+                  <span className="line-clamp-2 text-ui-xs text-text-muted">{p.message}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <section aria-label="Top stall reasons" className="flex flex-col gap-1">
         <h3 className="text-ui-sm font-medium text-text">Top stall reasons</h3>

@@ -7,6 +7,8 @@ import { notesMigration } from "./notes-schema.js";
 import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
+import { outcomesMigration } from "./outcomes.js";
+import { problemReportsMigration } from "./problem-reports.js";
 import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -733,6 +735,33 @@ const runRetryMigration = Effect.gen(function* () {
  * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
  * Idempotent.
  */
+/**
+ * 0062 (risk policy, 2026-12-12): `cards.risk`, the level the project's risk policy gave the card's
+ * change at its last review's start (JSON `ChangeRisk`; NULL: never read), and `cards.risk_raised`,
+ * the owner's raise (`light`/`normal`/`strict`; NULL: none). Idempotent.
+ */
+const cardRiskMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "risk")) yield* sql`ALTER TABLE cards ADD COLUMN risk TEXT`;
+  if (!columns.some((c) => c.name === "risk_raised")) yield* sql`ALTER TABLE cards ADD COLUMN risk_raised TEXT`;
+});
+
+/**
+ * 0065 (card fields, 2026-12-12): `cards.priority` (`urgent`/`high`/`medium`/`low`/`none`; existing
+ * cards: Low for a follow-up card, else Medium), `cards.card_type` (`bug`/`feature`/`chore`; NULL:
+ * not set, the agent infers it at its next run) and `cards.bug_proof` (a bug card's regression test,
+ * JSON `BugProof`; NULL: none recorded). Idempotent.
+ */
+const cardFieldsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "priority")) yield* sql`ALTER TABLE cards ADD COLUMN priority TEXT`;
+  if (!columns.some((c) => c.name === "card_type")) yield* sql`ALTER TABLE cards ADD COLUMN card_type TEXT`;
+  if (!columns.some((c) => c.name === "bug_proof")) yield* sql`ALTER TABLE cards ADD COLUMN bug_proof TEXT`;
+  yield* sql`UPDATE cards SET priority = CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
+});
+
 const cardProgressMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
@@ -1315,4 +1344,8 @@ export const migrations = {
   "0059_board_reports": boardReportsMigration,
   "0060_card_prechecks": cardPrechecksMigration,
   "0061_auth_account": authAccountMigration,
+  "0062_card_risk": cardRiskMigration,
+  "0063_outcomes": outcomesMigration,
+  "0064_problem_reports": problemReportsMigration,
+  "0065_card_fields": cardFieldsMigration,
 };

@@ -2,6 +2,7 @@ import {
   type BoardCard,
   createdByCopy,
   NEEDS_YOU_KINDS,
+  priorityOf,
   roundsText,
   sandboxSkipsCopy,
   TESTS_PASSED_COPY,
@@ -18,6 +19,8 @@ import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, 
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
+import { riskChipText } from "./card-drawer/risk-view";
+import { PRIORITY_ICON, priorityTitle, showsPriority, TYPE_ICON, typeTitle } from "./card-drawer/fields-view";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -49,6 +52,7 @@ const WAITING_FOR_LOGIN = "Waiting for account login";
 export const dependsOnLabel = (n: number): string => `Depends on ${n} card${n === 1 ? "" : "s"}`;
 /** "Needs you": the rounds chip's tooltip. */
 export const roundsLabel = (used: number, max: number): string => `Automatic rounds used: ${used} of ${max}`;
+
 /** The badges that are a stored attention waiting for the owner: they carry the alert icon. */
 const NEEDS_YOU_BADGES: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
 
@@ -233,6 +237,25 @@ export const CardStatusRow = memo(function CardStatusRow({
       ),
     });
   }
+  // Risk policy: a light or strict card says so (normal is the default path: nothing to say).
+  const risk = card.risk;
+  if (risk !== undefined && risk.level !== "normal" && card.column !== "done") {
+    const text = riskChipText(risk.level);
+    segments.push({
+      key: "risk",
+      text,
+      node: (
+        <span
+          data-testid="card-risk"
+          data-level={risk.level}
+          title={risk.reasons.join("\n")}
+          className={cn(SEGMENT_CLASS, risk.level === "strict" ? "text-status-warning" : undefined)}
+        >
+          {text}
+        </span>
+      ),
+    });
+  }
   if (baseBehind !== null) {
     const text = baseBehindText(baseBehind, branch);
     segments.push({
@@ -299,10 +322,36 @@ function CardMeta({
   hideGoal: boolean;
 }) {
   const dependencyCount = card.dependsOn.length;
+  const priority = priorityOf(card);
   const rounds = card.rounds ?? 0;
   const agentTitle = [AGENT_LABEL[card.agent] ?? card.agent, card.model, card.branch].filter((x) => x !== null && x !== "").join(" · ");
   return (
     <div data-testid="card-meta" className="flex min-w-0 shrink-0 items-center gap-2">
+      {showsPriority(priority, card.agedPriority) ? (
+        <span
+          data-testid="card-priority"
+          data-priority={priority}
+          data-aged={card.agedPriority}
+          role="img"
+          aria-label={priorityTitle(priority, card.agedPriority)}
+          title={priorityTitle(priority, card.agedPriority)}
+          className={cn("inline-flex items-center", priority === "urgent" && "text-status-danger", priority === "high" && "text-text")}
+        >
+          <Icon name={PRIORITY_ICON[card.agedPriority ?? priority]} size="auto" className="size-3.5" aria-hidden="true" />
+        </span>
+      ) : null}
+      {card.type !== undefined ? (
+        <span
+          data-testid="card-type"
+          data-type={card.type}
+          role="img"
+          aria-label={typeTitle(card.type)}
+          title={typeTitle(card.type)}
+          className={cn("inline-flex items-center", card.type === "bug" && "text-status-danger")}
+        >
+          <Icon name={TYPE_ICON[card.type]} size="auto" className="size-3.5" aria-hidden="true" />
+        </span>
+      ) : null}
       {card.parentId !== undefined && !hideGoal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId} /> : null}
       {rounds > 0 && maxRounds > 0 ? (
         <span

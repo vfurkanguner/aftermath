@@ -106,7 +106,7 @@ test("parseReviewInput refuses a verdict its findings contradict", () => {
     "approve cannot leave a blocker or major finding open (a new one, or a previous one not fixed): use changes, or downgrade findings you accept.",
   );
   expect(VERDICT_CHANGES_WITHOUT_BLOCKERS).toBe(
-    "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness opens a follow-up card listing them.",
+    "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness puts the minor ones on a follow-up card and keeps the nits in the card's progress note.",
   );
   expect(VERDICT_APPROVE_EMPTY_DIFF).toBe("nothing to approve: the card has no changes since its base.");
 });

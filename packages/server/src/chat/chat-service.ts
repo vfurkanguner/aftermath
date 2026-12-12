@@ -429,6 +429,8 @@ export type TurnToolsProvider = (turn: {
 export type TurnPromptOptions = {
   readonly systemPromptAppend?: string;
   readonly disallowedTools?: ReadonlyArray<string>;
+  /** A board run's time limit (ms): the agent sees it, and the time spent, as it works. */
+  readonly timeLimitMs?: number;
 };
 
 /** See `ChatServiceShape.addTurnPrompt`. A provider that fails gives the turn nothing. */
@@ -785,16 +787,20 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const appends: string[] = [];
         const disallowed: string[] = [];
+        let timeLimitMs: number | undefined;
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
           );
           if (got.systemPromptAppend !== undefined && got.systemPromptAppend !== "") appends.push(got.systemPromptAppend);
           if (got.disallowedTools !== undefined) disallowed.push(...got.disallowedTools);
+          // The shortest limit wins (one provider sets it today: the board's watchdog).
+          if (got.timeLimitMs !== undefined && got.timeLimitMs > 0) timeLimitMs = Math.min(timeLimitMs ?? Infinity, got.timeLimitMs);
         }
         return {
           ...(appends.length === 0 ? {} : { systemPromptAppend: appends.join("\n\n") }),
           ...(disallowed.length === 0 ? {} : { disallowedTools: disallowed }),
+          ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
         } satisfies TurnPromptOptions;
       });
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
@@ -1349,7 +1355,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
-            const turnPrompt = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            const { timeLimitMs, ...turnPrompt } = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
@@ -1398,6 +1404,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(cardTurn ? { cardTurn: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
+              // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
+              ...(timeLimitMs === undefined
+                ? {}
+                : { timeLimit: { limitMs: timeLimitMs, elapsedMs: () => Math.max(0, Date.now() - turn.startedAtMs) } }),
             };
 
             /** This turn's tool inputs, by call: a view row keeps its call's. */

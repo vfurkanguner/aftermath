@@ -2,7 +2,7 @@ import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
-import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
+import { RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
 import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
@@ -26,8 +26,14 @@ const PNPM_HOME_DIR = "Library/pnpm";
  */
 export const PNPM_STORE_EXCEPTION = `${PNPM_HOME_DIR}/store`;
 
+/**
+ * Temp roots every shell command may write: the OS temp dir, and on macOS `/private/tmp` (what
+ * `/tmp` resolves to there). Linux has no `/private` (Cloud 1).
+ */
+export const tempWriteDirsFor = (platform: NodeJS.Platform, osTemp: string): ReadonlyArray<string> =>
+  platform === "darwin" ? [osTemp, "/private/tmp"] : [...new Set([osTemp, "/tmp"])];
 /** Temp roots every shell command may write. */
-export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;
+export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.platform, tmpdir());
 
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
@@ -56,7 +62,7 @@ export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
  * project root (`denyWrite`). Deeper ones (`sub/AGENTS.md`) are left to the approval gate and the
  * diff gates (`isRuleFile`): the sandbox takes fixed paths, not patterns.
  */
-const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows"] as const;
+const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows", RISK_POLICY_FILE] as const;
 
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
@@ -325,6 +331,18 @@ export const READ_DENIED_HOME_PATHS = [
 ] as const;
 
 /**
+ * Cloud 1: credentials that macOS keeps in the Keychain but Linux keeps in plain files. On Linux
+ * the CLI's login is `~/.claude/.credentials.json` (the default account's config dir is not read
+ * denied as a whole: its skills and plugins are read), and git's `store` helper writes
+ * `~/.git-credentials`. Every other account config dir is read denied whole already.
+ */
+export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials"] as const;
+
+/** `READ_DENIED_HOME_PATHS`, plus the Linux credential files on Linux; macOS is unchanged. */
+export const readDeniedHomePathsFor = (platform: NodeJS.Platform): ReadonlyArray<string> =>
+  platform === "linux" ? [...READ_DENIED_HOME_PATHS, ...LINUX_READ_DENIED_HOME_PATHS] : READ_DENIED_HOME_PATHS;
+
+/**
  * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) a sandboxed Bash must
  * still read. They sit inside a `denyRead` account config dir, so they are re-allowed
  * (`allowRead`). None holds a credential (those are the config dir's own files, which stay denied):
@@ -411,13 +429,16 @@ const inProjectClaudeConfig = (path: string): boolean =>
     .split(SEP)
     .some((segment) => PROJECT_CLAUDE_NAMES.has(segment));
 
-/** C0 §1: rule-file basenames, matched at any depth (case-folded). */
-const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md"]);
+/**
+ * C0 §1: rule-file basenames, matched at any depth (case-folded). The risk policy
+ * (`RISK_POLICY_FILE`, 2026-12-12) is one: it decides how much review a change gets.
+ */
+const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md", fold(RISK_POLICY_FILE)]);
 
 /**
  * C0 §1: a path (relative to a worktree or project root, `/`-separated as git spells it) that is a
  * rule file: inside a `.claude` directory or a `.mcp.json` at any depth, a `CLAUDE.md`,
- * `CLAUDE.local.md` or `AGENTS.md` at any depth, or under `.github/workflows`. Case-folded, as on
+ * `CLAUDE.local.md`, `AGENTS.md` or `.aftermath-risk.json` at any depth, or under `.github/workflows`. Case-folded, as on
  * a case-insensitive volume `.Claude/x` and `claude.md` are the same files. The one predicate
  * `chat/`, `sandbox/` and `kanban/` share.
  */
@@ -557,7 +578,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
-    withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+    withRealpaths([...readHomes.flatMap((h) => readDeniedHomePathsFor(process.platform).map((rel) => join(h, rel))), ...forbidden]),
   );
   const turnDir = input.turnConfigDir;
   // Only this thread's own attachment folder, never the attachments dir itself: since any file

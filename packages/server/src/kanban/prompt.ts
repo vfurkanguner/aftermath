@@ -1,4 +1,5 @@
 import {
+  type CardRisk,
   CONTINUE_PROMPT,
   PROGRESS_HEADING,
   PROGRESS_LAST_FAILED,
@@ -11,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
 import type { CardRow } from "../db/cards.js";
+import { reviewRiskSection } from "./risk-policy.js";
 
 /*
  * The text a card run sends. A first run sends the card itself; every later run on the same
@@ -27,8 +29,9 @@ const TITLE_DESCRIPTION_SEPARATOR = "\n\n";
 const TEST_INSTRUCTIONS = [
   "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, using the project's e2e setup (e2e.config.ts and its test files).",
   "The e2e MCP server is attached to this turn: open a session to drive the app and record the steps and locator assertions you then write into a test file.",
-  "Prefer locator assertions over agent steps. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
+  "Prefer locator assertions over agent steps: they check the same thing the same way on every run. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
   "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
+  "If the e2e MCP server does not connect or the app does not start, report it with board_report_problem and write the tests from the code.",
 ].join("\n");
 const SETUP_INSTRUCTIONS = [
   "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
@@ -84,29 +87,46 @@ export const setupPrompt = (card: Pick<CardRow, "title" | "description">): strin
 const reviewInstructions = (baseSha: string, followUp: boolean): string =>
   [
     "This card is in Code Review. Review the change made in this worktree for the card above.",
-    `Run \`git diff ${baseSha}\` (every committed and uncommitted change since the card's branch was made) and \`git status\` in this worktree, and read the full diff before deciding.`,
+    `The change is everything since the card's branch was made: \`git diff ${baseSha}\` shows its committed and uncommitted changes, and \`git status\` its new files. Base the verdict on the whole diff.`,
     "Editing tools are disabled for this turn, and a review that changes the worktree (a file, a commit, the index) is discarded: only read and run checks.",
+    PROBLEM_POLICY,
     `Report findings as a JSON array string: [{"file":"src/a.ts","line":12,"severity":"major","text":"what fails and how"}], severity one of blocker, major, minor, nit; file and line are optional; [] when there is nothing to report.`,
     ORIGIN_POLICY,
+    PRECISION_POLICY,
     followUp ? FOLLOW_UP_VERDICT_POLICY : VERDICT_POLICY,
     EVIDENCE_POLICY,
     "End by calling board_submit_review exactly once.",
   ].join("\n");
 
+/**
+ * 2026-12-12: a review that cannot check something because of its environment says so to the
+ * harness (`board_report_problem`), and still judges the diff on what it could check.
+ */
+export const PROBLEM_POLICY =
+  "If the environment keeps you from checking something (a tool, the browser or an MCP server will not start), report it with board_report_problem and judge the diff on what you could check.";
+
 /** 2026-12-08: a finding about code the change did not write says so (`origin`). */
 const ORIGIN_POLICY =
   'Add "origin":"older" to a finding about code this change did not write (older code it only touches or sits beside); leave it out for code the change introduced.';
 
+/**
+ * 2026-12-12 (review precision): the data showed noise in the low severities: in 3 days reviews
+ * left ~120 minor and nit findings and 62 follow-up cards, 46 of which were archived unworked.
+ * Only the low severities' wording changed; blocker and major were left as they were.
+ */
+export const PRECISION_POLICY =
+  "Report fewer, more useful findings: each one should be worth acting on. A minor finding names a concrete defect or risk in this change (wrong behaviour, a missed case, a misleading name or comment); leave out style preferences, alternatives that are merely different, and anything a linter or formatter would settle. When unsure whether something is worth a finding, leave it out.";
+
 /** Review convergence: the verdict policy every review is told (the review tool enforces it). */
-const VERDICT_POLICY =
-  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve": the harness opens a follow-up card listing the minor and nit ones.';
+export const VERDICT_POLICY =
+  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve": the harness puts the minor ones on a follow-up card, and keeps the nits in this card\'s progress note (no follow-up card).';
 
 /**
  * 2026-12-08: the verdict policy of a follow-up card's review (a follow-up or weekly card): its
  * minor and nit findings never open another card.
  */
 export const FOLLOW_UP_VERDICT_POLICY =
-  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve". This card is itself a follow-up: no follow-up card is opened for it. Minor and nit findings in code this change introduced go back to this card\'s own fix run; ones marked "origin":"older" are recorded as out of scope and dropped.';
+  'Verdict: "changes" only when a blocker or major finding is open; with only minor and nit findings (or none), "approve". This card is itself a follow-up: no follow-up card is opened for it. Minor findings in code this change introduced go back to this card\'s own fix run; ones marked "origin":"older" are recorded as out of scope and dropped; nits are kept in this card\'s progress note.';
 
 /**
  * Owner 2026-12-09: the review judges the diff. This sandbox cannot launch the app, and the Test
@@ -157,9 +177,14 @@ export interface ReviewAnchor {
   readonly sinceHead: string | null;
 }
 
-/** The previous review's findings, numbered from 1 (the numbers `previous` checks), each fenced. */
-const findingsList = (findings: ReadonlyArray<ReviewFinding>): string[] =>
-  findings.map((f, i) => `${FINDING_LABEL} ${i + 1} (${f.severity}${findingPlace(f)}):\n${fenced(f.text)}\n`);
+/**
+ * The previous review's findings, numbered from 1 (the numbers `previous` checks), each fenced.
+ * `ids` (a follow-up card's section): each finding's id, for `board_finding_outcome`.
+ */
+const findingsList = (findings: ReadonlyArray<ReviewFinding>, ids?: ReadonlyArray<string>): string[] =>
+  findings.map(
+    (f, i) => `${FINDING_LABEL} ${i + 1} (${f.severity}${findingPlace(f)}${ids?.[i] === undefined ? "" : `, id ${ids[i]}`}):\n${fenced(f.text)}\n`,
+  );
 
 /**
  * A review run's turn (pipeline): the card itself, then how to review it against `baseSha`, the
@@ -174,8 +199,14 @@ export const reviewPrompt = (
   baseSha: string,
   anchor: ReviewAnchor | null = null,
   followUp = false,
+  risk: CardRisk | null = null,
+  /** Card fields: a bug card's section (`reviewBugSection`); null: none. */
+  bugSection: string | null = null,
 ): string => {
-  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}`;
+  const riskSection = reviewRiskSection(risk);
+  const head = `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${reviewInstructions(baseSha, followUp)}${
+    riskSection === null ? "" : `\n\n${riskSection}`
+  }${bugSection === null ? "" : `\n\n${bugSection}`}`;
   if (anchor === null || anchor.report.findings.length === 0) return head;
   return [
     head,
@@ -268,6 +299,13 @@ export const reviewFixPrompt = (report: ReviewReport, intro: string = REVIEW_FIX
     REVIEW_FIX_OUTRO,
   ].join("\n");
 
+/**
+ * 2026-12-12: what a follow-up card's turn is asked to record for each finding, so Metrics can show
+ * which findings led to a change.
+ */
+export const FINDING_OUTCOME_ASK =
+  "For each finding with an id, call board_finding_outcome before you end: fixed, or skipped with why (not worth doing, wrong, or no longer applies).";
+
 /** The follow-up card's description quotes each finding's text up to this long. */
 export const FOLLOW_UP_TEXT_MAX = 1_000;
 const FOLLOW_UP_DATA_NOTICE =
@@ -278,14 +316,21 @@ const FOLLOW_UP_DATA_NOTICE =
  * findings open: which card and review, the data notice, then each finding fenced (its text cut
  * at `FOLLOW_UP_TEXT_MAX`).
  */
-export const followUpsSection = (card: Pick<CardRow, "id" | "title">, findings: ReadonlyArray<ReviewFinding>): string =>
+export const followUpsSection = (
+  card: Pick<CardRow, "id" | "title">,
+  findings: ReadonlyArray<ReviewFinding>,
+  ids?: ReadonlyArray<string>,
+): string =>
   [
-    `The review approved “${card.title.replace(UNSAFE_IN_LINE, " ")}” (card ${card.id}) with these minor and nit findings open. Address the ones still worth doing.`,
+    `The review approved “${card.title.replace(UNSAFE_IN_LINE, " ")}” (card ${card.id}) with these findings open. Address the ones still worth doing.${
+      ids === undefined ? "" : ` ${FINDING_OUTCOME_ASK}`
+    }`,
     "",
     FOLLOW_UP_DATA_NOTICE,
     "",
     ...findingsList(
       findings.map((f) => (f.text.length > FOLLOW_UP_TEXT_MAX ? { ...f, text: `${f.text.slice(0, FOLLOW_UP_TEXT_MAX)}…` } : f)),
+      ids,
     ),
   ]
     .join("\n")

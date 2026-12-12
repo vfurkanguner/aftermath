@@ -13,6 +13,7 @@ import {
   differenceUsage,
   primaryModel,
   PROGRESS_HEADING,
+  CARD_TYPE_HEADING,
   PROGRESS_LAST_FAILED,
   planAttachmentDelivery,
 } from "@aftermath/contracts";
@@ -53,6 +54,16 @@ const info: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS, 
 
 const toError = (cause: unknown): AgentError =>
   new AgentError({ message: cause instanceof Error ? cause.message : String(cause) });
+
+/**
+ * Card fields: a card run's prompt may end with the card's type section (`CARD_TYPE_HEADING`, its
+ * own last paragraph). It is the harness's, not the card's text: a fixture's `{{prompt}}`,
+ * `{{promptLast}}` and `{{promptWord.<n>}}` read the prompt without it.
+ */
+export const withoutTypeSection = (text: string): string => {
+  const at = text.lastIndexOf(`\n\n${CARD_TYPE_HEADING}`);
+  return at === -1 ? text : text.slice(0, at);
+};
 
 /** The fixture a word names, when there is one. */
 const fixtureFor = (dir: string, text: string): string | undefined => {
@@ -842,7 +853,7 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         const vars = {
           cwd: ctx.cwd,
           attachments,
-          prompt: ctx.input.text,
+          prompt: withoutTypeSection(ctx.input.text),
           sessionId,
           resumedFrom: ctx.resumeSessionId ?? NO_RESUME,
         };

@@ -30,6 +30,8 @@ import {
 import { cn } from "@/lib/utils";
 import { ActivitySection, ProgressSection, RunsSection } from "./card-drawer/history-sections";
 import { ImagesSection } from "./card-drawer/images-section";
+import { RiskRow } from "./card-drawer/risk-section";
+import { BugTestRow, PriorityRow, TypeRow } from "./card-drawer/fields-section";
 import { DRAWER_COPY, useCardDrawer } from "./card-drawer/use-card-drawer";
 import { BranchValue, WorktreeSection } from "./card-drawer/worktree-section";
 import { CardReview } from "./card-review";
@@ -271,6 +273,10 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                       className="max-w-32 flex-1"
                     />
                   </DetailRow>
+                  {live !== undefined ? <PriorityRow card={live} /> : null}
+                  {live !== undefined ? <TypeRow card={live} /> : null}
+                  {live !== undefined ? <BugTestRow card={live} /> : null}
+                  {live !== undefined ? <RiskRow cardId={cardId} risk={live.risk ?? null} /> : null}
                   {cardMerge !== null && live !== undefined ? (
                     <DetailRow icon="merge" label={COPY.merge}>
                       <StatusBadge

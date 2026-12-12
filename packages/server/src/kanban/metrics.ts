@@ -1,6 +1,12 @@
 import {
   BOARD_COLUMNS,
+  CARD_PRIORITIES,
+  type CardPriority,
+  type CardType,
+  DEFAULT_CARD_PRIORITY,
+  type PriorityMetrics,
   type BoardColumn,
+  type BoardOutcomes,
   type BoardMetricsAggregates,
   type CardMetrics,
   type CardRateLimit,
@@ -11,10 +17,15 @@ import {
   type MetricsLinkKey,
   type MetricsSpread,
   NEEDS_YOU_KINDS,
+  RISK_LEVELS,
+  type RiskLevel,
+  type RiskLevelMetrics,
   stallLinkKey,
   type StallReasonCount,
   usdText,
 } from "@aftermath/contracts";
+import { outcomeLines } from "./outcomes.js";
+import { problemsSummaryLine } from "./problem-reports.js";
 
 /*
  * Metrics 1 (roadmap C4): a card's pipeline numbers, derived from what the board already stores.
@@ -75,6 +86,11 @@ export interface MetricsInput {
     readonly column: BoardColumn;
     readonly createdAt: string;
     readonly mergeState: string | null;
+    /** Risk policy: the card's level (`CardRisk.level`); null: never read nor raised. */
+    readonly risk?: RiskLevel | null;
+    /** Card fields: the card's priority and type (null: not set). */
+    readonly priority?: CardPriority;
+    readonly type?: CardType | null;
   };
   /** Oldest first. */
   readonly transitions: ReadonlyArray<MetricsTransition>;
@@ -214,6 +230,7 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
   const costUsd = turns === 0 ? 0 : turns === unknownCostTurns ? null : (known ?? 0);
 
   const stalls = stallsOf(transitions, input.runs, input.ownerLines, now);
+  const timeToStartMs = timeToStartOf(card.createdAt, columnMoves);
 
   return {
     cardId: card.id,
@@ -236,8 +253,28 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     cost: { inputTokens, outputTokens, costUsd, unknownCostTurns },
     stalls,
     rateLimit: rateLimitOf(input.runs, now),
+    risk: card.risk ?? null,
+    ...(card.priority === undefined ? {} : { priority: card.priority }),
+    ...(card.type === undefined ? {} : { type: card.type }),
+    timeToStartMs,
     recorded: false,
   };
+};
+
+/**
+ * Card fields: from the card's last entry into To do before its first start (else its creation)
+ * to that start (its first move into In progress); null: it never started.
+ */
+export const timeToStartOf = (
+  createdAt: string,
+  columnMoves: ReadonlyArray<Pick<MetricsTransition, "at" | "value">>,
+): number | null => {
+  const startIndex = columnMoves.findIndex((t) => t.value === "in_progress");
+  if (startIndex === -1) return null;
+  const start = ms(columnMoves[startIndex]!.at);
+  const todo = columnMoves.slice(0, startIndex).reverse().find((t) => t.value === "todo");
+  const from = ms(todo?.at ?? createdAt);
+  return span(from, start);
 };
 
 /** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
@@ -323,8 +360,11 @@ export const spreadOf = (values: ReadonlyArray<number>): MetricsSpread => ({
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-/** The aggregates over `cards` (the window's rows). */
-export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetricsAggregates => {
+/**
+ * The aggregates over `cards` (the window's rows). `outcomes` (2026-12-12): the window's outcomes,
+ * when read; their broke-later cards are linked (`brokeLater`).
+ */
+export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>, outcomes?: BoardOutcomes): BoardMetricsAggregates => {
   const merged = cards.filter((c) => c.merged);
   const finished = cards.filter((c) => c.finishedAt !== null);
   const notNull = (values: ReadonlyArray<number | null>) => values.filter((v): v is number => v !== null);
@@ -376,6 +416,7 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     testAffected: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "affected"))),
     cost: ids(cards.filter((c) => (c.cost.costUsd ?? 0) > 0)),
     rateLimit: ids(cards.filter((c) => (c.rateLimit?.pauses ?? 0) > 0)),
+    brokeLater: (outcomes?.brokeLater ?? []).map((c) => c.cardId),
   };
   const behind: Record<string, ReadonlyArray<string>> = {};
   for (const [key, list] of Object.entries(links)) if (list.length > 0) behind[key] = list;
@@ -403,8 +444,46 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>): BoardMetric
     testTime,
     rateLimit,
     behind,
+    byRisk: riskSplit(cards),
+    byPriority: prioritySplit(cards),
+    ...(outcomes === undefined ? {} : { outcomes }),
   };
 };
+
+/**
+ * Card fields: cards and time-to-start per priority, urgent → none. A row from before the fields
+ * counts as the default (Medium).
+ */
+export const prioritySplit = (cards: ReadonlyArray<CardMetrics>): ReadonlyArray<PriorityMetrics> =>
+  CARD_PRIORITIES.map((priority) => {
+    const mine = cards.filter((c) => (c.priority ?? DEFAULT_CARD_PRIORITY) === priority);
+    const waits = mine.map((c) => c.timeToStartMs ?? null).filter((v): v is number => v !== null);
+    return { priority, cards: mine.length, started: waits.length, timeToStart: spreadOf(waits) };
+  });
+
+/**
+ * Risk policy: first-pass yield and cost per level, light → strict. A card whose level was never
+ * read (or a row from before the policy) counts as `normal`, the level its pipeline followed.
+ */
+export const riskSplit = (cards: ReadonlyArray<CardMetrics>): ReadonlyArray<RiskLevelMetrics> =>
+  RISK_LEVELS.map((level) => {
+    const mine = cards.filter((c) => (c.risk ?? "normal") === level);
+    const merged = mine.filter((c) => c.merged);
+    const finishedCosts = mine
+      .filter((c) => c.finishedAt !== null)
+      .map((c) => c.cost.costUsd)
+      .filter((v): v is number => v !== null);
+    return {
+      level,
+      cards: mine.length,
+      merged: merged.length,
+      firstPassYieldPct:
+        merged.length === 0 ? null : round2((100 * merged.filter((c) => c.firstPassYield === true).length) / merged.length),
+      costUsd: mine.reduce((n, c) => n + (c.cost.costUsd ?? 0), 0),
+      costPerFinishedCardUsd:
+        finishedCosts.length === 0 ? null : finishedCosts.reduce((n, c) => n + c, 0) / finishedCosts.length,
+    };
+  });
 
 /** Metrics 2: a card stuck now: a stall still set, and not in Done (a deleted card's row never is). */
 export const isStuck = (c: CardMetrics): boolean =>
@@ -488,9 +567,35 @@ export const metricsSummary = (m: {
   }
   const perCard = a.costPerFinishedCardUsd === null ? "" : `, ${usdText(a.costPerFinishedCardUsd)} per finished card`;
   lines.push(`Cost: ${usdText(a.costUsd)} total${perCard}.`);
+  const byLevel = (a.byRisk ?? []).filter((r) => r.cards > 0);
+  if (byLevel.some((r) => r.level !== "normal")) {
+    lines.push(
+      `By risk level: ${byLevel
+        .map(
+          (r) =>
+            `${r.level} ${r.cards} card${r.cards === 1 ? "" : "s"}${r.firstPassYieldPct === null ? "" : `, first-pass ${Math.round(r.firstPassYieldPct)}%`}${
+              r.costPerFinishedCardUsd === null ? "" : `, ${usdText(r.costPerFinishedCardUsd)} per finished card`
+            }`,
+        )
+        .join("; ")}.`,
+    );
+  }
+  // Card fields: how long each priority waited to start (the priorities that started any), once
+  // there are two to compare.
+  const byPriority = (a.byPriority ?? []).filter((p) => p.timeToStart.medianMs !== null);
+  if (byPriority.length > 1) {
+    lines.push(
+      `Time to start by priority: ${byPriority
+        .map((p) => `${p.priority} median ${durationText(p.timeToStart.medianMs ?? 0)} (${p.started} started)`)
+        .join("; ")}.`,
+    );
+  }
   if (a.rateLimit.pauses > 0) {
     lines.push(`Rate-limit pauses: ${a.rateLimit.pauses} (${durationText(a.rateLimit.pausedMs)} lost).`);
   }
+  if (a.outcomes !== undefined) lines.push(...outcomeLines(a.outcomes));
+  const problemLine = problemsSummaryLine(a.problems ?? []);
+  if (problemLine !== null) lines.push(problemLine);
   if (a.topStallReasons.length > 0) {
     lines.push(
       `Top stall reasons: ${a.topStallReasons.map((r) => `${r.reason} ×${r.count}${r.ownerActed > 0 ? ` (owner acted ${r.ownerActed})` : ""}`).join(", ")}.`,

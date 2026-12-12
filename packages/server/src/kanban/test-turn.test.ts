@@ -53,7 +53,10 @@ test("the engine asks for the spec check only when it can matter, and branches o
   // Engine wiring (start of a test run, engine.ts): the git read happens only for auto with an
   // unsandboxed suite, and a skip goes straight to `beginSuiteOnly` (no `send`, no turn).
   const engine = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
-  expect(engine).toMatch(/setup\.testTurn === "auto" && setup\.unsandboxed\s*\?\s*yield\* worktreeChangeTouches\(/);
+  // Risk policy: a strict card's mode is `always` (`turnMode`), else the project's.
+  expect(engine).toMatch(/const turnMode = effectiveRisk\(cardRiskOfRow\(card\.value\)\) === "strict" \? "always" : setup\.testTurn;/);
+  expect(engine).toMatch(/turnMode === "auto" && setup\.unsandboxed\s*\?\s*yield\* worktreeChangeTouches\(/);
+  expect(engine).toMatch(/testTurnDecision\(turnMode, setup\.unsandboxed, touchesSpecs\)/);
   expect(engine).toMatch(/if \(path\.skip\) \{\s*yield\* beginSuiteOnly\(run\);\s*yield\* changed\(run\.projectId\);\s*\/\/[^\n]*\n\s*yield\* promote;\s*return;/);
   expect(engine).toMatch(/run\.phase = "suite";\s*yield\* logRun\(run\.id, "suite-only"\);\s*yield\* forkSuite\(run\);/);
 });

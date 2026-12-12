@@ -2036,17 +2036,23 @@ test("approval-guard-allow-outside-exact-once", async () => {
   }
 });
 
-/** The server's `TEMP_WRITE_DIRS` source line, read as text (e2e never imports server source). */
+/**
+ * The server's macOS temp roots, read as text (e2e never imports server source): the `darwin`
+ * branch of `tempWriteDirsFor(platform, osTemp)`, which `TEMP_WRITE_DIRS` is built from with
+ * `tmpdir()` (Cloud 1 split the list per platform; this suite runs on macOS).
+ */
 const POLICY_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/server/src/sandbox/policy.ts");
-const TEMP_WRITE_DIRS_LINE = /export const TEMP_WRITE_DIRS = \[([^\]]*)\] as const;/;
+const TEMP_WRITE_DIRS_FOR = /export const tempWriteDirsFor = \(platform: NodeJS\.Platform, osTemp: string\)[^=]*=>\s*platform === "darwin" \? \[([^\]]*)\]/;
+const TEMP_WRITE_DIRS_FROM_TMPDIR = /export const TEMP_WRITE_DIRS[^=]*= tempWriteDirsFor\(process\.platform, tmpdir\(\)\);/;
 
-/** `tmpdir()` and string literals only: anything else in the list fails the pin. */
+/** `osTemp` (the OS temp dir) and string literals only: anything else in the list fails the pin. */
 function policyTempRoots(): string[] {
-  const match = TEMP_WRITE_DIRS_LINE.exec(readFileSync(POLICY_SOURCE, "utf8"));
-  if (match === null) throw new Error("TEMP_WRITE_DIRS not found in policy.ts");
+  const source = readFileSync(POLICY_SOURCE, "utf8");
+  const match = TEMP_WRITE_DIRS_FOR.exec(source);
+  if (match === null || !TEMP_WRITE_DIRS_FROM_TMPDIR.test(source)) throw new Error("TEMP_WRITE_DIRS not found in policy.ts");
   return match[1]!.split(",").map((part) => {
     const item = part.trim();
-    if (item === "tmpdir()") return tmpdir();
+    if (item === "osTemp") return tmpdir();
     const literal = /^"([^"]*)"$/.exec(item);
     if (literal === null) throw new Error(`TEMP_WRITE_DIRS holds an entry the pin cannot read: ${item}`);
     return literal[1]!;
