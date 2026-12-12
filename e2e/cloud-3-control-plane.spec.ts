@@ -116,6 +116,7 @@ const startWorker = async () => {
 
   return {
     origin,
+    accountId,
     sqlite,
     hetzner,
     provider,
@@ -274,8 +275,58 @@ test("cloud3-worker-unit-suites", async () => {
     "a run the client cuts off > a wake cut off after the provider made a server that never boots",
     "a run the client cuts off > a removal cut off is finished by the tick",
     "Hetzner Cloud: a host is a volume, an address and (while awake) a server",
+    // Review round of 2026-12-12: interrupted creations and the heartbeat's spend of a departed member.
+    "interrupted creations never leave a host that cannot report in > a create cut off after the volume but before the server is not adopted",
+    "interrupted creations never leave a host that cannot report in > a removal while the creation may still be running is refused until the cron has settled it",
+    "usage and spend limits > the heartbeat needs the control token; spend of an account that is not the host's counts for its owner",
   ]) {
     expect(out).toContain(name);
   }
   expect(out).not.toMatch(/\b\d+ failed\b/);
+});
+
+test("cloud3-interrupted-create-volume-only-removal-wait-and-departed-spend", async () => {
+  const w = (world = await startWorker());
+
+  // A create cut off after Hetzner made the volume but before any server: no server's first boot
+  // ever got the control token, so the host could never report in. It must not be adopted.
+  w.background.cutOff = true;
+  const { host } = (await (await w.api("/cloud/hosts", "POST", { name: "Volume only" })).json()) as { host: Host };
+  w.background.cutOff = false;
+  const made = await w.hetzner.fetch("https://api.hetzner.cloud/v1/volumes", {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: `am-${host.hostId.toLowerCase()}`, size: 40, location: "fsn1", labels: { "aftermath-host": host.hostId }, automount: false }),
+  });
+  expect(made.status).toBe(201);
+  expect(counts(w)).toEqual([0, 1, 0, 0]);
+
+  // Meanwhile a removal is refused (the creation may still land a server), with words the app shows.
+  const early = await w.api(`/cloud/hosts/${host.hostId}`, "DELETE");
+  expect(early.status).toBe(409);
+  expect(((await early.json()) as { error_description: string }).error_description).toBe("It is still being created. Remove it in a few minutes.");
+
+  // After the grace the cron deletes the volume and says the host was not created; removal then goes through.
+  w.advance(5 * 60);
+  await w.tick();
+  expect(await w.host(host.hostId)).toMatchObject({ state: "failed", stateDetail: "It was not created (the request was cut off). Remove it and try again." });
+  expect(counts(w)).toEqual([0, 0, 0, 0]);
+  expect((await w.api(`/cloud/hosts/${host.hostId}`, "DELETE")).status).toBe(202);
+  await w.settle();
+  expect((await w.api(`/cloud/hosts/${host.hostId}`)).status).toBe(404);
+
+  // A host made in full reports spend of an account that is no longer one of its own: the report is
+  // kept, and that spend counts for the host's owner.
+  const full = (await (await w.api("/cloud/hosts", "POST", { name: "Spender" })).json()) as { host: Host };
+  await w.settle();
+  const token = w.controlTokenOf();
+  const spent = await fetch(`${w.origin}/cloud/host/heartbeat`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ active: true, seq: 1, spend: [{ accountId: "a-departed-member", model: "claude-opus-5-5", usd: 2 }] }),
+  });
+  expect(spent.status).toBe(200);
+  const usage = (await (await w.api("/cloud/usage")).json()) as { members: { accountId: string; usd: number }[] };
+  expect(usage.members).toEqual([expect.objectContaining({ accountId: w.accountId, usd: 2 })]);
+  expect(full.host.state).toBe("waking");
 });
