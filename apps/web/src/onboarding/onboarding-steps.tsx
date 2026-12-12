@@ -1,7 +1,6 @@
 import { ACCOUNT_KIND_INFO, accountLabel, type RemoteHostState, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
-import { AftermathMark } from "@/chat/aftermath-mark";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -67,9 +66,7 @@ function RowIcon({ name }: { readonly name: IconName }) {
 export function WelcomeStep({ accountSignIn }: { readonly accountSignIn: boolean }) {
   return (
     <div data-testid="onboarding-step-welcome" className="flex flex-col gap-6">
-      <div className="flex justify-center">
-        <AftermathMark className="size-16 text-text-muted" />
-      </div>
+      {/* UI 9: the header's welcome illustration greets; the rows say what comes next. */}
       <Rows>
         {WELCOME_ROWS.filter((row) => accountSignIn || row.signIn !== true).map((row) => (
           <ListItem key={row.title} className="rounded-none px-4 py-3" icon={<RowIcon name={row.icon} />} title={row.title} meta={row.meta} />

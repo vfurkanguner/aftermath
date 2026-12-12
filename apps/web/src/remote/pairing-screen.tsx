@@ -3,6 +3,11 @@ import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { Button } from "@/components/ui/button";
+import { Illustration, type IllustrationName } from "@/components/ui/illustration";
+
+/** UI 9: pairing two Macs shows the machines; done shows the ticked list; an end that failed, the cut cloud. */
+const phaseIllustration = (phase: View["phase"]): IllustrationName =>
+  phase === "paired" ? "allDone" : phase === "refused" || phase === "failed" || phase === "error" ? "error" : phase === "browser" ? "signIn" : "machines";
 
 /** The code as shown: two groups of three ("123 456"). */
 const CODE_GROUP = 3;
@@ -110,6 +115,8 @@ export function PairingScreen({
   const name = named ?? `${address}:${port}`;
   return (
     <div data-testid="pairing-screen" data-phase={view.phase} className="flex flex-col items-center gap-3 py-4 text-center">
+      {/* UI 9: one illustration slot for every phase (same size, so a phase change never shifts). */}
+      <Illustration data-testid="pairing-illustration" name={phaseIllustration(view.phase)} size="sm" />
       {view.phase === "connecting" ? <p className="text-sm text-text-muted">{PAIRING_COPY.connecting}</p> : null}
       {view.phase === "browser" ? (
         <>
