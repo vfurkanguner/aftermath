@@ -47,20 +47,6 @@ export const STEP_TONE_LABEL: Readonly<Record<StepTone, string>> = {
   accent: "By the owner",
 };
 
-/** Which tone wins when several lines fold into one (a burst): the one that most needs a look. */
-const TONE_WEIGHT: Readonly<Record<StepTone, number>> = {
-  danger: 6,
-  warning: 5,
-  running: 4,
-  success: 3,
-  accent: 2,
-  info: 1,
-  neutral: 0,
-};
-
-export const strongestTone = (tones: readonly StepTone[]): StepTone =>
-  tones.reduce<StepTone>((best, t) => (TONE_WEIGHT[t] > TONE_WEIGHT[best] ? t : best), "neutral");
-
 /** Tile sizes: 20 px (a tool call's line), 28 px (a timeline step), both holding a 14 px icon. */
 const TILE = { xs: "size-5 rounded-md", sm: "size-7 rounded-full" } as const;
 export type StepMarkSize = keyof typeof TILE;
