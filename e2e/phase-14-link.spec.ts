@@ -43,7 +43,7 @@ import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
   disposeInstances,
@@ -1933,6 +1933,24 @@ test("link-test-report-viewer", async () => {
     signedHeaders({ deviceKey: bDevice.deviceKey, deviceId: bDevice.deviceId, hostId: r.host.hostId, method: "GET", path: capPath }),
   );
   expect(viaLink.status, `the host serves the report to B's device over Noise: ${viaLink.body.toString("utf8").slice(0, 120)}`).toBe(HTTP_OK);
+  // The window's two steps, each on its own socket with the window's token: the host's answer through
+  // this Mac's proxy (`/remote/<hostId>/rpc`), then this Mac's copy (`/remote/<hostId>/local`).
+  const viaProxy = await rpcSession(remote, `/remote/${r.host.hostId}/rpc`);
+  let proxied: Awaited<ReturnType<typeof viaProxy.call>>;
+  try {
+    proxied = await viaProxy.call("OpenTestReport", { cardId: reportCard.id });
+  } finally {
+    viaProxy.close();
+  }
+  expect(proxied, `the host's OpenTestReport through the window: ${JSON.stringify(proxied)}`).toMatchObject({ ok: true });
+  const windowLocal = await rpcSession(remote, `/remote/${r.host.hostId}/local`);
+  let copied: Awaited<ReturnType<typeof windowLocal.call>>;
+  try {
+    copied = await windowLocal.call("OpenHostTestReport", { path: (proxied as { value: { url: string } }).value.url });
+  } finally {
+    windowLocal.close();
+  }
+  expect(copied, `this Mac's copy of the host's report: ${JSON.stringify(copied)}`).toMatchObject({ ok: true });
   const board = await openBoardViaKey(remote, r.alpha.id);
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
