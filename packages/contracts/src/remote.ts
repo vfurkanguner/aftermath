@@ -297,6 +297,9 @@ export const ADD_DEVICE_COPY = {
     doneTitle: "Your iPhone is paired",
     doneBody: "It shows under Accounts below, with when it was last seen.",
     notPaired: "The iPhone wasn't paired. Open the pairing again to retry.",
+    expired: "The code expired before an iPhone scanned it.",
+    busy: "Another device is pairing with this Mac right now. Review it, or stop it to pair a phone.",
+    stop: "Stop that pairing",
     closesIn: "Code valid for {time}",
   },
   mac: {

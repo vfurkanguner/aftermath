@@ -31,7 +31,7 @@ import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { closeSettings, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { closeSettings, createThread, openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
 import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -384,7 +384,20 @@ test("ui14-phone-guided-flow", async () => {
   }
   await applyTheme(a.page, DS_THEMES[0]);
 
-  const url = new URL(host.pairing!.phoneUrl!);
+  // The window closes before any phone scanned (its countdown ran out; here closed on the host):
+  // the scan step says the code expired and offers Try again, which opens a fresh window and QR.
+  await rpcValue(a.page, "ClosePairingWindow", {});
+  const notPaired = dialog.getByTestId("add-device-not-paired");
+  await expect(notPaired).toHaveAttribute("data-reason", "expired", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveCount(0);
+  await expect(dialog.getByTestId("add-device-countdown")).toHaveCount(0);
+  await screenshot(a.page, t, "scan-expired");
+  await dialog.getByTestId("add-device-retry").click();
+  const reopened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined && h.pairing.phoneUrl !== host.pairing!.phoneUrl);
+  await expect(notPaired).toHaveCount(0, { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(reopened.pairing!.phoneUrl!);
+
+  const url = new URL(reopened.pairing!.phoneUrl!);
   const q = url.searchParams;
   const phone = makePhone();
   const { socket, code } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));

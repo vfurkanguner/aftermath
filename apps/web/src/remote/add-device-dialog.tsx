@@ -116,14 +116,24 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
   if (phones !== null && baseline.current === null) baseline.current = phones;
   const paired = phones !== null && baseline.current !== null && phones > baseline.current;
 
-  // The host's phone window opens once remote access is on (the QR code carries its one-time token).
+  // The host's phone window opens once remote access is on (the QR code carries its one-time token),
+  // and only when no window is open: opening replaces the window, which would drop another device's
+  // pairing in flight (that one is shown as busy, with Review and Stop).
   const on = host?.on === true;
+  const noWindow = host !== null && host.pairing === null;
   useEffect(() => {
-    if (!on || opened.current || host?.pairing?.phoneUrl !== undefined) return;
+    if (!on || opened.current || !noWindow) return;
     opened.current = true;
     void call((c) => c.OpenPairingWindow({ phone: true }));
-  }, [on, host?.pairing?.phoneUrl]);
+  }, [on, noWindow]);
   const windowOpen = host?.pairing != null;
+  const phoneUrlNow = host?.pairing?.phoneUrl;
+  /** A phone window was shown in this dialog: once it closes without a pairing, say why and offer Try again. */
+  const [sawWindow, setSawWindow] = useState(false);
+  useEffect(() => {
+    if (phoneUrlNow !== undefined) setSawWindow(true);
+  }, [phoneUrlNow]);
+  const busy = windowOpen && phoneUrlNow === undefined && opened.current === false;
   useEffect(() => {
     if (!windowOpen) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -134,7 +144,8 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
     if (pending !== null) setSawRequest(true);
   }, [pending]);
 
-  const step = phoneStep(openSeen, host, paired);
+  // Another device's window is not this phone's: its pending request never moves these steps.
+  const step = phoneStep(openSeen, busy ? null : host, paired);
   useEffect(() => onStep(step), [step.current, onStep]);
 
   if (host !== null && !host.on) {
@@ -160,6 +171,22 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
   if (step.current === "done") {
     return <StepPanel testId="add-device-done" illustration="allDone" title={ADD_DEVICE_COPY.phone.doneTitle} body={ADD_DEVICE_COPY.phone.doneBody} />;
   }
+  if (busy) {
+    return (
+      <StepPanel testId="add-device-phone-busy" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.qrTitleOnly} body={ADD_DEVICE_COPY.phone.busy}>
+        <span className="flex gap-2">
+          {pending !== null ? (
+            <Button data-testid="add-device-busy-review" size="sm" variant="secondary" onClick={reopenPairingPrompt}>
+              {PAIRING_COPY.review}
+            </Button>
+          ) : null}
+          <Button data-testid="add-device-busy-stop" size="sm" variant="secondary" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
+            {ADD_DEVICE_COPY.phone.stop}
+          </Button>
+        </span>
+      </StepPanel>
+    );
+  }
   if (step.current === "confirm" && pending !== null) {
     return (
       <StepPanel testId="add-device-step-confirm" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.confirmTitle} body={ADD_DEVICE_COPY.phone.confirmBody}>
@@ -176,10 +203,11 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
   const account = accountSignIn && signedIn;
   return (
     <div data-testid="add-device-step-scan" className="flex flex-col gap-4">
-      {sawRequest && pending === null && !windowOpen ? (
+      {sawWindow && !windowOpen ? (
+        // The window closed without a pairing: denied, or its countdown ran out before a scan.
         <div className="flex flex-col items-center gap-2 text-center">
-          <span data-testid="add-device-not-paired" className="text-ui-sm text-status-danger">
-            {ADD_DEVICE_COPY.phone.notPaired}
+          <span data-testid="add-device-not-paired" data-reason={sawRequest ? "not-paired" : "expired"} className="text-ui-sm text-status-danger">
+            {sawRequest ? ADD_DEVICE_COPY.phone.notPaired : ADD_DEVICE_COPY.phone.expired}
           </span>
           <Button
             data-testid="add-device-retry"
@@ -201,7 +229,11 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
         </div>
       ) : null}
       <span className="text-ui-sm font-medium text-text-muted">{account ? ADD_DEVICE_COPY.phone.qrTitle : ADD_DEVICE_COPY.phone.qrTitleOnly}</span>
-      {phoneUrl === undefined ? <span className="text-ui-sm text-text-muted">{PAIRING_COPY.connecting}</span> : <PhonePairingQr url={phoneUrl} />}
+      {phoneUrl !== undefined ? (
+        <PhonePairingQr url={phoneUrl} />
+      ) : sawWindow && !windowOpen ? null : (
+        <span className="text-ui-sm text-text-muted">{PAIRING_COPY.connecting}</span>
+      )}
       <span className="flex items-center gap-2">
         {host?.pairing?.connecting ? (
           <StatusBadge data-testid="add-device-connecting" tone="running" dot>
