@@ -168,13 +168,19 @@ export function dnsSdProcessesFor(type: string): string[] {
   return out.split("\n").filter((l) => (l.includes(DNS_SD) || l.includes(GUARD_ARGV0)) && l.includes(type) && !l.includes(" -B ") && !l.includes(" -L "));
 }
 
-/** The guard of `type`'s advert: the group leader among our `dns-sd` guard processes (its stdin reader is a member). */
-export function guardPidsFor(type: string): number[] {
+/**
+ * Our `dns-sd` guards of `type`: each the group leader (its stdin reader is a member). Every guard by
+ * default (leak checks). `advertOnly`: the advert's guard alone — a browse (`-B`, Settings' Local
+ * Network check and discovery) or a lookup (`-L`) of the same type runs under the same guard and is
+ * left out, as in `dnsSdProcessesFor`.
+ */
+export function guardPidsFor(type: string, opts: { readonly advertOnly?: boolean } = {}): number[] {
   const out = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,command="], { encoding: "utf8" }).stdout;
   const pids: number[] = [];
   for (const line of out.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     if (m === null || m[1] !== m[2] || !m[3]!.includes(GUARD_ARGV0) || !m[3]!.includes(type)) continue;
+    if (opts.advertOnly === true && (m[3]!.includes(" -B ") || m[3]!.includes(" -L "))) continue;
     pids.push(Number(m[1]));
   }
   return pids;

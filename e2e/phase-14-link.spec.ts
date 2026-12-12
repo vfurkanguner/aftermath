@@ -63,6 +63,7 @@ import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
 import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
 import { openColumn } from "./helpers/phase11";
+import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
@@ -1265,7 +1266,10 @@ test("replay-forged", async () => {
   const device = deviceOf(r.a, r.b, r.host.hostId);
   const sign = (o: { path: string; ts?: number; nonce?: string; hostId?: string }) =>
     signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: o.hostId ?? r.host.hostId, method: "GET", path: o.path, ...(o.ts === undefined ? {} : { ts: o.ts }), ...(o.nonce === undefined ? {} : { nonce: o.nonce }) });
-  const get = async (path: string, headers: Record<string, string>) => (await lanRequest(r.host.port, path, { headers })).status;
+  // A Mac's signed requests go inside Noise (its plaintext ones are always a bare 401): each attempt is
+  // sent the way B sends it, so the replay and forgery checks still decide the answer.
+  const via = { port: r.host.port, hostId: r.host.hostId, device: { deviceId: device.deviceId, deviceKey: device.deviceKey } };
+  const get = async (path: string, headers: Record<string, string>) => (await noiseRequest(via, path, headers)).status;
   const used = sign({ path: cap.url });
   const altered = cap.url.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
   const attempts = [

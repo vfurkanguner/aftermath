@@ -770,7 +770,7 @@ test("remote-advert-guard-killed", async () => {
   const pid = await serverPid(inst.page);
   // Kill only the guard: the server ends its orphaned dns-sd, keeps the listener, and registers the
   // advert again after the first retry delay.
-  const guards = guardPidsFor(type.env);
+  const guards = guardPidsFor(type.env, { advertOnly: true });
   expect(guards.length).toBe(1);
   const killedAt = Date.now();
   process.kill(guards[0]!, "SIGKILL");
@@ -781,7 +781,7 @@ test("remote-advert-guard-killed", async () => {
   let listenerAlways = true;
   const backAfter = await waitFor(() => {
     if (!listenersOf(pid).includes(`127.0.0.1:${port}`)) listenerAlways = false;
-    const now = guardPidsFor(type.env);
+    const now = guardPidsFor(type.env, { advertOnly: true });
     return now.length === 1 && now[0] !== guards[0];
   }, ADVERT_FIRST_RETRY_MS + DISCOVERY_MS + UI_MS);
   statuses.push(await probe());
@@ -820,7 +820,7 @@ test("remote-advert-retries-exhausted", async () => {
   const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
   writeStub("exit 1");
-  const guards = guardPidsFor(type.env);
+  const guards = guardPidsFor(type.env, { advertOnly: true });
   expect(guards.length).toBe(1);
   process.kill(guards[0]!, "SIGKILL");
   await remoteHost(inst.page, (h) => h.problem === "advert-retrying");
