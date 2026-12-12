@@ -1,7 +1,8 @@
 import { lookup } from "node:dns/promises";
 import { isIP, type Socket, connect } from "node:net";
 import type { Duplex } from "node:stream";
-import { REMOTE_DIAL_TIMEOUT_MS } from "@aftermath/contracts";
+import { DIRECT_NOISE_PATH, DIRECT_WS_MAX_PAYLOAD, REMOTE_DIAL_TIMEOUT_MS } from "@aftermath/contracts";
+import WebSocket, { createWebSocketStream } from "ws";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 
 /*
@@ -35,7 +36,17 @@ export interface TailnetRoute {
   readonly address: string;
   readonly port: number;
 }
-export type RemoteRoute = LanRoute | TailnetRoute;
+/**
+ * Cloud 2: a cloud host's or own server's public endpoint (`wss://address:port/noise`; plain `ws` to
+ * a loopback address only, for the local fake host). The WebSocket is transport only: the link runs
+ * Noise IK over it with the host's pinned static, as on the other kinds.
+ */
+export interface DirectRoute {
+  readonly kind: "direct";
+  readonly address: string;
+  readonly port: number;
+}
+export type RemoteRoute = LanRoute | TailnetRoute | DirectRoute;
 
 /** The only duplex a relay route may return (relay phase): made by `noise-duplex.ts` `initiate` alone. */
 export type { EncryptedDuplex } from "./noise-duplex.js";
@@ -80,7 +91,7 @@ const connectOne = (host: string, port: number, deadline: number): Promise<Socke
   });
 
 /** Dials `route` (each address in turn) within `REMOTE_DIAL_TIMEOUT_MS`; the promise form the proxy's sockets use. */
-export const dialLan = async (route: RemoteRoute): Promise<Socket> => {
+export const dialLan = async (route: LanRoute | TailnetRoute): Promise<Socket> => {
   const deadline = Date.now() + REMOTE_DIAL_TIMEOUT_MS;
   const hosts = await candidates(route.address);
   if (hosts.length === 0) throw new DialError({ reason: "unresolved" });
@@ -92,12 +103,44 @@ export const dialLan = async (route: RemoteRoute): Promise<Socket> => {
   throw new DialError({ reason: Date.now() >= deadline ? "timeout" : "refused" });
 };
 
-/** The dialer: plain TCP, on the LAN or the tailnet. */
+const LOOPBACKS = new Set(["127.0.0.1", "::1", "localhost"]);
+/** The URL a direct route dials: `wss`, or `ws` to a loopback address (the local fake cloud host). */
+export const directUrl = (route: DirectRoute): string => {
+  const host = route.address.includes(":") ? `[${route.address}]` : route.address;
+  return `${LOOPBACKS.has(route.address) ? "ws" : "wss"}://${host}:${route.port}${DIRECT_NOISE_PATH}`;
+};
+
+const OS_REASONS: Record<string, DialError["reason"]> = { ENOTFOUND: "unresolved", EAI_AGAIN: "unresolved", ETIMEDOUT: "timeout" };
+
+/** Opens the direct route's WebSocket within `REMOTE_DIAL_TIMEOUT_MS`; its duplex (binary frames). */
+export const dialDirect = (route: DirectRoute): Promise<Duplex> =>
+  new Promise((resolve, reject) => {
+    const ws = new WebSocket(directUrl(route), { handshakeTimeout: REMOTE_DIAL_TIMEOUT_MS, perMessageDeflate: false, maxPayload: DIRECT_WS_MAX_PAYLOAD });
+    const fail = (reason: DialError["reason"]) => {
+      ws.removeAllListeners();
+      ws.on("error", () => undefined);
+      ws.terminate();
+      reject(new DialError({ reason }));
+    };
+    ws.once("error", (e: NodeJS.ErrnoException) => fail(OS_REASONS[e.code ?? ""] ?? (/timed out/i.test(e.message) ? "timeout" : "refused")));
+    ws.once("unexpected-response", () => fail("refused"));
+    ws.once("open", () => {
+      ws.removeAllListeners("error");
+      const duplex = createWebSocketStream(ws);
+      duplex.on("error", () => duplex.destroy());
+      resolve(duplex);
+    });
+  });
+
+/** Dials any route kind: TCP for the LAN and the tailnet, a WebSocket for a direct route. */
+export const dialRoute = (route: RemoteRoute): Promise<Duplex> => (route.kind === "direct" ? dialDirect(route) : dialLan(route));
+
+/** The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2). */
 export const LanTcpDialer: RemoteDialerShape = {
   dial: (route) =>
     Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => dialLan(route),
+        try: () => dialRoute(route),
         catch: (e) => (e instanceof DialError ? e : new DialError({ reason: "refused" })),
       }),
       (socket) => Effect.sync(() => socket.destroy()),

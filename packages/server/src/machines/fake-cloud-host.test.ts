@@ -1,0 +1,239 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DIRECT_CONNECTS_PER_IP_PER_MINUTE, DIRECT_NOISE_PATH, DIRECT_SOCKETS_PER_IP, SERVER_CLAIM_TTL_MS } from "@aftermath/contracts";
+import { Effect, Exit, Layer, ManagedRuntime, Scope, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import WebSocket from "ws";
+import { dbLayer } from "../db/client.js";
+import { makeAccountAdmission } from "../remote/account-admission.js";
+import { dialDirect, type DirectRoute } from "../remote/dialer.js";
+import { DirectAcceptor, makeIpLimiter } from "../remote/direct-endpoint.js";
+import { initiate, noiseDeviceOf, noisePrologue } from "../remote/noise-duplex.js";
+import { secureAcceptor } from "../remote/noise-acceptor.js";
+import { noiseStaticOf } from "../remote/noise-keys.js";
+import { x25519Generate } from "../remote/noise.js";
+import { AdmitFailed, admitToHost } from "./admit.js";
+import { makeServerClaim } from "./server-claim.js";
+
+/*
+ * Cloud 2: a local fake cloud host. The real direct endpoint (a WebSocket on loopback), the real
+ * Noise responder in `noiseOnly` mode and the real account admission, whose ID tokens are checked
+ * for real against a loopback stand-in for the auth Worker (discovery + JWKS). The client is the
+ * real `admitToHost` and the real direct dial. Covers: a Mac admitted by its account token and then
+ * reconnecting by its key; another account refused; an own server claimed by its one-time code
+ * (once) and later devices admitted without it; a client that pinned another key gets nothing;
+ * nothing but the handshake answers; per-IP limits.
+ */
+
+const OWNER = "acct-owner-0001";
+const KID = "kid-1";
+const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("base64url");
+const jwt = (claims: Record<string, unknown>): string => {
+  const head = `${b64({ alg: "ES256", kid: KID, typ: "JWT" })}.${b64(claims)}`;
+  return `${head}.${sign("sha256", Buffer.from(head), { key: keys.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+};
+const nowS = () => Math.floor(Date.now() / 1000);
+
+const closers: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close();
+});
+
+const startWorker = async () => {
+  const server: HttpServer = createHttpServer((req, res) => {
+    const issuer = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/.well-known/openid-configuration") res.end(JSON.stringify({ issuer, jwks_uri: `${issuer}/jwks` }));
+    else if (req.url === "/jwks") res.end(JSON.stringify({ keys: [{ ...keys.publicKey.export({ format: "jwk" }), kid: KID, alg: "ES256", use: "sig" }] }));
+    else res.writeHead(404).end("{}");
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  closers.push(() => new Promise<void>((ok) => server.close(() => ok())));
+  const issuer = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  return { issuer, discoveryUrl: `${issuer}/.well-known/openid-configuration` };
+};
+
+const HOST_ID = "abcdefghijklmnop";
+const HOST_PUB = Buffer.alloc(32, 9).toString("base64url");
+
+/** The fake cloud host: its endpoint, its static, and what its database holds. */
+const startHost = async (o: { owner: "signed-in" | "unclaimed" }) => {
+  const worker = await startWorker();
+  const dir = mkdtempSync(join(tmpdir(), "fake-cloud-host-"));
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+  closers.push(() => runtime.dispose());
+  const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+  const claim = makeServerClaim(sql);
+  const noise = x25519Generate();
+  const admission = makeAccountAdmission({
+    auth: {
+      connectedAccount: Effect.succeed(o.owner === "signed-in" ? { sub: OWNER, userId: "u1", name: "Deniz", email: "deniz@example.com" } : undefined),
+      accountVerification: Effect.succeed({ discoveryUrl: worker.discoveryUrl }),
+    },
+    sql,
+    server: o.owner === "unclaimed" ? claim : undefined,
+    hostFacts: () => Effect.succeed({ hostPub: HOST_PUB, hostName: "build-box", machineKind: o.owner === "unclaimed" ? ("server" as const) : ("cloud" as const) }),
+    hostId: () => HOST_ID,
+    log: () => undefined,
+  });
+  const scope = await Effect.runPromise(Scope.make());
+  closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const direct = await Effect.runPromise(DirectAcceptor({ host: "127.0.0.1", port: 0 }).pipe(Scope.provide(scope)));
+  const acceptor = secureAcceptor(direct, {
+    hostId: HOST_ID,
+    noise,
+    findDevice: async (pub) => {
+      const rows = await runtime.runPromise(sql<{ id: string }>`SELECT id FROM paired_devices WHERE noise_pub = ${pub} AND revoked_at IS NULL`);
+      return rows[0]?.id;
+    },
+    admit: (pub, payload) => Effect.runPromise(admission.admit(pub, payload)),
+    timeoutMs: 3000,
+    maxPending: 8,
+    noiseOnly: true,
+  });
+  // Aftermath on the host: answers `/whoami` with the Noise session's device.
+  const app = createHttpServer((req, res) => res.end(JSON.stringify({ device: noiseDeviceOf(req.socket) ?? null })));
+  Effect.runFork(Stream.runForEach(acceptor.accept, (d) => Effect.sync(() => app.emit("connection", d))).pipe(Scope.provide(scope)));
+  const devices = () => runtime.runPromise(sql<{ id: string; kind: string; keyAlg: string; sub: string | null }>`SELECT d.id, d.device_kind AS kind, d.key_alg AS keyAlg, a.google_sub AS sub FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id`);
+  const route: DirectRoute = { kind: "direct", address: "127.0.0.1", port: direct.port };
+  return { route, noisePub: noise.publicKey.toString("base64url"), issuer: worker.issuer, claim, devices };
+};
+
+const idToken = (issuer: string, sub = OWNER) => jwt({ iss: issuer, aud: "aftermath-desktop", sub, email: "deniz@example.com", name: "Deniz", iat: nowS(), exp: nowS() + 600 });
+
+/** One request over a fresh Noise session as the admitted device. */
+const whoami = async (host: { route: DirectRoute; noisePub: string }, deviceKey: import("node:crypto").KeyObject): Promise<string | null> => {
+  const socket = await dialDirect(host.route);
+  const duplex = await initiate(socket, { prologue: noisePrologue(HOST_ID), s: noiseStaticOf(deviceKey), rs: Buffer.from(host.noisePub, "base64url"), timeoutMs: 3000 });
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ createConnection: (() => duplex) as never, host: "127.0.0.1", path: "/whoami", headers: { connection: "close" } }, (res) => {
+      let text = "";
+      res.on("data", (c: Buffer) => (text += c.toString()));
+      res.on("end", () => resolve((JSON.parse(text) as { device: string | null }).device));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+};
+
+describe("a fake cloud host over its direct endpoint", () => {
+  test("admits a Mac by its account token, answers the host's facts, then knows it by its key", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const admitted = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio" });
+    expect(admitted).toMatchObject({ hostPub: HOST_PUB, hostName: "build-box", machineKind: "cloud" });
+    expect(await host.devices()).toEqual([{ id: admitted.deviceId, kind: "mac", keyAlg: "ed25519", sub: OWNER }]);
+    expect(await whoami(host, admitted.deviceKey)).toBe(admitted.deviceId);
+  });
+
+  test("refuses another account's token; nothing is registered", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const attempt = admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer, "acct-stranger"), deviceName: "Stranger" });
+    await expect(attempt).rejects.toMatchObject({ reason: "refused" });
+    expect(await host.devices()).toEqual([]);
+  });
+
+  test("refuses a phone audience token from a Mac key", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const token = jwt({ iss: host.issuer, aud: "aftermath-ios", sub: OWNER, iat: nowS(), exp: nowS() + 600 });
+    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: token, deviceName: "Studio" })).rejects.toBeInstanceOf(AdmitFailed);
+  });
+
+  test("an own server nobody signed in to is claimed once by its code; later devices need none", async () => {
+    const host = await startHost({ owner: "unclaimed" });
+    const code = await Effect.runPromise(host.claim.currentCode);
+    expect(code).toMatch(/^[A-Z2-7]{8}$/);
+    // No code: refused (the server has no owner yet).
+    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio" })).rejects.toMatchObject({ reason: "refused" });
+    // A wrong code: refused.
+    await expect(
+      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", claim: "AAAAAAAA" }),
+    ).rejects.toMatchObject({ reason: "refused" });
+    const first = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", claim: `${code!.slice(0, 4)}-${code!.slice(4)}` });
+    expect(first.machineKind).toBe("server");
+    expect(await Effect.runPromise(host.claim.owner)).toMatchObject({ sub: OWNER });
+    expect(await Effect.runPromise(host.claim.currentCode)).toBeUndefined();
+    // The used code makes nobody else the owner.
+    await expect(
+      admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer, "acct-stranger"), deviceName: "Stranger", claim: code! }),
+    ).rejects.toMatchObject({ reason: "refused" });
+    // The owner's next Mac: by its account alone.
+    const second = await admitToHost({ hostId: HOST_ID, hostNoisePub: host.noisePub, route: host.route, idToken: idToken(host.issuer), deviceName: "Laptop" });
+    expect((await host.devices()).map((d) => d.id).sort()).toEqual([first.deviceId, second.deviceId].sort());
+  });
+
+  test("a client that pinned another key learns nothing and registers nothing", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const wrong = x25519Generate().publicKey.toString("base64url");
+    await expect(admitToHost({ hostId: HOST_ID, hostNoisePub: wrong, route: host.route, idToken: idToken(host.issuer), deviceName: "Studio", timeoutMs: 1000 })).rejects.toBeInstanceOf(
+      AdmitFailed,
+    );
+    expect(await host.devices()).toEqual([]);
+  });
+
+  test("nothing unauthenticated answers: plain HTTP, other paths and non-Noise bytes get no reply", async () => {
+    const host = await startHost({ owner: "signed-in" });
+    const silent = (payload: string) =>
+      new Promise<string>((resolve) => {
+        const s = connect(host.route.port, "127.0.0.1", () => s.write(payload));
+        let got = "";
+        s.on("data", (c) => (got += c.toString()));
+        s.on("close", () => resolve(got));
+        s.on("error", () => resolve(got));
+        setTimeout(() => s.destroy(), 2000);
+      });
+    expect(await silent("GET / HTTP/1.1\r\nHost: x\r\n\r\n")).toBe("");
+    expect(await silent("GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")).toBe("");
+    expect(await silent("GET /elsewhere HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")).toBe("");
+    // On the Noise path, plaintext (an HTTP request inside the socket) is dropped, not served.
+    const closed = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${host.route.port}${DIRECT_NOISE_PATH}`);
+      let answered = false;
+      ws.on("open", () => ws.send(Buffer.from("GET /hello?c=x HTTP/1.1\r\nHost: x\r\n\r\n")));
+      ws.on("message", () => (answered = true));
+      ws.on("close", () => resolve(!answered));
+      ws.on("error", () => resolve(!answered));
+    });
+    expect(closed).toBe(true);
+  });
+});
+
+describe("per-IP limits", () => {
+  test("connects per minute, then sockets held at once", () => {
+    let now = 0;
+    const limiter = makeIpLimiter(() => now);
+    for (let i = 0; i < DIRECT_SOCKETS_PER_IP; i++) expect(limiter.take("1.2.3.4")).toBe(true);
+    expect(limiter.take("1.2.3.4")).toBe(false);
+    // Another address is not affected.
+    expect(limiter.take("5.6.7.8")).toBe(true);
+    for (let i = 0; i < DIRECT_SOCKETS_PER_IP; i++) limiter.release("1.2.3.4");
+    let taken = DIRECT_SOCKETS_PER_IP;
+    while (limiter.take("1.2.3.4")) {
+      limiter.release("1.2.3.4");
+      taken++;
+    }
+    expect(taken).toBe(DIRECT_CONNECTS_PER_IP_PER_MINUTE);
+    now += 60_000;
+    expect(limiter.take("1.2.3.4")).toBe(true);
+  });
+
+  test("a claim code expires", async () => {
+    let now = 0;
+    const dir = mkdtempSync(join(tmpdir(), "claim-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const claim = makeServerClaim(sql, () => now);
+    const code = await Effect.runPromise(claim.currentCode);
+    now += SERVER_CLAIM_TTL_MS;
+    expect(await Effect.runPromise(claim.redeem(code!, { sub: "s", name: "n", email: "e" }))).toBe(false);
+    expect(await Effect.runPromise(claim.currentCode)).not.toBe(code);
+  });
+});

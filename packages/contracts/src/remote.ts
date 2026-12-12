@@ -302,8 +302,12 @@ export const TAILSCALE_CLI_TIMEOUT_MS = 3 * 1000;
 /** A `whois` answer (and `status`'s own user) is reused this long per peer address. */
 export const TAILSCALE_WHOIS_TTL_MS = 60 * 1000;
 
-/** How a route reaches its host: the LAN (plain), or the tailnet (WireGuard, by the network). */
-export const ROUTE_KINDS = ["lan", "tailnet"] as const;
+/**
+ * How a route reaches its host: the LAN (plain), the tailnet (WireGuard, by the network), or `direct`
+ * (Cloud 2: a cloud host's or own server's public wss endpoint; the TLS is transport only, Noise IK
+ * with the host's pinned static runs inside, as on the other two).
+ */
+export const ROUTE_KINDS = ["lan", "tailnet", "direct"] as const;
 export const RouteKind = Schema.Literals(ROUTE_KINDS);
 export type RouteKind = typeof RouteKind.Type;
 
@@ -671,6 +675,8 @@ export const REFUSAL_UNPAIRED = "unpaired";
 export const LINK_COPY = {
   windowTitle: "Aftermath — {hostName}",
   chip: "LAN · not encrypted",
+  /** Cloud 2: a direct route (plan-chosen). */
+  directChip: "Direct · encrypted by Noise",
   reconnecting: "Reconnecting to {hostName}…",
   versionMismatch: "Update Aftermath on both Macs",
   // plan-chosen

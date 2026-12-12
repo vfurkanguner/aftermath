@@ -44,6 +44,8 @@ import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
+import { makeFailover } from "../machines/failover.js";
+import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
@@ -150,7 +152,7 @@ export const routesOf = (text: string): { routes: RemoteRoute[]; learned: Remote
     for (const x of parsed) {
       const r = x as { address?: unknown; port?: unknown; kind?: unknown; untrusted?: unknown; learned?: unknown };
       if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) continue;
-      const kind = r.kind === "tailnet" || r.kind === "lan" ? r.kind : routeKindOf(r.address);
+      const kind = r.kind === "tailnet" || r.kind === "lan" || r.kind === "direct" ? r.kind : routeKindOf(r.address);
       const route: RemoteRoute = { kind, address: r.address, port: r.port };
       if (r.learned === true) {
         learned.push(route);
@@ -213,6 +215,14 @@ export interface HostLink {
   readonly subscribe: (listener: (link: RemoteLink) => void, onEnd?: () => void) => () => void;
   /** Runs each time an online control socket goes down (closed, refused, or dead after `LINK_DEAD_AFTER_MS`). */
   readonly onDown: (listener: () => void) => () => void;
+  /**
+   * Cloud 2 (Machines): the route kind the online control socket runs over, the host's workspace as
+   * last seen on it (running and waiting threads; undefined until a view arrived on this connection),
+   * and the routes failing now (`kind|address|port`).
+   */
+  readonly via: () => RouteKind | undefined;
+  readonly activity: () => ObservedActivity | undefined;
+  readonly failingRoutes: () => ReadonlySet<string>;
 }
 
 type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
@@ -297,6 +307,9 @@ const makeLink = (
   let learned: RemoteRoute[] = [...row.learned];
   const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)), learned);
   let discovered: RemoteRoute[] = [];
+  const failover = makeFailover(now);
+  /** The workspace as last seen on the online control socket (Machines' honest state). */
+  let observed: ObservedActivity | undefined;
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
   const discover = (): Promise<void> => {
@@ -369,7 +382,8 @@ const makeLink = (
       await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    return control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned);
+    // Cloud 2: by kind (direct, LAN, Tailscale), a route that just failed behind the rest (failover).
+    return failover.order(control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned));
   };
   /**
    * An address that now answers for another host was reassigned: no longer trusted (a failing proof
@@ -384,16 +398,26 @@ const makeLink = (
 
   const connect = async (control: boolean, secure: boolean) => {
     const rs = hostNoise;
+    const tried = await candidates(control);
     const { socket, route, proven } = await provenConnection({
       dialer: config.dialer,
-      routes: await candidates(control),
+      routes: tried,
       hostId: row.hostId,
       pin,
       now,
       trusted: (r) => trusted.has(routeKey(r)),
       onForeign: forgetRoute,
       secure: secure && rs !== undefined ? (s) => initiate(s, { prologue, s: noiseStatic, rs, timeoutMs: REMOTE_DIAL_TIMEOUT_MS }) : undefined,
-    });
+    }).then(
+      (won) => {
+        failover.record(tried, won.route);
+        return won;
+      },
+      (e: unknown) => {
+        failover.record(tried, undefined);
+        throw e;
+      },
+    );
     const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));
@@ -522,6 +546,8 @@ const makeLink = (
       /** Thread statuses as of the last workspace view on this connection (undefined: no baseline yet). */
       let statuses: Map<string, string> | undefined;
       const seeWorkspace = (value: unknown) => {
+        observed = activityOfWorkspace(value);
+        publish();
         const next = new Map<string, string>();
         for (const p of (value as WorkspaceView).projects ?? []) {
           for (const t of p.threads ?? []) {
@@ -564,6 +590,7 @@ const makeLink = (
         if (pinger !== undefined) clearInterval(pinger);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        observed = undefined;
         if (online) for (const l of [...downs]) l();
         resolve(o);
       };
@@ -737,6 +764,9 @@ const makeLink = (
       downs.add(listener);
       return () => downs.delete(listener);
     },
+    via: () => (state === "online" ? via : undefined),
+    activity: () => (state === "online" ? observed : undefined),
+    failingRoutes: () => failover.failing(),
     stop,
   };
 };
