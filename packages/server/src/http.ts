@@ -28,7 +28,7 @@ import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
-import { makeControlClient, startHeartbeat } from "./cloud-host/control-client.js";
+import { makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
@@ -914,6 +914,9 @@ export const startServer = (
         },
         log: (line) => console.error(line),
       });
+      // Spend limits: every turn's cost goes to the control plane (for the member who started it,
+      // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
+      chatService.setCloudSpend(spendHooks(control));
       const stopHeartbeat = startHeartbeat(control);
       yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
     }

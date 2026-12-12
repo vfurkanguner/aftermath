@@ -19,6 +19,17 @@ export interface SpendEntry {
   readonly usd: number;
 }
 
+/**
+ * What a finished turn spent, as the host knows it: `accountId` is the remote member who started it
+ * (an admitted account), or null for a turn nobody remote started (the host's own schedule, a board
+ * run): that spend is the host owner's. `model` is the turn's primary model.
+ */
+export interface TurnSpend {
+  readonly accountId: string | null;
+  readonly model: string;
+  readonly usd: number;
+}
+
 export interface LimitReached {
   readonly accountId: string | null;
   readonly period: "daily" | "weekly" | "monthly";
@@ -46,8 +57,13 @@ const TIMEOUT_MS = 10 * 1000;
 const HTTP_GONE = 410;
 
 export interface ControlClient {
-  /** Adds what a finished turn spent; sent with the next heartbeat. */
-  readonly addSpend: (entry: SpendEntry) => void;
+  /** Adds what a finished turn spent; attributed and sent with the next heartbeat. */
+  readonly addSpend: (entry: TurnSpend) => void;
+  /**
+   * Who a turn's spend counts for: `accountId` when the control plane admits that account here,
+   * else the host's owner; undefined before the first answer (the owner is not known yet).
+   */
+  readonly accountFor: (accountId: string | null) => string | undefined;
   /** One heartbeat now: true when the control plane answered. */
   readonly beat: () => Promise<boolean>;
   /** The reached limit that holds back new runs for `accountId` (or every account), if any. */
@@ -93,17 +109,34 @@ export const makeControlClient = (opts: {
   const now = opts.now ?? Date.now;
   /** Spend not yet in a report. */
   let fresh = new Map<string, SpendEntry>();
+  /** Spend that cannot be attributed yet (no answer from the control plane so far). */
+  let waiting: TurnSpend[] = [];
   /** The report in flight or unacknowledged: resent as is (same seq) until the control plane answers. */
   let pending: { seq: number; spend: SpendEntry[] } | undefined;
   let lastSeq = 0;
   let answer: ControlAnswer | undefined;
   let gone = false;
 
-  const addSpend = (e: SpendEntry) => {
-    if (!(e.usd > 0) || !Number.isFinite(e.usd)) return;
-    const key = `${e.accountId}\u0000${e.model}`;
+  const accountFor = (accountId: string | null): string | undefined => {
+    if (answer === undefined) return undefined;
+    if (accountId !== null && answer.members.some((m) => m.accountId === accountId)) return accountId;
+    return answer.members.find((m) => m.role === "owner")?.accountId;
+  };
+
+  const MODEL = /^[A-Za-z0-9._:@/-]{1,100}$/;
+  const add = (e: TurnSpend): boolean => {
+    const account = accountFor(e.accountId);
+    if (account === undefined) return false;
+    const model = MODEL.test(e.model) ? e.model : "unknown";
+    const key = `${account}\u0000${model}`;
     const had = fresh.get(key);
-    fresh.set(key, { ...e, usd: (had?.usd ?? 0) + e.usd });
+    fresh.set(key, { accountId: account, model, usd: (had?.usd ?? 0) + e.usd });
+    return true;
+  };
+
+  const addSpend = (e: TurnSpend) => {
+    if (!(e.usd > 0) || !Number.isFinite(e.usd)) return;
+    if (!add(e)) waiting.push(e);
   };
 
   const beat = async (): Promise<boolean> => {
@@ -147,6 +180,8 @@ export const makeControlClient = (opts: {
     }
     pending = undefined;
     answer = answerOf(await response.json().catch(() => null)) ?? answer;
+    // Spend from before the first answer: the owner is known now.
+    if (waiting.length > 0) waiting = waiting.filter((e) => !add(e));
     return true;
   };
 
@@ -155,7 +190,7 @@ export const makeControlClient = (opts: {
     return answer?.limitsReached.find((l) => l.resetsAt > nowS && (l.accountId === null || (accountId !== null && l.accountId === accountId)));
   };
 
-  return { addSpend, beat, blockedFor, last: () => answer, removed: () => gone };
+  return { addSpend, accountFor, beat, blockedFor, last: () => answer, removed: () => gone };
 };
 
 /** Beats now and then every `everyMs` (one at a time) until stopped or the host is removed. */
@@ -180,3 +215,17 @@ export const limitNotice = (l: LimitReached): string => {
   const until = new Date(l.resetsAt * 1000).toISOString().replace("T", " ").slice(0, 16);
   return `${l.accountId === null ? "The" : "Your"} spend limit for ${period} runs is reached ($${l.spentUsd.toFixed(2)} of $${l.limitUsd.toFixed(2)}). New runs start again at ${until} UTC.`;
 };
+
+/**
+ * The chat service's spend hooks on a managed host: a turn may start unless a reached limit covers
+ * whom it counts for (the member who started it, else the host's owner); its cost goes to the
+ * control plane for that same account.
+ */
+export const spendHooks = (control: ControlClient) => ({
+  gate: ({ accountId }: { readonly accountId: string | undefined }): string | null => {
+    const reached = control.blockedFor(control.accountFor(accountId ?? null) ?? null);
+    return reached === undefined ? null : limitNotice(reached);
+  },
+  spent: (s: { readonly accountId: string | undefined; readonly model: string; readonly usd: number }): void =>
+    control.addSpend({ accountId: s.accountId ?? null, model: s.model, usd: s.usd }),
+});

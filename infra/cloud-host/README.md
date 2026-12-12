@@ -126,9 +126,14 @@ host to sleep after its idle minutes and wakes it for that schedule. Health only
 or keys. Without the token (a Mac, an own server) nothing is reported.
 `packages/server/src/cloud-host/`.
 
-Not yet: spend reports and holding back new runs when a spend limit is reached. The client
-supports both (`addSpend`, `blockedFor`, `limitNotice`). Wiring them needs each turn's cost
-attributed to the Aftermath account that started it, and the run starters asking `blockedFor`.
+Spend and limits: each turn's own cost (as the agent reports it, billed to the user's own key) is
+reported with the next heartbeat, per model, for the member who started the turn (a remote,
+admitted account) or else the host's owner (the host's schedules and board runs). A report is
+resent with the same `seq` until acknowledged, so it counts once. The answer lists the spend limits
+reached; a new turn (chat or card run) that one covers does not start: it ends at once with the
+notice, e.g. "Your spend limit for today's runs is reached ($10.00 of $10.00). New runs start
+again at 2026-12-13 00:00 UTC." Turns already running finish. Spend made before the first answer
+waits until the host's owner is known.
 
 ## Project environments
 

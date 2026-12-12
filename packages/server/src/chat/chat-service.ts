@@ -396,6 +396,16 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
  */
 export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
 
+/**
+ * Cloud 3: whether a turn may start now on a managed host (spend limits): a notice when it is held
+ * back (the turn ends at once with it), null when it may run. `accountId` is the remote member who
+ * started it; undefined for a turn this host started itself (a schedule, a board run of its owner).
+ */
+export type RunGate = (turn: { readonly projectId: string; readonly accountId: string | undefined }) => string | null;
+
+/** Cloud 3: what a turn spent (its own cost, as the agent reported it), for the control plane. */
+export type SpendListener = (spend: { readonly projectId: string; readonly accountId: string | undefined; readonly model: string; readonly usd: number }) => void;
+
 /** See `ChatServiceShape.setProjectEnv`. Never fails (empty on any error). */
 export type ProjectEnvProvider = (
   projectId: string,
@@ -627,6 +637,11 @@ export interface ChatServiceShape {
    */
   readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
   /**
+   * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
+   * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
+   */
+  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener }) => void;
+  /**
    * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
    * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
    */
@@ -784,6 +799,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
+    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
         .map((provider) => {
@@ -1332,6 +1348,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          */
         const attempt = (resumeSessionId: string | null) =>
           Effect.gen(function* () {
+            // Cloud 3: a reached spend limit holds back new turns of whom it covers (with its notice).
+            const held = cloudSpend?.gate({ projectId: thread.projectId, accountId: turn.accountId }) ?? null;
+            if (held !== null) {
+              yield* log(`turn ${turnId} held back: spend limit reached`);
+              return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(held) as TerminalBody | undefined, refused: true };
+            }
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
@@ -1485,7 +1507,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   );
                 if (event.type === "tool-result") return persisted.pipe(Effect.andThen(hub.noteSubagent(threadId, event)));
                 // The trigger has projected the row by now: open usage watchers recompute.
-                if (event.type === "usage") return persisted.pipe(Effect.andThen(usage.changed));
+                if (event.type === "usage") {
+                  // Cloud 3: this turn's own cost, for the control plane's usage and limits.
+                  if (cloudSpend !== null && event.costUsd !== null && event.costUsd > 0) {
+                    cloudSpend.spent({ projectId: thread.projectId, accountId: turn.accountId, model: event.model ?? "unknown", usd: event.costUsd });
+                  }
+                  return persisted.pipe(Effect.andThen(usage.changed));
+                }
                 return event.type === "session"
                   ? persisted.pipe(
                       Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
@@ -2240,6 +2268,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       setProjectEnv: (provider) => {
         projectEnvOf = provider;
+      },
+      setCloudSpend: (o) => {
+        cloudSpend = o;
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

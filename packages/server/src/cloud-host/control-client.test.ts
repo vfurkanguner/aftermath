@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { limitNotice, makeControlClient } from "./control-client.js";
+import { limitNotice, makeControlClient, spendHooks } from "./control-client.js";
 import { controlToken, takeControlToken } from "./control-token.js";
 
 const START = Date.UTC(2026, 11, 12, 10, 0, 0);
@@ -31,28 +31,50 @@ describe("Cloud 3: the host's control client", () => {
     t.activity.active = true;
     t.activity.nextWakeAt = 1_800_000_000;
     t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: 1 });
+    // Before the first answer nobody knows who owns the host: the spend waits.
+    expect(await t.client.beat()).toBe(true);
+    expect(t.seen[0]).toEqual({ active: true, nextWakeAt: 1_800_000_000 });
     t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: 0.5 });
     t.client.addSpend({ accountId: "ada", model: "claude-opus-5-5", usd: -3 });
+    t.advance(1);
     expect(await t.client.beat()).toBe(true);
-    expect(t.seen[0]).toEqual({ active: true, nextWakeAt: 1_800_000_000, seq: START, spend: [{ accountId: "ada", model: "claude-opus-5-5", usd: 1.5 }] });
+    expect(t.seen[1]).toEqual({ active: true, nextWakeAt: 1_800_000_000, seq: START + 1, spend: [{ accountId: "ada", model: "claude-opus-5-5", usd: 1.5 }] });
     expect(await t.client.beat()).toBe(true);
-    expect(t.seen[1]).toEqual({ active: true, nextWakeAt: 1_800_000_000 });
+    expect(t.seen[2]).toEqual({ active: true, nextWakeAt: 1_800_000_000 });
     expect(t.client.last()?.members).toEqual([{ accountId: "ada", role: "owner" }]);
+  });
+
+  test("spend counts for the member who started the turn, else for the host's owner", async () => {
+    const t = world();
+    t.setReply(() => Response.json({ idleMinutes: 30, members: [{ accountId: "ada", role: "owner" }, { accountId: "bob", role: "member" }], limitsReached: [] }));
+    expect(t.client.accountFor("bob")).toBeUndefined();
+    await t.client.beat();
+    expect(t.client.accountFor("bob")).toBe("bob");
+    expect(t.client.accountFor(null)).toBe("ada");
+    expect(t.client.accountFor("a-stranger")).toBe("ada");
+    t.client.addSpend({ accountId: "bob", model: "claude-sonnet-5-5", usd: 2 });
+    t.client.addSpend({ accountId: null, model: "bad model!", usd: 1 });
+    await t.client.beat();
+    expect(t.seen[1]!.spend).toEqual([
+      { accountId: "bob", model: "claude-sonnet-5-5", usd: 2 },
+      { accountId: "ada", model: "unknown", usd: 1 },
+    ]);
   });
 
   test("a report the control plane did not acknowledge is resent with the same seq; new spend waits for the next one", async () => {
     const t = world();
+    await t.client.beat();
     t.client.addSpend({ accountId: "ada", model: "m", usd: 2 });
     t.setReply(() => Promise.reject(new Error("offline")));
     expect(await t.client.beat()).toBe(false);
     t.client.addSpend({ accountId: "ada", model: "m", usd: 1 });
     t.setReply(() => new Response("{}", { status: 502 }));
     expect(await t.client.beat()).toBe(false);
-    t.setReply(() => Response.json({ idleMinutes: 30, members: [], limitsReached: [] }));
+    t.setReply(() => Response.json({ idleMinutes: 30, members: [{ accountId: "ada", role: "owner" }], limitsReached: [] }));
     t.advance(1000);
     expect(await t.client.beat()).toBe(true);
     expect(await t.client.beat()).toBe(true);
-    expect(t.seen.map((b) => [b.seq, (b.spend as { usd: number }[] | undefined)?.map((s) => s.usd)])).toEqual([
+    expect(t.seen.slice(1).map((b) => [b.seq, (b.spend as { usd: number }[] | undefined)?.map((s) => s.usd)])).toEqual([
       [START, [2]],
       [START, [2]],
       [START, [2]],
@@ -134,5 +156,32 @@ describe("Cloud 3: a host is in use while a person is connected", () => {
     remoteCallClosed(now + 60_000);
     remoteCallClosed(now + 60_000);
     expect(remotePresence()).toEqual({ liveCalls: 0, lastCallAt: now + 60_000 });
+  });
+});
+
+describe("Cloud 3: the chat service's spend hooks", () => {
+  test("a team limit holds every new turn; a member limit holds only that member's; a host turn counts as the owner's", async () => {
+    const t = world();
+    const resetsAt = Math.floor(START / 1000) + 3600;
+    const members = [{ accountId: "ada", role: "owner" }, { accountId: "bob", role: "member" }];
+    t.setReply(() => Response.json({ idleMinutes: 30, members, limitsReached: [{ accountId: "bob", period: "daily", limitUsd: 1, spentUsd: 1, resetsAt }] }));
+    await t.client.beat();
+    const hooks = spendHooks(t.client);
+    expect(hooks.gate({ projectId: "p", accountId: "bob" } as never)).toMatch(/^Your spend limit for today's runs is reached/);
+    expect(hooks.gate({ projectId: "p", accountId: "ada" } as never)).toBeNull();
+    expect(hooks.gate({ projectId: "p", accountId: undefined } as never)).toBeNull();
+
+    t.setReply(() => Response.json({ idleMinutes: 30, members, limitsReached: [{ accountId: null, period: "monthly", limitUsd: 50, spentUsd: 50, resetsAt }] }));
+    await t.client.beat();
+    expect(hooks.gate({ projectId: "p", accountId: undefined } as never)).toMatch(/^The spend limit for this month's runs is reached/);
+    expect(hooks.gate({ projectId: "p", accountId: "bob" } as never)).not.toBeNull();
+
+    hooks.spent({ accountId: undefined, model: "claude-opus-5-5", usd: 0.75 });
+    hooks.spent({ accountId: "bob", model: "claude-opus-5-5", usd: 0.25 });
+    await t.client.beat();
+    expect(t.seen.at(-1)!.spend).toEqual([
+      { accountId: "ada", model: "claude-opus-5-5", usd: 0.75 },
+      { accountId: "bob", model: "claude-opus-5-5", usd: 0.25 },
+    ]);
   });
 });
