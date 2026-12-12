@@ -245,8 +245,12 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
   A host that never reported in even once (its first boot did not finish, maybe before it wrote
   the control token to the volume) is marked not created instead: no later server could get the
   token, so it is removed and created again, not retried.
-- The cron also sweeps resources labelled `aftermath-host=<id>` whose id has no host any more (a
-  wake or update still running when its host was removed can land a server afterwards).
+- The cron stops **servers** of this deployment (labelled `aftermath-deployment=<CLOUD_DEPLOYMENT>`)
+  whose host id has no row any more, once two ticks in a row have seen the same one: a wake or
+  update still running when its host was removed can land a server afterwards. It never touches a
+  volume, an address or a snapshot, and without `CLOUD_DEPLOYMENT` it sweeps nothing.
+- **One Hetzner project serves one deployment.** A staging Worker or `wrangler dev` gets a
+  project (and token) of its own: its control plane does not know the other deployment's hosts.
 - Host ids are `c-` and 16 lowercase hex digits: Hetzner label values and server names must begin
   and end with a letter or digit.
 - Usage counts running hours (servers) and, while asleep, storage only: `asleepHours` and
@@ -254,7 +258,8 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 
 | Name | Kind | What |
 | --- | --- | --- |
-| `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. |
+| `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. The project is this deployment's alone. |
+| `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
 | `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |

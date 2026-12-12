@@ -183,11 +183,20 @@ describe("the boot script", () => {
     expect([t.api.servers.size, t.api.volumes.size, t.api.ips.size]).toEqual([0, 0, 0]);
   });
 
-  it("lists every host id it has resources for (the tick sweeps those without a host)", async () => {
-    const t = setup();
-    await t.provider.create(t.spec);
-    await t.provider.create({ ...t.spec, hostId: "c-0123456789abcdef" });
-    expect((await t.provider.hostIds()).sort()).toEqual(["c-0123456789abcdef", "c-Host_0001"]);
+  it("lists only its own deployment's servers for the sweep, never another deployment's, never volumes; none without a deployment id", async () => {
+    const api = fakeHetzner();
+    const prod = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined, deployment: "prod" });
+    const staging = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined, deployment: "staging" });
+    const bare = hetznerProvider({ token: TOKEN, fetch: api.fetch, sleep: async () => undefined });
+    const spec = { hostId: "c-0123456789abcdef", region: "fsn1", size: SIZES.standard!, image: IMAGE, env: ENV, secret: {} };
+    await prod.create(spec);
+    const asleep = await staging.create({ ...spec, hostId: "c-fedcba9876543210" });
+    await staging.stop({ hostId: "c-fedcba9876543210", region: "fsn1", size: SIZES.standard!, machineId: asleep.machineId, volumeId: asleep.volumeId, env: ENV });
+    expect([...api.volumes.values()].map((v) => v.labels["aftermath-deployment"]).sort()).toEqual(["prod", "staging"]);
+    expect(await prod.serverHostIds()).toEqual(["c-0123456789abcdef"]);
+    // Staging's host is asleep: a volume and no server. Nothing of it is listed for the sweep.
+    expect(await staging.serverHostIds()).toEqual([]);
+    expect(await bare.serverHostIds()).toEqual([]);
   });
 
   it("names hosts <ip with dashes>.sslip.io by default", async () => {

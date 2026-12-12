@@ -78,8 +78,11 @@ export interface CloudProvider {
    * or wake whose answer never reached the control plane.
    */
   find(hostId: string): Promise<{ machineId: string | null; volumeId: string | null; publicHost: string | null }>;
-  /** Every host id the provider has any resource for (servers, volumes, addresses, snapshots). */
-  hostIds(): Promise<string[]>;
+  /**
+   * Host ids of this deployment's servers (only servers: never a volume, an address or a
+   * snapshot). For the orphan sweep; empty when the deployment has no id of its own.
+   */
+  serverHostIds(): Promise<string[]>;
   /** Deletes everything the host has there: server, volume, address, snapshots. Idempotent. */
   destroy(host: HostRef): Promise<void>;
 }

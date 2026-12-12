@@ -65,6 +65,13 @@ CREATE INDEX cloud_hosts_owner ON cloud_hosts(owner_kind, owner_id);
 CREATE INDEX cloud_hosts_state ON cloud_hosts(state);
 CREATE UNIQUE INDEX cloud_hosts_control ON cloud_hosts(control_hash);
 
+-- Servers of this deployment whose host no row knows, and when a tick first saw each: the sweep
+-- stops one only when a later tick sees it again (never a volume, an address or a snapshot).
+CREATE TABLE cloud_orphans (
+  host_id TEXT PRIMARY KEY,
+  first_seen_at INTEGER NOT NULL
+);
+
 -- Volume snapshots taken through the provider.
 CREATE TABLE cloud_snapshots (
   id TEXT PRIMARY KEY,

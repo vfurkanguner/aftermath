@@ -496,23 +496,37 @@ const reconcile = async (db: D1Database, provider: CloudProvider, nowS: number):
 };
 
 /**
- * Deletes what the provider still has for host ids no row knows: a wake or update still running
- * when its host was removed can land a server after the removal deleted everything it found. The
- * row is written before any provider work, so an id without a row is never one being created.
+ * Stops servers of this deployment whose host no row knows: a wake or update still running when
+ * its host was removed can land a server after the removal deleted everything it found. Only
+ * servers (the race makes nothing else), only this deployment's (the provider filters by its
+ * label), and only after two ticks in a row saw the same orphan: a volume, an address or a
+ * snapshot is never touched here.
  */
-const sweepOrphans = async (db: D1Database, provider: CloudProvider): Promise<void> => {
+export const ORPHAN_CONFIRM_S = 60;
+const sweepOrphans = async (db: D1Database, provider: CloudProvider, nowS: number): Promise<void> => {
   let ids: string[];
   try {
-    ids = await provider.hostIds();
+    ids = await provider.serverHostIds();
   } catch {
     return; // the provider did not answer: next tick
   }
+  const orphans: string[] = [];
   for (const id of ids) {
-    const known = await db.prepare("SELECT 1 FROM cloud_hosts WHERE id = ?").bind(id).first();
-    if (known !== null) continue;
-    await provider
-      .destroy({ hostId: id, region: "", size: SIZES[DEFAULT_SIZE]!, machineId: null, volumeId: "", env: {} })
-      .catch(() => undefined);
+    if ((await db.prepare("SELECT 1 FROM cloud_hosts WHERE id = ?").bind(id).first()) === null) orphans.push(id);
+  }
+  // Forget what is no longer an orphan (removed meanwhile, or a host again).
+  const { results: seen } = await db.prepare("SELECT host_id, first_seen_at FROM cloud_orphans").all<{ host_id: string; first_seen_at: number }>();
+  for (const s of seen) if (!orphans.includes(s.host_id)) await db.prepare("DELETE FROM cloud_orphans WHERE host_id = ?").bind(s.host_id).run();
+  for (const id of orphans) {
+    const first = seen.find((s) => s.host_id === id)?.first_seen_at;
+    if (first === undefined || first > nowS - ORPHAN_CONFIRM_S) {
+      if (first === undefined) await db.prepare("INSERT OR IGNORE INTO cloud_orphans (host_id, first_seen_at) VALUES (?, ?)").bind(id, nowS).run();
+      continue;
+    }
+    const stopped = await provider
+      .stop({ hostId: id, region: "", size: SIZES[DEFAULT_SIZE]!, machineId: null, volumeId: "", env: {} })
+      .then(() => true, () => false);
+    if (stopped) await db.prepare("DELETE FROM cloud_orphans WHERE host_id = ?").bind(id).run();
   }
 };
 
@@ -525,7 +539,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   const db = env.DB;
   const ctx = { env, nowS } as Ctx;
   await reconcile(db, provider, nowS);
-  await sweepOrphans(db, provider);
+  await sweepOrphans(db, provider, nowS);
   // Only a schedule still ahead (within the grace) keeps an idle host up. One already past is no
   // reason: a host running it reports itself active, and one that went silent or cannot run it
   // (a limit reached) would otherwise run and bill for ever.

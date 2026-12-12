@@ -66,9 +66,12 @@ export const fakeHetzner = () => {
   const matches = (labels: Record<string, string>, query: URLSearchParams) => {
     const sel = query.get("label_selector");
     if (sel === null) return true;
-    if (!sel.includes("==")) return labels[sel] !== undefined;
-    const [k, v] = sel.split("==");
-    return labels[k!] === v;
+    // Comma-separated terms, all must hold: `key` (present) or `key==value`.
+    return sel.split(",").every((term) => {
+      if (!term.includes("==")) return labels[term] !== undefined;
+      const [k, v] = term.split("==");
+      return labels[k!] === v;
+    });
   };
   /** Hetzner's rules: a label value begins and ends with a letter or digit (63 at most); a server name is a hostname label. */
   const LABEL_VALUE = /^(?:[a-zA-Z0-9](?:[-_.a-zA-Z0-9]{0,61}[a-zA-Z0-9])?)?$/;

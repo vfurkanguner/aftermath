@@ -21,5 +21,6 @@ export const providerFromEnv = (env: Env, fetchFn: typeof fetch): CloudProvider 
     // A public name is what lets Caddy get a certificate clients verify; sslip.io resolves
     // `<ip with dashes>.sslip.io` to that IP by itself, so it is the default.
     hostDomain: env.CLOUD_HOST_DOMAIN?.trim() || DEFAULT_HOST_DOMAIN,
+    deployment: env.CLOUD_DEPLOYMENT,
   });
 };

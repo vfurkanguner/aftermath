@@ -647,8 +647,25 @@ describe("cloud hosts: review of 2026-12-12 (ids, first boots, orphans)", () => 
     // The in-flight wake lands its server after the removal deleted everything it found.
     await t.fake.provider.start({ hostId: host.hostId, region: "fra", size: SIZES.standard!, machineId: null, volumeId: "", env: {} }, IMAGE);
     expect(t.fake.servers.size).toBe(1);
+    // Seen once: kept (a second tick must see the same orphan).
+    await t.tick();
+    expect(t.fake.servers.size).toBe(1);
+    t.w.advance(5 * 60);
     await t.tick();
     expect(t.fake.servers.size).toBe(0);
-    expect(t.fake.calls.at(-1)).toMatchObject({ op: "destroy", id: host.hostId });
+    expect(t.fake.calls.at(-1)).toMatchObject({ op: "stop" });
+  });
+
+  it("the sweep never touches a volume: another deployment's (or a lost row's) disk survives every tick", async () => {
+    const t = await world();
+    // A volume labelled with a host id this deployment does not know (asleep: no server).
+    await t.fake.provider.create({ hostId: "c-otherdeploy0001", region: "fra", size: SIZES.standard!, image: IMAGE, env: {}, secret: {} });
+    for (const id of [...t.fake.servers.keys()]) t.fake.servers.delete(id);
+    for (let i = 0; i < 3; i++) {
+      await t.tick();
+      t.w.advance(5 * 60);
+    }
+    expect(t.fake.volumes.size).toBe(1);
+    expect(t.fake.calls.filter((c) => c.op === "destroy")).toEqual([]);
   });
 });

@@ -74,6 +74,12 @@ export interface Env {
    * apps' TLS checks the certificate, so a bare IP with Caddy's own certificate is unreachable).
    */
   CLOUD_HOST_DOMAIN?: string;
+  /**
+   * This deployment's id (`prod`, `staging`…): a label on every resource it makes at the provider.
+   * The orphan sweep acts only on servers with it; unset, nothing is swept. One Hetzner project
+   * serves one deployment all the same.
+   */
+  CLOUD_DEPLOYMENT?: string;
 }
 
 const set = (value: string | undefined): value is string => value !== undefined && value.trim() !== "";

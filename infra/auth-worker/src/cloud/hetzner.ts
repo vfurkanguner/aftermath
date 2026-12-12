@@ -22,6 +22,12 @@ import { ProviderError, type CloudProvider, type CreateSpec, type Created, type 
 
 export const HETZNER_API = "https://api.hetzner.cloud/v1";
 export const HOST_LABEL = "aftermath-host";
+/**
+ * The deployment a resource belongs to (`CLOUD_DEPLOYMENT`). The orphan sweep looks only at its own
+ * deployment's servers: a second deployment on the same project (staging, `wrangler dev`) never
+ * touches the first one's. Without it, nothing is swept.
+ */
+export const DEPLOYMENT_LABEL = "aftermath-deployment";
 /** 4 vCPU / 8 GB x86, in order: AMD (every location), then Intel/AMD cost-optimized (EU). */
 export const DEFAULT_SERVER_TYPES = ["cpx32", "cx33"];
 /** EU first (the default is the first), then US. */
@@ -46,6 +52,8 @@ export interface HetznerOptions {
   osImage?: string | undefined;
   /** `CLOUD_HOST_DOMAIN`: public names are `<ip with dashes>.<domain>` (e.g. sslip.io). */
   hostDomain?: string | undefined;
+  /** `CLOUD_DEPLOYMENT`: this deployment's id, a label on every resource it makes. */
+  deployment?: string | undefined;
   /** Waits between polls and retries (tests pass a no-op). */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -211,7 +219,8 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
   const selector = (hostId: string) => `label_selector=${encodeURIComponent(`${HOST_LABEL}==${hostId}`)}`;
   const find = async <T>(kind: "servers" | "volumes" | "primary_ips" | "images", hostId: string, extra = ""): Promise<T[]> =>
     (await api<Record<string, T[]>>("GET", `/${kind}?${selector(hostId)}${extra}`))[kind] ?? [];
-  const labels = (hostId: string) => ({ [HOST_LABEL]: hostId });
+  const deployment = opts.deployment?.trim() || undefined;
+  const labels = (hostId: string) => ({ [HOST_LABEL]: hostId, ...(deployment === undefined ? {} : { [DEPLOYMENT_LABEL]: deployment }) });
   const name = (hostId: string) => `am-${hostId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 63);
   const publicHostOf = (ip: string): string => (opts.hostDomain?.trim() ? `${ip.replace(/[.:]/g, "-")}.${opts.hostDomain.trim()}` : ip);
 
@@ -379,22 +388,22 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         return { snapshotId: String(made.image.id) };
       }),
 
-    hostIds: () =>
+    serverHostIds: () =>
       wrap(async () => {
+        // Servers only (never volumes, addresses or snapshots), and only this deployment's.
+        if (deployment === undefined) return [];
         const ids = new Set<string>();
-        const selector = `label_selector=${encodeURIComponent(HOST_LABEL)}`;
-        for (const kind of ["servers", "volumes", "primary_ips", "images"] as const) {
-          for (let page = 1; page <= 20; page++) {
-            const listed = await api<Record<string, { labels?: Record<string, string> }[]> & { meta?: { pagination?: { next_page?: number | null } } }>(
-              "GET",
-              `/${kind}?${selector}&per_page=50&page=${page}${kind === "images" ? "&type=snapshot" : ""}`,
-            );
-            for (const item of listed[kind] ?? []) {
-              const id = item.labels?.[HOST_LABEL];
-              if (typeof id === "string" && id !== "") ids.add(id);
-            }
-            if (!listed.meta?.pagination?.next_page) break;
+        const selector = `label_selector=${encodeURIComponent(`${HOST_LABEL},${DEPLOYMENT_LABEL}==${deployment}`)}`;
+        for (let page = 1; page <= 20; page++) {
+          const listed = await api<{ servers?: { labels?: Record<string, string> }[]; meta?: { pagination?: { next_page?: number | null } } }>(
+            "GET",
+            `/servers?${selector}&per_page=50&page=${page}`,
+          );
+          for (const item of listed.servers ?? []) {
+            const id = item.labels?.[HOST_LABEL];
+            if (typeof id === "string" && id !== "" && item.labels?.[DEPLOYMENT_LABEL] === deployment) ids.add(id);
           }
+          if (!listed.meta?.pagination?.next_page) break;
         }
         return [...ids];
       }),
