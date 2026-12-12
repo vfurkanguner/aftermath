@@ -16,7 +16,13 @@ export default defineConfig({
   // report Electron's version. The desktop version is baked in at build time instead.
   // Account sign-in (spec 2026-12-11): the auth Worker's public URL is baked in from the build's
   // `AFTERMATH_AUTH_URL` (empty: none); the runtime env wins (`src/auth-url.ts`). Never a secret.
-  define: { __AFTERMATH_VERSION__: JSON.stringify(version), __AFTERMATH_AUTH_URL__: JSON.stringify(process.env.AFTERMATH_AUTH_URL ?? "") },
+  // The build time reaches the server as AFTERMATH_BUILT_AT (`server-process.ts`): a stale build's
+  // problem reports reopen no harness card whose fix merged after it was built.
+  define: {
+    __AFTERMATH_VERSION__: JSON.stringify(version),
+    __AFTERMATH_BUILT_AT__: JSON.stringify(new Date().toISOString()),
+    __AFTERMATH_AUTH_URL__:JSON.stringify(process.env.AFTERMATH_AUTH_URL ?? ""),
+  },
   build: {
     ssr: true,
     target: "node22",
