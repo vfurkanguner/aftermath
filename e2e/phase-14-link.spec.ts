@@ -1924,6 +1924,11 @@ test("link-test-report-viewer", async () => {
   // UI 5: a Backlog card's drawer opens on Overview; its report is under Tests.
   await drawerTab(remote, "tests");
   await drawer.getByTestId("drawer-open-report").click();
+  // Nothing opened: say what the drawer said (the host's OpenTestReport or this Mac's copy failed).
+  const actionError = remote.getByTestId("drawer-action-error");
+  await expect
+    .poll(async () => ((await openedUrls()).length > 0 ? "opened" : (await actionError.count()) > 0 ? `drawer error: ${await actionError.first().textContent()}` : "waiting"), { timeout: UI_MS })
+    .toBe("opened");
   await expect.poll(openedUrls, { timeout: UI_MS }).toHaveLength(1);
   const url = new URL((await openedUrls())[0]!);
   const { serverUrl, token } = await windowConfig(remote);
