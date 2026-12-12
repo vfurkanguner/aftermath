@@ -576,7 +576,7 @@ export const accountServiceLayer = (
           }
           // Outside the write lock: the check may take up to its timeout.
           const epoch = identityEpochs.get(id) ?? 0;
-          const status = yield* Effect.promise(() => runAuthStatus(command));
+          const status = yield* Effect.promise(() => runAuthStatus(command, row.kind));
           const { ok } = status;
           // `auth status` reports no name: the login's own cached profile does (same email only).
           const identity =

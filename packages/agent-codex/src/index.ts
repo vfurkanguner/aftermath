@@ -50,6 +50,11 @@ export * from "./protocol.js";
 export { RpcClient, RpcError, type Transport } from "./rpc.js";
 
 export const CODEX_HOME_ENV = "CODEX_HOME";
+/**
+ * Env keys that would point Codex at another credential than the account's own: stripped from
+ * every Codex child, account terminal and login check (the account adds its own `CODEX_HOME`).
+ */
+export const CODEX_CREDENTIAL_ENV_KEYS = ["CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"] as const;
 /** The Codex CLI's executable (on PATH; Settings offers to install it when missing). */
 export const CODEX_COMMAND = "codex";
 
@@ -110,7 +115,7 @@ export const codexEnv = (
     if (value === undefined) continue;
     if (allow !== null && !allow.has(key)) continue;
     // The account decides the credential: an inherited key or home never leaks in.
-    if (key === CODEX_HOME_ENV || key === "OPENAI_API_KEY" || key === "CODEX_API_KEY") continue;
+    if ((CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)) continue;
     env[key] = value;
   }
   return { ...env, ...codexAccountRecipe.env(ctx.account), ...ctx.agentEnv };

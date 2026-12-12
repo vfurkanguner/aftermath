@@ -153,7 +153,12 @@ export interface AuthStatus {
  * children's record), so a hard-killed server's next boot sweeps it. A spawn failure, a non-zero
  * exit, a signal or the timeout all read as not logged in.
  */
-export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
+/**
+ * Runs the status check. Claude's `auth status --json` names the login; Codex's `login status`
+ * (no JSON form) is read by its exit code only, so a Codex account shows logged in or not, and
+ * no identity.
+ */
+export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "claude"): Promise<AuthStatus> =>
   new Promise((resolve) => {
     let settled = false;
     const done = (status: AuthStatus): void => {
@@ -164,7 +169,7 @@ export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
     const out: Buffer[] = [];
     let outBytes = 0;
     try {
-      const child = spawn(command.file, [...command.args, JSON_FLAG], {
+      const child = spawn(command.file, kind === "claude" ? [...command.args, JSON_FLAG] : [...command.args], {
         cwd: homedir(),
         env: command.env,
         stdio: ["ignore", "pipe", "ignore"],
@@ -180,7 +185,10 @@ export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
       child.once("error", () => done({ ok: false, identity: null }));
       const finish = (code: number | null): void => {
         const ok = code === EXIT_OK;
-        const identity = ok && outBytes <= AUTH_STATUS_MAX_BYTES ? parseAuthIdentity(Buffer.concat(out).toString("utf8")) : null;
+        const identity =
+          kind === "claude" && ok && outBytes <= AUTH_STATUS_MAX_BYTES
+            ? parseAuthIdentity(Buffer.concat(out).toString("utf8"))
+            : null;
         done({ ok, identity });
       };
       // `close` waits for stdout to end, which a descendant still holding the pipe could delay
