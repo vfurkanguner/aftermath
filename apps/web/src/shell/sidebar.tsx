@@ -81,7 +81,15 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { useRailProject, visibleProjects } from "./rail-store";
+import { selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import {
+  PERSONAL_WORKSPACE,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+} from "./workspace-store";
+import { addLocalProject } from "./add-local-project";
 import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
 
 /**
@@ -1087,7 +1095,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const allProjects = workspace?.projects ?? [];
   // The rail's pick (Sidebar rail v2): All, or one project's chats only.
   const railProject = useRailProject();
-  const projects = visibleProjects(allProjects, railProject);
+  // The current workspace's boards only (Workspaces: Personal and organizations).
+  const workspaces = useWorkspaceState();
+  const currentWorkspace = currentWorkspaceOf(workspaces);
+  const projects = visibleProjects(projectsInWorkspace(allProjects, workspaces, currentWorkspace.id), railProject);
   const collapsedProjects = useCollapsedProjects();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
@@ -1184,7 +1195,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             variant="ghost"
             size="icon"
             aria-label="Add project"
-            onClick={() => void addProjectAndOpen()}
+            onClick={addLocalProject}
             className="no-drag size-6 text-text-muted"
           >
             <Icon name="add" />
@@ -1195,7 +1206,27 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             {error}
           </div>
         ) : null}
-        {projects.length === 0 ? (
+        {projects.length === 0 && currentWorkspace.organization ? (
+          <div
+            data-testid="projects-empty"
+            data-workspace-id={currentWorkspace.id}
+            className="no-drag mt-2 flex flex-col items-start gap-2"
+          >
+            <div className="text-sm text-text-muted">No shared boards in {currentWorkspace.name} yet</div>
+            {/* A local board lives in Personal; sharing one moves it here. */}
+            <Button
+              data-testid="projects-empty-personal"
+              variant="secondary"
+              onClick={() => {
+                selectWorkspace(PERSONAL_WORKSPACE.id);
+                selectRailProject(null);
+              }}
+              className="h-8 gap-2 px-3 text-ui-sm"
+            >
+              Go to Personal
+            </Button>
+          </div>
+        ) : projects.length === 0 ? (
           <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
             <div className="flex items-center gap-2 text-sm text-text-muted">
               <Icon name="folder" />

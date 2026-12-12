@@ -5,23 +5,10 @@ import { useCallback, useSyncExternalStore } from "react";
  * picked. "All" (`null`) shows every project in the sidebar panel; a project tile narrows the panel
  * to that project. Kept across restarts; a project that is gone reads as "All".
  *
- * The workspace: only Personal exists until organizations land (Goal 5, "Workspaces: Personal and
- * organizations"); the tile and its menu already read from this list so that card only adds rows.
+ * The workspace tile and which boards a workspace holds: workspace-store.ts.
  */
 
 const RAIL_PROJECT_KEY = "aftermath.rail.project";
-
-export interface RailWorkspace {
-  readonly id: string;
-  readonly name: string;
-  /** An organization's workspace (shared boards, members); Personal is not one. */
-  readonly organization: boolean;
-}
-
-export const PERSONAL_WORKSPACE: RailWorkspace = { id: "personal", name: "Personal", organization: false };
-
-/** The workspaces the tile's menu lists, the current one first. */
-export const railWorkspaces = (): readonly RailWorkspace[] => [PERSONAL_WORKSPACE];
 
 const readProject = (): string | null => {
   try {

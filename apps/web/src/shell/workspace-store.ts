@@ -1,0 +1,178 @@
+import { useCallback, useSyncExternalStore } from "react";
+
+/*
+ * Workspaces: Personal and organizations (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md,
+ * Goal 5; artboard current-V2HomeWorkspaces). The rail's workspace tile shows the current
+ * workspace and its menu switches between them.
+ *
+ * - Personal is always there and always first. A local board (every project added on this Mac)
+ *   lives in Personal: only you see it.
+ * - An organization (Acme) holds the boards shared into it. Creating one ("Create an
+ *   organization") and moving a board in ("Share board") are their own cards of the goal; they call
+ *   `addOrganization` and `moveBoardToWorkspace` here.
+ * - The rail and the sidebar panel show the current workspace's boards only.
+ *
+ * Kept on this Mac (localStorage) like the rail's other picks; chats, worktrees, accounts and keys
+ * never move with a workspace.
+ */
+
+export interface Workspace {
+  readonly id: string;
+  readonly name: string;
+  /** An organization's workspace (shared boards, members); Personal is not one. */
+  readonly organization: boolean;
+}
+
+export const PERSONAL_WORKSPACE: Workspace = { id: "personal", name: "Personal", organization: false };
+
+export interface WorkspaceState {
+  /** The organizations this Mac knows, in the order they were added. */
+  readonly organizations: readonly Workspace[];
+  /** The current workspace's id (one that is gone reads as Personal). */
+  readonly current: string;
+  /** Board (project id) → the workspace it lives in. A board not listed is local: Personal. */
+  readonly boards: Readonly<Record<string, string>>;
+}
+
+export const EMPTY_WORKSPACE_STATE: WorkspaceState = { organizations: [], current: PERSONAL_WORKSPACE.id, boards: {} };
+
+const STORAGE_KEY = "aftermath.workspaces";
+
+/** Every workspace: Personal first, then the organizations. */
+export const workspacesOf = (state: WorkspaceState): readonly Workspace[] => [PERSONAL_WORKSPACE, ...state.organizations];
+
+/** The current workspace; an id that names no workspace is Personal. */
+export const currentWorkspaceOf = (state: WorkspaceState): Workspace =>
+  state.organizations.find((o) => o.id === state.current) ?? PERSONAL_WORKSPACE;
+
+/** The workspace a board lives in: its organization, else Personal (a local board). */
+export const boardWorkspaceOf = (state: WorkspaceState, projectId: string): Workspace => {
+  const id = state.boards[projectId];
+  return state.organizations.find((o) => o.id === id) ?? PERSONAL_WORKSPACE;
+};
+
+/** The projects that live in `workspaceId`, in their own order. */
+export const projectsInWorkspace = <P extends { readonly project: { readonly id: string } }>(
+  projects: readonly P[],
+  state: WorkspaceState,
+  workspaceId: string,
+): readonly P[] => projects.filter((p) => boardWorkspaceOf(state, p.project.id).id === workspaceId);
+
+/** How many of `projectIds` live in each workspace. */
+export const boardCounts = (state: WorkspaceState, projectIds: readonly string[]): ReadonlyMap<string, number> => {
+  const counts = new Map<string, number>(workspacesOf(state).map((w) => [w.id, 0]));
+  for (const id of projectIds) {
+    const w = boardWorkspaceOf(state, id).id;
+    counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  return counts;
+};
+
+/** The menu's second line for a workspace. */
+export const workspaceDetail = (workspace: Workspace, boards: number): string => {
+  if (!workspace.organization) return boards === 1 ? "1 local board · only you" : `${boards} local boards · only you`;
+  if (boards === 0) return "No shared boards yet";
+  return boards === 1 ? "1 shared board" : `${boards} shared boards`;
+};
+
+/** Add project's tooltip: from an organization it says the new board is a local one, in Personal. */
+export const addProjectHint = (inOrganization: boolean): string =>
+  inOrganization ? "Add project (a local board, in Personal)" : "Add project";
+
+const isRecord =(v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Reads a stored state; anything malformed is dropped rather than trusted. */
+export const parseWorkspaceState = (raw: string | null): WorkspaceState => {
+  if (raw === null) return EMPTY_WORKSPACE_STATE;
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return EMPTY_WORKSPACE_STATE;
+  }
+  if (!isRecord(data)) return EMPTY_WORKSPACE_STATE;
+  const organizations: Workspace[] = [];
+  if (Array.isArray(data.organizations)) {
+    for (const o of data.organizations) {
+      if (!isRecord(o) || typeof o.id !== "string" || typeof o.name !== "string") continue;
+      const name = o.name.trim();
+      if (o.id === "" || o.id === PERSONAL_WORKSPACE.id || name === "") continue;
+      if (organizations.some((x) => x.id === o.id)) continue;
+      organizations.push({ id: o.id, name, organization: true });
+    }
+  }
+  const known = new Set(organizations.map((o) => o.id));
+  const boards: Record<string, string> = {};
+  if (isRecord(data.boards)) {
+    for (const [project, ws] of Object.entries(data.boards)) {
+      if (typeof ws === "string" && known.has(ws)) boards[project] = ws;
+    }
+  }
+  const current = typeof data.current === "string" && known.has(data.current) ? data.current : PERSONAL_WORKSPACE.id;
+  return { organizations, current, boards };
+};
+
+const read = (): WorkspaceState => {
+  try {
+    return parseWorkspaceState(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return EMPTY_WORKSPACE_STATE;
+  }
+};
+
+let state: WorkspaceState = read();
+const listeners = new Set<() => void>();
+
+const write = (next: WorkspaceState): void => {
+  state = next;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage full or unavailable: the change still holds for this session.
+  }
+  for (const l of listeners) l();
+};
+
+export const getWorkspaceState = (): WorkspaceState => state;
+
+/** Switches to a workspace; an unknown id is ignored. */
+export const selectWorkspace = (id: string): void => {
+  if (id === state.current) return;
+  if (!workspacesOf(state).some((w) => w.id === id)) return;
+  write({ ...state, current: id });
+};
+
+/** Adds an organization (the "Create an organization" flow) and returns it. */
+export const addOrganization = (name: string, id: string = crypto.randomUUID()): Workspace => {
+  const trimmed = name.trim();
+  if (trimmed === "") throw new Error("An organization needs a name.");
+  const existing = state.organizations.find((o) => o.id === id);
+  if (existing !== undefined) return existing;
+  const org: Workspace = { id, name: trimmed, organization: true };
+  write({ ...state, organizations: [...state.organizations, org] });
+  return org;
+};
+
+/** Moves a board into a workspace (sharing it into an organization, or back to Personal). */
+export const moveBoardToWorkspace = (projectId: string, workspaceId: string): void => {
+  const boards = { ...state.boards };
+  if (workspaceId === PERSONAL_WORKSPACE.id) delete boards[projectId];
+  else if (state.organizations.some((o) => o.id === workspaceId)) boards[projectId] = workspaceId;
+  else return;
+  write({ ...state, boards });
+};
+
+/** Test seam: replaces the state as if it had been read from storage. */
+export const resetWorkspaceStateForTests = (next: WorkspaceState = EMPTY_WORKSPACE_STATE): void => {
+  state = next;
+  for (const l of listeners) l();
+};
+
+export const useWorkspaceState = (): WorkspaceState =>
+  useSyncExternalStore(
+    useCallback((l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    }, []),
+    () => state,
+  );

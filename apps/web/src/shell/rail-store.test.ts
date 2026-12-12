@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { PERSONAL_WORKSPACE, projectMonogram, railProjectOf, railWorkspaces, visibleProjects } from "./rail-store";
+import { describe, expect, it } from "vite-plus/test";
+import { projectMonogram, railProjectOf, visibleProjects } from "./rail-store";
 
 const p = (id: string) => ({ project: { id } });
 
@@ -26,12 +26,5 @@ describe("projectMonogram", () => {
     expect(projectMonogram("posely")).toBe("PO");
     expect(projectMonogram("x")).toBe("X");
     expect(projectMonogram("--")).toBe("?");
-  });
-});
-
-describe("workspaces", () => {
-  it("lists Personal until organizations exist", () => {
-    expect(railWorkspaces()).toEqual([PERSONAL_WORKSPACE]);
-    expect(PERSONAL_WORKSPACE.organization).toBe(false);
   });
 });

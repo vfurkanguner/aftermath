@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/data/store";
-import { addProjectAndOpen, openScheduled, openSettings, openThread } from "@/dock/dock-store";
+import { openScheduled, openSettings, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -27,14 +27,18 @@ import { cn } from "@/lib/utils";
 import { activityLamp, activityOf, activityText, needsYouChats } from "./sidebar-details";
 import { useScheduledLists } from "./global-lists";
 import { scheduledCount } from "./global-list-words";
+import { railProjectOf, selectRailProject, useRailProject, projectMonogram } from "./rail-store";
+import { addLocalProject } from "./add-local-project";
 import {
-  PERSONAL_WORKSPACE,
-  railProjectOf,
-  railWorkspaces,
-  selectRailProject,
-  useRailProject,
-  projectMonogram,
-} from "./rail-store";
+  addProjectHint,
+  boardCounts,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+  workspaceDetail,
+  workspacesOf,
+} from "./workspace-store";
 
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
@@ -96,14 +100,38 @@ function RailButton({
   );
 }
 
+/** A workspace's mark: its initial on the app icon's black-grey (Personal, Acme). */
+function WorkspaceMark({ name, className }: { readonly name: string; readonly className: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex shrink-0 items-center justify-center bg-linear-to-b from-workspace-tile-from to-workspace-tile-to font-semibold text-workspace-tile-fg",
+        className,
+      )}
+    >
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+/** Switching workspaces starts at All: a picked project of the last workspace is not in this one. */
+const switchWorkspace = (id: string): void => {
+  selectWorkspace(id);
+  selectRailProject(null);
+};
+
 /**
- * The workspace tile: the workspace's initial on the app icon's black-grey, a caret badge at its
- * corner. Hover or a click opens its menu: the workspaces, then "Create an organization" and
- * "Organization settings". Organizations come with Goal 5; until then both are shown, disabled.
+ * The workspace tile (Workspaces: Personal and organizations): the current workspace's initial on
+ * the app icon's black-grey, a caret badge at its corner. Hover or a click opens its menu: Personal
+ * (where local boards live) and each organization with its boards, a check on the current one, then
+ * "Create an organization" and "Organization settings" (their flows are cards of their own).
  */
-function WorkspaceTile() {
-  const workspaces = railWorkspaces();
-  const current = workspaces[0] ?? PERSONAL_WORKSPACE;
+function WorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+  const state = useWorkspaceState();
+  const workspaces = workspacesOf(state);
+  const current = currentWorkspaceOf(state);
+  const counts = boardCounts(state, projectIds);
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<number | null>(null);
   const hold = () => {
@@ -122,6 +150,7 @@ function WorkspaceTile() {
           type="button"
           data-testid="rail-workspace"
           data-workspace-id={current.id}
+          data-organization={current.organization ? "true" : "false"}
           aria-label={`Workspace: ${current.name}`}
           onPointerEnter={(e) => {
             if (e.pointerType !== "mouse") return;
@@ -137,7 +166,7 @@ function WorkspaceTile() {
             FOCUS,
           )}
         >
-          {current.name.slice(0, 1).toUpperCase()}
+          <span aria-hidden="true">{current.name.slice(0, 1).toUpperCase()}</span>
           <span
             aria-hidden="true"
             data-testid="rail-workspace-caret"
@@ -151,20 +180,33 @@ function WorkspaceTile() {
         side="right"
         align="start"
         data-testid="rail-workspace-menu"
-        className="w-60"
+        className="w-64"
         onPointerEnter={hold}
         onPointerLeave={leave}
       >
         <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-        {workspaces.map((w) => (
-          <DropdownMenuItem key={w.id} data-testid="rail-workspace-item" data-workspace-id={w.id}>
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-linear-to-b from-workspace-tile-from to-workspace-tile-to text-ui-xs font-semibold text-workspace-tile-fg">
-              {w.name.slice(0, 1).toUpperCase()}
-            </span>
-            {w.name}
-            {w.id === current.id ? <Icon name="check" size="sm" className="ml-auto" /> : null}
-          </DropdownMenuItem>
-        ))}
+        {workspaces.map((w) => {
+          const isCurrent = w.id === current.id;
+          return (
+            <DropdownMenuItem
+              key={w.id}
+              data-testid="rail-workspace-item"
+              data-workspace-id={w.id}
+              data-current={isCurrent ? "true" : "false"}
+              aria-current={isCurrent ? "true" : undefined}
+              onSelect={() => switchWorkspace(w.id)}
+            >
+              <WorkspaceMark name={w.name} className="size-7 rounded-md text-ui-sm" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-ui-sm text-text">{w.name}</span>
+                <span data-testid="rail-workspace-detail" className="truncate text-ui-xs text-text-muted">
+                  {workspaceDetail(w, counts.get(w.id) ?? 0)}
+                </span>
+              </span>
+              {isCurrent ? <Icon name="check" size="sm" className="shrink-0" /> : null}
+            </DropdownMenuItem>
+          );
+        })}
         <DropdownMenuSeparator />
         <DropdownMenuItem data-testid="rail-create-organization" disabled>
           <Icon name="add" size="auto" />
@@ -335,9 +377,18 @@ function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<str
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
+  const workspaces = useWorkspaceState();
+  // The tiles: the current workspace's boards only (Personal: the local ones).
+  const shown = useMemo(
+    () => projectsInWorkspace(projects, workspaces, currentWorkspaceOf(workspaces).id),
+    [projects, workspaces],
+  );
   const stored = useRailProject();
   const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
-  const selected = railProjectOf(stored, projectIds);
+  const selected = railProjectOf(
+    stored,
+    shown.map(({ project }) => project.id),
+  );
   // Scheduled is the owner's (its RPCs are owner-only); Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
   const waiting = useMemo(
@@ -359,7 +410,7 @@ export function Rail() {
         <div data-testid="rail-logo" className="flex size-9 items-center justify-center text-text" title="Aftermath">
           <AftermathMark className="w-7" />
         </div>
-        <WorkspaceTile />
+        <WorkspaceTile projectIds={projectIds} />
       </div>
       <div className="h-px w-8 shrink-0 bg-border" />
       <div className="no-drag flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-3">
@@ -371,7 +422,7 @@ export function Rail() {
           active={selected === null}
           onClick={() => pick(null)}
         />
-        {projects.map(({ project, threads }) => (
+        {shown.map(({ project, threads }) => (
           <ProjectTile
             key={project.id}
             id={project.id}
@@ -384,8 +435,9 @@ export function Rail() {
         <RailButton
           testId="rail-add-project"
           label="Add project"
+          hint={addProjectHint(currentWorkspaceOf(workspaces).organization)}
           icon="add"
-          onClick={() => void addProjectAndOpen()}
+          onClick={addLocalProject}
         />
       </div>
       <div className="no-drag flex flex-col items-center gap-1 border-t border-border py-3">

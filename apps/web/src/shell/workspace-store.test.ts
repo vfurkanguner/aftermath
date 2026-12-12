@@ -1,0 +1,120 @@
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import {
+  EMPTY_WORKSPACE_STATE,
+  PERSONAL_WORKSPACE,
+  addOrganization,
+  addProjectHint,
+  boardCounts,
+  boardWorkspaceOf,
+  currentWorkspaceOf,
+  getWorkspaceState,
+  moveBoardToWorkspace,
+  parseWorkspaceState,
+  projectsInWorkspace,
+  resetWorkspaceStateForTests,
+  selectWorkspace,
+  workspaceDetail,
+  workspacesOf,
+  type WorkspaceState,
+} from "./workspace-store";
+
+const acme = { id: "acme", name: "Acme", organization: true } as const;
+const withAcme: WorkspaceState = { organizations: [acme], current: "personal", boards: { b: "acme" } };
+const p = (id: string) => ({ project: { id } });
+
+afterEach(() => resetWorkspaceStateForTests());
+
+describe("workspaces", () => {
+  it("Personal is always there and first", () => {
+    expect(workspacesOf(EMPTY_WORKSPACE_STATE)).toEqual([PERSONAL_WORKSPACE]);
+    expect(workspacesOf(withAcme).map((w) => w.name)).toEqual(["Personal", "Acme"]);
+    expect(PERSONAL_WORKSPACE.organization).toBe(false);
+  });
+
+  it("an unknown current workspace reads as Personal", () => {
+    expect(currentWorkspaceOf({ ...withAcme, current: "gone" })).toBe(PERSONAL_WORKSPACE);
+    expect(currentWorkspaceOf({ ...withAcme, current: "acme" }).name).toBe("Acme");
+  });
+
+  it("a local board lives in Personal; a shared one in its organization", () => {
+    expect(boardWorkspaceOf(withAcme, "a")).toBe(PERSONAL_WORKSPACE);
+    expect(boardWorkspaceOf(withAcme, "b").id).toBe("acme");
+    // A board shared into an organization this Mac no longer knows falls back to Personal.
+    expect(boardWorkspaceOf({ ...withAcme, organizations: [] }, "b")).toBe(PERSONAL_WORKSPACE);
+  });
+
+  it("shows only the current workspace's boards", () => {
+    const all = [p("a"), p("b"), p("c")];
+    expect(projectsInWorkspace(all, withAcme, "personal")).toEqual([p("a"), p("c")]);
+    expect(projectsInWorkspace(all, withAcme, "acme")).toEqual([p("b")]);
+  });
+
+  it("counts boards per workspace and words them", () => {
+    const counts = boardCounts(withAcme, ["a", "b", "c"]);
+    expect(counts.get("personal")).toBe(2);
+    expect(counts.get("acme")).toBe(1);
+    expect(workspaceDetail(PERSONAL_WORKSPACE, 2)).toBe("2 local boards · only you");
+    expect(workspaceDetail(PERSONAL_WORKSPACE, 1)).toBe("1 local board · only you");
+    expect(workspaceDetail(acme, 0)).toBe("No shared boards yet");
+    expect(workspaceDetail(acme, 1)).toBe("1 shared board");
+    expect(workspaceDetail(acme, 3)).toBe("3 shared boards");
+  });
+
+  it("Add project from an organization says the board is local", () => {
+    expect(addProjectHint(false)).toBe("Add project");
+    expect(addProjectHint(true)).toBe("Add project (a local board, in Personal)");
+  });
+});
+
+describe("parseWorkspaceState", () => {
+  it("reads nothing or garbage as Personal only", () => {
+    expect(parseWorkspaceState(null)).toEqual(EMPTY_WORKSPACE_STATE);
+    expect(parseWorkspaceState("{not json")).toEqual(EMPTY_WORKSPACE_STATE);
+    expect(parseWorkspaceState("[]")).toEqual(EMPTY_WORKSPACE_STATE);
+  });
+
+  it("keeps valid organizations and drops bad rows, duplicates and dangling boards", () => {
+    const raw = JSON.stringify({
+      organizations: [
+        { id: "acme", name: " Acme " },
+        { id: "acme", name: "Dup" },
+        { id: "personal", name: "Fake" },
+        { id: "x", name: "" },
+        { name: "No id" },
+      ],
+      current: "acme",
+      boards: { b: "acme", c: "gone", d: 3 },
+    });
+    expect(parseWorkspaceState(raw)).toEqual({
+      organizations: [{ id: "acme", name: "Acme", organization: true }],
+      current: "acme",
+      boards: { b: "acme" },
+    });
+  });
+
+  it("an unknown current reads as Personal", () => {
+    expect(parseWorkspaceState(JSON.stringify({ current: "gone" })).current).toBe("personal");
+  });
+});
+
+describe("actions", () => {
+  it("adds an organization, switches to it and moves a board in and back out", () => {
+    const org = addOrganization("  Acme ", "acme");
+    expect(org).toEqual(acme);
+    expect(addOrganization("Again", "acme")).toEqual(acme);
+    selectWorkspace("acme");
+    expect(currentWorkspaceOf(getWorkspaceState()).id).toBe("acme");
+    selectWorkspace("nowhere");
+    expect(getWorkspaceState().current).toBe("acme");
+    moveBoardToWorkspace("b", "acme");
+    expect(getWorkspaceState().boards).toEqual({ b: "acme" });
+    moveBoardToWorkspace("b", "nowhere");
+    expect(getWorkspaceState().boards).toEqual({ b: "acme" });
+    moveBoardToWorkspace("b", "personal");
+    expect(getWorkspaceState().boards).toEqual({});
+  });
+
+  it("an organization needs a name", () => {
+    expect(() => addOrganization("  ")).toThrow();
+  });
+});
