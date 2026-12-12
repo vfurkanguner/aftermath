@@ -62,6 +62,13 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(chip(e, "Write the docs").getByTestId("goal-chip-progress")).toHaveText("0/1");
   // (Its cards carry its title in their goal chip: match the card title itself.)
   await expect(card(e.page, "Ship goals")).toHaveCount(0);
+  // UI 12: each goal shows as a parent card instead, at the top of Backlog (its cards are all there),
+  // and is not counted as one of the column's cards (4: ship a, ship b, docs a, plain card).
+  const backlogParent = (goalId: string) => column(e.page, "backlog").locator(`[data-testid="board-parent-card"][data-goal-id="${goalId}"]`);
+  await expect(backlogParent(ship.id)).toBeVisible({ timeout: UI_MS });
+  await expect(backlogParent(docs.id)).toBeVisible();
+  await expect(backlogParent(ship.id).getByTestId("parent-subtask")).toHaveCount(2);
+  await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("4");
 
   // Child cards carry their goal's chip; an ordinary card none.
   await expect(card(e.page, "ship a").getByTestId("card-goal-chip")).toHaveAttribute("data-goal-id", ship.id, { timeout: UI_MS });
@@ -80,6 +87,9 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(card(e.page, "ship b")).toBeVisible();
   // Backlog holds "ship b", "docs a" and "plain card" ("ship a" is Done): only "ship b" shows.
   await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("1/3");
+  // UI 12: the goal filter keeps only its own goal's parent card.
+  await expect(e.page.locator(`[data-testid="board-parent-card"][data-goal-id="${docs.id}"]`)).toBeHidden({ timeout: UI_MS });
+  await expect(e.page.locator(`[data-testid="board-parent-card"][data-goal-id="${ship.id}"]`)).toBeVisible();
   await screenshot(e.page, "goals-ui-strip-filter-and-child-chips", "filtered");
   await chip(e, "Ship goals").getByTestId("goal-chip-filter").click();
   await expect(card(e.page, "plain card")).toBeVisible({ timeout: UI_MS });
