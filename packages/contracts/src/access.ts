@@ -355,6 +355,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),
   SetBookmark: project("thread"),
+  // Shared boards: the owner's own cloud account decides which organization board a project joins.
+  GetBoardSharing: OWNER_REMOTE,
+  JoinSharedBoard: OWNER_REMOTE,
+  KeepBoardLocal: OWNER_REMOTE,
   // Notes (side panel): per project and Global, so not one project's; the owner's own Macs only.
   ListNotes: OWNER_REMOTE,
   CreateNote: OWNER_REMOTE,

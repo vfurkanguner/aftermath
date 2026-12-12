@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_CLOUD_BOARDS_PATH,
   ACCOUNT_CLOUD_HOSTS_PATH,
   ACCOUNT_CLOUD_LIMITS_PATH,
   ACCOUNT_CLOUD_USAGE_PATH,
@@ -9,6 +10,7 @@ import {
   CLOUD_HOST_STATES,
   type CloudHostState,
   type CloudLimitReached,
+  type SharedBoard,
 } from "@aftermath/contracts";
 import type { AccountTokenStore } from "./account-token.js";
 
@@ -46,6 +48,14 @@ export interface CloudHostRow {
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
 }
+
+/** One board of the Worker's `GET /cloud/boards` answer (its team is the organization), or none. */
+export const sharedBoardOf = (x: unknown): SharedBoard[] => {
+  const r = x as Record<string, unknown> | null;
+  if (r === null || typeof r !== "object") return [];
+  if (typeof r.boardId !== "string" || typeof r.teamId !== "string" || typeof r.teamName !== "string" || typeof r.name !== "string") return [];
+  return [{ boardId: r.boardId, orgId: r.teamId, orgName: r.teamName, boardName: r.name }];
+};
 
 const PERIODS = ["daily", "weekly", "monthly"] as const;
 
@@ -97,6 +107,11 @@ export interface AccountClient {
    * Reads the control plane only: it never reaches (or wakes) a host.
    */
   readonly listCloudHosts: () => Promise<readonly CloudHostRow[] | undefined>;
+  /**
+   * Shared boards (UI v2, Goal 5): the boards the account's organizations share for `remote` (a
+   * `remoteKey`); undefined when they could not be read (not signed in, refused, unreachable).
+   */
+  readonly sharedBoards: (remote: string) => Promise<readonly SharedBoard[] | undefined>;
   /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
   readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
   /**
@@ -257,6 +272,14 @@ export const makeAccountClient = (opts: {
       const body = (await response.json().catch(() => null)) as { hosts?: unknown } | null;
       if (!Array.isArray(body?.hosts)) return undefined;
       return body.hosts.flatMap((h) => cloudHostOf(h) ?? []);
+    },
+    sharedBoards: async (remote) => {
+      const url = `${opts.authUrl}${ACCOUNT_CLOUD_BOARDS_PATH}?remote=${encodeURIComponent(remote)}`;
+      const response = await withAccess((token) => call(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { boards?: unknown } | null;
+      if (!Array.isArray(body?.boards)) return undefined;
+      return body.boards.flatMap(sharedBoardOf);
     },
     wakeCloudHost: async (hostId) => {
       const response = await withAccess((token) =>

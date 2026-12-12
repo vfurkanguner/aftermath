@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vite-plus/test";
+import { claims, setup } from "./harness.js";
+
+type Board = { boardId: string; teamId: string; teamName: string; name: string };
+
+const world = async () => {
+  const w = await setup();
+  const signIn = async (sub: string, email: string) => {
+    const token = (await w.tokensFor({ sub, email, email_verified: true })).access_token;
+    return { id: claims(token).sub as string, token };
+  };
+  type User = Awaited<ReturnType<typeof signIn>>;
+  const api = (user: User, path: string, method = "GET", body?: unknown) =>
+    w.call(path, { method, headers: { authorization: `Bearer ${user.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const ada = await signIn("g-ada", "ada@example.com");
+  const bob = await signIn("g-bob", "bob@example.com");
+  const eve = await signIn("g-eve", "eve@example.com");
+  const team = ((await (await api(ada, "/cloud/teams", "POST", { name: "Acme" })).json()) as { team: { teamId: string } }).team;
+  const boards = async (user: User, remote: string) => ((await (await api(user, `/cloud/boards?remote=${encodeURIComponent(remote)}`)).json()) as { boards: Board[] }).boards;
+  return { api, ada, bob, eve, team, boards };
+};
+
+describe("shared boards", () => {
+  it("lists a team's board for a remote to its members only", async () => {
+    const t = await world();
+    const created = await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app" });
+    expect(created.status).toBe(201);
+    const board = ((await created.json()) as { board: Board }).board;
+    expect(board).toMatchObject({ teamId: t.team.teamId, teamName: "Acme", name: "app" });
+
+    expect(await t.boards(t.ada, "github.com/acme/app")).toEqual([board]);
+    expect(await t.boards(t.ada, "github.com/acme/other")).toEqual([]);
+    // Invited but not joined: nothing; joined: the board.
+    expect((await t.api(t.ada, `/cloud/teams/${t.team.teamId}/members/${t.bob.id}`, "PUT", { role: "member" })).status).toBe(202);
+    expect(await t.boards(t.bob, "github.com/acme/app")).toEqual([]);
+    expect((await t.api(t.bob, `/cloud/teams/${t.team.teamId}/join`, "POST")).status).toBe(200);
+    expect(await t.boards(t.bob, "github.com/acme/app")).toEqual([board]);
+    expect(await t.boards(t.eve, "github.com/acme/app")).toEqual([]);
+  });
+
+  it("answers the existing board when it is shared again, and only owners and admins share", async () => {
+    const t = await world();
+    const first = ((await (await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app" })).json()) as { board: Board }).board;
+    const again = await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "other" });
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { board: Board }).board).toEqual(first);
+
+    await t.api(t.ada, `/cloud/teams/${t.team.teamId}/members/${t.bob.id}`, "PUT", { role: "member" });
+    await t.api(t.bob, `/cloud/teams/${t.team.teamId}/join`, "POST");
+    expect((await t.api(t.bob, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/web", name: "web" })).status).toBe(403);
+    expect((await t.api(t.eve, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/web", name: "web" })).status).toBe(404);
+  });
+
+  it("refuses a remote that is not normalized", async () => {
+    const t = await world();
+    for (const remote of ["git@github.com:acme/app.git", "https://github.com/acme/app", "github.com", "GitHub.com/Acme/App"]) {
+      expect((await t.api(t.ada, `/cloud/boards?remote=${encodeURIComponent(remote)}`)).status).toBe(400);
+      expect((await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote, name: "app" })).status).toBe(400);
+    }
+    expect((await t.api(t.ada, "/cloud/boards?remote=")).status).toBe(400);
+  });
+});

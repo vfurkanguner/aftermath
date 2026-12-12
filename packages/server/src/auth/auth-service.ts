@@ -21,6 +21,7 @@ import {
   PASSKEY_NAME_MAX,
   PasskeyDeleteRefused,
   type PasskeyInfo,
+  type SharedBoard,
   type SignInOptions,
 } from "@aftermath/contracts";
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
@@ -201,6 +202,8 @@ export interface AuthServiceShape {
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
   /** Cloud 3: the control plane's view of the account's cloud hosts (never dials one). */
   readonly cloudHosts: Effect.Effect<readonly CloudHostRow[] | undefined>;
+  /** Shared boards: the account's organizations' boards for a `remoteKey` (undefined: not signed in or unread). */
+  readonly sharedBoards: (remote: string) => Effect.Effect<readonly SharedBoard[] | undefined>;
   /** Cloud 3: wakes a cloud host through the control plane (a person opened it). */
   readonly wakeCloudHost: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
   /** Cloud 3: creates / removes a cloud host on the control plane (undefined: not signed in). */
@@ -995,6 +998,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
         cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
+        sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),
         wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
         createCloudHost: (name) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name))),
         cloudUsage: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudUsage())),
