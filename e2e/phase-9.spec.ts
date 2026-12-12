@@ -12,7 +12,6 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
@@ -979,12 +978,10 @@ test("accounts-credential-warning", async () => {
 test("accounts-rpc-limits", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-rpc-limits";
-  const { h, page, projectId, dataDir } = await setup();
+  const { page, projectId } = await setup();
   const outcomes: Record<string, string> = {};
-  // The app is relaunched below: refusals go to the live page.
-  let rpcPage = page;
   const expectRefused = async (label: string, tag: string, payload: unknown, reason?: string) => {
-    const exit = await rpcDetailed(rpcPage, tag, payload);
+    const exit = await rpcDetailed(page, tag, payload);
     outcomes[label] = exit.ok ? "accepted" : `${exit.tag}${exit.error?.reason === undefined ? "" : `:${String(exit.error.reason)}`}`;
     expect(exit.ok, `${label} was accepted`).toBe(false);
     if (reason !== undefined) expect(exit.ok ? null : exit.error?.reason, label).toBe(reason);
@@ -1006,20 +1003,9 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("card-account-after-thread", "UpdateCard", { cardId: c.id, accountId: DEFAULT_ACCOUNT_ID }, "in-use");
   await shot(page, t, "refusals");
 
-  // An account of another kind: only claude exists, so the row is planted while the app is closed.
-  const running = apps.at(-1)!;
-  await running.app.close();
-  apps = apps.filter((a) => a !== running);
-  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
-  try {
-    db.prepare("INSERT INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at) VALUES ('other-kind', 'codex', 'Other kind', NULL, 0, 0, ?)").run(new Date().toISOString());
-  } finally {
-    db.close();
-  }
-  const third = await launch(h);
-  rpcPage = third.page;
-  await expectRefused("thread-other-kind", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: "other-kind" });
-  await shot(third.page, t, "other-kind");
+  // An account of another kind: the seeded Codex account (`codex-default`) under a Claude thread.
+  await expectRefused("thread-other-kind", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: "codex-default" }, "kind");
+  await shot(page, t, "other-kind");
   evidence(t, { outcomes });
 });
 
