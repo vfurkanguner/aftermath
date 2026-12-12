@@ -1,9 +1,10 @@
-import { actorLine, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { actorLine, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { folderLine, reasonLine, worktreesLine } from "./approval-copy";
+import { ComputerAccessCard, ComputerAccessDecided } from "./computer-access-card";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
@@ -94,6 +95,14 @@ export function ApprovalCard({
       <QuestionCard threadId={threadId} part={part} agentLabel={agentLabel} />
     ) : (
       <QuestionDecided part={part} decision={decision} />
+    );
+  }
+  // Computer use: the apps Claude asks for, each with its tier and its own switch.
+  if (part.toolName === COMPUTER_ACCESS_TOOL) {
+    return decision === null ? (
+      <ComputerAccessCard threadId={threadId} part={part} agentLabel={agentLabel} />
+    ) : (
+      <ComputerAccessDecided part={part} decision={decision} />
     );
   }
   const reason = reasonLine(part);

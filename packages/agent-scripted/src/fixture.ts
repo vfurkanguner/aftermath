@@ -133,6 +133,16 @@ const BashEnvStep = Schema.Struct({
   type: Schema.Literal("bashEnv"),
   keys: Schema.Array(Schema.String),
 });
+/**
+ * Computer use (decision 2026-12-12): runs `command` (an absolute path, `{{promptWord.N}}` filled)
+ * as a child of the server, as an agent's Bash runs: its stdout is the tool result. Test-only, like
+ * every scripted step: it proves what Aftermath's children may do (e.g. macOS permissions).
+ */
+const ExecStep = Schema.Struct({
+  type: Schema.Literal("exec"),
+  command: Schema.String,
+  args: Schema.Array(Schema.String),
+});
 /** Phase 13: the names of the turn's in-process tools, as one tool result (`none` without any). */
 const TurnToolsStep = Schema.Struct({
   type: Schema.Literal("turnTools"),
@@ -182,6 +192,7 @@ export const Step = Schema.Union([
   McpProbeStep,
   McpAppStep,
   BashEnvStep,
+  ExecStep,
   TurnToolStep,
   TurnToolsStep,
   BarrierStep,

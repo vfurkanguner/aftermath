@@ -43,6 +43,13 @@ export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
  */
 export const WINDOW_BACKGROUND_CHANNEL = "aftermath:window-background";
 
+/**
+ * Renderer → main (Settings › Computer use): opens System Settings at one privacy pane (`screen` or
+ * `accessibility`), where the owner finds "Aftermath Computer Use". Aftermath itself never asks for
+ * those permissions (decision 2026-12-12): the computer-use app asks for its own.
+ */
+export const OPEN_PRIVACY_PANE_CHANNEL = "aftermath:open-privacy-pane";
+
 /** Renderer → main request to choose a folder; resolves to its path, or `null` when cancelled. */
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";
 

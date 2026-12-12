@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { groupCount, layoutRow, panelOf, press, waitForSavedLayout } from "./helpers/dock";
 import type { Launched } from "./helpers/launch";
@@ -288,6 +290,40 @@ test("terminal-echo", async () => {
     privateEnvVars: privateVars,
     cspViolations: seen.violations + seen.consoleCsp,
     workersConstructed: seen.workers,
+  });
+});
+
+/*
+ * 2026-12-12 (Harness: dependencies): a card worktree whose dependencies the harness installed
+ * (`--ignore-scripts`, no postinstall) had node-pty's spawn-helper at 0644, and every terminal was
+ * refused ("The terminal helper is not executable"). The harness now sets the bit itself. Here:
+ * the helper the server resolves from this checkout's install is executable, and a terminal opens.
+ */
+test("terminal-spawn-helper-executable", async () => {
+  const serverRequire = createRequire(fileURLToPath(new URL("../packages/server/package.json", import.meta.url)));
+  const ptyRoot = dirname(dirname(serverRequire.resolve("node-pty")));
+  const helper = join(ptyRoot, "prebuilds", `${process.platform}-${process.arch}`, "spawn-helper");
+  const helperExists = existsSync(helper);
+  // node-pty ships the helper for macOS (the app's platform); elsewhere it may not exist.
+  if (process.platform === "darwin") expect(helperExists).toBe(true);
+  let mode: number | null = null;
+  if (helperExists) {
+    mode = statSync(helper).mode & 0o777;
+    expect(() => accessSync(helper, fsConstants.X_OK)).not.toThrow();
+    expect(mode & 0o111).not.toBe(0);
+  }
+
+  const { page } = await setup();
+  const { panel, pid } = await openTerminal(page);
+  await expect(page.getByText("The terminal helper is not executable")).toHaveCount(0);
+  await run(panel, "echo helper-ok-$((6*7))");
+  await waitForLine(panel, "helper-ok-42");
+  await screenshot(page, "terminal-spawn-helper-executable", "opened");
+  evidence("terminal-spawn-helper-executable", {
+    helperExists,
+    helperMode: mode === null ? null : `0o${mode.toString(8)}`,
+    pid,
+    refused: false,
   });
 });
 
