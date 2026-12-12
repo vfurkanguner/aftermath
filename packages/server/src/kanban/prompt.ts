@@ -33,6 +33,16 @@ const TEST_INSTRUCTIONS = [
   "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
   "If the e2e MCP server does not connect or the app does not start, report it with board_report_problem and write the tests from the code.",
 ].join("\n");
+/**
+ * A project with no e2e config runs its tests with the owner's E2E command only: the turn gets no
+ * `e2e mcp` (`e2eMcpServer`), so it is never told one is attached, nor to report one missing.
+ */
+const COMMAND_TEST_INSTRUCTIONS = [
+  "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, following the project's existing e2e tests and their helpers.",
+  "This project runs its tests with its own E2E command, so no e2e MCP server is attached to this turn: write the tests from the code.",
+  "Prefer assertions on what the user sees (locators, text) over timing. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
+  "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
+].join("\n");
 const SETUP_INSTRUCTIONS = [
   "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
   `run e2e's own setup in the project folder with the project's package manager (for example \`pnpm dlx ${SET_UP_E2E_COMMAND}\`, \`npx ${SET_UP_E2E_COMMAND}\` or \`bunx ${SET_UP_E2E_COMMAND}\`), then install the dependencies it added with the project's package manager.`,
@@ -69,8 +79,10 @@ export const fenced = (text: string): string => {
 export const testPrompt = (
   card: Pick<CardRow, "title" | "description">,
   instructions: ReadonlyArray<TestInstruction> = [],
+  /** Whether the turn has the e2e MCP server (the project has an e2e config). */
+  mcp = true,
 ): string =>
-  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}${
+  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${mcp ? TEST_INSTRUCTIONS : COMMAND_TEST_INSTRUCTIONS}${
     instructions.length === 0
       ? ""
       : `${TITLE_DESCRIPTION_SEPARATOR}${[TEST_INSTRUCTIONS_INTRO, ...instructions.flatMap(instructionLines), TEST_INSTRUCTIONS_OUTRO].join("\n")}`

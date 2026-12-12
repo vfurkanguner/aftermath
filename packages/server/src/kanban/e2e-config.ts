@@ -96,17 +96,24 @@ export const doctorCommand = (dir: string) =>
  * The turn MCP server of a test-writing turn: `e2e mcp` in the worktree, with telemetry off. The
  * agent CLI starts it in its own cwd (the worktree) with its env plus this `env`; `--config`
  * pins the worktree's config whatever that cwd is.
+ *
+ * None (null) when the project has no e2e config, i.e. it runs its tests with the owner's own E2E
+ * command only (Aftermath's own project: `node scripts/board-e2e.mjs`): `e2e mcp` has no config
+ * to drive there and is usually not even installed, so the agent CLI saw it exit at start
+ * ("Connection closed") on every test-writing turn (harness card, 2026-12-12).
  */
 export const e2eMcpServer = (dir: string, configFile: string | null) =>
-  Effect.map(e2eArgv(dir), (argv): TurnMcpServer => {
-    const [command, ...rest] = argv;
-    return {
-      type: "stdio",
-      command: command ?? "e2e",
-      args: [...rest, E2E_MCP_SUBCOMMAND, ...(configFile === null ? [] : ["--config", join(dir, configFile)])],
-      env: { ...E2E_TELEMETRY_ENV },
-    };
-  });
+  configFile === null
+    ? Effect.succeed(null)
+    : Effect.map(e2eArgv(dir), (argv): TurnMcpServer => {
+        const [command, ...rest] = argv;
+        return {
+          type: "stdio",
+          command: command ?? "e2e",
+          args: [...rest, E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
+          env: { ...E2E_TELEMETRY_ENV },
+        };
+      });
 
 // ---------------------------------------------------------------- settings
 
