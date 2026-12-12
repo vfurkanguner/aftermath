@@ -74,7 +74,7 @@ test("ds-primitives-every-theme", async () => {
     await applyTheme(page, theme);
     for (const id of DS_PRIMITIVES) await expect(gallery.getByTestId(id).first(), `${theme.id} ${id}`).toBeVisible();
     const colours = await badgeColours(page);
-    expect(new Set(colours.map((c) => c.fg.join(","))).size, `${theme.id}: six distinct status colours`).toBe(DS_TONES.length);
+    expect(new Set(colours.map((c) => c.fg.join(","))).size, `${theme.id}: a distinct colour per status`).toBe(DS_TONES.length);
     for (const c of colours) expect(contrast(c.fg, c.bg), `${theme.id} ${c.tone}`).toBeGreaterThanOrEqual(4.5);
     perTheme[theme.id] = Math.min(...colours.map((c) => contrast(c.fg, c.bg)));
     await screenshot(page, "ds-primitives-every-theme", theme.id);

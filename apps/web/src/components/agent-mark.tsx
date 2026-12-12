@@ -1,6 +1,7 @@
 import type { AccountKind } from "@aftermath/contracts";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/ui/icon";
+import { initialsOf } from "@/components/ui/avatar";
 
 /*
  * The marks the composer shows instead of names: the agent's logo, and the account's avatar
@@ -29,15 +30,8 @@ export function AgentMark({ kind, className }: { readonly kind: AccountKind | "c
   );
 }
 
-/** Up to two initials: the first letters of the first and last words ("Veyis Furkan Güner" → "VG"). */
-export const initialsOf = (name: string): string => {
-  // Words are runs of letters and digits: "Claude (default)" → "CD", "a.b@c" → "AB".
-  const words = name.replace(/@.*$/, "").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const first = words[0];
-  if (first === undefined) return "?";
-  const last = words.length > 1 ? words[words.length - 1]! : "";
-  return `${[...first][0] ?? ""}${[...last][0] ?? ""}`.toLocaleUpperCase();
-};
+/** The shared `Avatar`'s initials (moved to `ui/avatar.tsx` in UI 8). */
+export { initialsOf };
 
 /** Calm fills, readable under white initials in both schemes (`--avatar-1`…`--avatar-7`, styles.css). */
 const AVATAR_FILLS = [1, 2, 3, 4, 5, 6, 7].map((n) => `var(--avatar-${n})`);

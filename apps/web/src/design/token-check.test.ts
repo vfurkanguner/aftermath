@@ -2,6 +2,8 @@ import { describe, expect, test } from "vite-plus/test";
 import { THEMES } from "../settings/theme";
 import { ARBITRARY_BASELINE } from "./arbitrary-baseline";
 import { STATUS_TONES } from "../components/ui/status";
+import { HUES, type Hue } from "../components/ui/hue";
+import { ILLUSTRATION_NAMES } from "../components/ui/illustration";
 import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComments, themeVars } from "./token-check";
 
 /*
@@ -87,7 +89,7 @@ describe("token-check: no values outside the theme", () => {
   });
 
   test("the new primitives use no arbitrary lengths at all", () => {
-    const PRIMITIVES = ["card", "section", "field", "switch", "segmented-control", "list-item", "empty-state", "context-menu", "kbd", "status", "toolbar", "icon", "progress", "popover"];
+    const PRIMITIVES = ["card", "section", "field", "switch", "segmented-control", "list-item", "empty-state", "context-menu", "kbd", "status", "toolbar", "icon", "progress", "popover", "tinted-icon", "avatar", "illustration"];
     for (const name of PRIMITIVES) {
       const src = SOURCES[`../components/ui/${name}.tsx`];
       expect(src, `components/ui/${name}.tsx`).toBeDefined();
@@ -235,6 +237,18 @@ describe("token-check: every theme defines the tokens", () => {
     expect(listed).toEqual(THEMES.map((t) => `${t.id}:${t.scheme}`));
   });
 
+  test("the e2e helper mirrors the status tones, the hues and the illustrations (UI 8)", () => {
+    const helper = fs.readFileSync(new URL("../../../../e2e/helpers/design-system.ts", import.meta.url), "utf8");
+    const list = (name: string): string[] => {
+      const m = new RegExp(String.raw`export const ${name} = \[([^\]]*)\] as const;`).exec(helper);
+      expect(m, name).not.toBeNull();
+      return [...m![1]!.matchAll(/"([\w-]+)"/g)].map((x) => x[1]!);
+    };
+    expect(list("DS_TONES")).toEqual([...STATUS_TONES]);
+    expect(list("DS_HUES")).toEqual([...HUES]);
+    expect(list("DS_ILLUSTRATIONS")).toEqual([...ILLUSTRATION_NAMES]);
+  });
+
   const SIZE_TOKENS = ["--space-1", "--space-2", "--space-4", "--space-6", "--icon-sm", "--icon-md", "--icon-lg", "--font-size-ui-base", "--line-height-ui-base", "--font-size-ui-title"];
   for (const theme of THEMES) {
     test(`${theme.id}: status colours resolve and read (4.5:1 on their fill and on --surface)`, () => {
@@ -248,10 +262,49 @@ describe("token-check: every theme defines the tokens", () => {
         expect(contrast(over(fg, bg), bg), `${theme.id} ${tone} on its fill`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(over(fg, surface), surface), `${theme.id} ${tone} on --surface`).toBeGreaterThanOrEqual(4.5);
       }
+      // Status tones are aliases of the categorical palette (UI 8): the same colour, not a copy.
+      const ALIAS: Readonly<Partial<Record<(typeof STATUS_TONES)[number], Hue>>> = {
+        info: "blue",
+        success: "green",
+        warning: "amber",
+        danger: "red",
+        running: "violet",
+        waiting: "orange",
+      };
+      for (const [tone, hue] of Object.entries(ALIAS)) {
+        expect(resolveColor(`--status-${tone}-fg`, vars), `${theme.id} ${tone} is --hue-${hue}-fg`).toEqual(resolveColor(`--hue-${hue}-fg`, vars));
+      }
       // The danger push button (`Button variant="danger"`): its words on the control fill.
       const control = over(resolveColor("--control", vars), surface);
       const danger = resolveColor("--status-danger-fg", vars);
       expect(contrast(over(danger, control), control), `${theme.id} danger on --control`).toBeGreaterThanOrEqual(4.5);
+    });
+
+    test(`${theme.id}: the categorical palette reads (text 4.5:1 and icons 3:1 on its tint, 4.5:1 on --surface), hues apart`, () => {
+      const vars = themeVars(css, theme.id, theme.scheme);
+      const surface = resolveColor("--surface", vars);
+      const fgs: string[] = [];
+      for (const hue of HUES) {
+        const fg = over(resolveColor(`--hue-${hue}-fg`, vars), surface);
+        const tint = over(resolveColor(`--hue-${hue}-bg`, vars), surface);
+        const onTint = contrast(fg, tint);
+        // Text (a badge, an avatar's initials) on the tint; an icon (TintedIcon) needs 3:1, text more.
+        expect(onTint, `${theme.id} ${hue} text on its tint`).toBeGreaterThanOrEqual(4.5);
+        expect(onTint, `${theme.id} ${hue} icon on its tint`).toBeGreaterThanOrEqual(3);
+        expect(contrast(fg, surface), `${theme.id} ${hue} on --surface`).toBeGreaterThanOrEqual(4.5);
+        // The tint is a tint: visibly apart from the surface, yet quiet.
+        expect(contrast(tint, surface), `${theme.id} ${hue} tint stays quiet`).toBeLessThan(1.6);
+        // A ColorDot (the solid hue) on --surface and on --bg: a graphical object, 3:1.
+        const bg = resolveColor("--bg", vars);
+        expect(contrast(over(resolveColor(`--hue-${hue}-fg`, vars), bg), bg), `${theme.id} ${hue} dot on --bg`).toBeGreaterThanOrEqual(3);
+        fgs.push(fg.map((c) => Math.round(c)).join(","));
+      }
+      expect(new Set(fgs).size, `${theme.id}: eight distinct hues`).toBe(HUES.length);
+      // Illustrations: the line reads on the tint behind it (3:1, a graphical object).
+      for (const hue of HUES) {
+        const tint = over(resolveColor(`--hue-${hue}-bg`, vars), surface);
+        expect(contrast(over(resolveColor("--illo-line", vars), tint), tint), `${theme.id} illustration line on ${hue}`).toBeGreaterThanOrEqual(3);
+      }
     });
   }
 });
