@@ -3,10 +3,10 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 /**
- * The six statuses (`--status-*`, styles.css). `running` is work in progress (the accent);
- * `neutral` is a fact with no judgement (idle, draft, skipped).
+ * The seven statuses (`--status-*`, styles.css: aliases of the categorical palette). `running` is
+ * work in progress, `waiting` work held for someone; `neutral` is a fact with no judgement.
  */
-export const STATUS_TONES = ["info", "success", "warning", "danger", "neutral", "running"] as const;
+export const STATUS_TONES = ["info", "success", "warning", "danger", "neutral", "running", "waiting"] as const;
 export type StatusTone = (typeof STATUS_TONES)[number];
 
 const dotVariants = cva("inline-block size-2 shrink-0 rounded-full", {
@@ -18,6 +18,7 @@ const dotVariants = cva("inline-block size-2 shrink-0 rounded-full", {
       danger: "bg-status-danger",
       neutral: "bg-status-neutral",
       running: "bg-status-running",
+      waiting: "bg-status-waiting",
     },
   },
   defaultVariants: { tone: "neutral" },
@@ -57,6 +58,7 @@ const badgeVariants = cva(
         danger: "border-status-danger-border bg-status-danger-bg text-status-danger",
         neutral: "border-status-neutral-border bg-status-neutral-bg text-status-neutral",
         running: "border-status-running-border bg-status-running-bg text-status-running",
+        waiting: "border-status-waiting-border bg-status-waiting-bg text-status-waiting",
       },
     },
     defaultVariants: { tone: "neutral" },

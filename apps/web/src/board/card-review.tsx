@@ -74,6 +74,7 @@ const SEVERITY_TEXT: Readonly<Record<StatusTone, string>> = {
   neutral: "text-status-neutral",
   success: "text-status-success",
   running: "text-status-running",
+  waiting: "text-status-waiting",
 };
 
 const location = (finding: ReviewFinding): string | null =>

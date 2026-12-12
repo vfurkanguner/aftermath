@@ -42,7 +42,8 @@ public struct RGB: Equatable, Sendable {
 }
 
 /// The status tones of the design system (`--status-{tone}-*`): `info` (link), `success`,
-/// `warning`, `danger`, `neutral` (muted, no judgement), `running` (the accent: work in progress).
+/// `warning`, `danger`, `neutral` (muted, no judgement), `running` (work in progress: the
+/// palette's violet, `--hue-violet-fg`, since UI 8).
 public enum StatusTone: String, CaseIterable, Sendable {
     case info, success, warning, danger, neutral, running
 }
@@ -97,7 +98,7 @@ public struct Palette: Equatable, Sendable {
             .warning: RGB(hex: 0xF59E0B),
             .danger: dangerText.mix(75, text),
             .neutral: textMuted,
-            .running: tint.mix(65, text),
+            .running: RGB(hex: 0xC4B5FD),
         ]
         let surface2 = RGB(hex: 0x232323)
         return Palette(
@@ -124,7 +125,7 @@ public struct Palette: Equatable, Sendable {
             .warning: RGB(hex: 0x9C4500),
             .danger: RGB(hex: 0xC4000F),
             .neutral: textMuted,
-            .running: tint.mix(72, text),
+            .running: RGB(hex: 0x6D3FD1),
         ]
         let surface2 = RGB(hex: 0xECECEE)
         return Palette(
