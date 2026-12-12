@@ -24,9 +24,9 @@ import {
   varRowHints,
 } from "./environment";
 
-const FIELD_CLASS = "h-8 font-mono text-[12px] md:text-[12px]";
-const LABEL_CLASS = "text-[12px] text-text";
-const HINT_CLASS = "text-[11px] text-text-muted";
+const FIELD_CLASS = "h-8 font-mono text-ui-sm md:text-ui-sm";
+const LABEL_CLASS = "text-ui-sm text-text";
+const HINT_CLASS = "text-ui-xs text-text-muted";
 
 type Note = { readonly text: string; readonly alert: boolean } | null;
 
@@ -42,7 +42,7 @@ const errorText = (error: unknown, during: "save" | "run" = "save"): string =>
 function NoteLine({ note, testId }: { note: Note; testId: string }) {
   if (note === null) return null;
   return (
-    <p data-testid={testId} role={note.alert ? "alert" : "status"} className={`text-[12px] ${note.alert ? "text-danger" : "text-text-muted"}`}>
+    <p data-testid={testId} role={note.alert ? "alert" : "status"} className={`text-ui-sm ${note.alert ? "text-danger" : "text-text-muted"}`}>
       {note.text}
     </p>
   );
@@ -115,7 +115,7 @@ function RowsEditor({
               </Button>
             </div>
             {hint === null ? null : (
-              <span data-testid={`${testId}-hint`} className="text-[11px] text-danger">
+              <span data-testid={`${testId}-hint`} className="text-ui-xs text-danger">
                 {hint}
               </span>
             )}
@@ -251,7 +251,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
           <DialogDescription>{COPY.intro}</DialogDescription>
         </DialogHeader>
         {loadError !== null ? (
-          <p role="alert" data-testid="environment-load-error" className="text-[12px] text-danger">
+          <p role="alert" data-testid="environment-load-error" className="text-ui-sm text-danger">
             {loadError}
           </p>
         ) : (
@@ -263,7 +263,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
               <Textarea
                 id="environment-setup-script"
                 data-testid="environment-setup-script"
-                className="min-h-24 font-mono text-[12px] md:text-[12px]"
+                className="min-h-24 font-mono text-ui-sm md:text-ui-sm"
                 value={form?.setupScript ?? ""}
                 placeholder={COPY.scriptPlaceholder}
                 spellCheck={false}
@@ -341,7 +341,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
                 <div key={secret.name} data-testid="environment-secret" className="flex flex-col gap-0.5">
                   <div className="flex items-center gap-1.5">
                     <Icon name="lock" size="sm" aria-hidden="true" className="text-text-muted" />
-                    <span data-testid="environment-secret-name" className="flex-1 truncate font-mono text-[12px] text-text">
+                    <span data-testid="environment-secret-name" className="flex-1 truncate font-mono text-ui-sm text-text">
                       {secret.name}
                     </span>
                     <span className={HINT_CLASS}>{new Date(secret.updatedAt).toLocaleDateString()}</span>
@@ -453,7 +453,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
                   </Button>
                 </div>
                 {newHint !== null && newSecret.name !== "" ? (
-                  <span data-testid="environment-secret-new-hint" className="text-[11px] text-danger">
+                  <span data-testid="environment-secret-new-hint" className="text-ui-xs text-danger">
                     {newHint}
                   </span>
                 ) : null}
@@ -490,7 +490,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
                 <div data-testid="environment-last-setup" className="flex flex-col gap-1">
                   <span
                     data-testid="environment-last-setup-status"
-                    className={`text-[12px] ${last.ok ? "text-text" : "text-danger"}`}
+                    className={`text-ui-sm ${last.ok ? "text-text" : "text-danger"}`}
                   >
                     {last.status}
                   </span>
@@ -500,7 +500,7 @@ export function EnvironmentSettings({ projectId, signal }: { projectId: string; 
                       <span className={HINT_CLASS}>{COPY.output}</span>
                       <pre
                         data-testid="environment-last-setup-output"
-                        className="max-h-48 overflow-auto rounded bg-surface-2 p-2 font-mono text-[11px] whitespace-pre-wrap text-text"
+                        className="max-h-48 overflow-auto rounded bg-surface-2 p-2 font-mono text-ui-xs whitespace-pre-wrap text-text"
                       >
                         {last.output}
                       </pre>
