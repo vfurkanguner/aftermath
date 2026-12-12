@@ -18,7 +18,7 @@ export const COMPUTER_TIERS = ["read", "click", "full"] as const;
 export type ComputerTier = (typeof COMPUTER_TIERS)[number];
 
 /** What a tool does to an app; each needs at least one tier (`COMPUTER_ACTION_TIER`). */
-export const COMPUTER_ACTIONS = ["screenshot", "windows", "click", "scroll", "type", "key", "menu"] as const;
+export const COMPUTER_ACTIONS = ["screenshot", "windows", "click", "scroll", "right-click", "type", "key", "menu"] as const;
 export type ComputerAction = (typeof COMPUTER_ACTIONS)[number];
 
 export const COMPUTER_ACTION_TIER: Readonly<Record<ComputerAction, ComputerTier>> = {
@@ -26,6 +26,8 @@ export const COMPUTER_ACTION_TIER: Readonly<Record<ComputerAction, ComputerTier>
   windows: "read",
   click: "click",
   scroll: "click",
+  // A context menu is a menu (Paste, Services, Run…): never at the click tier.
+  "right-click": "full",
   type: "full",
   key: "full",
   menu: "full",
@@ -47,6 +49,8 @@ const matches = (bundleId: string, pattern: string): boolean => {
 /** Never granted: Claude could approve itself, change macOS permissions, or read secrets. */
 export const COMPUTER_NEVER_APPS: ReadonlyArray<string> = [
   "local.aftermath.*",
+  // A workspace (dev) build of Aftermath runs as stock Electron: the same app, the same risk.
+  "com.github.Electron*",
   "com.apple.systempreferences",
   "com.apple.Settings*",
   "com.apple.keychainaccess",
@@ -75,7 +79,10 @@ export const COMPUTER_BROWSER_APPS: ReadonlyArray<string> = [
   "ai.perplexity.comet",
 ];
 
-/** Click-only: typing, keys or a menu there could run any command (terminals, IDEs, script runners). */
+/**
+ * Click-only (left clicks and scrolling): typing, keys, a menu or a context menu there could run any
+ * command. Terminals and IDEs.
+ */
 export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   // Terminals
   "com.apple.Terminal",
@@ -100,7 +107,13 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   "com.sublimetext.*",
   "com.panic.Nova",
   "com.barebones.bbedit",
-  // Script runners: typed text there is a program (Script Editor's `do shell script`, then ⌘R).
+];
+
+/**
+ * Read-only: a script runner runs whatever its window holds at one click (Script Editor's Run
+ * button, a shortcut's play button), and the agent can put a program on the clipboard itself.
+ */
+export const COMPUTER_SCRIPT_RUNNER_APPS: ReadonlyArray<string> = [
   "com.apple.ScriptEditor2",
   "com.apple.ScriptEditor.id.*",
   "com.apple.Automator",
@@ -118,15 +131,16 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
 export const computerTierOf = (bundleId: string): ComputerTier | null => {
   if (COMPUTER_NEVER_APPS.some((p) => matches(bundleId, p))) return null;
   if (COMPUTER_BROWSER_APPS.some((p) => matches(bundleId, p))) return "read";
+  if (COMPUTER_SCRIPT_RUNNER_APPS.some((p) => matches(bundleId, p))) return "read";
   if (COMPUTER_CLICK_ONLY_APPS.some((p) => matches(bundleId, p))) return "click";
   return "full";
 };
 
 /** What each tier lets Claude do, as the access dialog and the tools say it. */
 export const COMPUTER_TIER_COPY: Readonly<Record<ComputerTier, string>> = {
-  read: "See only (screenshots): a browser",
-  click: "See and click (no typing): a terminal, IDE or script runner",
-  full: "See, click, type and use menus",
+  read: "See only (screenshots): a browser or script runner",
+  click: "See, left-click and scroll (no typing, menus or right-click): a terminal or IDE",
+  full: "See, click, right-click, type and use menus",
 };
 
 /** A bundle id as macOS writes them. */

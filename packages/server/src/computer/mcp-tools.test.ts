@@ -72,6 +72,10 @@ describe("refusals", () => {
     expect((await call(tools, "computer_type", { app: "com.apple.Terminal", text: "rm -rf ~" })).text).toBe(COMPUTER_TOOL_COPY.tier("com.apple.Terminal", "click", "type"));
     expect((await call(tools, "computer_key", { app: "com.apple.Terminal", key: "return" })).isError).toBe(true);
     expect((await call(tools, "computer_menu", { app: "com.apple.Terminal", path: "Shell > New Window" })).isError).toBe(true);
+    // Review: a right-click opens a context menu (Paste a command the agent put on the clipboard): refused.
+    expect((await call(tools, "computer_click", { app: "com.apple.Terminal", window: 7, x: 10, y: 10, button: "right" })).text).toBe(
+      COMPUTER_TOOL_COPY.tier("com.apple.Terminal", "click", "right-click"),
+    );
     expect(got).toHaveLength(0);
     // What the tier allows goes through.
     expect((await call(tools, "computer_click", { app: "com.apple.Terminal", window: 7, x: 10, y: 10 })).isError).toBe(false);
@@ -141,6 +145,22 @@ describe("refusals", () => {
     expect(some.isError).toBe(false);
     expect(some.text).toContain('com.linear: granted "full"');
     expect(some.text).toContain("com.apple.Safari: not granted");
+  });
+});
+
+describe("right-click and script runners (review)", () => {
+  test("a full-tier app may right-click; the helper gets a right-button click", async () => {
+    grantComputerApps(TURN.threadId, ["com.linear"]);
+    const { helper, got } = fakeHelper();
+    expect((await call(toolsFor(helper), "computer_click", { app: "com.linear", window: 1, x: 300, y: 300, button: "right" })).isError).toBe(false);
+    expect(got).toEqual([expect.objectContaining({ op: "click", button: "right", bundleId: "com.linear" })]);
+  });
+  test("Script Editor is read-only: no click reaches its Run button", async () => {
+    grantComputerApps(TURN.threadId, ["com.apple.ScriptEditor2"]);
+    const { helper, got } = fakeHelper();
+    expect((await call(toolsFor(helper), "computer_click", { app: "com.apple.ScriptEditor2", window: 1, x: 40, y: 20 })).isError).toBe(true);
+    expect(got).toHaveLength(0);
+    expect((await call(toolsFor(helper), "computer_screenshot", { app: "com.apple.ScriptEditor2" })).isError).toBe(false);
   });
 });
 

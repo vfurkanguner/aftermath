@@ -12,9 +12,9 @@ describe("computerTierOf", () => {
       expect(computerTierOf(id)).toBe("click");
     }
   });
-  test("script runners are click-only: typed text there is a program", () => {
+  test("script runners are read-only: one click on Run runs whatever their window holds", () => {
     for (const id of ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts", "com.latenightsw.ScriptDebugger8", "com.stairways.keyboardmaestro.editor", "org.hammerspoon.Hammerspoon"]) {
-      expect(computerTierOf(id), id).toBe("click");
+      expect(computerTierOf(id), id).toBe("read");
     }
   });
   test("other apps are full, without regard to case", () => {
@@ -23,7 +23,7 @@ describe("computerTierOf", () => {
     expect(computerTierOf("COM.APPLE.SAFARI")).toBe("read");
   });
   test("Aftermath itself, System Settings, the keychain and password managers are never granted", () => {
-    for (const id of ["local.aftermath.desktop", "com.apple.systempreferences", "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password"]) {
+    for (const id of ["local.aftermath.desktop", "com.github.Electron", "com.github.Electron.helper", "com.apple.systempreferences", "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password"]) {
       expect(computerTierOf(id)).toBeNull();
     }
   });
@@ -37,6 +37,7 @@ describe("tierAllows", () => {
   test("read: screenshots only; click: and click/scroll; full: everything", () => {
     const allowed = (tier: "read" | "click" | "full") => COMPUTER_ACTIONS.filter((a) => tierAllows(tier, a));
     expect(allowed("read")).toEqual(["screenshot", "windows"]);
+    // No right-click at the click tier: a context menu offers Paste, Services and Run.
     expect(allowed("click")).toEqual(["screenshot", "windows", "click", "scroll"]);
     expect(allowed("full")).toEqual([...COMPUTER_ACTIONS]);
   });

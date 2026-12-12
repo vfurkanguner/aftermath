@@ -201,7 +201,9 @@ export const computerToolServer = (opts: ComputerToolsOptions, turn: ComputerToo
         auditComputer({ threadId, bundleId: app, action, ok: false, detail: req });
         return refused(req);
       }
-      const answer = await opts.helper.run(threadId, { ...req, op: action, bundleId: app });
+      // A right-click is the helper's click with the right button; only the tier check tells them apart.
+      const op = action === "right-click" ? "click" : action;
+      const answer = await opts.helper.run(threadId, { ...req, op, bundleId: app });
       // A grant revoked while the helper ran: the result is not handed over.
       if (grantedTier(threadId, app) === undefined) {
         auditComputer({ threadId, bundleId: app, action, ok: false, detail: "revoked meanwhile" });
@@ -326,18 +328,19 @@ export const computerToolServer = (opts: ComputerToolsOptions, turn: ComputerToo
     {
       name: "computer_click",
       description:
-        "Click in a window of a granted app (tier click or full), at a point of its computer_screenshot. Sent to that app only, without moving the owner's cursor. A click on a link is refused: open web addresses with browser_open.",
+        "Click in a window of a granted app (tier click or full), at a point of its computer_screenshot. Sent to that app only, without moving the owner's cursor. A click on a link is refused: open web addresses with browser_open. A right-click (a context menu) needs tier full.",
       params: [
         appParam,
         windowParam,
         ...xyParams,
-        { name: "button", description: "left (default) or right.", required: false, values: ["left", "right"] },
+        { name: "button", description: "left (default) or right (tier full only).", required: false, values: ["left", "right"] },
         { name: "clicks", description: "1 (default) or 2 for a double click.", required: false, values: ["1", "2"] },
       ],
       call: (input) =>
         act(
           input,
-          "click",
+          // Review: a context menu (Paste, Services, Run…) is a menu: right-click needs tier full.
+          str(input, "button") === "right" ? "right-click" : "click",
           () => {
             const p = point(input);
             if (typeof p === "string") return p;
@@ -461,6 +464,7 @@ export const COMPUTER_MODIFIERS: ReadonlySet<string> = new Set(["cmd", "shift", 
 const describe = (action: ComputerAction, req: Readonly<Record<string, unknown>>): string => {
   switch (action) {
     case "click":
+    case "right-click":
       return `window ${String(req["windowId"])} at ${String(req["x"])},${String(req["y"])} ${String(req["button"])}×${String(req["clicks"])}`;
     case "scroll":
       return `window ${String(req["windowId"])} ${String(req["direction"])} ${String(req["amount"])}`;
