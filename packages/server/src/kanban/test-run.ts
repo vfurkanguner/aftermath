@@ -28,6 +28,7 @@ import {
   type SuiteProc,
 } from "./suite-pids.js";
 import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
+import { computerUseBundleDenied } from "../sandbox/policy.js";
 
 /*
  * The suite runner: Aftermath, not the agent, runs the project's e2e suite in the card's worktree
@@ -566,6 +567,9 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     ...ESCAPE_RULES,
     ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
+    // Computer use (review round 4): last, so nothing re-allows it: a suite never runs or reads the
+    // app that holds Screen Recording and Accessibility.
+    ...(computerUseBundleDenied() === null ? [] : [`(deny file-read* process-exec (subpath ${sbplString(computerUseBundleDenied()!)}))`]),
   ].join("\n");
 };
 

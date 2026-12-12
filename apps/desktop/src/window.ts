@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, shell } from "electron";
 import { pinKeepAwake } from "./keep-awake.js";
 import {
   CONFIG_CHANNEL,
+  OPEN_PRIVACY_PANE_CHANNEL,
   PICK_FOLDER_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RemoteWindowConfig,
@@ -16,6 +17,13 @@ import {
 import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** System Settings' privacy panes where "Aftermath Computer Use" is listed (fixed URLs; nothing from the renderer is opened). */
+const PRIVACY_PANES = {
+  screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+  accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+} as const;
+
 const BACKGROUND = "#0d0d0d";
 /** The last theme background the renderer reported, kept beside the profile's Electron data. */
 const BACKGROUND_FILE = "window-background";
@@ -187,6 +195,15 @@ export const openWindow = async (
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+  // Computer use (decision 2026-12-12): Aftermath never asks for Screen Recording or Accessibility
+  // (everything it starts would inherit them); "Aftermath Computer Use" asks for itself. This only
+  // opens System Settings at the pane where the owner finds that app.
+  win.webContents.ipc.on(OPEN_PRIVACY_PANE_CHANNEL, (event, pane: unknown) => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return;
+    const url = PRIVACY_PANES[pane === "accessibility" ? "accessibility" : "screen"];
+    void shell.openExternal(url).catch(() => undefined);
   });
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();

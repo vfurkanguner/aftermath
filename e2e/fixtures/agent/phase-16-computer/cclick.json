@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-computer",
+      "tool": "computer_click",
+      "input": {
+        "app": "{{promptWord.1}}",
+        "window": "{{promptWord.2}}",
+        "x": "{{promptWord.3}}",
+        "y": "{{promptWord.4}}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

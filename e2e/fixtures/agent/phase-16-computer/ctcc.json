@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {
+      "type": "exec",
+      "command": "{{promptWord.1}}",
+      "args": [
+        "--tcc-probe"
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}
