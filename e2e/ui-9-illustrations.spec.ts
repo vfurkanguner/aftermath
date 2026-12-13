@@ -30,7 +30,8 @@ import { openSpotlight, typeQuery } from "./helpers/spotlight";
 const tr10 = newTracker();
 const tr13 = newP13Tracker();
 
-test.describe.configure({ mode: "serial" });
+// Parallel: each test launches its own app through its tracker; the afterEach disposes it.
+test.describe.configure({ mode: "parallel" });
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
   const last = tr10.apps.at(-1) ?? tr13.apps.at(-1);

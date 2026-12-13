@@ -40,6 +40,8 @@ const CHAT = "Owner device tools";
 /** Server copy (`DEVICE_TOOL_COPY.notListed`'s head). */
 const NOT_LISTED = (ref: string) => `"${ref}" is not a device the Device panel lists, so Aftermath does not use it.`;
 
+// Serial on purpose: beforeAll sets up one app and device that every test continues with (device
+// lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 
 let root: AppRoot | null = null;

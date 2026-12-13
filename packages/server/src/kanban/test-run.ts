@@ -129,8 +129,23 @@ export interface SuiteSpec {
    * go. `plan` answers it (waiting for the whole-suite slot when the plan says so); the suite's
    * time limit then starts again at the go, from the grant's `timeoutMs`: time spent waiting for a
    * slot never counts. A suite that never writes a plan runs as before, on `timeoutMs`.
+   *
+   * Harness 2026-12-13: the time limit runs on while the board answers; only `queued` (called
+   * once the board puts the suite in the whole-suite slot's queue, which its card shows) stops it
+   * until the go. An answer that never comes no longer leaves the suite without a limit.
    */
-  readonly plan?: (plan: SuitePlan) => Promise<SuiteGrant>;
+  readonly plan?: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>;
+  /**
+   * Harness 2026-12-13: the suite runner is hung once it printed nothing and had no child process
+   * for this long (`SUITE_IDLE_MS_DEFAULT` when absent): it is stopped like a run past its time
+   * limit, with `stop: "hung"`. Never counted while the suite waits in the whole-suite queue.
+   */
+  readonly idleMs?: number;
+  /**
+   * Review of 2026-12-13: the longest the suite may wait in the whole-suite queue
+   * (`SUITE_QUEUE_MAX_MS_DEFAULT` when absent); past it the run is a time-budget stop.
+   */
+  readonly queueMaxMs?: number;
   /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
   readonly workers?: number;
   /**
@@ -289,10 +304,19 @@ export type SuiteOutcome =
       /** Harness 2026-12-13: the adapter's main check (`reportMainCheck`), when it ran. */
       readonly mainCheck?: SuiteMainCheck;
     }
-  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | {
+      readonly kind: "incomplete";
+      readonly report: TestReport;
+      readonly message: string;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      /** The board stopped the runner (its partial report kept); absent: the suite stopped itself near its limit. */
+      readonly stop?: SuiteStop;
+    }
   | {
       readonly kind: "error";
       readonly message: string;
+      /** The board stopped the runner, which left no readable report. */
+      readonly stop?: SuiteStop;
       /** The suite's output tail when it exited without a report (the board classifies it). */
       readonly tail?: string;
       /**
@@ -301,6 +325,27 @@ export type SuiteOutcome =
        */
       readonly harness?: string;
     };
+/**
+ * Harness 2026-12-13: why the board stopped a suite runner: `time-budget`, its time limit passed;
+ * `hung`, it printed nothing and had no child process for `SuiteSpec.idleMs`. Its process tree is
+ * killed either way, and a report it had written is kept.
+ */
+export type SuiteStop = "time-budget" | "hung";
+
+/** The board's stop of a suite runner, if the outcome is one. */
+export const suiteStopOf = (outcome: SuiteOutcome): SuiteStop | null =>
+  (outcome.kind === "incomplete" || outcome.kind === "error") && outcome.stop !== undefined ? outcome.stop : null;
+
+/** Harness 2026-12-13: a suite runner silent this long, with no child process, is hung (`board.watchdog`'s default). */
+export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
+/**
+ * The longest a suite waits for the whole-suite slot: two runs at the suite ceiling (the holder's
+ * and one ahead in the queue). Past it the go is taken as never coming.
+ */
+export const SUITE_QUEUE_MAX_MS_DEFAULT = 240 * 60_000;
+/** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
+const IDLE_POLL_MS = 5_000;
+
 /** What the adapter's main check saw at main's head, by the report's test names. */
 export interface SuiteMainCheck {
   readonly sha: string;
@@ -437,6 +482,15 @@ class ProcessTree {
         this.scanning = null;
       });
     return this.scanning;
+  }
+
+  /**
+   * Harness 2026-12-13: whether a process other than the root is recorded alive (as of the last
+   * scan). False where `ps` is refused: nothing is ever recorded there.
+   */
+  hasDescendant(): boolean {
+    for (const pid of this.seen.keys()) if (pid !== this.rootPid) return true;
+    return false;
   }
 
   /** The recorded processes still alive as themselves; all of them when `ps` fails (M3). */
@@ -704,6 +758,12 @@ const MS_PER_SECOND = 1_000;
 const durationCopy = (ms: number) =>
   ms % MS_PER_MINUTE === 0 ? `${ms / MS_PER_MINUTE} min` : `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
 export const timedOutCopy = (ms: number) => `The test run timed out after ${durationCopy(ms)}.`;
+/** A suite whose whole-suite slot never came (`SuiteSpec.queueMaxMs`). */
+export const queueTimedOutCopy = (ms: number) =>
+  `The test run waited ${durationCopy(ms)} for the whole-suite slot and was stopped.`;
+/** Harness 2026-12-13: a suite runner stopped as hung (`SuiteSpec.idleMs`). */
+export const hungCopy = (ms: number) =>
+  `The test runner was hung: no output and no test process for ${durationCopy(ms)}. It was stopped with every process it started.`;
 export const APP_FAILED_COPY = "The app did not start.";
 export const APP_URL_BUSY_COPY = "Something else is already serving the App URL.";
 export const APP_STOPPED_COPY = "The app stopped during the test run.";
@@ -1061,6 +1121,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       settled = true;
       clearTimeout(timer);
       clearInterval(planPoll);
+      clearInterval(idlePoll);
       void Promise.resolve(outcome)
         .catch((): SuiteOutcome => ({ kind: "error", message: REPORT_UNSAVED_COPY }))
         .then(async (result) => {
@@ -1069,8 +1130,40 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           resume(Effect.succeed(result));
         });
     };
+    /**
+     * Harness 2026-12-13: the board stops the runner (its time limit passed, or it is hung): every
+     * tree is killed first, so the report it may have written is final, then that report is kept
+     * (marked with the stop) or, when there is none, the run errors with the stop. Never a pass or
+     * a failure of the card's: the engine treats both as the harness's.
+     */
+    const stopRun = (stop: SuiteStop, message: string) =>
+      settle(
+        (async (): Promise<SuiteOutcome> => {
+          await Promise.all(trees.map((t) => t.kill())).catch(() => undefined);
+          const doc = await readReport(outputDir);
+          if (Option.isNone(doc)) return { kind: "error", message, stop };
+          const runMs = Math.max(0, Date.now() - startedAt);
+          const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs, incomplete: stop };
+          return { kind: "incomplete", report, message, stop, flakyAll: reportFlakyAll(doc.value) };
+        })(),
+      );
     /** The run's time limit: the spec's, until a planned suite's go replaces it (queue time excluded). */
-    const timeOut = (ms: number) => setTimeout(() => settle({ kind: "error", message: timedOutCopy(ms) }), ms);
+    const timeOut = (ms: number) => setTimeout(() => stopRun("time-budget", timedOutCopy(ms)), ms);
+    /** Harness 2026-12-13: the no-progress watch on the suite runner (`SuiteSpec.idleMs`). */
+    const idleMs = spec.idleMs ?? SUITE_IDLE_MS_DEFAULT;
+    let suiteTree: ProcessTree | null = null;
+    let lastProgressAt = Date.now();
+    /** The board put the suite in the whole-suite queue: neither its limit nor its silence counts. */
+    let slotWait = false;
+    const idlePoll: NodeJS.Timeout = setInterval(() => {
+      if (settled || suiteTree === null) return;
+      const now = Date.now();
+      if (slotWait || suiteTree.hasDescendant()) {
+        lastProgressAt = now;
+        return;
+      }
+      if (now - lastProgressAt >= idleMs) stopRun("hung", hungCopy(idleMs));
+    }, Math.max(10, Math.min(IDLE_POLL_MS, Math.floor(idleMs / 4))));
     let deadline = Date.now() + spec.timeoutMs;
     let timer = timeOut(spec.timeoutMs);
     /** When the run's own time (the report's `runMs`) starts: now, or at a planned suite's go. */
@@ -1101,7 +1194,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
      * slot, at once or after a wait) starts a fresh one with the grant's limit, and the go tells the
      * suite its workers and its deadline.
      */
-    const watchPlan = (answer: (plan: SuitePlan) => Promise<SuiteGrant>) => {
+    const watchPlan = (answer: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>) => {
       let reading = false;
       planPoll = setInterval(() => {
         if (reading || settled) return;
@@ -1110,11 +1203,23 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           reading = false;
           if (plan === null || settled) return;
           clearInterval(planPoll);
-          clearTimeout(timer);
           const askedAt = Date.now();
-          void answer(plan).then(
+          // Harness 2026-12-13: the limit runs on until the board says the suite waits in a queue.
+          const queued = () => {
+            if (settled) return;
+            clearTimeout(timer);
+            slotWait = true;
+            // Review of 2026-12-13: the wait itself is bounded too, so a go that never comes (a
+            // slot never released) still ends the run as a time-budget stop.
+            const queueMaxMs = spec.queueMaxMs ?? SUITE_QUEUE_MAX_MS_DEFAULT;
+            timer = setTimeout(() => stopRun("time-budget", queueTimedOutCopy(queueMaxMs)), queueMaxMs);
+          };
+          void answer(plan, queued).then(
             async (grant) => {
               if (settled) return;
+              clearTimeout(timer);
+              slotWait = false;
+              lastProgressAt = Date.now();
               const queuedMs = Date.now() - askedAt;
               placement = { slot: grant.slot, workers: grant.workers, queuedMs };
               // The run's own time (`runMs`) starts at the go too.
@@ -1185,9 +1290,17 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         rmSync(goFile, { force: true });
       }
       const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
-      trees.push(new ProcessTree(child));
+      suiteTree = new ProcessTree(child);
+      trees.push(suiteTree);
+      lastProgressAt = Date.now();
       if (planned !== null) watchPlan(planned);
       const tail = tailOf(child);
+      // Any output is progress (`idlePoll`).
+      const progressed = () => {
+        lastProgressAt = Date.now();
+      };
+      child.stdout?.on("data", progressed);
+      child.stderr?.on("data", progressed);
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
       child.on("close", (code) => {
         if (!settled) settle(judge(code, tail()));
@@ -1265,6 +1378,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const onAbort = () => {
       clearTimeout(timer);
       clearInterval(planPoll);
+      clearInterval(idlePoll);
       if (!settled) {
         settled = true;
         void cleanUp().then(finished);
