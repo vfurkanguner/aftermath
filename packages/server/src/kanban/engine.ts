@@ -138,9 +138,11 @@ import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
-import { checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
+import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
+import { runCheck } from "./merge-checks.js";
 import {
   ALREADY_ON_MAIN_OWNER_COPY,
+  ALREADY_ON_MAIN_RECHECK_COPY,
   ALREADY_ON_MAIN_RECORDED_COPY,
   type AlreadyOnMainOutcome,
   alreadyOnMainOutcome,
@@ -620,7 +622,7 @@ export interface LiveReview {
    * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
    * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
    */
-  alreadyOnMain: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> | null;
+  alreadyOnMain: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> | { readonly kind: "recheck" } | null;
 }
 
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
@@ -3004,13 +3006,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Harness 2026-12-14: whether the card's work is already on main (`alreadyOnMainOutcome`). The
      * main commits are looked up among the shas named in `texts` (the reviewer's summary), the
      * card's comments and its progress note. A bug card's recorded test is run on main's code
-     * first. DB and git, outside the project lock; anything unreadable answers `no`.
+     * first, sandboxed (`runCheck` under `harnessSandbox`, the merge queue's checks' runner: the
+     * command is the agent's, so never in the harness's own process or env). `runTest` false (the
+     * reviewer's tool call, which must answer fast): a card that needs that test answers `recheck`
+     * instead. DB and git, outside the project lock; anything unreadable answers `no`.
      */
     const readCardAlreadyOnMain = (
       cardId: string,
       worktree: { readonly path: string; readonly baseRef: string | null },
       texts: ReadonlyArray<string> = [],
-    ): Effect.Effect<AlreadyOnMainOutcome> =>
+      runTest = true,
+    ): Effect.Effect<AlreadyOnMainOutcome | { readonly kind: "recheck" }> =>
       Effect.gen(function* () {
         const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
         const project = card === null ? null : Option.getOrNull(yield* Projects.get(card.projectId).pipe(withDb));
@@ -3022,10 +3028,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const proof = parseStoredBugProof(card.bugProof);
         const checked = needsBugTestCheck(card.cardType, proof) ? proof : null;
         // Only a card that would close runs its test (it takes time).
+        const needsTest = checked !== null && facts !== null && alreadyOnMainOutcome(facts, null, { kind: "none" }).kind !== "no";
+        if (needsTest && !runTest) return { kind: "recheck" } as const;
+        const run: BugTestRunner = (cwd, command, timeoutMs) =>
+          Effect.gen(function* () {
+            const policy = yield* chat.harnessSandbox(card.projectId, cwd);
+            if (policy === undefined) return null;
+            return yield* runCheck({ cwd, command, sandbox: policy, timeoutMs });
+          });
         const test: BugTestOnMain =
-          checked === null || facts === null || alreadyOnMainOutcome(facts, null, { kind: "none" }).kind === "no"
+          !needsTest || checked === null || facts === null
             ? { kind: "none" }
-            : yield* checkBugTestOnMain({ root: project.path, worktreePath: worktree.path, facts, proof: checked });
+            : yield* checkBugTestOnMain({ root: project.path, worktreePath: worktree.path, facts, proof: checked, run });
         return alreadyOnMainOutcome(facts, checked, test);
       }).pipe(
         Effect.catchCause((cause) =>
@@ -4023,7 +4037,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // landed through another card): no turn, the card closes as already on main.
         if (run.kind === "review" || run.kind === "test") {
           const onMain = yield* readCardAlreadyOnMain(run.cardId, worktree);
-          if (onMain.kind !== "no") {
+          if (onMain.kind === "close" || onMain.kind === "owner") {
             yield* stopAlreadyOnMain(run, onMain);
             return;
           }
@@ -6961,7 +6975,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (!ok) return null;
           yield* logRun(run.id, `completed:already-on-main:${onMain.kind}`);
           if (!mayTouchCard || retry) return null;
-          const step: PipelineStep = { kind: "already-on-main", outcome: onMain };
+          // A bug card's regression test still has to run on main: a fresh review's start does it
+          // (`readCardAlreadyOnMain` before any turn, forked), never the reviewer's tool call.
+          const step: PipelineStep = onMain.kind === "recheck" ? { kind: "review" } : { kind: "already-on-main", outcome: onMain };
           return step;
         }
         const decision = reviewDecision({
@@ -7443,11 +7459,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               const onMain =
                 worktree === null
                   ? ({ kind: "no" } as const)
-                  : yield* readCardAlreadyOnMain(run.cardId, { path: review.worktreePath, baseRef: worktree.baseRef }, [report.summary]);
+                  : yield* readCardAlreadyOnMain(run.cardId, { path: review.worktreePath, baseRef: worktree.baseRef }, [report.summary], false);
               if (onMain.kind !== "no" && reviewRefusal(run, turnId) === null) {
                 review.alreadyOnMain = onMain;
                 yield* logRun(run.id, `review:already-on-main:${onMain.kind}`);
-                return { text: onMain.kind === "close" ? ALREADY_ON_MAIN_RECORDED_COPY : ALREADY_ON_MAIN_OWNER_COPY, isError: false };
+                return {
+                  text:
+                    onMain.kind === "close"
+                      ? ALREADY_ON_MAIN_RECORDED_COPY
+                      : onMain.kind === "recheck"
+                        ? ALREADY_ON_MAIN_RECHECK_COPY
+                        : ALREADY_ON_MAIN_OWNER_COPY,
+                  isError: false,
+                };
               }
             }
             if (refusal !== null) {

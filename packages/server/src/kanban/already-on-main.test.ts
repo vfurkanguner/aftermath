@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { BugProof } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
+import { type BugTestRunner, bugTestOfCheck, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
+import { runCheck } from "./merge-checks.js";
 import { gitTest } from "../test-support/git-test.js";
 import {
   type AlreadyOnMainFacts,
@@ -145,26 +146,52 @@ describe("readAlreadyOnMain / checkBugTestOnMain (git)", () => {
     expect(await read(p)).toMatchObject({ netEmpty: false, ownCommits: 1 });
   });
 
-  gitTest("the regression test on main: missing, passing, failing", async () => {
+  gitTest("the regression test on main: missing, passing, failing, and only ever through the sandboxed runner", async () => {
     const p = project();
     write(p.path, "a.test.sh", "exit 0\n");
     git(p.path, "add", ".");
     git(p.path, "commit", "-qm", "fix with test");
     const f = await read(p);
-    const check = (command: string, testFile = "a.test.sh") =>
-      Effect.runPromise(checkBugTestOnMain({ root: p.root, worktreePath: p.path, facts: f!, proof: { ...proof, testFile, command } }));
-    // Not on main yet.
+    /** The engine's runner is `runCheck` under `harnessSandbox`; here `runCheck` with no policy (its test seam), same safe env. */
+    const ran: string[] = [];
+    const runner: BugTestRunner = (cwd, command, timeoutMs) => {
+      ran.push(command);
+      return runCheck({ cwd, command, sandbox: null, timeoutMs });
+    };
+    const check = (command: string, testFile = "a.test.sh", facts = f!, run: BugTestRunner = runner) =>
+      Effect.runPromise(checkBugTestOnMain({ root: p.root, worktreePath: p.path, facts, proof: { ...proof, testFile, command }, run }));
+    // Not on main yet: nothing runs.
     expect(await check("sh a.test.sh")).toEqual({ kind: "missing" });
+    expect(await check("sh a.test.sh", "../x")).toMatchObject({ kind: "unchecked" });
+    expect(ran).toEqual([]);
     write(p.root, "a.test.sh", "exit 0\n");
     git(p.root, "add", ".");
     git(p.root, "commit", "-qm", "landed elsewhere");
     git(p.path, "merge", "-q", "--no-edit", "main");
     const onMain = await read(p);
     expect(onMain).toMatchObject({ netEmpty: true, treeIsMain: true });
-    const run = (command: string) =>
-      Effect.runPromise(checkBugTestOnMain({ root: p.root, worktreePath: p.path, facts: onMain!, proof: { ...proof, testFile: "a.test.sh", command } }));
-    expect(await run("sh a.test.sh")).toEqual({ kind: "passed" });
-    expect(await run("echo boom; exit 3")).toEqual({ kind: "failed", detail: "boom" });
-    expect(await check("sh a.test.sh", "../x")).toMatchObject({ kind: "unchecked" });
+    expect(await check("sh a.test.sh", "a.test.sh", onMain!)).toEqual({ kind: "passed" });
+    expect(await check("echo boom; exit 3", "a.test.sh", onMain!)).toEqual({ kind: "failed", detail: "boom" });
+    // Review 2026-12-14: the agent's command never sees the harness's own env (credentials).
+    process.env.AFTERMATH_ALREADY_ON_MAIN_SECRET = "s3cret";
+    try {
+      expect(await check('test -z "$AFTERMATH_ALREADY_ON_MAIN_SECRET"', "a.test.sh", onMain!)).toEqual({ kind: "passed" });
+    } finally {
+      delete process.env.AFTERMATH_ALREADY_ON_MAIN_SECRET;
+    }
+    // No sandbox could be built: the command does not run, the owner is told.
+    expect(await check("sh a.test.sh", "a.test.sh", onMain!, () => Effect.succeed(null))).toEqual({
+      kind: "unchecked",
+      why: "no sandbox could be built to run it",
+    });
+  });
+});
+
+describe("bugTestOfCheck (pure)", () => {
+  test("a check's outcome as the bug test's result", () => {
+    expect(bugTestOfCheck({ kind: "passed" }, 1000)).toEqual({ kind: "passed" });
+    expect(bugTestOfCheck({ kind: "failed", exitCode: 1, tail: "", timedOut: false }, 1000)).toEqual({ kind: "failed", detail: "exit code 1" });
+    expect(bugTestOfCheck({ kind: "failed", exitCode: null, tail: "x", timedOut: true }, 2000)).toEqual({ kind: "unchecked", why: "the command ran past 2 s" });
+    expect(bugTestOfCheck(null, 1000).kind).toBe("unchecked");
   });
 });

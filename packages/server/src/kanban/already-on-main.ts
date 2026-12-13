@@ -120,5 +120,12 @@ export const ALREADY_ON_MAIN_RECORDED_COPY =
 export const ALREADY_ON_MAIN_OWNER_COPY =
   "Recorded: the card's work is already on main, but its regression test did not hold there; the owner is told. Finish your reply.";
 
+/**
+ * The reviewer's tool result for a bug card whose work is on main: its regression test runs next,
+ * at a fresh review's start (never inside the tool call: it may take minutes).
+ */
+export const ALREADY_ON_MAIN_RECHECK_COPY =
+  "Recorded: the card's work is already on main. The harness runs its regression test on main next, then closes the card or tells the owner. Finish your reply.";
+
 /** The tail of a test command's output kept in the owner's message. */
 export const TEST_OUTPUT_TAIL = 600;

@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
 import { Effect } from "effect";
 import type { BugProof } from "@aftermath/contracts";
 import { type AlreadyOnMainFacts, type BugTestOnMain, shortSha, TEST_OUTPUT_TAIL } from "../kanban/already-on-main.js";
+import type { CheckOutcome } from "../kanban/merge-checks.js";
 import { countsAsDirty } from "./card-sync.js";
 import { readHeads } from "./sync.js";
 import { harnessGit } from "./worktree.js";
@@ -67,18 +67,35 @@ export const readAlreadyOnMain = (input: {
 
 /** How long the regression test may run on main's code. */
 export const BUG_TEST_ON_MAIN_TIMEOUT_MS = 10 * 60_000;
-const OUTPUT_MAX = 64 * 1024;
+
+/**
+ * Runs the agent-written test command (review 2026-12-14: never in the harness's own process or
+ * env). The engine's runner is the merge queue's (`runCheck` under `harnessSandbox`: the sandbox
+ * policy and the safe env, never the owner's credentials); null: no sandbox could be built, so the
+ * command does not run.
+ */
+export type BugTestRunner = (cwd: string, command: string, timeoutMs: number) => Effect.Effect<CheckOutcome | null>;
+
+/** A check's outcome as the bug test's result on main. */
+export const bugTestOfCheck = (outcome: CheckOutcome | null, timeoutMs: number): BugTestOnMain => {
+  if (outcome === null) return { kind: "unchecked", why: "no sandbox could be built to run it" };
+  if (outcome.kind === "passed") return { kind: "passed" };
+  if (outcome.timedOut) return { kind: "unchecked", why: `the command ran past ${Math.round(timeoutMs / 1000)} s` };
+  const tail = outcome.tail.trim().slice(-TEST_OUTPUT_TAIL);
+  return { kind: "failed", detail: tail === "" ? `exit code ${outcome.exitCode}` : tail };
+};
 
 /**
  * The card's recorded regression test on main: its file must be in main's tree, then its command
- * runs in the card's worktree, which holds exactly main's tree (`treeIsMain`), so it runs main's
- * code. Never fails.
+ * runs (through `run`, sandboxed) in the card's worktree, which holds exactly main's tree
+ * (`treeIsMain`), so it runs main's code. Never fails.
  */
 export const checkBugTestOnMain = (input: {
   readonly root: string;
   readonly worktreePath: string;
   readonly facts: AlreadyOnMainFacts;
   readonly proof: BugProof;
+  readonly run: BugTestRunner;
   readonly timeoutMs?: number;
 }): Effect.Effect<BugTestOnMain> =>
   Effect.gen(function* () {
@@ -94,39 +111,6 @@ export const checkBugTestOnMain = (input: {
     if (!input.facts.treeIsMain) {
       return { kind: "unchecked", why: `the card's worktree does not hold exactly ${input.facts.main}'s code` } as const;
     }
-    return yield* runCommand(dir, input.proof.command, input.timeoutMs ?? BUG_TEST_ON_MAIN_TIMEOUT_MS);
+    const timeoutMs = input.timeoutMs ?? BUG_TEST_ON_MAIN_TIMEOUT_MS;
+    return bugTestOfCheck(yield* input.run(dir, input.proof.command, timeoutMs), timeoutMs);
   }).pipe(Effect.catch(() => Effect.succeed({ kind: "unchecked", why: "git could not be read" } as const)));
-
-const runCommand = (cwd: string, command: string, timeoutMs: number): Effect.Effect<BugTestOnMain> =>
-  Effect.callback<BugTestOnMain>((resume, signal) => {
-    let out = "";
-    const child = spawn(command, { cwd, shell: true, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } });
-    const kill = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    };
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      kill();
-    }, timeoutMs);
-    signal.addEventListener("abort", kill, { once: true });
-    const take = (chunk: Buffer) => {
-      out = (out + chunk.toString("utf8")).slice(-OUTPUT_MAX);
-    };
-    child.stdout?.on("data", take);
-    child.stderr?.on("data", take);
-    const tail = () => out.trim().slice(-TEST_OUTPUT_TAIL);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      resume(Effect.succeed({ kind: "unchecked", why: `the command could not start: ${e.message}` }));
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (timedOut) return resume(Effect.succeed({ kind: "unchecked", why: `the command ran past ${Math.round(timeoutMs / 1000)} s` }));
-      resume(Effect.succeed(code === 0 ? { kind: "passed" } : { kind: "failed", detail: tail() || `exit code ${code}` }));
-    });
-  });
