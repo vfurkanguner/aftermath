@@ -81,6 +81,8 @@ export const ICON_NAMES = [
   "retry",
   "undo",
   "discard",
+  "reply",
+  "mention",
   "download",
   "pull",
   "push",
@@ -186,6 +188,11 @@ export const ICON_NAMES = [
   // Sign-in: the Apple logo (Sign in with Apple) and an email link.
   "apple",
   "mail",
+  // The rail (Sidebar rail v2): every project, the needs-you bell, Skills and Plugins.
+  "allProjects",
+  "notifications",
+  "skills",
+  "plugins",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

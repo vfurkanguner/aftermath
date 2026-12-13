@@ -8,6 +8,7 @@ import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
+import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
@@ -61,8 +62,10 @@ export function App() {
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
         <div className="relative flex h-full w-full bg-bg text-text">
+          <Rail />
           <Sidebar app={app} />
-          <main className="relative flex min-w-0 flex-1 flex-col">
+          {/* The content surface: its top light (UI v2) comes from the theme's tokens, in every theme. */}
+          <main className="content-surface relative flex min-w-0 flex-1 flex-col">
             {/* The title bar; on a host, its "{n} connected: {names}" chip (remote access). */}
             <div className="drag-region flex h-7 shrink-0 items-center justify-end pr-3">
               <RemoteChip />

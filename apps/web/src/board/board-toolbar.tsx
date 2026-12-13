@@ -165,7 +165,7 @@ function BoardFilter({ projectId }: { projectId: string }) {
     [projectId, query],
   );
   return (
-    <InputGroup className="h-7 w-44 min-w-24 shrink rounded-md shadow-none @max-3xl:w-32">
+    <InputGroup className="h-7 w-44 min-w-24 shrink rounded-md shadow-none @max-3xl:w-24">
       <InputGroupAddon className="pl-2">
         <Icon name="search" size="sm" aria-hidden="true" />
       </InputGroupAddon>
@@ -308,10 +308,12 @@ export function BoardToolbar({
           <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
             {project?.name ?? "Board"}
           </h2>
+          {/* Below a 1152 px row (1440 px windows since the sidebar rail) the meta goes to assistive
+              tech only, so the row's controls still fit in one line (UI audit: overflow-clipped). */}
           <span
             data-testid="board-running"
             title="Agents running now, of the most allowed at once"
-            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-3xl:sr-only"
+            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-6xl:sr-only"
           >
             {`Running ${meta.runningAll} of ${meta.maxRunning}`}
           </span>
@@ -329,7 +331,7 @@ export function BoardToolbar({
           ) : null}
           <BoardFilter projectId={projectId} />
         </ToolbarGroup>
-        <ToolbarGroup align="end" className="gap-2">
+        <ToolbarGroup align="end" className="gap-2 @max-3xl:gap-1">
           <ResumeAllPaused projectId={projectId} meta={meta} />
           <ViewToggle projectId={projectId} />
           <Button
