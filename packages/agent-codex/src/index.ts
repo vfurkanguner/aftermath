@@ -234,6 +234,11 @@ interface Session {
   readonly bridge: ToolBridge | null;
   /** Codex's `mcpToolCall` items started and not yet asked about, per `server/tool`: the ask's id. */
   readonly mcpItems: Map<string, string[]>;
+  /**
+   * The paths each file change item touches (from its `item/started`), for its approval's ask;
+   * dropped once its approval is decided or the item completes, and with the session.
+   */
+  readonly pendingPaths: Map<string, ReadonlyArray<string>>;
   /** Aftermath's own MCP servers this session proxies through the bridge (`mcp-proxy.ts`). */
   readonly upstreams: ReadonlyArray<BridgeUpstream>;
   /** The MCP servers the bridge serves (tool servers and upstreams): the only ones gated. */
@@ -441,6 +446,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     session.client.close();
     session.bridge?.close();
     for (const upstream of session.upstreams) upstream.close();
+    session.pendingPaths.clear();
   };
 
   const wire = (threadId: string, session: Session): void => {
@@ -461,7 +467,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (method === FILE_CHANGE_APPROVAL) {
         const p = params as unknown as FileChangeApprovalParams;
         if (sandboxed && fileChangeEscalation(params) !== null) return { decision: "decline" satisfies ApprovalDecision };
-        const paths = pendingPaths.get(p.itemId) ?? [];
+        const paths = session.pendingPaths.get(p.itemId) ?? [];
+        // Asked once: whatever the gate decides, the item's paths are not needed again.
+        session.pendingPaths.delete(p.itemId);
         // Paths unknown (no `item/started` for it yet): nothing the gate could classify. Refused.
         if (paths.length === 0) return { decision: "decline" satisfies ApprovalDecision };
         // Every path is the gate's to judge (outside the cwd, a rule or config file): one ask
@@ -477,6 +485,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     session.client.onClose((why) => {
       if (sessions.get(threadId) === session) sessions.delete(threadId);
       session.bridge?.close();
+      session.pendingPaths.clear();
       session.turn?.end(new AgentError({ message: why === "closed" ? "Codex stopped" : why }));
     });
   };
@@ -507,9 +516,6 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
    */
   const starting = new Set<string>();
   const stopped = new Set<string>();
-
-  /** The paths a file change item touches (from its `item/started`), for its approval's ask. */
-  const pendingPaths = new Map<string, ReadonlyArray<string>>();
 
   const runTurn = (ctx: TurnContext): AsyncIterable<AgentEvent> => {
     const feed = new Feed<AgentEvent>();
@@ -550,10 +556,11 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (session === undefined) {
         const client = await connect(ctx.cwd, env, ctx.threadId);
         const mcpItems = new Map<string, string[]>();
-        // Aftermath's own MCP servers: proxied, so each call reaches the gate.
+        // Aftermath's own MCP servers: proxied, so each call reaches the gate. They get the turn's
+        // env without the opened API key (`API_KEY_ENV` reaches the app-server only).
         const { upstreams } = aftermathUpstreams(
           { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
-          { env, cwd: ctx.cwd },
+          { env: codexEnv(ctx, baseEnv), cwd: ctx.cwd },
           { ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }), ...(opts.mcpFetch === undefined ? {} : { fetcher: opts.mcpFetch }) },
         );
         const bridgedNames = new Set([...(ctx.turnToolServers ?? []).map((t) => t.name), ...upstreams.map((u) => u.name)]);
@@ -590,6 +597,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           turn: null,
           bridge,
           mcpItems,
+          pendingPaths: new Map(),
           upstreams,
           bridgedNames,
           disabledServers,
@@ -669,10 +677,14 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
             const item = raw["item"];
             const changes = Array.isArray(item["changes"]) ? item["changes"] : [];
-            pendingPaths.set(
+            s.pendingPaths.set(
               String(item["id"]),
               changes.flatMap((c) => (isRecord(c) && typeof c["path"] === "string" ? [c["path"]] : [])),
             );
+          }
+          // A completed file change is past its approval: its paths go.
+          if (method === "item/completed" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
+            s.pendingPaths.delete(String(raw["item"]["id"]));
           }
           for (const event of mapper.feed(method, raw)) feed.push(event);
           if (mapper.outcome !== null) finish();

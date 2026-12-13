@@ -2,7 +2,7 @@ import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext }
 import { Effect, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import { FakeAppServer } from "./fake-app-server.js";
-import { codexEnv, makeCodexAdapter, USAGE_CHILD_PREFIX } from "./index.js";
+import { API_KEY_ENV, codexEnv, makeCodexAdapter, USAGE_CHILD_PREFIX } from "./index.js";
 import type { FetchLike, StdioSpawner } from "./mcp-proxy.js";
 import { RpcClient, type Transport } from "./rpc.js";
 
@@ -203,6 +203,49 @@ describe("Aftermath's own MCP servers are proxied through the gated bridge", () 
     // The secret header never reaches Codex.
     expect(JSON.stringify(server.sent)).not.toContain("Bearer secret");
     adapter.closeAll?.();
+  });
+});
+
+describe("the opened API key and file change paths", () => {
+  test("a proxied stdio server never gets the account's OpenAI key; the app-server does", async () => {
+    const spawnedEnvs: Array<Record<string, string>> = [];
+    const spawner: StdioSpawner = (spec) => {
+      spawnedEnvs.push(spec.env);
+      return fakeMcp([])(spec);
+    };
+    const server = new FakeAppServer();
+    turnThen(server, async () => {
+      const entry = (threadConfig(server)?.mcp_servers as Record<string, Entry>)["e2e"]!;
+      await bridgeList(entry);
+    });
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" }, apiKey: async () => "sk-secret", mcpSpawner: spawner });
+    await collect(adapter.startTurn(ctxOf({ turnMcpServers: { e2e: { type: "stdio", command: "e2e", args: [], env: {} } } })));
+    expect(server.spawns[0]?.env[API_KEY_ENV]).toBe("sk-secret");
+    expect(spawnedEnvs).toHaveLength(1);
+    expect(spawnedEnvs[0]?.[API_KEY_ENV]).toBeUndefined();
+    expect(JSON.stringify(spawnedEnvs)).not.toContain("sk-secret");
+    expect(spawnedEnvs[0]?.["PATH"]).toBe("/bin");
+    adapter.closeAll?.();
+  });
+
+  test("a file change's paths are dropped once asked or completed: a repeat approval is refused", async () => {
+    const decisions: unknown[] = [];
+    const asks: ToolAsk[] = [];
+    const server = new FakeAppServer();
+    const base = { threadId: "codex-thread-1", turnId: "codex-turn-1" };
+    turnThen(server, async () => {
+      server.notify("item/started", { ...base, item: { type: "fileChange", id: "f1", changes: [{ path: "/repo/a.ts" }] } });
+      await new Promise((r) => setTimeout(r, 5));
+      decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1" }));
+      decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f1" }));
+      server.notify("item/started", { ...base, item: { type: "fileChange", id: "f2", changes: [{ path: "/repo/b.ts" }] } });
+      server.notify("item/completed", { ...base, item: { type: "fileChange", id: "f2", changes: [{ path: "/repo/b.ts" }], status: "completed" } });
+      await new Promise((r) => setTimeout(r, 5));
+      decisions.push(await server.ask("item/fileChange/requestApproval", { ...base, itemId: "f2" }));
+    });
+    await collect(makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} }).startTurn(ctxOf({}, asks)));
+    expect(decisions).toEqual([{ decision: "accept" }, { decision: "decline" }, { decision: "decline" }]);
+    expect(asks).toHaveLength(1);
   });
 });
 
