@@ -314,7 +314,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
               <span className="text-[11px] text-text-muted">{TEST_COPY.testRunsHint}</span>
             </div>
             {/* 2026-12-13: the whole suite runs on main per batch of merges, never on a card. */}
-            <p data-testid="test-settings-main-batch" className="text-[11px] text-text-muted">
+            <p data-testid="test-settings-main-batch" className="text-ui-xs text-text-muted">
               {MAIN_BATCH_COPY}
             </p>
             <label className="flex items-start gap-2">
