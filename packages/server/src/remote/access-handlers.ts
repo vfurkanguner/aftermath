@@ -5,6 +5,7 @@ import { AccessRpcs, HOST_DIRECTORY_MAX_ENTRIES, type HostDirectoryEntry, NotFou
 import { Effect, Stream } from "effect";
 import { dbBoundary } from "../handlers/chat.js";
 import { currentRemote } from "./caller.js";
+import { findRepos } from "./find-repos.js";
 import { RemoteAccessRegistry } from "./registry.js";
 
 /*
@@ -71,6 +72,8 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
           try: () => listDirectories(path),
           catch: () => new NotFound({ what: DIRECTORY_WHAT, id: path ?? "" }),
         }),
+      // Unreadable folders are left out, so it never fails: at worst an empty list.
+      FindRepos: ({ near }) => Effect.promise(() => findRepos({ near: near ?? [] }).catch(() => [])),
       SetGrants: ({ accountId, projectIds, permissions }) => registry.setGrants(accountId, projectIds, permissions).pipe(dbBoundary("SetGrants")),
     };
   }),
