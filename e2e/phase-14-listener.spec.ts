@@ -438,7 +438,10 @@ test("remote-host-proof", async () => {
   const answer = await hello(host.port!, c);
   expect(answer.status).toBe(HTTP_OK);
   expect(answer.json).not.toBeNull();
-  expect(Object.keys(answer.json!).sort()).toEqual(["hostId", "sig"]);
+  // `contract`: the host's contract version (added with the iPhone host side, ffb3720fe), read by a
+  // client before it links. Nothing else rides on the unauthenticated answer.
+  expect(Object.keys(answer.json!).sort()).toEqual(["contract", "hostId", "sig"]);
+  expect(typeof (answer.json as Record<string, unknown>).contract, "the contract version is a string").toBe("string");
   expect(answer.json!.hostId).toBe(host.hostId);
   expect(hostProofVerifies(host.hostPub!, host.hostId!, c, answer.json!.sig!)).toBe(true);
   // The proof is bound to the challenge: it does not verify for another one.
@@ -822,6 +825,10 @@ test("remote-advert-retries-exhausted", async () => {
   const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
   writeStub("exit 1");
+  // One guard for the advert. Right after the first advert, a re-advert may still be releasing the
+  // old guard (the server waits up to 2 s for it), so this waits for one to remain; two that both
+  // stay still fail it.
+  await expect.poll(() => guardPidsFor(type.env).length, { timeout: UI_MS, message: "one advert guard for this host's type" }).toBe(1);
   const guards = guardPidsFor(type.env);
   expect(guards.length).toBe(1);
   process.kill(guards[0]!, "SIGKILL");
