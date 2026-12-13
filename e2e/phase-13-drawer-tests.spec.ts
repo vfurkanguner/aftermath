@@ -166,6 +166,9 @@ const results = [
   failure("the greeting renders", ${JSON.stringify(`Expected "Hello" ${HTML_TEXT} see ${LINK_TEXT} **bold**`)}, "shots/greeting.png"),
   failure("a very long message", "long ".repeat(1000)),
   failure("the count goes up", "Expected 1, received 0"),
+  // A skip (never a pass, never a failure): its own row under the spec file, with its reason.
+  { titlePath: ["the menu opens"], file: "tests/drawer.e2e.ts", selected: true, status: "skipped",
+    annotations: [{ type: "skip", description: "needs a second window" }], attempts: [] },
 ];
 writeFileSync(join(output, "report.json"), JSON.stringify({
   schemaVersion: "report-1",
@@ -364,7 +367,9 @@ test("drawer-tests-flaky", async () => {
   await expect(flaky).toHaveCount(1);
   await expect(flaky).toContainText("the drag lands");
   await expect(flaky).toContainText("rpc GetCard: no Exit within 5000 ms");
+  // Neither a report skip row nor a sandbox skip: a flaky test passed.
   await expect(tests.getByTestId("drawer-test-skipped-row")).toHaveCount(0);
+  await expect(tests.getByTestId("drawer-test-skip")).toHaveCount(0);
   const badge = e.page.locator('[data-testid="board-column"][data-column="test"]').getByTestId("board-column-flaky");
   await expect(badge).toHaveText("1 flaky", { timeout: UI_MS });
   await expect(badge).toHaveAttribute("title", "1 test passed only on retry in the last 7 days");
@@ -436,6 +441,15 @@ test("drawer-tests-fail", async () => {
   await expect(failures).toHaveCount(3);
   await expect(failures.nth(0).getByTestId("drawer-test-name")).toContainText("the greeting renders");
   await expect(failures.nth(2).getByTestId("drawer-test-name")).toContainText("the count goes up");
+  // The report's skip is a skipped row of its spec file (its own id), not a sandbox skip.
+  const skippedRow = tests.getByTestId("drawer-test-skipped-row");
+  await expect(skippedRow).toHaveCount(1);
+  await expect(skippedRow).toHaveAttribute("data-status", "skipped");
+  await expect(skippedRow.getByTestId("drawer-test-name")).toHaveText("the menu opens");
+  await expect(skippedRow).toContainText("needs a second window");
+  await expect(tests.getByTestId("drawer-test-file").getByTestId("drawer-test-skipped-row")).toHaveCount(1);
+  await expect(tests.getByTestId("drawer-test-skip")).toHaveCount(0);
+  await expect(tests.getByTestId("drawer-sandbox-skips")).toHaveCount(0);
 
   // The screenshot: Aftermath's kept copy, served by a `/files?cap=` grant, decoded at its size.
   const shot = failures.nth(0).getByTestId("drawer-test-shot");
@@ -533,6 +547,7 @@ test("drawer-tests-fail", async () => {
   expect((await fetch(url)).status).toBe(404);
   evidence("drawer-tests-fail", {
     failures: report.failures.length,
+    skippedRows: 1,
     screenshotGranted: true,
     screenshotWidth: SHOT.width,
     markupAsText: true,
