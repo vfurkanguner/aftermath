@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0068_card_comments: `card_comments` (its index goes with it);
  * - 0067_project_environments: `project_environments`;
  * - 0066_machines: `paired_hosts.machine_kind`, `paired_hosts.last_seen_at` (they go with that
  *   remote table, below);
@@ -87,8 +88,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0066_machines`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 67;
+/** The newest migration this helper undoes (`0068_card_comments`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 68;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -111,6 +112,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0068: the table (comments on cards; its index goes with it).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_comments'").get() !== undefined) {
+    db.exec('DROP TABLE "card_comments"');
+    dropped.push("card_comments");
+  }
   // 0067: the table (Cloud 3, project environments).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_environments'").get() !== undefined) {
     db.exec('DROP TABLE "project_environments"');
