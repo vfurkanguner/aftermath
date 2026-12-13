@@ -1,20 +1,22 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DB_FILE, type RemoteHostState, type RemoteLinkState } from "@aftermath/contracts";
+import { DB_FILE, type RemoteHostState, type RemoteLinkState, TEST_REPORT_PATH } from "@aftermath/contracts";
 import { Effect, Layer, Option, Stream } from "effect";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { afterEach, expect, test } from "vite-plus/test";
 import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { LanTcpDialer } from "./dialer.js";
-import type { LanRpcRoute } from "./lan-listener.js";
-import { LinkManager, linkManagerLayer } from "./link-manager.js";
+import type { LanCapRoutes, LanRpcRoute } from "./lan-listener.js";
+import { type HostLink, LinkManager, linkManagerLayer } from "./link-manager.js";
+import { copyHostReport } from "./report-copy.js";
+import type { TestReportCapsShape } from "../kanban/test-report-route.js";
 import { RemoteService, remoteServiceLayer } from "./remote-service.js";
 import { makeTailscale } from "./tailscale.js";
 
@@ -88,7 +90,10 @@ const rpcRoute: LanRpcRoute = Effect.gen(function* () {
 ) as LanRpcRoute;
 
 /** A Mac-kind link from a fresh client to a real host; `revoked`: the host ended the device first. */
-const runMacLink = async (revoked: boolean): Promise<{ readonly states: RemoteLinkState[]; readonly heardFrom: string[]; readonly deviceId: string }> => {
+const runMacLink = async (
+  revoked: boolean,
+  o: { readonly capRoutes?: LanCapRoutes; readonly online?: (link: HostLink) => Promise<void> } = {},
+): Promise<{ readonly states: RemoteLinkState[]; readonly heardFrom: string[]; readonly deviceId: string }> => {
   const tn = fakeTailnet();
   const hostDir = scratch("noise-rpc-host-");
   const heardFrom: string[] = [];
@@ -101,6 +106,7 @@ const runMacLink = async (revoked: boolean): Promise<{ readonly states: RemoteLi
     tailscale: makeTailscale({ e2e: true, testIface: tn.iface, testCli: tn.cli }),
     fixedReach: "tailscale-only",
     rpc: rpcRoute,
+    ...(o.capRoutes === undefined ? {} : { capRoutes: o.capRoutes }),
     // As production wires it (iPhone M4): every authenticated socket's bytes are "heard".
     heard: (deviceId) => heardFrom.push(deviceId),
   }).pipe(Layer.provide(dbLayer(hostDir)), Layer.provide(Layer.succeed(AuthService, signedIn)));
@@ -151,6 +157,7 @@ const runMacLink = async (revoked: boolean): Promise<{ readonly states: RemoteLi
         const release = link.acquire();
         const unsubscribe = link.subscribe((l) => states.push(l.state));
         states.push(yield* Effect.promise(() => link.settled(ONLINE_WAIT_MS)));
+        if (o.online !== undefined && states.at(-1) === "online") yield* Effect.promise(() => o.online!(link));
         unsubscribe();
         release();
       }).pipe(Effect.provide(clientLayer), Effect.scoped);
@@ -175,3 +182,44 @@ test.skipIf(!SH_WORKS)("an ended device's Mac-kind link is removed when the host
   expect(states.at(-1)).toBe("removed");
   expect(states).not.toContain("online");
 }, 20_000);
+
+/**
+ * phase-14-link link-test-report-viewer, its transport half: a host's report copied to this Mac
+ * over the window's Mac-kind link (every request inside Noise), as `OpenHostTestReport` does.
+ */
+test.skipIf(!SH_WORKS)("a host's HTML report is copied over a Mac-kind link", async () => {
+  const MARKER = "HOST-REPORT-MARKER";
+  const html = `<!doctype html><title>${MARKER}</title><p>${MARKER}</p>`;
+  const seen: string[] = [];
+  const capRoutes: LanCapRoutes = HttpRouter.use((router) =>
+    router.add("*", TEST_REPORT_PATH, (request) =>
+      Effect.sync(() => {
+        seen.push(request.url);
+        return HttpServerResponse.text(html, { contentType: "text/html" });
+      }),
+    ),
+  );
+  const copyDir = scratch("noise-rpc-copy-");
+  const copy = join(copyDir, "copy.html");
+  let answer: { url: string } | "refused" = "refused";
+  const caps = {
+    grant: () => Effect.die("unused"),
+    lookup: () => Effect.succeed(Option.none()),
+    grantCopy: () => Effect.succeed(Option.some(`${TEST_REPORT_PATH}?cap=copy`)),
+    newCopyPath: () => copy,
+    dropCopy: () => undefined,
+    dropHostCopies: () => undefined,
+  } as unknown as TestReportCapsShape;
+  const { states } = await runMacLink(false, {
+    capRoutes,
+    online: async (link) => {
+      answer = await Effect.runPromise(
+        copyHostReport(link, `${TEST_REPORT_PATH}?cap=abc`, caps, new Set()).pipe(Effect.catch(() => Effect.succeed("refused" as const))),
+      );
+    },
+  });
+  expect(states.at(-1)).toBe("online");
+  expect(seen).toEqual([`${TEST_REPORT_PATH}?cap=abc`]);
+  expect(answer).toEqual({ url: `${TEST_REPORT_PATH}?cap=copy` });
+  expect(readFileSync(copy, "utf8")).toBe(html);
+}, 30_000);
