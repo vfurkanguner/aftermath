@@ -6,8 +6,12 @@ import {
   COMMIT_SHA_PATTERN,
   commentMentions,
 } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { gitBaseEnv } from "../git/env.js";
+import * as Projects from "../db/projects.js";
+import * as Worktrees from "../db/worktrees.js";
 import * as CardComments from "../db/card-comments.js";
 import * as Cards from "../db/cards.js";
 import { fenced } from "./prompt.js";
@@ -30,6 +34,8 @@ export interface CommentInput {
   readonly body: string;
   readonly parentId: string | null;
   readonly commitSha: string | null;
+  /** The commit's first line (`commitSubjectOf`); null: none or not found. */
+  readonly commitSubject: string | null;
 }
 
 /** The card's agent's name as a mention reads it ("Claude"). */
@@ -63,6 +69,7 @@ export const addComment = (input: CommentInput) =>
       author: input.author,
       body,
       commitSha: sha === "" ? null : sha,
+      commitSubject: sha === "" ? null : input.commitSubject,
       mentions: commentMentions(body, agentName(input.agent)),
       at: new Date().toISOString(),
     };
@@ -98,3 +105,34 @@ export const withComments = (text: string, comments: ReadonlyArray<CardComment>)
   const section = commentsSection(comments);
   return section === "" ? text : `${section}\n\n${text}`;
 };
+
+const SUBJECT_TIMEOUT_MS = 5_000;
+const SUBJECT_MAX = 200;
+
+/** `git log -1 --format=%s <sha>` in `cwd`: the commit's first line, or null (no such commit, no git). */
+export const gitSubject = (cwd: string, sha: string): Effect.Effect<string | null> =>
+  Effect.callback<string | null>((resume) => {
+    execFile(
+      "git",
+      ["log", "-1", "--format=%s", sha, "--"],
+      { cwd, env: gitBaseEnv(), timeout: SUBJECT_TIMEOUT_MS, maxBuffer: 16_384 },
+      (error, stdout) => {
+        const line = error === null ? String(stdout).trim() : "";
+        resume(Effect.succeed(line === "" ? null : line.slice(0, SUBJECT_MAX)));
+      },
+    );
+  });
+
+/**
+ * The attached commit's first line, read in the card's worktree (else the project's checkout);
+ * null when the sha is not a commit id or git cannot find it. Needs the database.
+ */
+export const commitSubjectOf = (cardId: string, projectId: string, sha: string | null) =>
+  Effect.gen(function* () {
+    const id = sha?.trim().toLowerCase() ?? "";
+    if (!COMMIT_SHA_PATTERN.test(id)) return null;
+    const worktree = Option.getOrNull(yield* Worktrees.byCard(cardId));
+    const project = worktree === null ? Option.getOrNull(yield* Projects.get(projectId)) : null;
+    const cwd = worktree?.path ?? project?.path ?? null;
+    return cwd === null ? null : yield* gitSubject(cwd, id);
+  });

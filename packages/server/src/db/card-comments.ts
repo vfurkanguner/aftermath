@@ -20,6 +20,7 @@ export const CARD_COMMENTS_DDL: ReadonlyArray<string> = [
     role TEXT,
     body TEXT NOT NULL,
     commit_sha TEXT,
+    commit_subject TEXT,
     mentions TEXT NOT NULL DEFAULT '[]',
     agent_sent_at TEXT,
     reviewer_sent_at TEXT,
@@ -44,6 +45,7 @@ interface Row {
   readonly role: string | null;
   readonly body: string;
   readonly commit_sha: string | null;
+  readonly commit_subject: string | null;
   readonly mentions: string;
   readonly created_at: string;
 }
@@ -70,7 +72,7 @@ const toComment = (r: Row): CardComment => ({
   parentId: r.parent_id,
   author: authorOf(r),
   body: r.body,
-  commit: r.commit_sha === null ? null : { sha: r.commit_sha },
+  commit: r.commit_sha === null ? null : { sha: r.commit_sha, subject: r.commit_subject },
   mentions: mentionsOf(r.mentions),
   at: r.created_at,
 });
@@ -82,6 +84,7 @@ export interface NewComment {
   readonly author: CardCommentAuthor;
   readonly body: string;
   readonly commitSha: string | null;
+  readonly commitSubject: string | null;
   readonly mentions: ReadonlyArray<string>;
   readonly at: string;
 }
@@ -91,10 +94,10 @@ export const insert = (c: NewComment) =>
     const sql = yield* SqlClient.SqlClient;
     const a = c.author;
     yield* sql`INSERT INTO card_comments
-      (id, card_id, parent_id, author_kind, author_name, agent, role, body, commit_sha, mentions, created_at)
+      (id, card_id, parent_id, author_kind, author_name, agent, role, body, commit_sha, commit_subject, mentions, created_at)
       VALUES (${c.id}, ${c.cardId}, ${c.parentId}, ${a.kind}, ${a.kind === "person" ? a.name : null},
         ${a.kind === "agent" ? a.agent : null}, ${a.kind === "agent" ? a.role : null}, ${c.body},
-        ${c.commitSha}, ${JSON.stringify(c.mentions)}, ${c.at})`;
+        ${c.commitSha}, ${c.commitSubject}, ${JSON.stringify(c.mentions)}, ${c.at})`;
   }).pipe(Effect.orDie);
 
 /** One comment of the card, or null. */

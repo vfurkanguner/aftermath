@@ -2,17 +2,17 @@ import type { AgentId, CardComment, CardDetail } from "@aftermath/contracts";
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Avatar } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
+  AGENT_NAME,
   authorView,
   bodyParts,
   type CommentThread,
   commentThreads,
+  commentsSummary,
   insertMention,
   matchMentions,
   type MentionOption,
@@ -24,18 +24,19 @@ import {
 import { relativeTime } from "./history-sections";
 
 const COPY = {
+  heading: "Comments",
   empty: "No comments yet",
   emptyHint: "Ask the agent something or leave a note for the team. Type @ to mention a person or an agent.",
-  placeholder: "Comment… @ to mention a person or an agent",
-  replyPlaceholder: "Reply…",
-  send: "Comment",
-  sendReply: "Reply",
+  placeholder: "Comment, or @mention a person or an agent",
+  replyPlaceholder: "Reply, or @mention a person or an agent",
+  send: "Send comment",
+  sendTitle: "Send (⌘↩)",
   reply: "Reply",
   replyingTo: "Replying to",
   cancelReply: "Cancel reply",
+  mention: "Mention",
   mentions: "People and agents",
-  sendHint: "⌘↩ to send",
-  agentHint: "A mentioned agent gets the comment on its next run.",
+  picksUp: (agent: string) => `@${agent} picks it up on its next run`,
   mentionKind: { agent: "Agent", reviewer: "Reviewer", person: "Person" },
   commit: "Commit",
 } as const;
@@ -50,23 +51,23 @@ const useMinute = (): number => {
   return now;
 };
 
-/** The agent's logo with its owner's avatar over its corner; a person's own avatar. */
+/** The agent's logo with its owner's avatar on its corner; a person's own avatar. */
 function AuthorMark({ agent, person }: { readonly agent: AgentId | null; readonly person: string }) {
-  if (agent === null) return <Avatar name={person} size="md" />;
+  if (agent === null) return <Avatar name={person} size="md" className="size-7" />;
   return (
-    <span className="relative inline-flex size-8 shrink-0">
-      <AgentMark kind={agent} className="size-8" />
-      <Avatar name={person} size="xs" className="absolute -right-1 -bottom-1 ring-2 ring-surface" />
+    <span className="relative inline-flex size-7 shrink-0">
+      <AgentMark kind={agent} className="size-7" />
+      <Avatar name={person} size="xs" className="absolute -right-1 -bottom-1 size-4 ring-2 ring-surface" />
     </span>
   );
 }
 
 function CommentBody({ body }: { readonly body: string }) {
   return (
-    <p className="text-ui-base break-words whitespace-pre-wrap text-text">
+    <p className="m-0 text-ui-base break-words whitespace-pre-wrap text-text">
       {bodyParts(body).map((p, i) =>
         p.mention ? (
-          <span key={i} data-testid="comment-mention" className="rounded-sm bg-surface-2 px-0.5 font-medium text-text">
+          <span key={i} data-testid="comment-mention" className="rounded-sm bg-tint/15 px-0.5 text-tint">
             {p.text}
           </span>
         ) : (
@@ -90,20 +91,19 @@ function CommentRow({
 }) {
   const who = authorView(comment.author, ownerName);
   return (
-    <article
-      data-testid="card-comment"
-      data-comment-id={comment.id}
-      data-author={comment.author.kind}
-      className="flex gap-3"
-    >
+    <article data-testid="card-comment" data-comment-id={comment.id} data-author={comment.author.kind} className="flex gap-3">
       <AuthorMark agent={who.agent} person={who.person} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-ui-base font-semibold text-text">{who.name}</span>
-          {who.tag !== null ? (
-            <Badge data-testid="comment-role" hue={comment.author.kind === "agent" && comment.author.role === "reviewer" ? "amber" : "violet"}>
-              {who.tag}
-            </Badge>
+          <span className="text-ui-base font-medium text-text">{who.name}</span>
+          {who.tags.length > 0 ? (
+            <span data-testid="comment-role" className="inline-flex gap-1">
+              {who.tags.map((t) => (
+                <span key={t} className="inline-flex h-4.5 items-center rounded-sm bg-surface-2 px-1.5 text-ui-xs text-text-muted">
+                  {t}
+                </span>
+              ))}
+            </span>
           ) : null}
           <time dateTime={comment.at} className="text-ui-sm text-text-muted tabular-nums">
             {relativeTime(comment.at, now)}
@@ -114,18 +114,21 @@ function CommentRow({
           <span
             data-testid="comment-commit"
             title={comment.commit.sha}
-            className="inline-flex w-fit items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-ui-sm text-text-muted"
+            className="inline-flex h-6 max-w-full items-center gap-1.5 self-start rounded-md bg-surface-2 px-2 text-ui-sm text-text-muted"
           >
-            <Icon name="commit" size="sm" aria-hidden="true" />
+            <Icon name="branch" size="sm" aria-hidden="true" />
             <span className="sr-only">{COPY.commit}</span>
-            <span className="font-mono text-text">{shortSha(comment.commit.sha)}</span>
+            <span className="font-mono text-ui-xs">{shortSha(comment.commit.sha)}</span>
+            {comment.commit.subject !== null ? <span className="min-w-0 truncate">{comment.commit.subject}</span> : null}
           </span>
         ) : null}
         {onReply !== null ? (
-          <Button variant="ghost" size="xs" data-testid="comment-reply" className="w-fit text-text-muted" onClick={onReply}>
-            <Icon name="reply" size="sm" aria-hidden="true" />
-            {COPY.reply}
-          </Button>
+          <div className="mt-0.5 flex gap-3">
+            <Button variant="ghost" size="xs" data-testid="comment-reply" className="font-normal text-text-muted" onClick={onReply}>
+              <Icon name="reply" size="sm" aria-hidden="true" />
+              {COPY.reply}
+            </Button>
+          </div>
         ) : null}
       </div>
     </article>
@@ -147,7 +150,7 @@ function ThreadView({
     <li data-testid="comment-thread" className="flex flex-col gap-4">
       <CommentRow comment={thread.comment} ownerName={ownerName} now={now} onReply={() => onReply(thread.comment)} />
       {thread.replies.length > 0 ? (
-        <ol data-testid="comment-replies" className="ml-4 flex flex-col gap-4 border-l border-border pl-7">
+        <ol data-testid="comment-replies" className="m-0 flex list-none flex-col gap-4 p-0 pl-10">
           {thread.replies.map((r) => (
             <li key={r.id}>
               <CommentRow comment={r} ownerName={ownerName} now={now} onReply={null} />
@@ -223,10 +226,10 @@ export interface CommentsSectionProps {
 }
 
 /**
- * The card drawer's Comments tab (UI v2, Goal 4): threads of comments by people and agents (an
- * agent's with its logo, its owner's avatar and its role tag; a commit it attached), replies under
- * their top comment, and the composer pinned at the bottom of the tab. `@` opens the people and
- * agents to mention; ⌘↩ sends.
+ * The card drawer's Comments tab (UI v2, Goal 4; `docs/design/ui-v2/CardDrawer.dc.html`,
+ * tab="comments"): threads of comments by people and agents (an agent's with its logo, its owner's
+ * avatar and its role chips; a commit it attached), replies under their top comment, and the
+ * composer pinned at the bottom of the tab. `@` opens the people and agents to mention; ⌘↩ sends.
  */
 export function CommentsSection({ post, agent, comments, ownerName, onDetail }: CommentsSectionProps) {
   const now = useMinute();
@@ -242,6 +245,7 @@ export function CommentsSection({ post, agent, comments, ownerName, onDetail }: 
   const options = useMemo(() => mentionOptions(agent, ownerName, comments), [agent, ownerName, comments]);
   const matches = mention === null ? [] : matchMentions(options, mention.query);
   const menuOpen = mention !== null && matches.length > 0;
+  const canSend = !sending && text.trim() !== "";
 
   // A new comment scrolls into view.
   const count = comments.length;
@@ -256,21 +260,37 @@ export function CommentsSection({ post, agent, comments, ownerName, onDetail }: 
     setMention(at === null ? null : { ...at, active: 0 });
   };
 
+  const placeCaret = (caret: number) =>
+    requestAnimationFrame(() => {
+      const el = textRef.current;
+      if (el === null) return;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+
   const choose = (m: MentionOption) => {
     if (mention === null) return;
     const next = insertMention(text, mention, m.handle);
     setText(next.text);
     setMention(null);
-    requestAnimationFrame(() => {
-      const el = textRef.current;
-      if (el === null) return;
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-    });
+    placeCaret(next.caret);
+  };
+
+  /** The @ button: an `@` at the caret (after a space when needed), and the menu opens. */
+  const startMention = () => {
+    const el = textRef.current;
+    const caret = el?.selectionStart ?? text.length;
+    const before = text.slice(0, caret);
+    const insert = before === "" || /\s$/.test(before) ? "@" : " @";
+    const value = `${before}${insert}${text.slice(caret)}`;
+    const at = caret + insert.length;
+    setText(value);
+    setMention({ start: at - 1, query: "", active: 0 });
+    placeCaret(at);
   };
 
   const send = () => {
-    if (sending || text.trim() === "") return;
+    if (!canSend) return;
     setSending(true);
     setError(null);
     void post(text, replyTo?.parentId ?? replyTo?.id ?? null).then((r) => {
@@ -324,24 +344,34 @@ export function CommentsSection({ post, agent, comments, ownerName, onDetail }: 
     textRef.current?.focus();
   };
 
+  const placeholder = replyTo !== null ? COPY.replyPlaceholder : COPY.placeholder;
+
   return (
     <div data-testid="card-comments" className="flex min-h-full flex-col">
-      <div className="flex flex-1 flex-col gap-6 px-4 py-4">
+      <div className="flex flex-1 flex-col gap-6 px-6 pt-5 pb-7">
         {threads.length === 0 ? (
           <EmptyState icon="chat" title={COPY.empty} description={COPY.emptyHint} />
         ) : (
-          <ol className="flex flex-col gap-6">
-            {threads.map((t) => (
-              <ThreadView key={t.comment.id} thread={t} ownerName={ownerName} now={now} onReply={startReply} />
-            ))}
-          </ol>
+          <section className="flex flex-col gap-3.5">
+            <div className="flex items-center gap-2">
+              <h3 className="m-0 flex-1 text-ui-sm font-semibold text-text-muted">{COPY.heading}</h3>
+              <span data-testid="comments-summary" className="text-ui-sm text-text-muted">
+                {commentsSummary(comments)}
+              </span>
+            </div>
+            <ol className="m-0 flex list-none flex-col gap-4 p-0">
+              {threads.map((t) => (
+                <ThreadView key={t.comment.id} thread={t} ownerName={ownerName} now={now} onReply={startReply} />
+              ))}
+            </ol>
+          </section>
         )}
         <div ref={endRef} />
       </div>
 
-      <div data-testid="comment-composer" className="sticky bottom-0 flex flex-col gap-2 border-t border-border bg-surface px-4 py-3">
+      <div data-testid="comment-composer" className="sticky bottom-0 flex flex-col gap-2 border-t border-border bg-surface px-6 pt-3 pb-4">
         {replyTo !== null ? (
-          <div data-testid="comment-replying" className="flex items-center gap-2 text-ui-sm text-text-muted">
+          <div data-testid="comment-replying" className="flex items-center gap-2 pl-10 text-ui-sm text-text-muted">
             <Icon name="reply" size="sm" aria-hidden="true" />
             <span className="min-w-0 truncate">
               {COPY.replyingTo} <span className="font-medium text-text">{authorView(replyTo.author, ownerName).name}</span>
@@ -351,48 +381,65 @@ export function CommentsSection({ post, agent, comments, ownerName, onDetail }: 
             </Button>
           </div>
         ) : null}
-        <div className="relative">
-          {menuOpen && mention !== null ? (
-            <MentionMenu id={menuId} items={matches} active={mention.active} onChoose={choose} onHover={(i) => setMention({ ...mention, active: i })} />
-          ) : null}
-          <Textarea
-            ref={textRef}
-            data-testid="comment-input"
-            value={text}
-            rows={2}
-            placeholder={replyTo !== null ? COPY.replyPlaceholder : COPY.placeholder}
-            aria-label={replyTo !== null ? COPY.replyPlaceholder : COPY.placeholder}
-            role="combobox"
-            aria-expanded={menuOpen}
-            aria-controls={menuOpen ? menuId : undefined}
-            aria-activedescendant={menuOpen && mention !== null ? `${menuId}-${mention.active}` : undefined}
-            aria-autocomplete="list"
-            className="max-h-40 min-h-16 resize-none text-ui-base"
-            onChange={(e) => {
-              setText(e.target.value);
-              readMention(e.target.value, e.target.selectionStart);
-            }}
-            onSelect={(e) => readMention(e.currentTarget.value, e.currentTarget.selectionStart)}
-            onBlur={() => setMention(null)}
-            onKeyDown={onKeyDown}
-          />
+        <div className="flex items-start gap-3">
+          <Avatar name={ownerName} size="md" className="size-7" />
+          <div className="relative flex min-w-0 flex-1 flex-col gap-2 rounded-xl bg-bg px-3 py-2.5 ring-1 ring-border ring-inset focus-within:ring-ring">
+            {menuOpen && mention !== null ? (
+              <MentionMenu id={menuId} items={matches} active={mention.active} onChoose={choose} onHover={(i) => setMention({ ...mention, active: i })} />
+            ) : null}
+            <textarea
+              ref={textRef}
+              data-testid="comment-input"
+              value={text}
+              rows={1}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              role="combobox"
+              aria-expanded={menuOpen}
+              aria-controls={menuOpen ? menuId : undefined}
+              aria-activedescendant={menuOpen && mention !== null ? `${menuId}-${mention.active}` : undefined}
+              aria-autocomplete="list"
+              className="field-sizing-content max-h-40 min-h-5 w-full resize-none border-0 bg-transparent p-0 text-ui-base text-text outline-none placeholder:text-text-muted"
+              onChange={(e) => {
+                setText(e.target.value);
+                readMention(e.target.value, e.target.selectionStart);
+              }}
+              onSelect={(e) => readMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onBlur={() => setMention(null)}
+              onKeyDown={onKeyDown}
+            />
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                data-testid="comment-mention-button"
+                aria-label={COPY.mention}
+                className="text-text-muted"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={startMention}
+              >
+                <Icon name="mention" size="sm" />
+              </Button>
+              <span className="min-w-0 flex-1 truncate text-ui-sm text-text-muted">{COPY.picksUp(AGENT_NAME[agent] ?? agent)}</span>
+              <button
+                type="button"
+                data-testid="comment-send"
+                aria-label={COPY.send}
+                title={COPY.sendTitle}
+                disabled={!canSend}
+                onClick={send}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-tint-foreground outline-none hover:bg-tint-fill/90 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+              >
+                <Icon name="arrowUp" size="sm" />
+              </button>
+            </div>
+          </div>
         </div>
         {error !== null ? (
-          <p role="alert" data-testid="comment-error" className="text-ui-sm text-status-danger">
+          <p role="alert" data-testid="comment-error" className="m-0 pl-10 text-ui-sm text-status-danger">
             {error}
           </p>
         ) : null}
-        <div className="flex items-center gap-2">
-          <span className="flex min-w-0 flex-1 items-center gap-1 text-ui-sm text-text-muted" title={COPY.agentHint}>
-            <Icon name="mention" size="sm" className="shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate">{COPY.agentHint}</span>
-          </span>
-          <span className="shrink-0 text-ui-xs text-text-muted">{COPY.sendHint}</span>
-          <Button size="sm" data-testid="comment-send" disabled={sending || text.trim() === ""} onClick={send}>
-            <Icon name="send" size="sm" aria-hidden="true" />
-            {replyTo !== null ? COPY.sendReply : COPY.send}
-          </Button>
-        </div>
       </div>
     </div>
   );

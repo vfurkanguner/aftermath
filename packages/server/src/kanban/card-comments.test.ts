@@ -17,6 +17,7 @@ import {
   COMMENT_NO_PARENT,
   COMMENTS_HEADING,
   commentsSection,
+  gitSubject,
   withComments,
 } from "./card-comments.js";
 
@@ -54,7 +55,7 @@ const seedCard = (dataDir: string) =>
   });
 
 const person = (cardId: string, body: string, parentId: string | null = null) =>
-  addComment({ cardId, agent: "claude", author: { kind: "owner" }, body, parentId, commitSha: null });
+  addComment({ cardId, agent: "claude", author: { kind: "owner" }, body, parentId, commitSha: null, commitSubject: null });
 
 test("0068_card_comments is the next migration after 0067", () => {
   const keys = Object.keys(migrations);
@@ -86,6 +87,7 @@ test("a comment is written with its mentions; a reply to a reply answers the top
         body: "A race in the fixture; fixed.",
         parentId: top.id,
         commitSha: "ABCDEF1",
+        commitSubject: "Fix the fixture race",
       });
       if (!("id" in reply)) throw new Error("refused");
       yield* person(cardId, "Thanks", reply.id);
@@ -94,7 +96,7 @@ test("a comment is written with its mentions; a reply to a reply answers the top
   );
   expect(out.list.map((c) => [c.body, c.parentId, c.mentions, c.commit])).toEqual([
     ["@Claude why does the test flake?", null, ["agent"], null],
-    ["A race in the fixture; fixed.", out.top, [], { sha: "abcdef1" }],
+    ["A race in the fixture; fixed.", out.top, [], { sha: "abcdef1", subject: "Fix the fixture race" }],
     ["Thanks", out.top, [], null],
   ]);
   expect(out.list[1]!.author).toEqual({ kind: "agent", agent: "claude", role: "agent" });
@@ -115,6 +117,7 @@ test("refused: empty, an unknown comment to answer, a commit that is no sha", as
         body: "see",
         parentId: null,
         commitSha: "main; rm -rf",
+        commitSubject: null,
       });
       return { empty, orphan, badSha, list: yield* CardComments.list(cardId) };
     }),
@@ -167,4 +170,20 @@ test("the prompt section: fenced comments under the heading, before the task; no
   expect(section).toContain("@Claude use the shared button");
   expect(withComments("Task", [comment])).toBe(`${section}\n\nTask`);
   expect(withComments("Task", [])).toBe("Task");
+});
+
+test("an attached commit's subject is read from git; an unknown sha or no repo gives none", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { writeFileSync } = await import("node:fs");
+  const repo = freshDir();
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo }).toString().trim();
+  git("init", "-q");
+  writeFileSync(join(repo, "a.txt"), "a");
+  git("add", "a.txt");
+  git("commit", "-q", "-m", "Read the filter from the store");
+  const sha = git("rev-parse", "HEAD");
+  expect(await Effect.runPromise(gitSubject(repo, sha.slice(0, 7)))).toBe("Read the filter from the store");
+  expect(await Effect.runPromise(gitSubject(repo, "deadbee"))).toBeNull();
+  expect(await Effect.runPromise(gitSubject(freshDir(), sha))).toBeNull();
 });

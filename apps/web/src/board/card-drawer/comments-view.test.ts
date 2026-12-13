@@ -4,6 +4,7 @@ import {
   authorView,
   bodyParts,
   commentThreads,
+  commentsSummary,
   insertMention,
   matchMentions,
   mentionAt,
@@ -33,12 +34,12 @@ describe("comments view", () => {
   test("author: an agent with its owner's avatar and role tag; a reviewer; a person; the owner", () => {
     expect(authorView({ kind: "agent", agent: "claude", role: "agent" }, "Furkan")).toEqual({
       name: "Claude",
-      tag: "Agent · for Furkan",
+      tags: ["Agent", "for Furkan"],
       agent: "claude",
       person: "Furkan",
     });
-    expect(authorView({ kind: "agent", agent: "claude", role: "reviewer" }, "Furkan").tag).toBe("Reviewer");
-    expect(authorView({ kind: "person", name: "Ada" }, "Furkan")).toEqual({ name: "Ada", tag: null, agent: null, person: "Ada" });
+    expect(authorView({ kind: "agent", agent: "claude", role: "reviewer" }, "Furkan").tags).toEqual(["Reviewer"]);
+    expect(authorView({ kind: "person", name: "Ada" }, "Furkan")).toEqual({ name: "Ada", tags: [], agent: null, person: "Ada" });
     expect(authorView({ kind: "owner" }, "Furkan").name).toBe("Furkan");
   });
 
@@ -72,5 +73,18 @@ describe("comments view", () => {
       { text: "@reviewer", mention: true },
       { text: ".", mention: false },
     ]);
+  });
+
+  test("summary: the count, then each person and each agent role once", () => {
+    expect(
+      commentsSummary([
+        comment("a", null, { kind: "person", name: "Ayşe" }),
+        comment("b", "a", { kind: "agent", agent: "claude", role: "agent" }),
+        comment("c", null, { kind: "agent", agent: "claude", role: "reviewer" }),
+        comment("d", null),
+        comment("e", null),
+      ]),
+    ).toBe("5 · 2 people, 2 agents");
+    expect(commentsSummary([comment("a", null)])).toBe("1 · 1 person");
   });
 });

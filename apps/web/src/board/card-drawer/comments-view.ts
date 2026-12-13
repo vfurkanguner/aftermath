@@ -31,8 +31,8 @@ export const commentThreads = (comments: ReadonlyArray<CardComment>): ReadonlyAr
 export interface AuthorView {
   /** The name shown in bold. */
   readonly name: string;
-  /** The tag beside it ("Agent · for Furkan", "Reviewer"); null: a person. */
-  readonly tag: string | null;
+  /** The chips beside it (["Agent", "for Furkan"], ["Reviewer"]); empty: a person. */
+  readonly tags: ReadonlyArray<string>;
   /** An agent's logo; null: a person (their avatar). */
   readonly agent: AgentId | null;
   /** Whose avatar sits on the agent's logo, or the person's own. */
@@ -44,13 +44,31 @@ export const authorView = (a: CardCommentAuthor, ownerName: string): AuthorView 
   if (a.kind === "agent") {
     return {
       name: AGENT_NAME[a.agent] ?? a.agent,
-      tag: a.role === "reviewer" ? "Reviewer" : `Agent · for ${ownerName}`,
+      tags: a.role === "reviewer" ? ["Reviewer"] : ["Agent", `for ${ownerName}`],
       agent: a.agent,
       person: ownerName,
     };
   }
   const name = a.kind === "person" ? a.name : ownerName;
-  return { name, tag: null, agent: null, person: name };
+  return { name, tags: [], agent: null, person: name };
+};
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/** The header's count: "4 · 2 people, 2 agents" (each person and each agent role once). */
+export const commentsSummary = (comments: ReadonlyArray<CardComment>): string => {
+  const people = new Set<string>();
+  const agents = new Set<string>();
+  for (const c of comments) {
+    const a = c.author;
+    if (a.kind === "agent") agents.add(`${a.agent}:${a.role}`);
+    else people.add(a.kind === "person" ? `person:${a.name}` : "owner");
+  }
+  const who = [
+    ...(people.size > 0 ? [plural(people.size, "person", "people")] : []),
+    ...(agents.size > 0 ? [plural(agents.size, "agent", "agents")] : []),
+  ];
+  return who.length === 0 ? String(comments.length) : `${comments.length} · ${who.join(", ")}`;
 };
 
 export interface MentionOption {

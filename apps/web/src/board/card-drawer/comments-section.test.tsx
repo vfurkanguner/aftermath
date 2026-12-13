@@ -13,7 +13,7 @@ const comments: CardComment[] = [
     parentId: "c1",
     author: { kind: "agent", agent: "claude", role: "agent" },
     body: "A race in the fixture; fixed.",
-    commit: { sha: "abcdef1234567" },
+    commit: { sha: "abcdef1234567", subject: "Read the filter from the store" },
     mentions: [],
     at,
   },
@@ -35,12 +35,15 @@ test("threads: replies under their top comment; agent comments carry the logo, t
   const html = render(comments);
   expect(html.match(/data-testid="comment-thread"/g)?.length).toBe(2);
   expect(html.match(/data-testid="comment-replies"/g)?.length).toBe(1);
-  expect(html).toContain("Agent · for Furkan");
+  expect(html).toContain(">Agent<");
+  expect(html).toContain(">for Furkan<");
+  expect(html).toContain("3 · 1 person, 2 agents");
   expect(html).toContain("Reviewer");
   expect(html).toContain('data-agent-mark="claude"');
   // The commit: its short id, the full one on hover.
   expect(html).toContain('title="abcdef1234567"');
   expect(html).toContain(">abcdef1<");
+  expect(html).toContain("Read the filter from the store");
   // The mention is drawn apart from the text.
   expect(html).toContain('data-testid="comment-mention"');
   // Only top comments offer Reply (a reply answers its thread).

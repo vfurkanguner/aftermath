@@ -53,7 +53,7 @@ import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
 import { randomUUID } from "node:crypto";
 import { problemReportWrite } from "./harness-write.js";
-import { addComment } from "./card-comments.js";
+import { addComment, commitSubjectOf } from "./card-comments.js";
 import {
   parseProblemInput,
   PROBLEM_REVIEW_NO_CARD,
@@ -1134,6 +1134,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         const body = typeof input.text === "string" ? input.text : "";
         const replyTo = stringArg(input, "replyTo") ?? null;
         const commit = stringArg(input, "commit") ?? null;
+        const commitSubject = yield* commitSubjectOf(cardId, card.projectId, commit).pipe(withDb);
         const written = yield* engine.withProject(
           card.projectId,
           addComment({
@@ -1143,6 +1144,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             body,
             parentId: replyTo,
             commitSha: commit,
+            commitSubject,
           }).pipe(withDb),
         );
         if ("refused" in written) return refused(written.refused);

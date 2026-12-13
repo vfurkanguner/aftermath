@@ -1332,7 +1332,11 @@ export type CardCommentAuthor = typeof CardCommentAuthor.Type;
 /** `agent`: the card's agent; `reviewer`: its reviewer; `person:<name>`: a person by name. */
 export const CardCommentMention = Schema.String;
 
-export const CardCommitRef = Schema.Struct({ sha: Schema.String });
+export const CardCommitRef = Schema.Struct({
+  sha: Schema.String,
+  /** The commit's first line, read when the comment was written; null: not found. */
+  subject: Schema.NullOr(Schema.String),
+});
 export type CardCommitRef = typeof CardCommitRef.Type;
 
 export const CardComment = Schema.Struct({
