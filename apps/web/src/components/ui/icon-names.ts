@@ -142,6 +142,7 @@ export const ICON_NAMES = [
   "dot",
   "spinner",
   // Things.
+  "organization",
   "folder",
   "folderOpen",
   "folderAdd",
