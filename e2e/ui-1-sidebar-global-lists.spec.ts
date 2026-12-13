@@ -94,15 +94,16 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Right under Usage, in this order; nothing per project.
-  const global = page.locator('[data-testid="open-usage"], [data-testid="open-scheduled"], [data-testid="open-from-terminal"]');
+  // Right under Search, in this order; Usage is the 5-hour bar in the footer (UI v2); nothing per project.
+  const global = page.locator('[data-testid="open-scheduled"], [data-testid="open-from-terminal"], [data-testid="open-usage"]');
   await expect(global).toHaveCount(3);
   expect(await global.evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")))).toEqual([
-    "open-usage",
     "open-scheduled",
     "open-from-terminal",
+    "open-usage",
   ]);
-  await expect(page.getByTestId("open-usage").locator("xpath=following-sibling::*[1]")).toHaveAttribute("data-testid", "open-scheduled");
+  await expect(page.getByTestId("open-spotlight").locator("xpath=following-sibling::*[1]")).toHaveAttribute("data-testid", "open-scheduled");
+  await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("project-group").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(page.getByTestId("scheduled-count")).toHaveCount(0);
 
