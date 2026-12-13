@@ -37,7 +37,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, macRenamed, markMacRenamed, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, type MacNames, macNameGuard, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -98,7 +98,8 @@ const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 // In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
 // (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
 // each test sets up and tears down its own rig, so one failure must not skip the tests after it.
-// The rename guard's flag is a file (`macRenamed`), so it outlives the worker restart a failure causes.
+// The rename guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive
+// the worker restart a failure causes.
 test.describe.configure({ mode: "default" });
 const SPEC = "phase-14-listener";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
@@ -141,8 +142,7 @@ test.afterEach(async () => {
   // to turn into a rename (2.7 s in the 2026-12-01 incident), so a read before it would miss one.
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) markMacRenamed(info.project.outputDir, SPEC, { before: namesBefore, after });
+  guard().check(info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 
@@ -150,18 +150,18 @@ test.afterEach(async () => {
 // itself). Read before the first test; checked after every test's teardown and once at the end. A
 // change stops the rest of the spec: no further advert runs on a Mac that just renamed itself.
 const NAMES_SETTLE_MS = 5_000;
-let namesBefore: ReturnType<typeof macNames> | undefined;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(macRenamed(test.info().project.outputDir, SPEC), "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterAll(async () => {
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const final = macNames();
-  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: guard().checks(), final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed() });
   writeReport();
   expect(final, "this Mac's names changed by the end of the spec").toEqual(namesBefore);
 });
