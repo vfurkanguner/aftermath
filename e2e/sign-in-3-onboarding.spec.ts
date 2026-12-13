@@ -307,6 +307,11 @@ test("onboarding-sign-in-fake-worker", async () => {
   await expect(page.getByTestId("sign-in-email-input")).toHaveValue("ada@example.com");
   await expect(page.getByTestId("onboarding-sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-google")).toBeEnabled();
+  // The cancelled link's sign-in, opened late, signs no one in.
+  const lateLink = await browser.follow((await capturedUrls(a)).at(-1)!);
+  await expect(lateLink.getByTestId("auth-result")).toHaveText("This sign-in didn't finish", { timeout: UI_MS });
+  await lateLink.close();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
 
   const before = (await capturedUrls(a)).length;
   await page.getByTestId("sign-in-google").click();

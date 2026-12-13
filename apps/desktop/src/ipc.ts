@@ -73,7 +73,7 @@ export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
 export const OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL = "aftermath:open-local-network-settings";
 
 /**
- * Renderer → main (sign-in, "Check your email" › Open Mail): opens the default mail app. No
+ * Renderer → main (sign-in, "Check your email" › Open Mail): opens Apple Mail (`message://`, not the default mail app). No
  * payload: the URL is fixed in main. Resolves `false` when refused.
  */
 export const OPEN_MAIL_APP_CHANNEL = "aftermath:open-mail-app";
