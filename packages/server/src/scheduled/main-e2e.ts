@@ -104,7 +104,12 @@ export const makeMainE2e = (p: {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+<<<<<<< HEAD
     readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
+=======
+    /** Main's commit it runs at (its results become main's baseline). */
+    readonly sha?: string;
+>>>>>>> 79e98786a127f309aaac7d83e8d16927041276a3
   }) => Effect.Effect<SuiteOutcome>;
 }): MainE2eDeps => {
   const gitOf = (projectId: string): Effect.Effect<HarnessGit, string> =>
@@ -177,7 +182,7 @@ export const makeMainE2e = (p: {
       const git = yield* gitOf(q.projectId);
       return yield* Effect.acquireUseRelease(
         prepare(git, q.projectId, q.sha),
-        (dir) => p.runMainSuite({ projectId: q.projectId, id: q.runId, dir, onWaiting: q.onWaiting }).pipe(Effect.map(mainSuiteResultOf)),
+        (dir) => p.runMainSuite({ projectId: q.projectId, id: q.runId, dir, onWaiting: q.onWaiting, sha: q.sha }).pipe(Effect.map(mainSuiteResultOf)),
         (dir) => remove(git, dir),
       );
     }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of main could not be made: ${e}` })));
