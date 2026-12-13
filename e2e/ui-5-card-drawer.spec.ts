@@ -164,10 +164,18 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(checks.first()).toBeVisible();
   await expect(checks.first().getByTestId("drawer-review-previous-text")).toContainText("Finding 1");
   await expect(checks.nth(1)).toContainText("still rounds per line");
-  // Automatic rounds: the pipeline's switch, once the setting is read.
-  await expect(drawer.getByTestId("drawer-review-auto-switch")).toBeEnabled();
-  // It is the board-wide pipeline switch, and the row says so where it can be seen.
-  await expect(drawer.getByTestId("drawer-review-auto-scope")).toContainText("for every project");
+  // Automatic rounds: the pipeline's switch, once the setting is read, with the design's hint.
+  const auto = drawer.getByTestId("drawer-review-auto");
+  const autoSwitch = auto.getByRole("switch", { name: "Automatic rounds" });
+  await expect(autoSwitch).toBeEnabled({ timeout: UI_MS });
+  await expect(autoSwitch).toHaveAttribute("aria-checked", /^(true|false)$/);
+  await expect(auto).toContainText("The agent fixes findings and asks for review again, up to 3 rounds");
+  // It is the board-wide pipeline switch, and the row says so where it can be seen (and to a
+  // screen reader, as the switch's description).
+  const scope = auto.getByTestId("drawer-review-auto-scope");
+  await expect(scope).toBeVisible();
+  await expect(scope).toHaveText("Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.");
+  await expect(autoSwitch).toHaveAccessibleDescription(/for every project, not only this card/);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
   // Activity: a timeline, oldest first; the long line wraps inside the drawer.
