@@ -116,6 +116,14 @@ export const parseMaxTestRuns = (raw: string | null | undefined): number => {
   const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
   return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : MAX_TEST_RUNS_DEFAULT;
 };
+/**
+ * 2026-12-13 (owner): a card's Test stage runs its affected tests only; the whole suite runs on main
+ * once per batch of merges (every merge since the last whole-suite run), at most this often, or
+ * sooner when no test run is queued. A failing batch is bisected over its merges.
+ */
+export const MAIN_BATCH_INTERVAL_MIN = 60;
+/** The settings' line for the main batch (exact copy). */
+export const MAIN_BATCH_COPY = `The whole suite runs on main once per batch of merges: at most every ${MAIN_BATCH_INTERVAL_MIN} min, or sooner when no test run is queued. Cards run only their affected tests.`;
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
