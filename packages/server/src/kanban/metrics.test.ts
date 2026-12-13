@@ -97,7 +97,7 @@ describe("deriveCardMetrics", () => {
     // Review approved at 48, the test started at 52; the test ended at 65, merged at 75.
     expect(m.approvedToTestMs).toBe(4 * 60_000);
     expect(m.testToMergeMs).toBe(10 * 60_000);
-    expect(m.testRuns).toEqual([{ runId: expect.any(String), durationMs: 600_000, scope: "affected", passed: true }]);
+    expect(m.testRuns).toEqual([{ runId: expect.any(String), durationMs: 600_000, scope: "affected", passed: true, queuedMs: 0 }]);
     expect(m.cost).toEqual({ inputTokens: 1400, outputTokens: 280, costUsd: 2.25, unknownCostTurns: 0 });
     expect(m.stalls).toEqual([]);
     expect(m.reverted).toBe(false);
@@ -418,5 +418,26 @@ describe("card fields: time to start per priority", () => {
     expect(split[0]).toMatchObject({ cards: 2, started: 2, timeToStart: { count: 2 } });
     expect(split[2]).toMatchObject({ cards: 1, started: 1, timeToStart: { medianMs: 600_000 } });
     expect(split[3]).toMatchObject({ cards: 1, started: 0, timeToStart: { count: 0, medianMs: null } });
+  });
+});
+
+describe("test runs' time queued (harness 2026-12-13)", () => {
+  test("each started test run: request → start; the aggregate's spread and its cards", () => {
+    const m = deriveCardMetrics(
+      input({
+        column: "test",
+        transitions: [col(0, "test")],
+        runs: [
+          run("test", 70, 80, { requestedAt: min(5), test: { slot: "test", runMs: 600_000, durationMs: 600_000, failed: 0 } }),
+          // Still queued: not started, so no time queued yet (Needs you flags it meanwhile).
+          run("test", 0, 0, { state: "queued", requestedAt: min(90), startedAt: null, endedAt: null }),
+        ],
+      }),
+      T0 + 100 * 60_000,
+    );
+    expect(m.testRuns.map((r) => r.queuedMs)).toEqual([65 * 60_000]);
+    const a = aggregateMetrics([m]);
+    expect(a.testQueued).toEqual({ count: 1, medianMs: 65 * 60_000, p90Ms: 65 * 60_000 });
+    expect(a.behind.testQueued).toEqual(["c1"]);
   });
 });

@@ -1,0 +1,110 @@
+// Goal 5 "Sharing and organizations", card 1: the Share board dialog (docs/design/ui-v2/
+// ShareBoardDialog.dc.html), opened from the board's `…` menu. Step 1 "Share this board": where it
+// lives (Personal, or a new organization by name) and what moves to the cloud and what stays on
+// this Mac. Step 2 "Who works on it" (organizations only): invites with roles, "Everyone in <org>
+// can join", which cards agents pick up, who approves merges. Sharing itself is not available yet,
+// so the last button stays off and says so. On the real built app, in every theme.
+//
+// How this can fail (written before the code):
+// - "Share board…" is missing from the `…` menu, or opens nothing;
+// - Personal offers a second step (it is only you), or Continue lets a nameless organization through;
+// - pasted addresses are not split, a wrong one is dropped silently, or a repeat is added twice;
+// - the segmented choices do not switch;
+// - Back loses step 1's choice; the dialog reopens on step 2 or with the old invites;
+// - a theme leaves a part of the dialog unreadable (the screenshots per theme).
+import { expect, test } from "@playwright/test";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
+
+const { screenshot, record, writeReport } = p13;
+const tr = newP13Tracker();
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+const TITLE = "share-board-dialog-where-and-who";
+
+test(TITLE, async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr);
+  const page = e.page;
+  const dialog = page.getByTestId("share-board-dialog");
+
+  await page.getByTestId("board-menu").click();
+  await page.getByTestId("board-share-open").click();
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+
+  // Step 1: Personal is picked (no organization yet), it is only you: one step, sharing is off.
+  await expect(dialog.locator('[data-step="where"]')).toHaveCount(1);
+  await expect(dialog).toContainText("Share this board");
+  await expect(dialog.getByTestId("share-where-personal")).toHaveAttribute("aria-checked", "true");
+  await expect(dialog.getByTestId("share-moves")).toContainText("Cards and goals");
+  await expect(dialog.getByTestId("share-stays")).toContainText("Chats");
+  await expect(dialog.getByTestId("share-stays")).toContainText("Your accounts and keys");
+  await expect(dialog.getByTestId("share-next")).toHaveCount(0);
+  await expect(dialog.getByTestId("share-submit")).toBeDisabled();
+  await expect(dialog.getByTestId("share-unavailable")).toBeVisible();
+  await screenshot(page, TITLE, "where");
+
+  // A new organization needs a name, then has a second step.
+  await dialog.getByTestId("share-create-org").click();
+  await expect(dialog.getByTestId("share-where-new")).toHaveAttribute("aria-checked", "true");
+  await expect(dialog.getByTestId("share-new-org-name")).toBeFocused({ timeout: UI_MS });
+  await expect(dialog.getByTestId("share-step")).toHaveText("Step 1 of 2");
+  await dialog.getByTestId("share-next").click();
+  await expect(dialog.locator('[data-step="where"]')).toHaveCount(1);
+  await expect(dialog).toContainText("Name the organization.");
+  await dialog.getByTestId("share-new-org-name").fill("Initech");
+  await expect(dialog.getByTestId("share-moves")).toContainText("Moves to Initech");
+  await dialog.getByTestId("share-next").click();
+
+  // Step 2: invites, split and checked; the organization's join switch; agents and merges.
+  await expect(dialog.locator('[data-step="who"]')).toHaveCount(1, { timeout: UI_MS });
+  await expect(dialog.getByTestId("share-step")).toHaveText("Step 2 of 2");
+  await expect(dialog).toContainText("Everyone in Initech can join");
+  await expect(dialog.getByTestId("share-open-to-org")).toBeVisible();
+  await dialog.getByTestId("share-invite-input").fill("Ada@initech.com, bob@initech.com; nope");
+  await dialog.getByTestId("share-invite-add").click();
+  await expect(dialog.getByTestId("share-invitee")).toHaveCount(2);
+  await expect(dialog.getByTestId("share-invite-note")).toContainText("nope");
+  await expect(dialog.getByTestId("share-invite-input")).toHaveValue("nope");
+  await dialog.getByTestId("share-invite-input").fill("ada@initech.com");
+  await dialog.getByTestId("share-invite-input").press("Enter");
+  await expect(dialog.getByTestId("share-invite-chip")).toHaveCount(1);
+  await dialog.getByTestId("share-invite-add").click();
+  await expect(dialog.getByTestId("share-invitee")).toHaveCount(2);
+  await dialog.getByTestId("share-invitee-remove").last().click();
+  await expect(dialog.getByTestId("share-invitee")).toHaveCount(1);
+  await expect(dialog.getByTestId("share-invitee").first()).toHaveAttribute("data-email", "ada@initech.com");
+  await expect(dialog.getByTestId("share-agent-pickup")).toHaveAttribute("data-value", "assigned");
+  await dialog.getByTestId("share-agent-pickup-any").click();
+  await expect(dialog.getByTestId("share-agent-pickup")).toHaveAttribute("data-value", "any");
+  await dialog.getByTestId("share-merge-approvers-anyone").click();
+  await expect(dialog.getByTestId("share-merge-approvers")).toHaveAttribute("data-value", "anyone");
+  await expect(dialog.getByTestId("share-unavailable")).toBeVisible();
+  await expect(dialog.getByTestId("share-submit")).toBeDisabled();
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    await screenshot(page, TITLE, `who-${theme.id}`);
+  }
+  await applyTheme(page, DS_THEMES[0]);
+
+  // Back keeps step 1's choice.
+  await dialog.getByTestId("share-back").click();
+  await expect(dialog.getByTestId("share-new-org-name")).toHaveValue("Initech");
+
+  // Closing and reopening starts over.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await page.getByTestId("board-menu").click();
+  await page.getByTestId("board-share-open").click();
+  await expect(dialog.locator('[data-step="where"]')).toHaveCount(1, { timeout: UI_MS });
+  await expect(dialog.getByTestId("share-where-personal")).toHaveAttribute("aria-checked", "true");
+  await expect(dialog.getByTestId("share-new-org-name")).toHaveCount(0);
+});
