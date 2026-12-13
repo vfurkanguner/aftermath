@@ -31,7 +31,10 @@ export type MainSuiteResult =
 export interface MainE2eDeps {
   /** Main's head (`main`, else `master`); fails with why it cannot be read. */
   readonly head: (projectId: string) => Effect.Effect<{ readonly sha: string; readonly branch: string }, string>;
-  /** The first-parent merges into main in `from..to`, newest first (empty when `from` is not under `to`). */
+  /**
+   * The first-parent merges into main in `from..to`, newest first (empty when `from` is not under
+   * `to`), at most `MERGES_MAX + 1`: a list longer than `MERGES_MAX` is cut (there are more).
+   */
   readonly merges: (projectId: string, from: string, to: string) => Effect.Effect<ReadonlyArray<MainRedMerge>>;
   /** The whole suite at `sha`, in a fresh detached worktree, on the board's slots. */
   readonly runSuite: (p: {
@@ -39,6 +42,16 @@ export interface MainE2eDeps {
     readonly runId: string;
     readonly sha: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+  }) => Effect.Effect<MainSuiteResult>;
+  /**
+   * 2026-12-13 (main batch bisection): at the merge commit `sha`, in a fresh detached worktree, the
+   * merge's own affected tests (against its first parent) plus `specs`, on the board's slots.
+   */
+  readonly probe: (p: {
+    readonly projectId: string;
+    readonly runId: string;
+    readonly sha: string;
+    readonly specs: ReadonlyArray<string>;
   }) => Effect.Effect<MainSuiteResult>;
 }
 
@@ -48,7 +61,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 120_000;
 const MAIN_BRANCHES = ["main", "master"] as const;
-const MERGES_MAX = 200;
+/** The most merges `merges` lists; it asks git for one more, so a longer list says it was cut. */
+export const MERGES_MAX = 200;
 
 /** A suite's outcome as a nightly result: an incomplete run is the harness's, never main's. */
 export const mainSuiteResultOf = (outcome: SuiteOutcome): MainSuiteResult => {
@@ -90,6 +104,7 @@ export const makeMainE2e = (p: {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+    readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
     /** Main's commit it runs at (its results become main's baseline). */
     readonly sha?: string;
   }) => Effect.Effect<SuiteOutcome>;
@@ -122,7 +137,7 @@ export const makeMainE2e = (p: {
       if (!under.ok) return [];
       const out = yield* git.run(
         git.realRoot,
-        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX}`, "--format=%H%x09%s", `${from}..${to}`],
+        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX + 1}`, "--format=%H%x09%s", `${from}..${to}`],
         { readOnly: true },
       );
       return out
@@ -169,5 +184,20 @@ export const makeMainE2e = (p: {
       );
     }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of main could not be made: ${e}` })));
 
-  return { head, merges, runSuite };
+  const probe: MainE2eDeps["probe"] = (q) =>
+    Effect.gen(function* () {
+      const git = yield* gitOf(q.projectId);
+      const parent = shaOf(yield* git.run(git.realRoot, ["rev-parse", "-q", "--verify", `${q.sha}^1^{commit}`], { readOnly: true }).pipe(Effect.mapError(message)));
+      if (parent === null) return yield* Effect.fail("the merge's first parent could not be read");
+      return yield* Effect.acquireUseRelease(
+        prepare(git, q.projectId, q.sha),
+        (dir) =>
+          p
+            .runMainSuite({ projectId: q.projectId, id: q.runId, dir, onWaiting: () => Effect.void, probe: { base: parent, specs: q.specs } })
+            .pipe(Effect.map(mainSuiteResultOf)),
+        (dir) => remove(git, dir),
+      );
+    }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of the merge could not be made: ${e}` })));
+
+  return { head, merges, runSuite, probe };
 };

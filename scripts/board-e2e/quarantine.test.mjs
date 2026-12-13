@@ -343,13 +343,22 @@ test("a helper change runs the specs that import it, past the name cap, never th
   assert.deepEqual(s.dropped, []);
 });
 
-test("global inputs still pick the whole suite, and the report says why", () => {
+test("global inputs never run the whole suite on a card: affected tests, the whole suite left to main's batch", () => {
   for (const path of ["e2e/run.mjs", "e2e/playwright.config.ts", "e2e/helpers/global-setup.ts", "apps/desktop/src/main.ts"]) {
     const s = selectSpecs({ changed: [change(path)], specs: UI_SPECS, captureBrowserInstalled: true });
-    assert.equal(s.whole.length, 1, path);
-    assert.equal(s.run.length, UI_SPECS.length, path);
-    assert.match(selectionNotes(s)[0], new RegExp(`^Ran the whole suite \\(8 tests\\): ${path.replace(/[./]/g, "\\$&")} changed: `));
+    assert.deepEqual(s.whole, [], path);
+    assert.equal(s.deferred.length, 1, path);
+    assert.ok(s.run.length < UI_SPECS.length, path);
+    const note = selectionNotes(s).find((n) => n.startsWith("Not the whole suite on this card"));
+    assert.ok(note !== undefined, path);
+    assert.match(note, new RegExp(`\\(${path.replace(/[./]/g, "\\$&")} changed: `));
+    assert.match(note, /the whole suite runs on main in the next batch after the merge\.$/);
   }
+  // The batch on main (the nightly flag) still runs every spec whole.
+  const batch = selectSpecs({ changed: [], specs: UI_SPECS, captureBrowserInstalled: true, nightly: true });
+  assert.equal(batch.whole.length, 1);
+  assert.deepEqual(batch.deferred, []);
+  assert.equal(batch.run.length, UI_SPECS.length);
 });
 
 test("a selection over 60 % of the suite runs, and the report says so", () => {
@@ -357,6 +366,6 @@ test("a selection over 60 % of the suite runs, and the report says so", () => {
   // 2 of the 3 tests.
   assert.ok(overShare(s));
   assert.ok(selectionNotes(s).some((n) => /^This selection is over 60 % of the suite \(67 %\): it runs as selected/.test(n)));
-  const whole = selectSpecs({ changed: [change("e2e/run.mjs")], specs: UI_SPECS, captureBrowserInstalled: true });
+  const whole = selectSpecs({ changed: [], specs: UI_SPECS, captureBrowserInstalled: true, nightly: true });
   assert.equal(overShare(whole), false, "the whole suite is not 'over 60 %': it has its own reason");
 });

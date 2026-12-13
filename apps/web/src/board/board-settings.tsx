@@ -21,6 +21,7 @@ import {
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  MAIN_BATCH_COPY,
   MAX_TEST_RUNS_DEFAULT,
   MAX_TEST_RUNS_MAX,
   MAX_TEST_RUNS_MIN,
@@ -312,6 +313,10 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
               </div>
               <span className="text-[11px] text-text-muted">{TEST_COPY.testRunsHint}</span>
             </div>
+            {/* 2026-12-13: the whole suite runs on main per batch of merges, never on a card. */}
+            <p data-testid="test-settings-main-batch" className="text-ui-xs text-text-muted">
+              {MAIN_BATCH_COPY}
+            </p>
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"

@@ -245,7 +245,7 @@ export const claimDue = (nowMs: number) =>
  * Run now: a `manual` run claimed at `nowMs` (the next free ms on a clash), or `overlap` when a run
  * of the task still goes. The daily cap never refuses the owner's own click.
  */
-export const claimManual = (task: Pick<TaskRow, "id" | "target" | "action">, nowMs: number) =>
+export const claimManual = (task: Pick<TaskRow, "id" | "target" | "action">, nowMs: number, trigger: "manual" | "schedule" = "manual") =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
@@ -255,7 +255,7 @@ export const claimManual = (task: Pick<TaskRow, "id" | "target" | "action">, now
         for (let at = nowMs; at < nowMs + 1000; at++) {
           const inserted = yield* sql<{ readonly id: string }>`INSERT OR IGNORE INTO scheduled_task_runs
               (id, task_id, scheduled_for, "trigger", status, created_at)
-            VALUES (${id}, ${task.id}, ${at}, 'manual', 'claimed', ${nowMs}) RETURNING id`;
+            VALUES (${id}, ${task.id}, ${at}, ${trigger}, 'claimed', ${nowMs}) RETURNING id`;
           if (inserted.length > 0) return { kind: "claimed" as const, runId: id };
         }
         return yield* Effect.die(new Error("no free slot for a manual run"));
@@ -330,6 +330,37 @@ export const setMainGreen = (projectId: string, sha: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO settings (key, value) VALUES (${mainGreenKey(projectId)}, ${sha})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+  }).pipe(Effect.orDie);
+
+/** 2026-12-13 (main batch): every enabled `action` task, across projects (oldest first). */
+export const enabledActionTasks = (action: ScheduleAction) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE action = ? AND enabled = 1 ORDER BY created_at, id`,
+      [action],
+    );
+    return rows.map(toTask);
+  }).pipe(Effect.orDie);
+
+/** 2026-12-13 (main batch): the settings key of main's last whole-suite run (`<sha> <startedAtMs>`). */
+export const mainBatchKey = (projectId: string): string => `scheduled.mainBatch.${projectId}`;
+
+/** Main's last whole-suite run (its sha and start), or null when none was recorded. */
+export const mainBatch = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly value: string }>`SELECT value FROM settings WHERE key = ${mainBatchKey(projectId)}`;
+    const [sha, at] = (rows[0]?.value ?? "").split(" ");
+    const atMs = Number(at);
+    return sha === undefined || sha === "" || !Number.isFinite(atMs) ? null : { sha, atMs };
+  }).pipe(Effect.orDie);
+
+export const setMainBatch = (projectId: string, sha: string, atMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO settings (key, value) VALUES (${mainBatchKey(projectId)}, ${`${sha} ${atMs}`})
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
   }).pipe(Effect.orDie);
 
