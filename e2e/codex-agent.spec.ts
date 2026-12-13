@@ -16,12 +16,14 @@
 // - Settings › Accounts still lists Codex as coming soon, offers no sign-in method for it, or a
 //   Codex account's card lacks the API-key field (or shows a key that is not set) or the Install
 //   button while it is not signed in;
+// - on a Codex card, the comments' @ menu offers Claude (not the card's agent), picking it does not
+//   put `@Codex` in the text, or the server does not read `@Codex` as the card's agent;
 // - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
 //   with an API key); the sidebar chip's tooltip leaves the Codex account out.
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { cardDetail, rpcCard, rpcMove } from "./helpers/board";
+import { card, cardDetail, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
@@ -284,4 +286,41 @@ test("codex-account-in-settings-and-usage", async () => {
   await expect(codexLine).toContainText("Not available with an API key.");
   await screenshot(e.page, "codex-account-in-settings-and-usage", "chip");
   evidence("codex-account-in-settings-and-usage", { keySet: false, codexProviderLive: true });
+});
+
+test("codex-card-comment-mentions-codex", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const e = await setup();
+  const c = await rpcCard(e.page, e.projectId, "codex comments card", { column: "backlog" });
+  expect((await rawRpc(e.page, "UpdateCard", { cardId: c.id, agent: "codex" })).ok).toBe(true);
+  await expect
+    .poll(async () => ((await cardDetail(e.page, c.id)).card as unknown as { agent: string }).agent, { timeout: TURN_MS, ...POLL })
+    .toBe("codex");
+
+  await card(e.page, "codex comments card").getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toHaveAttribute("data-card-id", c.id, { timeout: UI_MS });
+  await drawer.locator('[data-testid="drawer-tab"][data-tab="comments"]').click();
+  await expect(drawer.getByTestId("card-comments")).toBeVisible({ timeout: UI_MS });
+
+  // The @ menu offers the card's agent by its own name: Codex, first.
+  const input = drawer.getByTestId("comment-input");
+  await input.click();
+  await input.pressSequentially("@Co");
+  await expect(e.page.getByTestId("comment-mention-menu")).toBeVisible({ timeout: UI_MS });
+  const first = e.page.getByTestId("comment-mention-option").first();
+  await expect(first).toHaveAttribute("data-kind", "agent");
+  await expect(first).toContainText("Codex");
+  await input.press("Enter");
+  await expect(input).toHaveValue("@Codex ");
+  await input.pressSequentially("which test is flaky?");
+  await drawer.getByTestId("comment-send").click();
+
+  await expect(drawer.getByTestId("card-comment")).toHaveCount(1, { timeout: UI_MS });
+  await expect(drawer.getByTestId("comment-mention").first()).toHaveText("@Codex");
+  // The server reads `@Codex` as the card's agent: its next run gets the comment.
+  const comments = ((await pipelineDetail(e, c.id)) as unknown as { comments?: Array<{ body: string; mentions: string[] }> }).comments ?? [];
+  expect(comments.map((x) => [x.body, x.mentions])).toEqual([["@Codex which test is flaky?", ["agent"]]]);
+  await screenshot(e.page, "codex-card-comment-mentions-codex", "drawer");
+  evidence("codex-card-comment-mentions-codex", { cardId: c.id, mention: "@Codex" });
 });
