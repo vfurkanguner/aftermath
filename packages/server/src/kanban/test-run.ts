@@ -174,7 +174,28 @@ export interface SuitePlan {
   readonly suiteTests: number | null;
   /** Time to reserve after the tests (a whole-suite run's main check), ms. */
   readonly reserveMs: number;
+  /**
+   * 2026-12-13: why it takes the whole-suite slot, each naming the changed file that triggered it
+   * (absent: not said). The card's activity shows them.
+   */
+  readonly reasons?: ReadonlyArray<string>;
 }
+
+/** At most this many plan reasons are kept, each cut to `PLAN_REASON_MAX` characters. */
+const PLAN_REASONS_MAX = 6;
+const PLAN_REASON_MAX = 400;
+
+/**
+ * The card's activity line for a whole-suite plan: why it takes the whole-suite slot (the suite's
+ * reasons), or null for an affected-tests plan.
+ */
+export const wholeSuitePlanLine = (plan: SuitePlan): string | null => {
+  if (!plan.wholeSuite) return null;
+  const reasons = plan.reasons ?? [];
+  return reasons.length === 0
+    ? "Test (e2e): takes the whole-suite slot (the suite gave no reason)"
+    : `Test (e2e): takes the whole-suite slot: ${reasons.join("; ")}`;
+};
 
 /** The board's go (`<output>/board-go.json`): the slot, the workers, and the run's own time limit. */
 export interface SuiteGrant {
@@ -208,11 +229,19 @@ export const parsePlan = (text: string): SuitePlan => {
     // Unreadable: the defaults.
   }
   const reserve = doc["reserveMs"];
+  const rawReasons = doc["reasons"];
+  const reasons = Array.isArray(rawReasons)
+    ? rawReasons
+        .filter((r): r is string => typeof r === "string" && r.trim() !== "")
+        .slice(0, PLAN_REASONS_MAX)
+        .map((r) => (r.length > PLAN_REASON_MAX ? `${r.slice(0, PLAN_REASON_MAX - 1)}…` : r))
+    : [];
   return {
     wholeSuite: doc["wholeSuite"] === true,
     tests: countOrNull(doc["tests"]),
     suiteTests: countOrNull(doc["suiteTests"]),
     reserveMs: typeof reserve === "number" && Number.isFinite(reserve) && reserve > 0 ? Math.round(reserve) : 0,
+    ...(reasons.length > 0 ? { reasons } : {}),
   };
 };
 
@@ -253,8 +282,20 @@ export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
  * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
  */
 export type SuiteOutcome =
-  | { readonly kind: "passed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
-  | { readonly kind: "failed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | {
+      readonly kind: "passed";
+      readonly report: TestReport;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "failed";
+      readonly report: TestReport;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+      /** Harness 2026-12-13: the adapter's main check (`reportMainCheck`), when it ran. */
+      readonly mainCheck?: SuiteMainCheck;
+    }
   | {
       readonly kind: "incomplete";
       readonly report: TestReport;
@@ -292,6 +333,15 @@ export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
 /** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
 const IDLE_POLL_MS = 5_000;
 
+/** What the adapter's main check saw at main's head, by the report's test names. */
+export interface SuiteMainCheck {
+  readonly sha: string;
+  readonly passed: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<string>;
+}
+
+// `passedAll`: every test the run passed, by name (`reportPassedAll`): main's baseline reads a
+// nightly's (kanban/main-baseline.ts).
 // `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
 // `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
 
@@ -748,6 +798,14 @@ const ReportDocument = Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
     mainCheckMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /**
+     * Harness 2026-12-13: what the adapter's main check saw at main's head (scripts/board-e2e
+     * report.mjs `mainCheckResults`): main's sha, the re-run failures that pass there and those that
+     * fail there the same way. Main's baseline (kanban/main-baseline.ts).
+     */
+    mainCheck: Schema.optionalKey(
+      Schema.Struct({ sha: Schema.String, passed: Schema.Array(Schema.String), failed: Schema.Array(Schema.String) }),
+    ),
     /** The adapter stopped starting tests near the run's deadline (scripts/board-e2e/budget.mjs). */
     incomplete: Schema.optionalKey(
       Schema.Struct({ reason: Schema.String, notRun: Schema.optionalKey(NonNegativeInt) }),
@@ -875,6 +933,19 @@ export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> 
       name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
       message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
     }));
+
+/** The adapter's main check (`run.mainCheck`), its names clipped like the report's; null: none, or no sha. */
+export const reportMainCheck = (doc: ReportDocument): SuiteMainCheck | null => {
+  const m = doc.run.mainCheck;
+  if (m === undefined || !COMMIT_SHA.test(m.sha)) return null;
+  return { sha: m.sha.toLowerCase(), passed: m.passed.map((n) => clip(n, NAME_MAX)), failed: m.failed.map((n) => clip(n, NAME_MAX)) };
+};
+
+/** Every test the run passed (a flaky one included: it passed), by its report name, uncapped. */
+export const reportPassedAll = (doc: ReportDocument): ReadonlyArray<string> =>
+  doc.run.results
+    .filter((r) => r.selected !== false && (r.status === "passed" || r.status === "expected" || r.status === "flaky"))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
 
 /**
  * UI 5: the failures the adapter saw at main's head too, each with its last attempt's message (no
@@ -1142,8 +1213,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
-        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll };
-        return { kind: "passed", report, flakyAll };
+        const passedAll = reportPassedAll(doc.value);
+        const mainCheck = reportMainCheck(doc.value);
+        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll, passedAll, ...(mainCheck === null ? {} : { mainCheck }) };
+        return { kind: "passed", report, flakyAll, passedAll };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };

@@ -9,6 +9,7 @@ import {
   type SuiteGrant,
   type SuiteOutcome,
   type SuitePlan,
+  wholeSuitePlanLine,
 } from "./test-run.js";
 import {
   grantBudget,
@@ -289,6 +290,28 @@ describe("the time budget", () => {
       reserveMs: 0,
     });
     expect(parsePlan("not json")).toEqual({ wholeSuite: false, tests: null, suiteTests: null, reserveMs: 0 });
+  });
+
+  test("2026-12-13: a whole-suite plan's reasons (the changed file) reach the card's activity line", () => {
+    const plan = parsePlan(
+      JSON.stringify({
+        wholeSuite: true,
+        tests: 870,
+        suiteTests: 870,
+        reserveMs: 0,
+        reasons: ["packages/server/src/boot.ts changed: the server boot, the app's boot path (lines of it removed or rewritten)", 7, "", "x".repeat(1000)],
+      }),
+    );
+    expect(plan.reasons?.length).toBe(2);
+    expect(plan.reasons?.[1]?.length).toBe(400);
+    expect(wholeSuitePlanLine(plan)).toMatch(
+      /^Test \(e2e\): takes the whole-suite slot: packages\/server\/src\/boot\.ts changed: the server boot/,
+    );
+    // An affected-tests plan says nothing; a whole-suite plan without reasons says so.
+    expect(wholeSuitePlanLine(parsePlan('{"wholeSuite":false,"reasons":["x"]}'))).toBeNull();
+    expect(wholeSuitePlanLine(parsePlan('{"wholeSuite":true}'))).toBe(
+      "Test (e2e): takes the whole-suite slot (the suite gave no reason)",
+    );
   });
 });
 
