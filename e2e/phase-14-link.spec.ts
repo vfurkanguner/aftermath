@@ -2091,6 +2091,10 @@ test("thread-move-card", async () => {
   const threadId = sqlite<{ threadId: string }>(r.a.dataDir, "SELECT thread_id AS threadId FROM cards WHERE id = ?", card.id)[0]!.threadId;
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // The column the card is in on A when it moves (its completed first run may have taken it on to
+  // Review with the automatic pipeline): it arrives on B in that same column.
+  const fromColumn = sqlite<{ column: string }>(r.a.dataDir, "SELECT column_id AS column FROM cards WHERE id = ?", card.id)[0]!.column;
+  expect(["in_progress", "review"]).toContain(fromColumn);
   const win = await proxySession(r, remote, WINDOW_RPC_PATH);
   try {
     okValue(await win.call("ContinueThreadHere", { threadId }), "ContinueThreadHere");
@@ -2100,7 +2104,7 @@ test("thread-move-card", async () => {
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
   const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
   const moved = sqlite<{ column: string; attention: string | null; title: string }>(r.b.dataDir, "SELECT column_id AS column, attention, title FROM cards WHERE thread_id = ?", arrived)[0];
-  expect(moved).toEqual({ column: "in_progress", attention: "interrupted", title: "echo card that moves" });
+  expect(moved).toEqual({ column: fromColumn, attention: "interrupted", title: "echo card that moves" });
   // Paused: no run starts on B.
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS * 3));
   expect(sqlite<{ n: number }>(r.b.dataDir, "SELECT COUNT(*) AS n FROM card_runs")[0]?.n).toBe(0);
