@@ -114,6 +114,7 @@ export const ICON_NAMES = [
   "cloudOff",
   "preview",
   "bookmark",
+  "docs",
   "keepAwake",
   "sleep",
   "runs",
@@ -123,6 +124,7 @@ export const ICON_NAMES = [
   "clock",
   // Navigation and layout.
   "chevronDown",
+  "chevronUpDown",
   "chevronUp",
   "chevronLeft",
   "chevronRight",
