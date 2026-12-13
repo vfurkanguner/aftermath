@@ -90,7 +90,7 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import { revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
 import {
   PERSONAL_WORKSPACE,
   currentWorkspaceOf,
@@ -186,6 +186,8 @@ const toggleCollapsed = (projectId: string): void => {
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
   if (t.kind !== "thread" && t.kind !== "project") return;
+  // A rail pick of another project would hide the target: the pick follows it.
+  revealRailProject(t.projectId);
   if (collapsed.has(t.projectId)) toggleCollapsed(t.projectId);
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
@@ -1124,6 +1126,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
   const projectIds = useMemo(() => allProjects.map(({ project }) => project.id), [allProjects]);
+  // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
+  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds.
+  const activeChatProject = allProjects.find(({ threads }) => threads.some((t) => t.id === dock.activeThreadId))?.project.id;
+  useEffect(() => {
+    if (activeChatProject !== undefined) revealRailProject(activeChatProject);
+  }, [activeChatProject, dock.activeThreadId]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
