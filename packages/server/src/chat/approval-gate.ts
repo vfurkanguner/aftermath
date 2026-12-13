@@ -17,6 +17,7 @@ import {
   PROGRESS_TOOL,
   FINDING_OUTCOME_TOOL,
   PROBLEM_TOOL,
+  COMMENT_TOOL,
   TYPE_TOOL,
   BUG_TEST_TOOL,
   type ApproveOutcome,
@@ -688,6 +689,8 @@ export const decide = (d: DecideInput): Decision => {
   if (d.cardTurn === true && d.toolName === FINDING_OUTCOME_TOOL) return { kind: "allow" };
   // 2026-12-12: and its problem reports (they only add a line, a Metrics row, at most a harness card).
   if (d.cardTurn === true && d.toolName === PROBLEM_TOOL) return { kind: "allow" };
+  // 2026-12-13: and its comments on its own card (the tool checks the card).
+  if (d.cardTurn === true && d.toolName === COMMENT_TOOL) return { kind: "allow" };
   // Card fields: its own card's type, and a bug card's regression test record (the tools check the card).
   if (d.cardTurn === true && (d.toolName === TYPE_TOOL || d.toolName === BUG_TEST_TOOL)) return { kind: "allow" };
   // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run

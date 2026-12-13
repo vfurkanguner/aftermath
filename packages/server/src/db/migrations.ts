@@ -6,6 +6,7 @@ import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { agentCredentialMigration } from "./agent-credential-schema.js";
+import { cardCommentsMigration } from "./card-comments.js";
 import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
@@ -1352,5 +1353,6 @@ export const migrations = {
   "0065_card_fields": cardFieldsMigration,
   "0066_machines": machinesMigration,
   "0067_project_environments": projectEnvironmentsMigration,
-  "0068_agent_credential": agentCredentialMigration,
+  "0068_card_comments": cardCommentsMigration,
+  "0069_agent_credential": agentCredentialMigration,
 };

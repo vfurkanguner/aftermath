@@ -94,6 +94,7 @@ import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing, ThreadHub } from "../chat/hub.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
 import * as Cards from "../db/cards.js";
 import * as CardMetrics from "../db/card-metrics.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -889,6 +890,7 @@ export const boardServiceLayer = (
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
+        const comments = yield* CardComments.list(cardId).pipe(withDb);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -933,6 +935,7 @@ export const boardServiceLayer = (
           }),
           autoRounds: card.autoRounds,
           ...(sandboxSkips === null ? {} : { sandboxSkips }),
+          ...(comments.length === 0 ? {} : { comments }),
         };
         return result;
       });

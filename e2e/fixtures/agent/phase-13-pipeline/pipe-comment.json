@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_comment",
+      "input": {
+        "text": "A race in the login fixture; fixed. @reviewer please check the swimlane spec too.",
+        "commit": "abcdef1"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_comment",
+      "input": { "text": "   " }
+    },
+    { "type": "text", "text": "Commented on the card." }
+  ]
+}

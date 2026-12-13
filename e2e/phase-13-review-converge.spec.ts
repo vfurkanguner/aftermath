@@ -183,6 +183,10 @@ test("converge-follow-up-in-todo-says-why-it-waits", async () => {
 // The full convergence path: changes → fix that changes nothing (the next review is skipped: same
 // content, same findings) → rounds used up → the owner's restart carries the findings → an anchored
 // re-review checks them; only the carried minor is left → approve with a follow-up card.
+// The card's own run writes `src/anchor.ts` (the fixture): a change of tests alone is a light card
+// (risk policy, "tests only"), and a light card's approve opens no follow-up card. Each review plays
+// `changes` then `approve`: the first review records `changes` (the approve is a refused second
+// call); the anchored one refuses `changes` (no `previous`) and records the approve.
 test("converge-carried-anchored-unchanged-skip", async () => {
   test.setTimeout(PIPELINE_MS * 4);
   const e = await setupP13(tr, PIPELINE_ENV);
@@ -242,6 +246,9 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
   expect(lines).toContain(REVIEW_APPROVED_LINE);
   expect(lines).toContain("Review approved with 1 minor/nit finding → follow-up card");
+  // 2026-12-13 (flaky on main): the card's change is never light (tests alone would be), else its
+  // approve records the minor on the card and opens no follow-up card.
+  expect(lines.filter((l) => l.startsWith("Risk: light") || l.startsWith("Recorded, light change"))).toEqual([]);
   // The anchored review's own prompt listed the previous findings to check first.
   const reviewThread = d.review!.threadId!;
   const reviewPrompt = prompts(e, reviewThread).at(-1) ?? "";

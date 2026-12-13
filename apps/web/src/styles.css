@@ -10,6 +10,8 @@
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   --sidebar-width: 260px;
+  /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
+  --rail-width: 56px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
   --tabs-strip-height: 36px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
@@ -67,6 +69,31 @@
   /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
   --composer-focus-border: color-mix(in srgb, var(--text-muted) 60%, var(--border));
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
+
+  /*
+   * UI v2 polish (docs/design/ui-v2/ui.css, "UI v2 · Dusk"), in every theme. Each value is built
+   * from the theme's own --text, --bg and --tint, so it recolours with the theme; the light scheme
+   * below swaps only the lit button (white on dark schemes, near-black on light ones).
+   *
+   * The signal: the one accent UI v2 lights things with (the canvas's `--signal: var(--tint)`).
+   * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
+   */
+  --signal: var(--tint);
+  /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
+  --selected-row: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--signal) 14%, transparent),
+    color-mix(in srgb, var(--text) 5%, transparent) 70%
+  );
+  --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+  /* The content surface's top light: a touch of the text at its top, gone by 320 px (`content-surface`). */
+  --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
+  /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
+  --primary-lit: #ffffff;
+  --primary-lit-end: #d9dce4;
+  --primary-lit-fill: linear-gradient(180deg, var(--primary-lit), var(--primary-lit-end));
+  --primary-lit-foreground: #0b0c0f;
+  --primary-lit-shadow: 0 0 0 1px rgb(255 255 255 / 0.2), 0 1px 2px rgb(0 0 0 / 0.4);
 
   /*
    * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
@@ -143,7 +170,8 @@
   /*
    * Status colours: semantic aliases of the palette. `fg` is text and icons (above 4.5:1 on its
    * `bg` and on --surface), `bg` a quiet fill, `border` a hairline. `running` is work in progress
-   * (violet), `waiting` is work held for someone (orange). `--status-mix` is how much of the fg
+   * (UI v2's signal, the theme's tint mixed toward its text so it reads as text too), `waiting`
+   * is work held for someone (orange). `--status-mix` is how much of the fg
    * tints the fill (less on light themes, where a tint reads stronger).
    */
   --status-mix: 14%;
@@ -153,7 +181,7 @@
   --status-warning-fg: var(--hue-amber-fg);
   --status-danger-fg: var(--hue-red-fg);
   --status-neutral-fg: var(--text-muted);
-  --status-running-fg: var(--hue-violet-fg);
+  --status-running-fg: color-mix(in srgb, var(--signal) 64%, var(--text));
   --status-waiting-fg: var(--hue-orange-fg);
   --status-waiting-bg: color-mix(in srgb, var(--status-waiting-fg) var(--status-mix), var(--surface));
   --status-waiting-border: color-mix(in srgb, var(--status-waiting-fg) var(--status-border-mix), var(--border));
@@ -177,7 +205,7 @@
    * each one is a status `fg`, which reads at 4.5:1 on `--surface` in every theme (the test
    * measures it), and the editor draws on `--bg`, darker/lighter still.
    */
-  --code-keyword: var(--status-running-fg);
+  --code-keyword: var(--hue-violet-fg);
   --code-string: var(--status-success-fg);
   --code-number: var(--status-warning-fg);
   --code-function: var(--status-info-fg);
@@ -195,6 +223,10 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
+  --workspace-tile-from: #3b3e45;
+  --workspace-tile-to: #141518;
+  --workspace-tile-fg: #ffffff;
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
   --brand-linear: #5e6ad2;
@@ -392,6 +424,11 @@
   /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
   --status-mix: 10%;
   --brand-claude: #b5532f;
+  /* UI v2's lit primary on light themes: near-black, lit from the top. */
+  --primary-lit: #2c2d31;
+  --primary-lit-end: #0b0c0f;
+  --primary-lit-foreground: #ffffff;
+  --primary-lit-shadow: 0 0 0 1px rgb(0 0 0 / 0.2), 0 1px 2px rgb(0 0 0 / 0.25);
 }
 :root[data-theme="daylight"] {
   --bg: #ffffff;
@@ -490,7 +527,10 @@
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
   --color-selection: var(--selection);
+  --color-primary-lit: var(--primary-lit);
+  --color-primary-lit-foreground: var(--primary-lit-foreground);
   --shadow-control: var(--control-shadow);
+  --shadow-primary-lit: var(--primary-lit-shadow);
   --font-mono: var(--font-code, Menlo, monospace);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
@@ -556,6 +596,9 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-workspace-tile-from: var(--workspace-tile-from);
+  --color-workspace-tile-to: var(--workspace-tile-to);
+  --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
   --color-brand-linear: var(--brand-linear);
   --color-new-chat: var(--new-chat);
@@ -569,6 +612,22 @@
   --shadow-sheet: var(--sheet-shadow);
   --shadow-knob: var(--knob-shadow);
   --shadow-menu: var(--menu-shadow);
+}
+
+/* UI v2 polish (the tokens above): utilities for what a colour utility cannot hold. */
+@utility bg-selected-row {
+  background-image: var(--selected-row);
+  /* The hairline takes Tailwind's inset-shadow slot, so a focus ring (`ring-*`) still draws with it. */
+  --tw-inset-shadow: var(--selected-row-edge);
+  box-shadow:
+    var(--tw-inset-shadow), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
+}
+@utility content-surface {
+  background-image: var(--content-top-light);
+}
+@utility primary-lit-fill {
+  background-image: var(--primary-lit-fill);
 }
 
 @layer base {
@@ -1187,39 +1246,73 @@
 }
 
 /*
- * Home v2 (UI v2, Goal 2): the empty dock. Every colour is a mix of the theme's own tokens, so
- * all eleven themes, light ones included, draw it in their own palette.
- *  - the dot field: a 20 px grid of the muted text colour, fading out toward the edges;
- *  - the glow: the theme's tint, soft, above the tile;
- *  - the glass tile: a translucent surface with a hairline and a light along its top edge;
- *  - the title: the text colour running into the muted one.
+ * Home v2 (UI v2, docs/design/ui-v2/HomeV2.dc.html): the empty dock. Every colour is a mix of
+ * the theme's own tokens (the design's --signal and --afterglow are the app's --signal), so all
+ * eleven themes, light ones included, draw it in their own palette.
+ *  - the dot field: an 18 px grid of the text colour at 22 %, fading out toward the edges;
+ *  - the glow: the theme's signal, soft, above the tile;
+ *  - the tile: the surfaces with a hairline, a light along its top edge and the signal's glow;
+ *  - the pill: the signal's dot in a soft halo; the title: the text colour fading toward the bg;
+ *  - the rule: a hairline that lights up in the signal at its middle;
+ *  - the cards: the surface with a hairline; "Open" in the signal's text shade.
  */
 .home-dots {
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 28%, transparent) 1px, transparent 1.5px);
-  background-size: 20px 20px;
-  background-position: center;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 20%, transparent 80%);
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 22%, transparent) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+  -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
+  mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
 }
 .home-glow {
-  background: radial-gradient(ellipse 45% 70% at 50% 30%, color-mix(in srgb, var(--tint) 16%, transparent), transparent 75%);
-  filter: blur(24px);
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--signal) 20%, transparent), transparent 68%);
 }
 .home-tile {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 80%, transparent), color-mix(in srgb, var(--surface) 60%, transparent));
-  border: 0.5px solid color-mix(in srgb, var(--text) 16%, transparent);
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text) 18%, transparent),
-    0 8px 24px color-mix(in srgb, var(--bg) 60%, transparent),
-    0 0 32px color-mix(in srgb, var(--tint) 18%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  backdrop-filter: blur(16px) saturate(1.6);
+    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
+    0 18px 40px color-mix(in srgb, var(--bg) 55%, transparent),
+    0 0 64px color-mix(in srgb, var(--signal) 22%, transparent);
+}
+.home-pill {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+}
+.home-pill:enabled:hover {
+  background: var(--surface);
+}
+.home-pill-dot {
+  background: var(--signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
 }
 .home-title {
-  background-image: linear-gradient(180deg, var(--text) 30%, var(--text-muted));
+  font-size: 48px;
+  line-height: 54px;
+  letter-spacing: -0.035em;
+  background-image: linear-gradient(180deg, var(--text) 20%, color-mix(in srgb, var(--text) 58%, var(--bg)));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   padding-bottom: 2px;
+}
+.home-rule {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--text) 18%, transparent) 25%,
+    color-mix(in srgb, var(--signal) 60%, transparent) 50%,
+    color-mix(in srgb, var(--text) 18%, transparent) 75%,
+    transparent
+  );
+}
+.home-card {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+}
+.home-card:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent);
+}
+/* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
+.home-open {
+  color: var(--status-running-fg);
 }
 .home-composer:focus-within {
   border-color: var(--composer-focus-border);
