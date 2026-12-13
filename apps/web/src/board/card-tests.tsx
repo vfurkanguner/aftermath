@@ -1,5 +1,6 @@
 import {
   type BoardCard,
+  type QuarantinedTest,
   type SandboxSkips,
   sandboxSkipsCopy,
   SET_UP_E2E_COPY,
@@ -53,6 +54,8 @@ const COPY = {
   preExistingHint: "These fail at main's head too: they do not count against this change.",
   otherFailures: "Other failures",
   noSpec: "Outside any spec",
+  quarantined: "Quarantined",
+  quarantinedHint: "Known-flaky tests: they run and are reported here, but never block the card. Each has its own fix card.",
   wholeSuite: "whole suite",
   affected: "affected tests",
   incomplete: "incomplete: time budget",
@@ -67,6 +70,17 @@ const moreTestsText = (n: number) => `And ${n} more ${n === 1 ? "test" : "tests"
 
 /** A flaky test's first failure, in one line (the whole message is in the report). */
 const firstLine = (message: string): string => message.split("\n").find((l) => l.trim() !== "")?.trim() ?? message;
+
+/** How a quarantined test did in this run (exact copy). */
+const QUARANTINE_STATUS_COPY: Readonly<Record<QuarantinedTest["status"], string>> = {
+  passed: "passed here",
+  failed: "failed here, not counted",
+  flaky: "flaky here, not counted",
+  "not-run": "not run here",
+};
+/** A quarantined test's line: why it is quarantined, then how it did here. */
+export const quarantineReason = (q: QuarantinedTest): string =>
+  [q.reason, q.since !== undefined ? `since ${q.since}` : null, QUARANTINE_STATUS_COPY[q.status]].filter((p) => p !== null).join(" · ");
 
 /** The machine the suite ran on: the server this window talks to (a paired host's, or this Mac's). */
 const machineName = (): string => remoteHost()?.hostName ?? COPY.thisMac;
@@ -284,6 +298,7 @@ export function CardTests({
   const specs = shown === null ? null : specFiles(shown);
   const hasPreExisting = (shown?.preExisting?.length ?? 0) > 0;
   const named = sandboxSkips?.tests ?? [];
+  const quarantine = shown?.quarantine ?? [];
   // The quiet lines under the lists: what the report counted but did not name.
   const omitted = shown === null ? [] : [
     shown.resultsOmitted !== undefined ? { testId: "drawer-test-results-omitted", text: moreTestsText(shown.resultsOmitted) } : null,
@@ -387,6 +402,19 @@ export function CardTests({
             </p>
           ))}
         </div>
+      ) : null}
+      {quarantine.length > 0 ? (
+        <DrawerSection title={`${COPY.quarantined} ${quarantine.length}`} data-testid="drawer-test-quarantine">
+          <p className="max-w-[72ch] text-ui-sm text-text-muted">{COPY.quarantinedHint}</p>
+          <ul data-testid="drawer-test-quarantine-list" className="flex flex-col gap-1">
+            {quarantine.map((q, i) => (
+              <li key={i} data-testid="drawer-test-quarantine-row" className="max-w-[72ch] text-ui-sm break-words text-text-muted">
+                <span className="text-text">{q.name}</span>
+                {` — ${quarantineReason(q)}`}
+              </li>
+            ))}
+          </ul>
+        </DrawerSection>
       ) : null}
       {shown !== null || sandboxSkips !== null ? (
         <div data-testid="drawer-tests-note" className="flex flex-col gap-1.5 text-ui-sm leading-relaxed text-text-muted">

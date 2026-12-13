@@ -6,6 +6,7 @@ import {
   type Actor,
   type AgentId,
   type PermissionMode,
+  type QuarantinedTest,
   type CardRisk,
   type CardPriority,
   DEFAULT_CARD_PRIORITY,
@@ -66,6 +67,7 @@ import {
   E2E_FOLDER_OUTSIDE_COPY,
   E2E_BASE_ENV,
   E2E_NIGHTLY_ENV,
+  E2E_QUARANTINE_AUTO_ENV,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
@@ -385,6 +387,8 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
+import { autoQuarantineJson, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
+import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
 import {
@@ -1115,6 +1119,21 @@ export interface KanbanEngineShape {
    * the board is full.
    */
   readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string; readonly opened: boolean } | null>;
+  /**
+   * Automatic quarantine (owner 2026-12-13): a nightly's flaky tests are quarantined, each with
+   * its fix card, and its quarantined tests' passes on main counted (released at the project's
+   * `quarantineReleaseAfter`), under the project lock (`mainQuarantineWrite`).
+   */
+  readonly reportMainQuarantine: (p: {
+    readonly projectId: string;
+    readonly runId: string;
+    readonly signal: { readonly flaky: ReadonlyArray<{ readonly name: string }>; readonly quarantine: ReadonlyArray<QuarantinedTest> };
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly accountId: string;
+    readonly createdByTask: { readonly label: string; readonly runId: string };
+  }) => Effect.Effect<{ readonly quarantined: ReadonlyArray<string>; readonly opened: ReadonlyArray<string>; readonly released: ReadonlyArray<string> }>;
   /**
    * 2026-12-10: the nightly's whole suite on main, in `dir` (a clean detached worktree the caller
    * made and removes): the project's e2e settings, the suite told `E2E_NIGHTLY_ENV`, on the same
@@ -3319,6 +3338,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites),
                 // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
                 ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
+                // Automatic quarantine (2026-12-13): the board's quarantine list.
+                ...(yield* quarantineEnv(run.projectId, run.cardId)),
               },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
@@ -6387,6 +6408,44 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return made;
       });
 
+    const reportMainQuarantine: KanbanEngineShape["reportMainQuarantine"] = (p) =>
+      Effect.gen(function* () {
+        const settings = yield* readTestSettings(p.projectId).pipe(withDb);
+        const written = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(
+                mainQuarantineWrite({
+                  projectId: p.projectId,
+                  runId: p.runId,
+                  flaky: p.signal.flaky,
+                  quarantine: p.signal.quarantine,
+                  releaseAfter: settings.quarantineReleaseAfter,
+                  template: {
+                    agent: p.agent,
+                    model: p.model,
+                    permissionMode: p.permissionMode,
+                    accountId: p.accountId,
+                    createdByTask: p.createdByTask,
+                  },
+                }),
+              )
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (written.quarantined.length > 0 || written.released.length > 0)
+          yield* log(
+            `nightly ${p.runId}: quarantined ${written.quarantined.join("; ") || "none"}; released ${written.released.join("; ") || "none"}`,
+          );
+        if (written.opened.length > 0) {
+          yield* changed(p.projectId);
+          yield* requestDispatch();
+        }
+        return written;
+      });
+
     /** The nightly's suite gives back every slot and key it holds (its tree is dead, or it never ran). */
     const releaseMain = (h: MainSuiteHolder) => {
       const at = mainWaiting.indexOf(h);
@@ -6399,6 +6458,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       h.wholeWait = undefined;
       grantWholeSuite();
     };
+
+    /**
+     * Automatic quarantine (owner 2026-12-13): the project's quarantined tests, told to its suite
+     * (`E2E_QUARANTINE_AUTO_ENV`): they run, reported apart, and never block. None: nothing.
+     */
+    const quarantineEnv = (projectId: string, cardId?: string): Effect.Effect<Readonly<Record<string, string>>> =>
+      Effect.gen(function* () {
+        const rows = yield* TestQuarantine.list(projectId);
+        // A "Flaky: …" fix card's own runs leave its test out (review 2026-12-13): there the test
+        // counts, so a test still failing blocks the card meant to fix it.
+        const card = cardId === undefined ? null : Option.getOrNull(yield* Cards.get(cardId));
+        const list = card === null ? rows : withoutFixedBy(rows, card.followUpKeys);
+        const env: Readonly<Record<string, string>> = list.length === 0 ? {} : { [E2E_QUARANTINE_AUTO_ENV]: autoQuarantineJson(list) };
+        return env;
+      }).pipe(
+        withDb,
+        Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
+      );
 
     const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>
       Effect.gen(function* () {
@@ -6430,10 +6507,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           baseMs,
           outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
           reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
-          extraEnv:
-            p.probe === undefined
+          extraEnv: {
+            ...(p.probe === undefined
               ? { [E2E_NIGHTLY_ENV]: "1" }
-              : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) },
+              : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
+            // Automatic quarantine (2026-12-13): the board's quarantine list.
+            ...(yield* quarantineEnv(p.projectId)),
+          },
           // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
           // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
@@ -6601,7 +6681,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               baseMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
               outputRel: `${SUITE_OUTPUT_DIR}/${id}`,
               reportDir,
-              extraEnv: {},
+              extraEnv: yield* quarantineEnv(run.projectId, run.cardId),
               onWaiting: () => Effect.void,
             }),
           );
@@ -7792,6 +7872,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       archive,
       batchFollowUps,
       reportMainRed,
+      reportMainQuarantine,
       runMainSuite,
       runPrecheck,
       runPrecheckFor,

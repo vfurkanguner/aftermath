@@ -512,6 +512,35 @@ export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
 export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget", "hung"] as const;
 export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
+/**
+ * Automatic quarantine (owner 2026-12-13): a quarantined test as a run reported it. It ran apart
+ * (never counted, never blocking the card) or did not run here (`not-run`). `source`: `file`
+ * (e2e/quarantine.json) or `auto` (the board's list). Render as text only.
+ */
+export const QUARANTINE_STATUSES = ["passed", "failed", "flaky", "not-run"] as const;
+export const QuarantinedTest = Schema.Struct({
+  name: Schema.String,
+  reason: Schema.String,
+  since: Schema.optionalKey(Schema.String),
+  source: Schema.optionalKey(Schema.Literals(["file", "auto"])),
+  runIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  status: Schema.Literals(QUARANTINE_STATUSES),
+});
+export type QuarantinedTest = typeof QuarantinedTest.Type;
+/** Quarantined tests a report lists. */
+export const QUARANTINE_KEPT_MAX = 100;
+/** A test flaky on this many branches (cards) within `FLAKY_QUARANTINE_WINDOW_HOURS` is quarantined. */
+export const FLAKY_QUARANTINE_BRANCHES = 2;
+export const FLAKY_QUARANTINE_WINDOW_HOURS = 24;
+/** A quarantined test's own fix card: `Flaky: <spec › test>`. */
+export const FLAKY_FIX_CARD_PREFIX = "Flaky: ";
+/** Passes on main in a row after which a test leaves quarantine (the project's setting). */
+export const QUARANTINE_RELEASE_AFTER_DEFAULT = 5;
+export const QUARANTINE_RELEASE_AFTER_MIN = 1;
+export const QUARANTINE_RELEASE_AFTER_MAX = 50;
+export const BOARD_QUARANTINE_RELEASE_KEY_PREFIX = "board.quarantineReleaseAfter";
+/** The env var a suite is told the board's automatic quarantine list in (scripts/board-e2e reads it). */
+export const E2E_QUARANTINE_AUTO_ENV = "E2E_QUARANTINE_AUTO";
 /** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
 export const TEST_RESULT_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
 export type TestResultStatus = (typeof TEST_RESULT_STATUSES)[number];
@@ -532,6 +561,8 @@ export type TestResult = typeof TestResult.Type;
 export const TEST_RESULTS_KEPT_MAX = 500;
 
 export const TestReport = Schema.Struct({
+  /** The run's quarantine list, each with how it did here (at most `QUARANTINE_KEPT_MAX`). */
+  quarantine: Schema.optionalKey(Schema.Array(QuarantinedTest)),
   passed: NonNegativeInt,
   failed: NonNegativeInt,
   durationMs: NonNegativeInt,
@@ -752,6 +783,8 @@ export const TestSettings = Schema.Struct({
   appStartCommand: Schema.String,
   appUrl: Schema.String,
   timeoutMin: PositiveInt,
+  /** `BOARD_QUARANTINE_RELEASE_KEY_PREFIX`: passes on main in a row that release a quarantined test. */
+  quarantineReleaseAfter: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
   suiteUnsandboxed: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
@@ -2486,6 +2519,7 @@ export const BoardRpcs = RpcGroup.make(
       appStartCommand: Schema.optionalKey(Schema.String),
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
+      quarantineReleaseAfter: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
     },

@@ -31,7 +31,7 @@ import { failingSpecs, type MainRedInput } from "../kanban/main-red.js";
 import { batchDue, type BisectResult, bisectMerges, type ProbeResult, probeResultOf } from "./main-batch.js";
 import { seedBoardReportTasks } from "./board-report-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
-import { MERGES_MAX, type MainE2eDeps, type MainSuiteResult } from "./main-e2e.js";
+import { MERGES_MAX, type MainE2eDeps, type MainQuarantineSignal, type MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
 import { dateIn, renderPrompt, timeIn } from "./template.js";
 
@@ -102,6 +102,20 @@ export interface SchedulerDeps {
     }) => Effect.Effect<{ readonly id: string; readonly collected: number } | null, unknown>;
     /** 2026-12-10: a red nightly opens or updates the project's one "main is red" card (null: the board is full). */
     readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string } | null, unknown>;
+    /**
+     * Automatic quarantine (owner 2026-12-13): a nightly's flaky tests are quarantined (each with
+     * its fix card) and its quarantined tests' passes on main counted toward their release.
+     */
+    readonly reportMainQuarantine?: (p: {
+      readonly projectId: string;
+      readonly runId: string;
+      readonly signal: MainQuarantineSignal;
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly permissionMode: ScheduledTask["permissionMode"];
+      readonly accountId: string;
+      readonly createdByTask: { readonly label: string; readonly runId: string };
+    }) => Effect.Effect<unknown, unknown>;
   };
   /** 2026-12-10: the nightly `main-e2e` task's git and suite (`main-e2e.ts`). */
   readonly mainE2e: MainE2eDeps;
@@ -364,6 +378,21 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           );
         const settle = (result: MainSuiteResult) =>
           Effect.gen(function* () {
+            const report = deps.board.reportMainQuarantine;
+            if (result.kind !== "error" && result.signal !== undefined && report !== undefined) {
+              yield* report({
+                projectId: task.projectId,
+                runId: run.id,
+                signal: result.signal,
+                agent: task.agent,
+                model: task.model,
+                permissionMode: task.permissionMode,
+                accountId: account.success,
+                createdByTask: { label: `scheduled task “${task.title}”`, runId: run.id },
+              }).pipe(
+                Effect.catchCause((cause) => deps.log(`nightly run ${run.id}: the quarantine was not updated: ${Cause.pretty(cause)}`)),
+              );
+            }
             if (result.kind === "passed") {
               yield* Store.setMainGreen(task.projectId, sha).pipe(withDb);
               yield* finish(run.id, task.projectId, { status: "done", waitingFor: null, error: null });
