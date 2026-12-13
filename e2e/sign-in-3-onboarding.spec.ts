@@ -1,7 +1,9 @@
 // Sign-in 3 (spec 2026-12-11, "Desktop" → Onboarding): the desktop's first-launch setup.
 //  - onboarding-first-launch: a first launch (no project, nothing stored) opens it at Welcome; this
-//    build has no auth Worker, so there is no Sign in step; the project step adds a repo through
-//    the folder picker; a relaunch mid-way reopens it at the same step; Finish closes it for good.
+//    build has no auth Worker, so there is no Sign in step; the machines step shows this Mac, no
+//    other Macs and no Aftermath Cloud (not signed in); the projects step lists a repo found in the
+//    home's Developer folder (added with one click) and adds another through the folder picker; a
+//    relaunch mid-way reopens it at the same step; Finish closes it for good.
 //  - onboarding-skip-all: "Skip setup" closes it at once and a relaunch does not bring it back.
 //  - onboarding-existing-user-offer: an upgrade (projects already there, nothing stored) is only
 //    offered it, once: no dialog, a card; "Not now" and a relaunch show nothing.
@@ -19,7 +21,8 @@
 // - "Run setup again" does nothing, or opens it at the step it ended on.
 //
 // Safety: scratch homes only (launchApp), hidden windows, the fake Worker on loopback, no agent turn.
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
@@ -37,8 +40,8 @@ const UI_MS = 10_000;
 const SHOTS = join(import.meta.dirname, "artifacts", "sign-in-3-onboarding");
 /** Asks for onboarding as a real launch has it (every other spec's launch counts it as done). */
 const ONBOARDING_ON = { AFTERMATH_TEST_ONBOARDING: "" } as const;
-const STEPS_WITHOUT_WORKER = ["welcome", "agents", "project", "phone"];
-const STEPS_WITH_WORKER = ["welcome", "agents", "project", "sign-in", "phone"];
+const STEPS_WITHOUT_WORKER = ["welcome", "agents", "machines", "project", "phone"];
+const STEPS_WITH_WORKER = ["welcome", "agents", "machines", "project", "sign-in", "phone"];
 
 const tr = newTracker();
 let live: Instance[] = [];
@@ -85,6 +88,13 @@ const launchFresh = (h: P10Home) => launchTracked(tr, h, ONBOARDING_ON);
 test("onboarding-first-launch", async () => {
   test.setTimeout(180_000);
   const h = homeOf(tr);
+  // A repository where people keep code: the projects step finds it without the folder picker.
+  const plantedRepo = join(h.home, "Developer", "found-api");
+  mkdirSync(plantedRepo, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: plantedRepo });
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/found-api.git"], { cwd: plantedRepo });
+  // As the app lists it: real (a temp HOME under /var is /private/var on macOS).
+  const foundRepo = realpathSync(plantedRepo);
   const first = await launchFresh(h);
   const page = first.page;
 
@@ -103,13 +113,26 @@ test("onboarding-first-launch", async () => {
   await shot(page, "first-launch-agents");
   await page.getByTestId("onboarding-skip").click();
 
-  // Project: added through the folder picker (stubbed), listed in the step and the sidebar.
+  // Machines: this Mac ready; no other Macs; Aftermath Cloud needs an account (none in this run).
+  await atStep(page, "machines");
+  await expect(page.getByTestId("onboarding-machine-this-mac")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-machines-none")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-cloud-unavailable")).toBeVisible({ timeout: UI_MS });
+  await shot(page, "first-launch-machines");
+  await page.getByTestId("onboarding-skip").click();
+
+  // Projects: the repo found in ~/Developer (its origin shown as host/owner/repo) is added with one
+  // click; another through the folder picker (stubbed); both listed as added.
   await atStep(page, "project");
-  await expect(page.getByTestId("onboarding-project-none")).toBeVisible();
+  const found = page.locator(`[data-testid="onboarding-repo-row"][data-path="${foundRepo}"]`);
+  await expect(found).toBeVisible({ timeout: UI_MS });
+  await expect(found).toContainText("github.com/acme/found-api");
+  await found.getByTestId("onboarding-repo-add").click();
+  await expect(page.locator(`[data-testid="onboarding-project-row"][data-path="${foundRepo}"]`)).toBeVisible({ timeout: UI_MS });
   const repo = repoOf(tr);
   await stubFolderDialog(first.app, repo);
   await page.getByTestId("onboarding-project-add").click();
-  await expect(page.getByTestId("onboarding-project-row")).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-project-row")).toHaveCount(2, { timeout: UI_MS });
   await shot(page, "first-launch-project");
   const stored = await storedOnboarding(page, (o) => o.step === "project");
   expect(stored.finished).toEqual(["welcome"]);
@@ -204,7 +227,7 @@ test("onboarding-sign-in-fake-worker", async () => {
   await panel.getByTestId("settings-run-setup").click();
   await atStep(page, "welcome");
   expect(await stepIds(page)).toEqual(STEPS_WITH_WORKER);
-  for (const step of ["agents", "project", "sign-in"]) {
+  for (const step of ["agents", "machines", "project", "sign-in"]) {
     await page.getByTestId("onboarding-continue").click();
     await atStep(page, step);
   }
@@ -240,7 +263,7 @@ test("onboarding-sign-in-fake-worker", async () => {
   await page.getByTestId("onboarding-continue").click();
   await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
   const done = await storedOnboarding(page, (o) => o.status === "done");
-  expect(done.finished).toEqual(["welcome", "agents", "project", "sign-in", "phone"]);
+  expect(done.finished).toEqual(["welcome", "agents", "machines", "project", "sign-in", "phone"]);
 });
 
 /** The colour of `el`'s text and of the nearest ancestor with a fill, as RGB (a canvas resolves `color-mix`). */
@@ -294,7 +317,7 @@ test("onboarding-every-theme", async () => {
       frame.getByRole("heading").first(),
       frame.locator('[data-slot="dialog-description"]'),
       frame.locator('[aria-current="step"] span').last(),
-      // A step's first row; the project step on a fresh home has none, only its "No project yet" note.
+      // A step's first row; the projects step on a fresh home has none, only its "none found" note.
       frame.locator('[data-slot="list-item"], [data-testid="onboarding-project-none"]').first(),
     ];
     for (const theme of DS_THEMES) {
