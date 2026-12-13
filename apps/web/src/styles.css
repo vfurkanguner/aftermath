@@ -1309,6 +1309,13 @@
   color: transparent;
   padding-bottom: 2px;
 }
+
+/* Docs (UI v2, docs/design/ui-v2/Docs.dc.html): a page's title, larger than the UI type scale. */
+.docs-page-title {
+  font-size: 30px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
 /* Usage v2: the screen title and the spend figure (sizes above the UI scale). */
 .usage-title {
   font-size: 20px;
