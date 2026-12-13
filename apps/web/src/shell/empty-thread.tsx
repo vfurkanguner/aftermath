@@ -94,12 +94,12 @@ export function EmptyThread() {
       data-testid="empty-thread"
       className="relative isolate flex h-full min-h-0 w-full flex-1 flex-col items-center overflow-x-hidden overflow-y-auto px-10 pt-6 pb-10"
     >
-      <div className="flex w-full max-w-[720px] flex-col items-center">
+      <div className="flex w-full max-w-180 flex-col items-center">
         <div className="relative flex w-full flex-col items-center pt-9 text-center">
-          <div aria-hidden="true" data-testid="home-dots" className="home-dots pointer-events-none absolute -top-10 -right-[220px] -left-[220px] h-[440px]" />
-          <div aria-hidden="true" data-testid="home-glow" className="home-glow pointer-events-none absolute -top-[120px] h-[360px] w-[620px] max-w-[100vw]" />
-          <div data-testid="empty-thread-illustration" className="home-tile relative flex size-[84px] shrink-0 items-center justify-center rounded-[24px]">
-            <AftermathMark gradient className="h-8 w-[46px]" />
+          <div aria-hidden="true" data-testid="home-dots" className="home-dots pointer-events-none absolute -top-10 -right-55 -left-55 h-110" />
+          <div aria-hidden="true" data-testid="home-glow" className="home-glow pointer-events-none absolute -top-30 h-90 w-155 max-w-[100vw]" />
+          <div data-testid="empty-thread-illustration" className="home-tile relative flex size-21 shrink-0 items-center justify-center rounded-3xl">
+            <AftermathMark gradient className="h-8 w-11.5" />
           </div>
           {pillLead === undefined ? null : (
             <button
@@ -110,7 +110,7 @@ export function EmptyThread() {
                 const next = nextNeedsYou(waiting, null);
                 if (next !== undefined) openThread(next.id, next.projectId);
               }}
-              className="home-pill relative mt-7 inline-flex h-[26px] items-center gap-2 rounded-full pr-3 pl-2.5 text-ui-sm text-text-muted tabular-nums focus-visible:outline-2 focus-visible:outline-tint disabled:cursor-default"
+              className="home-pill relative mt-7 inline-flex h-6.5 items-center gap-2 rounded-full pr-3 pl-2.5 text-ui-sm text-text-muted tabular-nums focus-visible:outline-2 focus-visible:outline-tint disabled:cursor-default"
             >
               <span aria-hidden="true" className="home-pill-dot size-1.5 shrink-0 rounded-full" />
               <span className="text-text">{pillLead}</span>
@@ -122,8 +122,8 @@ export function EmptyThread() {
               ))}
             </button>
           )}
-          <h2 className="home-title relative mt-[18px] text-[48px] leading-[54px] font-semibold tracking-[-0.035em]">{TITLE}</h2>
-          <p className="relative mt-3 text-ui-lg leading-[22px] text-text-muted">{SUBTITLE}</p>
+          <h2 className="home-title relative mt-4.5 font-semibold">{TITLE}</h2>
+          <p className="relative mt-3 text-ui-lg leading-5.5 text-text-muted">{SUBTITLE}</p>
           {hasProjects ? null : (
             <div className="relative mt-5 flex flex-col items-center gap-3">
               <p className="text-ui-base text-text-muted">{NO_PROJECT_LINE}</p>
@@ -218,7 +218,7 @@ export function EmptyThread() {
                 type="button"
                 data-testid="home-terminal"
                 onClick={openFromTerminal}
-                className="mt-1 flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-tint"
+                className="mt-1 flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-tint"
               >
                 <Icon name="fromTerminal" size="sm" className="text-text-muted" />
                 <span className="min-w-0 flex-1 truncate text-ui-base text-text">{terminal}</span>
