@@ -124,10 +124,13 @@ test("ui-9-empty-states-every-theme", async () => {
   test.setTimeout(240_000);
   const { page, app } = await launchTracked(tr10, homeOf(tr10));
 
-  // No project, no chat: the no-chats illustration, the question, a line and the button.
+  // No project, no chat: Home v2's glass Aftermath tile, the question, a line and the button.
   const thread = page.getByTestId("empty-thread");
   await expect(thread).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(thread.getByTestId("empty-thread-illustration"), "emptyChats", [128, 96]);
+  await expect(thread.getByTestId("empty-thread-illustration").locator("svg")).toBeVisible();
+  // Nothing runs and no session waits in a fresh home: no status pill, no recent cards.
+  await expect(thread.getByTestId("home-status")).toHaveCount(0);
+  await expect(thread.getByTestId("home-recent")).toHaveCount(0);
   const action = thread.getByTestId("empty-thread-action");
   await expect(action).toHaveRole("button");
   await expect(action).toHaveText("Add a project");
