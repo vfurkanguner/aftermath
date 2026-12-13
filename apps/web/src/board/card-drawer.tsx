@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmen
 import { useAccounts } from "@/data/accounts";
 import { addCardComment, mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
 import { useAgents, useProject } from "@/data/store";
-import { AgentOwner, AgentRows } from "./card-drawer/agent-section";
+import { AgentOwner, AgentRows, agentForOwner } from "./card-drawer/agent-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { DetailList, DetailRow } from "./card-drawer/detail-row";
@@ -339,10 +339,10 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             ) : null}
           </TabsContent>
 
-          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
+          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
             {/* Nothing until the detail is read: a reviewed card never flashes "No review yet". */}
             {detail === null ? null : detail.review !== null && live !== undefined ? (
-              <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} />
+              <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} reviewer={agentForOwner(live, agents, accounts)} />
             ) : (
               <EmptyState icon="review" title={COPY.noReview} description={COPY.noReviewHint} />
             )}

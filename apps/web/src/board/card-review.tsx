@@ -9,24 +9,26 @@ import {
   type ReviewSeverity,
   ROUNDS_EXHAUSTED_COPY,
 } from "@aftermath/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { Meter } from "@/components/ui/progress";
-import { StatusBadge, type StatusTone } from "@/components/ui/status";
-import { openCardThread } from "@/data/board";
+import type { StatusTone } from "@/components/ui/status";
+import { Switch } from "@/components/ui/switch";
+import { getBoardSettings, openCardThread, setPipelineSettings } from "@/data/board";
+import { useNow } from "@/lib/use-now";
 import { openInEditorLater } from "@/side/editor/open-later";
 import { cn } from "@/lib/utils";
-import { groupBySeverity, type IndexedFinding } from "./review-groups";
+import { DrawerSection } from "./card-drawer/drawer-section";
+import { relativeTime } from "./card-drawer/history-sections";
+import { bySeverity, type IndexedFinding, type PreviousRow, previousRows, previousTally, reviewRound, severityTally } from "./review-groups";
 
 /*
- * The card drawer's Review tab (pipeline; UI 5 layout): the newest review run's verdict, its
- * summary, its findings grouped by severity (each a card: a severity mark, where, the text, and
- * whether it is new or still not fixed), how the previous round's findings were checked (folded),
- * the error of a review that ended without a verdict, and the way into the reviewer's own chat.
- * Everything the reviewer wrote (summary, file, finding text) is agent output: it is shown as
- * plain text only (no markdown, no HTML, nothing that links or loads).
+ * The card drawer's Review tab (UI v2 `CardDrawer` tab="review"): the newest review run's verdict
+ * in a box (its round, who reviewed it and when, the way into the reviewer's own chat, its
+ * summary), its findings in one list, most severe first (a severity chip, the text, where), the
+ * previous round's findings as this review checked them (fixed ones struck through), and the
+ * Automatic rounds switch. Everything the reviewer wrote (summary, file, finding text, note) is
+ * agent output: it is shown as plain text only (no markdown, no HTML, nothing that links or loads).
  */
 
 const COPY = {
@@ -35,47 +37,55 @@ const COPY = {
   error: "Review error",
   reviewing: "Reviewing…",
   openThread: "Open review thread",
+  findings: "Findings",
   previous: "Previous round",
-  finding: "Finding",
+  finding: (n: number) => `Finding ${n}`,
   rounds: "Automatic rounds",
+  roundsHint: (max: number) => `The agent fixes findings and asks for review again, up to ${max} round${max === 1 ? "" : "s"}`,
+  roundsTitle: "Run the pipeline automatically, on every project",
+  roundsFailed: "Couldn't change automatic rounds.",
+  round: (n: number, max: number) => `Round ${n} of ${max}`,
+  reviewedBy: (who: string) => `reviewed by ${who}`,
   older: "older code",
   openDiff: (loc: string) => `Open the diff (${loc})`,
+  openFile: (loc: string) => `Open ${loc} in the Editor`,
 } as const;
 
-/** "Needs you": a finding's state across rounds, beside its severity. */
+/** "Needs you": a finding's state across rounds, beside where it is. */
 export const ROUND_COPY: Record<FindingRound, string> = {
   new: "new",
   "not-fixed": "still not fixed",
 };
 
-/** Review convergence: how an anchored re-review checked each finding of the last `changes` verdict. */
+/** Review convergence: how this re-review checked a previous finding it did not close. */
 const STATUS_COPY: Record<PreviousFindingStatus, string> = {
   fixed: "fixed",
   "not-fixed": "not fixed (still open)",
   "no-longer-applies": "no longer applies",
 };
-const STATUS_VIEW: Record<PreviousFindingStatus, { readonly icon: IconName; readonly tone: string }> = {
-  fixed: { icon: "check", tone: "text-status-success" },
-  "not-fixed": { icon: "warning", tone: "text-status-warning" },
-  "no-longer-applies": { icon: "minus", tone: "text-text-muted" },
+
+/** Each severity's chip (UI v2): blocker and major in danger, minor warns, a nit is quiet. */
+export const SEVERITY_VIEW: Readonly<Record<ReviewSeverity, { readonly label: string; readonly tone: StatusTone }>> = {
+  blocker: { label: "Blocker", tone: "danger" },
+  major: { label: "Major", tone: "danger" },
+  minor: { label: "Minor", tone: "warning" },
+  nit: { label: "Nit", tone: "neutral" },
 };
 
-/** Each severity's mark and colour, most severe first. */
-export const SEVERITY_VIEW: Readonly<Record<ReviewSeverity, { readonly label: string; readonly icon: IconName; readonly tone: StatusTone }>> = {
-  blocker: { label: "Blocker", icon: "danger", tone: "danger" },
-  major: { label: "Major", icon: "warning", tone: "warning" },
-  minor: { label: "Minor", icon: "info", tone: "info" },
-  nit: { label: "Nit", icon: "dot", tone: "neutral" },
+/** A status tone's quiet fill and its text, for the severity chip and the verdict's tile. */
+const TONE_FILL: Readonly<Record<StatusTone, string>> = {
+  danger: "bg-status-danger-bg text-status-danger",
+  warning: "bg-status-warning-bg text-status-warning",
+  info: "bg-status-info-bg text-status-info",
+  neutral: "bg-status-neutral-bg text-status-neutral",
+  success: "bg-status-success-bg text-status-success",
+  running: "bg-status-running-bg text-status-running",
+  waiting: "bg-status-waiting-bg text-status-waiting",
 };
-const SEVERITY_TEXT: Readonly<Record<StatusTone, string>> = {
-  danger: "text-status-danger",
-  warning: "text-status-warning",
-  info: "text-status-info",
-  neutral: "text-status-neutral",
-  success: "text-status-success",
-  running: "text-status-running",
-  waiting: "text-status-waiting",
-};
+
+/** One list box: rows on the surface, a hairline between them. */
+const LIST = "flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface";
+const ROW = "flex min-w-0 gap-2.5 px-3.5 py-3";
 
 const location = (finding: ReviewFinding): string | null =>
   finding.file === undefined ? null : finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
@@ -83,221 +93,301 @@ const location = (finding: ReviewFinding): string | null =>
 type Shown = "approve" | "changes" | "error" | "reviewing";
 const SHOWN_VIEW: Readonly<Record<Shown, { readonly label: string; readonly tone: StatusTone; readonly icon: IconName }>> = {
   approve: { label: COPY.approve, tone: "success", icon: "approve" },
-  changes: { label: COPY.changes, tone: "warning", icon: "edit" },
+  changes: { label: COPY.changes, tone: "warning", icon: "warning" },
   error: { label: COPY.error, tone: "danger", icon: "error" },
   reviewing: { label: COPY.reviewing, tone: "running", icon: "review" },
 };
 
-type Indexed = IndexedFinding;
-
-function FindingCard({ item, threadId, projectId }: { item: Indexed; threadId: string | null; projectId: string }) {
-  const { finding, round } = item;
-  const view = SEVERITY_VIEW[finding.severity];
-  const loc = location(finding);
+function SeverityChip({ severity, quiet = false }: { severity: ReviewSeverity; quiet?: boolean }) {
+  const view = SEVERITY_VIEW[severity];
   return (
-    <Card
-      data-testid="drawer-review-finding"
-      data-severity={finding.severity}
-      data-round={round}
-      className="flex-row gap-3 px-3 py-3"
+    <span
+      data-testid="drawer-review-severity"
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center rounded-md px-1.75 text-ui-xs font-semibold",
+        TONE_FILL[quiet ? "neutral" : view.tone],
+      )}
     >
-      <Icon
-        name={view.icon}
-        size="md"
-        weight={finding.severity === "nit" ? "regular" : "fill"}
-        className={cn("mt-0.5 shrink-0", SEVERITY_TEXT[view.tone])}
-        label={view.label}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge tone={view.tone}>{view.label}</StatusBadge>
-          <StatusBadge data-testid="drawer-review-finding-round" tone={round === "not-fixed" ? "warning" : "info"}>
-            {ROUND_COPY[round]}
-          </StatusBadge>
-          {finding.origin === "older" ? <StatusBadge tone="neutral">{COPY.older}</StatusBadge> : null}
-          <span className="ml-auto text-ui-sm text-text-muted tabular-nums">{`#${item.n}`}</span>
-        </div>
-        {loc !== null ? (
-          threadId !== null ? (
-            <button
-              type="button"
-              data-testid="drawer-review-finding-loc"
-              title={finding.file !== undefined ? `Open ${loc} in the Editor` : COPY.openDiff(loc)}
-              onClick={() => {
-                openCardThread(threadId, projectId);
-                // The card's chat (its worktree) opens the file in its Editor tab, at the line; a
-                // file the change deleted is not there, so the chat shows the review diff instead.
-                if (finding.file !== undefined) {
-                  openInEditorLater({ threadId, path: finding.file, line: finding.line ?? null, onMissing: () => openCardThread(threadId, projectId, { review: true }) });
-                }
-              }}
-              className="min-h-6 w-fit max-w-full rounded-md border border-border bg-surface-2 px-2 py-0.5 text-left font-mono text-ui-sm break-all text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              {loc}
-            </button>
-          ) : (
-            <span
-              data-testid="drawer-review-finding-loc"
-              className="w-fit max-w-full rounded-md border border-border bg-surface-2 px-2 py-0.5 font-mono text-ui-sm break-all text-text"
-            >
-              {loc}
-            </span>
-          )
-        ) : null}
-        <p
-          data-testid="drawer-review-finding-text"
-          className="max-w-[72ch] text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text"
-        >
+      {view.label}
+    </span>
+  );
+}
+
+/** Where a finding is: opens the file at its line in the card's chat (its worktree) when it has one. */
+function FindingLocation({ finding, threadId, projectId }: { finding: ReviewFinding; threadId: string | null; projectId: string }) {
+  const loc = location(finding);
+  if (loc === null) return null;
+  const text = "min-w-0 font-mono text-ui-xs break-all text-text-muted";
+  if (threadId === null) {
+    return (
+      <span data-testid="drawer-review-finding-loc" className={text}>
+        {loc}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="drawer-review-finding-loc"
+      title={finding.file !== undefined ? COPY.openFile(loc) : COPY.openDiff(loc)}
+      onClick={() => {
+        openCardThread(threadId, projectId);
+        // The card's chat opens the file in its Editor tab, at the line; a file the change deleted
+        // is not there, so the chat shows the review diff instead.
+        if (finding.file !== undefined) {
+          openInEditorLater({ threadId, path: finding.file, line: finding.line ?? null, onMissing: () => openCardThread(threadId, projectId, { review: true }) });
+        }
+      }}
+      className={cn(
+        text,
+        "-my-1 inline-flex min-h-6 w-fit max-w-full items-center rounded-sm text-left hover:text-text hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+      )}
+    >
+      {loc}
+    </button>
+  );
+}
+
+function FindingRow({
+  item,
+  showRound,
+  threadId,
+  projectId,
+}: {
+  item: IndexedFinding;
+  showRound: boolean;
+  threadId: string | null;
+  projectId: string;
+}) {
+  const { finding, round } = item;
+  return (
+    <li data-testid="drawer-review-finding" data-severity={finding.severity} data-round={round} data-n={item.n} className={ROW}>
+      <SeverityChip severity={finding.severity} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p data-testid="drawer-review-finding-text" className="text-ui-base leading-[19px] break-words whitespace-pre-wrap text-text">
           {finding.text}
         </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs text-text-muted">
+          <FindingLocation finding={finding} threadId={threadId} projectId={projectId} />
+          {showRound ? (
+            <span data-testid="drawer-review-finding-round" className={round === "not-fixed" ? "font-medium text-status-warning" : undefined}>
+              {ROUND_COPY[round]}
+            </span>
+          ) : null}
+          {finding.origin === "older" ? <span>{COPY.older}</span> : null}
+        </div>
       </div>
-    </Card>
+    </li>
+  );
+}
+
+function PreviousCheck({ row }: { row: PreviousRow }) {
+  const { check, finding } = row;
+  const closed = check.status !== "not-fixed";
+  const loc = finding !== null ? location(finding) : null;
+  return (
+    <li data-testid="drawer-review-previous-check" data-status={check.status} className={ROW}>
+      {finding !== null ? <SeverityChip severity={finding.severity} quiet /> : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p
+          data-testid="drawer-review-previous-text"
+          className={cn("text-ui-base leading-[19px] break-words whitespace-pre-wrap", closed ? "text-text-muted line-through" : "text-text")}
+        >
+          <span className="sr-only">{`${STATUS_COPY[check.status]}: `}</span>
+          {finding !== null ? finding.text : COPY.finding(check.finding)}
+        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs text-text-muted">
+          {loc !== null ? <span className="min-w-0 font-mono break-all">{loc}</span> : null}
+          {check.status !== "fixed" || finding === null ? (
+            <span data-testid="drawer-review-previous-status" className={check.status === "not-fixed" ? "font-medium text-status-warning" : undefined}>
+              {STATUS_COPY[check.status]}
+            </span>
+          ) : null}
+          {check.note !== undefined ? <span className="min-w-0 break-words">{check.note}</span> : null}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * "Automatic rounds" (UI v2): the pipeline's switch, "Run the pipeline automatically" (one setting
+ * across every project), read when the tab mounts; off while it is being read or saved.
+ */
+function AutoRoundsRow({ max }: { max: number }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void getBoardSettings().then((s) => {
+      if (live && s !== null) setOn(s.autoPipeline);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const change = (next: boolean) => {
+    setBusy(true);
+    setError(null);
+    setOn(next);
+    void setPipelineSettings({ autoPipeline: next }).then((r) => {
+      setBusy(false);
+      if (r.ok) setOn(r.settings.autoPipeline);
+      else {
+        setOn(!next);
+        setError(COPY.roundsFailed);
+      }
+    });
+  };
+  return (
+    <div data-testid="drawer-review-auto" className="flex items-center gap-4" title={COPY.roundsTitle}>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.75">
+        <span id="drawer-review-auto-label" className="text-ui-base text-text">
+          {COPY.rounds}
+        </span>
+        <span className="text-ui-sm text-text-muted">{COPY.roundsHint(max)}</span>
+        {error !== null ? (
+          <span role="alert" className="text-ui-sm text-status-danger">
+            {error}
+          </span>
+        ) : null}
+      </div>
+      <Switch
+        data-testid="drawer-review-auto-switch"
+        aria-labelledby="drawer-review-auto-label"
+        checked={on ?? false}
+        disabled={on === null || busy}
+        onCheckedChange={change}
+      />
+    </div>
   );
 }
 
 /**
  * Shown when the card has a review run. `card`: the live card (its badge says whether a review is
- * running or exhausted its rounds; its chat opens the diff).
+ * running or exhausted its rounds; its chat opens the files). `reviewer`: who reviewed it
+ * ("Claude for Furkan": a review runs on the card's agent and account); null: not said.
  */
 export function CardReview({
   card,
   review,
   projectId,
   rounds = null,
+  reviewer = null,
 }: {
   card: BoardCard;
   review: CardReviewData;
   projectId: string;
-  /** Automatic rounds used and the limit (`2/3`); null: not shown. */
+  /** Automatic rounds used and the limit; null: no round, no switch. */
   rounds?: { readonly used: number; readonly max: number } | null;
+  reviewer?: string | null;
 }) {
-  const [previousOpen, setPreviousOpen] = useState(false);
   const report = review.report;
   const active = review.state === "pending" || review.state === "queued" || review.state === "running";
   const shown: Shown = report !== null ? report.verdict : active ? "reviewing" : "error";
   const view = SHOWN_VIEW[shown];
   const exhausted = card.badge === "rounds-exhausted";
-  const groups = report === null ? [] : groupBySeverity(report.findings, findingRounds(report));
+  const findings = report === null ? [] : bySeverity(report.findings, findingRounds(report));
   const previous = report?.previous ?? [];
+  const prevRows = previousRows(previous, review.previousFindings);
+  const now = useNow(review.endedAt !== null);
+  const round = rounds !== null ? COPY.round(reviewRound(report?.verdict ?? null, rounds.used, rounds.max), rounds.max) : null;
+  const rest = [
+    reviewer !== null ? COPY.reviewedBy(reviewer) : null,
+    review.endedAt !== null ? relativeTime(review.endedAt, now) : null,
+  ].filter((s): s is string => s !== null);
   return (
-    <section data-testid="drawer-review" data-verdict={report?.verdict ?? shown} aria-label="Review" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <StatusBadge tone={view.tone} className="h-6 px-2.5 text-ui-sm [&_svg]:size-icon-sm">
-          <Icon name={view.icon} size="sm" aria-hidden="true" />
-          <span data-testid="drawer-review-result">{view.label}</span>
-        </StatusBadge>
-        {review.threadId !== null ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="drawer-review-open-thread"
-            className="ml-auto"
-            onClick={() => {
-              if (review.threadId !== null) openCardThread(review.threadId, projectId);
-            }}
+    <section data-testid="drawer-review" data-verdict={report?.verdict ?? shown} aria-label="Review" className="flex flex-col gap-6">
+      <div data-testid="drawer-review-verdict" className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5">
+        <div className="flex items-center gap-3">
+          <span className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-lg", TONE_FILL[view.tone])} aria-hidden="true">
+            <Icon name={view.icon} size="md" weight="fill" />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.75">
+            <span data-testid="drawer-review-result" className="text-ui-md font-semibold text-text">
+              {view.label}
+            </span>
+            {round !== null || rest.length > 0 ? (
+              <span data-testid="drawer-review-sub" className="text-ui-sm text-text-muted">
+                {round !== null ? (
+                  <span data-testid="drawer-review-rounds" className="tabular-nums">
+                    {round}
+                  </span>
+                ) : null}
+                {(round !== null ? ["", ...rest] : rest).join(" · ")}
+              </span>
+            ) : null}
+          </div>
+          {review.threadId !== null ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="drawer-review-open-thread"
+              className="shrink-0"
+              onClick={() => {
+                if (review.threadId !== null) openCardThread(review.threadId, projectId);
+              }}
+            >
+              {COPY.openThread}
+            </Button>
+          ) : null}
+        </div>
+        {report !== null && report.summary.trim() !== "" ? (
+          <p data-testid="drawer-review-summary" className="text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text">
+            {report.summary}
+          </p>
+        ) : null}
+        {exhausted ? (
+          <p
+            data-testid="drawer-review-exhausted"
+            className="flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-bg px-3 py-2 text-ui-base text-text"
           >
-            <Icon name="chat" size="sm" aria-hidden="true" />
-            {COPY.openThread}
-          </Button>
+            <Icon name="warning" size="sm" className="mt-0.5 shrink-0 text-status-warning" aria-hidden="true" />
+            <span>{ROUNDS_EXHAUSTED_COPY}</span>
+          </p>
+        ) : null}
+        {report === null && !active ? (
+          <p
+            data-testid="drawer-review-error"
+            className="flex items-start gap-2 rounded-lg border border-status-danger-border bg-status-danger-bg px-3 py-2 text-ui-base break-words text-text"
+          >
+            <Icon name="error" size="sm" className="mt-0.5 shrink-0 text-status-danger" aria-hidden="true" />
+            <span className="min-w-0">{review.error ?? REVIEW_NO_VERDICT_COPY}</span>
+          </p>
         ) : null}
       </div>
-      {rounds !== null && rounds.used > 0 ? (
-        <div className="flex items-center gap-3">
-          <span data-testid="drawer-review-rounds" className="shrink-0 text-ui-base text-text tabular-nums">
-            {`${COPY.rounds} ${rounds.used}/${rounds.max}`}
-          </span>
-          <Meter
-            value={Math.min(rounds.used, rounds.max)}
-            max={Math.max(rounds.max, 1)}
-            tone={rounds.used >= rounds.max ? "warning" : "info"}
-            aria-label={COPY.rounds}
-            valueText={`${rounds.used} of ${rounds.max}`}
-            className="max-w-40"
-          />
-        </div>
-      ) : null}
-      {exhausted ? (
-        <p
-          data-testid="drawer-review-exhausted"
-          className="flex items-start gap-2 rounded-lg border border-status-warning-border bg-status-warning-bg px-3 py-2 text-ui-base text-text"
+
+      {findings.length > 0 && report !== null ? (
+        <DrawerSection
+          title={COPY.findings}
+          data-testid="drawer-review-findings"
+          action={<span data-testid="drawer-review-tally" className="text-ui-sm text-text-muted">{severityTally(report.findings)}</span>}
         >
-          <Icon name="warning" size="sm" className="mt-0.5 shrink-0 text-status-warning" aria-hidden="true" />
-          <span>{ROUNDS_EXHAUSTED_COPY}</span>
-        </p>
-      ) : null}
-      {report !== null ? (
-        <p
-          data-testid="drawer-review-summary"
-          className="max-w-[72ch] text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text"
-        >
-          {report.summary}
-        </p>
-      ) : null}
-      {report === null && !active ? (
-        <p
-          data-testid="drawer-review-error"
-          className="flex items-start gap-2 rounded-lg border border-status-danger-border bg-status-danger-bg px-3 py-2 text-ui-base break-words text-text"
-        >
-          <Icon name="error" size="sm" className="mt-0.5 shrink-0 text-status-danger" aria-hidden="true" />
-          <span className="min-w-0">{review.error ?? REVIEW_NO_VERDICT_COPY}</span>
-        </p>
-      ) : null}
-      {groups.length > 0 ? (
-        <div data-testid="drawer-review-findings" className="flex flex-col gap-4">
-          {groups.map((group) => {
-            const sv = SEVERITY_VIEW[group.severity];
-            return (
-              <section key={group.severity} aria-label={sv.label} data-testid="drawer-review-group" data-severity={group.severity} className="flex flex-col gap-2">
-                <h4 className={cn("inline-flex items-center gap-1.5 text-ui-sm font-semibold", SEVERITY_TEXT[sv.tone])}>
-                  <Icon name={sv.icon} size="sm" aria-hidden="true" />
-                  {`${sv.label} · ${group.items.length}`}
-                </h4>
-                <ol className="flex flex-col gap-2">
-                  {group.items.map((item) => (
-                    <li key={item.n}>
-                      <FindingCard item={item} threadId={card.threadId} projectId={projectId} />
-                    </li>
-                  ))}
-                </ol>
-              </section>
-            );
-          })}
-        </div>
-      ) : null}
-      {previous.length > 0 ? (
-        <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            data-testid="drawer-review-previous-toggle"
-            aria-expanded={previousOpen}
-            onClick={() => setPreviousOpen((v) => !v)}
-            className="inline-flex w-fit items-center gap-1.5 rounded-md px-1 py-1 text-ui-base font-medium text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-          >
-            <Icon name={previousOpen ? "chevronDown" : "chevronRight"} size="sm" className="text-text-muted" aria-hidden="true" />
-            {`${COPY.previous} · ${previous.length}`}
-          </button>
-          <ul data-testid="drawer-review-previous" hidden={!previousOpen} className="flex flex-col gap-1.5 pl-1">
-            {previous.map((check) => {
-              const sv = STATUS_VIEW[check.status];
-              return (
-                <li
-                  key={check.finding}
-                  data-testid="drawer-review-previous-check"
-                  data-status={check.status}
-                  className="flex items-start gap-2 text-ui-base break-words text-text"
-                >
-                  <Icon name={sv.icon} size="sm" className={cn("mt-0.5 shrink-0", sv.tone)} aria-hidden="true" />
-                  <span className="min-w-0 max-w-[72ch]">
-                    {COPY.finding} {check.finding}: {STATUS_COPY[check.status]}
-                    {check.note !== undefined ? <span className="text-text-muted"> — {check.note}</span> : null}
-                  </span>
-                </li>
-              );
-            })}
+          <ul className={LIST}>
+            {findings.map((item) => (
+              <FindingRow key={item.n} item={item} showRound={previous.length > 0} threadId={card.threadId} projectId={projectId} />
+            ))}
           </ul>
-        </div>
+        </DrawerSection>
       ) : null}
+
+      {prevRows.length > 0 ? (
+        <DrawerSection
+          title={COPY.previous}
+          data-testid="drawer-review-previous"
+          action={<span data-testid="drawer-review-previous-tally" className="text-ui-sm text-text-muted">{previousTally(previous)}</span>}
+        >
+          <ul className={LIST}>
+            {prevRows.map((row) => (
+              <PreviousCheck key={row.check.finding} row={row} />
+            ))}
+          </ul>
+        </DrawerSection>
+      ) : null}
+
+      {rounds !== null ? <AutoRoundsRow max={rounds.max} /> : null}
     </section>
   );
 }

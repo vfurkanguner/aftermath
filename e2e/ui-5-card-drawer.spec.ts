@@ -140,12 +140,15 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(e.page.getByTestId("drawer-more-menu")).toHaveCount(0);
   await expect(drawer, "Escape closed the menu, not the drawer").toBeVisible();
 
-  // Findings: most severe first, each a card with its severity; the long path and text stay inside.
-  const groups = drawer.getByTestId("drawer-review-group");
-  await expect(groups).toHaveCount(4);
-  expect(await groups.evaluateAll((els) => els.map((el) => el.getAttribute("data-severity")))).toEqual(["blocker", "major", "minor", "nit"]);
+  // UI v2: the verdict with its round, then the findings in one list, most severe first, each with
+  // its severity chip; the long path and text stay inside.
+  await expect(drawer.getByTestId("drawer-review-result")).toHaveText("Changes requested");
+  await expect(drawer.getByTestId("drawer-review-rounds")).toHaveText("Round 3 of 3");
+  await expect(drawer.getByTestId("drawer-review-tally")).toHaveText("2 blocker · 1 major · 1 minor · 1 nit");
   const findings = drawer.getByTestId("drawer-review-finding");
   await expect(findings).toHaveCount(5);
+  expect(await findings.evaluateAll((els) => els.map((el) => el.getAttribute("data-severity")))).toEqual(["blocker", "blocker", "major", "minor", "nit"]);
+  await expect(findings.nth(2).getByTestId("drawer-review-severity")).toHaveText("Major");
   await expect(findings.nth(0).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-A");
   await expect(findings.nth(1).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-B");
   await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText(`${LONG_PATH}:1204`);
@@ -153,11 +156,16 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expectNoSidewaysOverflow(drawer, findings, "long findings");
   const fontPx = await findings.nth(0).getByTestId("drawer-review-finding-text").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
   expect(fontPx, "finding text at the 13 px base").toBeGreaterThanOrEqual(13);
-  // The previous round is folded until asked for.
-  await expect(drawer.getByTestId("drawer-review-previous")).toBeHidden();
-  await drawer.getByTestId("drawer-review-previous-toggle").click();
-  await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
-  await expect(drawer.getByTestId("drawer-review-previous-check").first()).toBeVisible();
+  // The previous round, as this review checked it: its tally, then each check (no earlier verdict
+  // is stored here, so each is named by its number).
+  await expect(drawer.getByTestId("drawer-review-previous-tally")).toHaveText("1 fixed · 1 not fixed");
+  const checks = drawer.getByTestId("drawer-review-previous-check");
+  await expect(checks).toHaveCount(2);
+  await expect(checks.first()).toBeVisible();
+  await expect(checks.first().getByTestId("drawer-review-previous-text")).toContainText("Finding 1");
+  await expect(checks.nth(1)).toContainText("still rounds per line");
+  // Automatic rounds: the pipeline's switch, once the setting is read.
+  await expect(drawer.getByTestId("drawer-review-auto-switch")).toBeEnabled();
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
   // Activity: a timeline, oldest first; the long line wraps inside the drawer.

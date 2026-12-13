@@ -259,9 +259,13 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   const checks = after.getByTestId("drawer-review").getByTestId("drawer-review-previous-check");
   await expect(checks).toHaveCount(2, { timeout: UI_MS });
   await expect(checks.nth(0)).toHaveAttribute("data-status", "fixed");
-  await expect(checks.nth(0)).toContainText("Finding 1: fixed");
+  // UI v2: each check names its finding (the anchor's, by number); a fixed one is struck through.
+  expect(d.review?.previousFindings?.map((f) => f.text)).toEqual(["ANCHOR-MAJOR: a is never read", "ANCHOR-MINOR: the name is vague"]);
+  await expect(checks.nth(0).getByTestId("drawer-review-previous-text")).toContainText("ANCHOR-MAJOR: a is never read");
+  await expect(checks.nth(0).getByTestId("drawer-review-previous-text")).toHaveCSS("text-decoration-line", "line-through");
   await expect(checks.nth(1)).toHaveAttribute("data-status", "not-fixed");
-  await expect(checks.nth(1)).toContainText("Finding 2: not fixed (still open)");
+  await expect(checks.nth(1).getByTestId("drawer-review-previous-text")).toContainText("ANCHOR-MINOR: the name is vague");
+  await expect(checks.nth(1).getByTestId("drawer-review-previous-status")).toHaveText("not fixed (still open)");
   await screenshot(e.page, "converge-carried-anchored-unchanged-skip", "approved-follow-up");
   evidence("converge-carried-anchored-unchanged-skip", {
     cardId: c.id,
