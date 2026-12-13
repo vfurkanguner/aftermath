@@ -94,6 +94,7 @@ import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing, ThreadHub } from "../chat/hub.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
 import * as Cards from "../db/cards.js";
 import * as CardMetrics from "../db/card-metrics.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -112,10 +113,14 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
-import { syncGoalFollowUp } from "./follow-ups.js";
+import { isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
+import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
 import { cardRiskOfRow } from "./risk-policy.js";
 import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+
+/** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
+const ANCHOR_LOOKBACK = 20;
 
 /** `BoardCard.risk`: present once the card's level was read or raised. */
 const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?: CardRisk } => {
@@ -520,6 +525,10 @@ export const boardServiceLayer = (
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
+        ...(badge === "queued" && live !== undefined && live.kind === "test" && live.phase === "queued"
+          ? // Whole minutes: a board read does not change the card every millisecond.
+            { testQueuedMs: Math.max(0, Math.floor((nowMs - (Date.parse(live.requestedAt) || nowMs)) / 60_000) * 60_000) }
+          : {}),
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
@@ -875,6 +884,34 @@ export const boardServiceLayer = (
         yield* engine.changed(card.value.projectId);
       }).pipe(Effect.catch(() => Effect.void));
 
+    /**
+     * The card's newest review run for its drawer. A re-review that checked previous findings
+     * (`report.previous`) also carries them (`previousFindings`): the verdict it anchored on (the
+     * one before it, past reuses of it: `anchorVerdictOf`), read as the re-review's anchor was
+     * (`reviewAnchorOf`), so the drawer's numbers match the checks.
+     */
+    const reviewOf = (card: CardRow) =>
+      Effect.gen(function* () {
+        const latest = yield* CardRuns.latestReview(card.id).pipe(withDb);
+        if (Option.isNone(latest)) return null;
+        const { run, report } = latest.value;
+        const shown = Option.getOrNull(report);
+        const base: NonNullable<CardDetail["review"]> = {
+          runId: run.id,
+          state: run.state,
+          threadId: run.threadId,
+          report: shown,
+          error: run.error,
+          endedAt: run.endedAt,
+        };
+        if (shown === null || (shown.previous ?? []).length === 0) return base;
+        // Skipping reuses of the shown verdict (a review skipped on unchanged content copies it).
+        const earlier = yield* CardRuns.verdicts(card.id, run.id, ANCHOR_LOOKBACK).pipe(withDb);
+        const before = anchorVerdictOf({ threadId: run.threadId, report: shown }, earlier);
+        const prior = priorFindingsOf(reviewAnchorOf(before, isFollowUpCard(card)));
+        return prior.length === 0 ? base : { ...base, previousFindings: prior };
+      });
+
     const detail: BoardServiceShape["detail"] = (cardId) =>
       Effect.gen(function* () {
         yield* refreshMissing(cardId);
@@ -885,6 +922,8 @@ export const boardServiceLayer = (
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
+        const comments = yield* CardComments.list(cardId).pipe(withDb);
+        const review = yield* reviewOf(card);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -916,19 +955,10 @@ export const boardServiceLayer = (
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
-          review: Option.match(yield* CardRuns.latestReview(cardId).pipe(withDb), {
-            onNone: () => null,
-            onSome: ({ run, report }) => ({
-              runId: run.id,
-              state: run.state,
-              threadId: run.threadId,
-              report: Option.getOrNull(report),
-              error: run.error,
-              endedAt: run.endedAt,
-            }),
-          }),
+          review,
           autoRounds: card.autoRounds,
           ...(sandboxSkips === null ? {} : { sandboxSkips }),
+          ...(comments.length === 0 ? {} : { comments }),
         };
         return result;
       });

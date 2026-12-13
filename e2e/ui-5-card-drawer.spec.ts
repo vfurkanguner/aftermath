@@ -59,6 +59,15 @@ const REVIEW = {
     { finding: 2, status: "not-fixed", note: "still rounds per line" },
   ],
 };
+/** The verdict before REVIEW: what REVIEW's `previous` checks number (1: fixed, 2: not fixed). */
+const ANCHOR = {
+  verdict: "changes",
+  summary: "Two earlier findings.",
+  findings: [
+    { severity: "major", file: "src/cart/totals.ts", line: 12, text: "ANCHOR-ONE the total drifts on refresh" },
+    { severity: "blocker", file: "src/cart/totals.ts", line: 40, text: "ANCHOR-TWO rounding happens per line" },
+  ],
+};
 const MESSAGE_LINES = 40;
 const MESSAGE = Array.from({ length: MESSAGE_LINES }, (_, i) => `line ${i + 1}: ${"x".repeat(i % 4 === 0 ? 160 : 24)}`).join("\n");
 const REPORT = {
@@ -105,11 +114,17 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
     set.run("in_progress", "tests-failed", "Tests failed", 0, failed.id);
     const now = Date.now();
     const at = new Date(now - 60_000).toISOString();
-    db.prepare(
+    // The verdict REVIEW's `previous` checks (seq 1), REVIEW itself (seq 2), then a review skipped on
+    // unchanged content that stored REVIEW verbatim, `previous` included (seq 3): the drawer must
+    // name the checks with seq 1's findings, not with REVIEW's own.
+    const review = db.prepare(
       `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
          content_rev, requested_at, started_at, ended_at, review_report)
-       VALUES (?, ?, 1, 'review', 'completed', 'in_progress', 'a0', 'stuck review card', '', 0, ?, ?, ?, ?)`,
-    ).run("ui5-review-1", stuck.id, at, at, at, JSON.stringify(REVIEW));
+       VALUES (?, ?, ?, 'review', 'completed', 'in_progress', 'a0', 'stuck review card', '', 0, ?, ?, ?, ?)`,
+    );
+    review.run("ui5-review-0", stuck.id, 1, at, at, at, JSON.stringify(ANCHOR));
+    review.run("ui5-review-1", stuck.id, 2, at, at, at, JSON.stringify(REVIEW));
+    review.run("ui5-review-reused", stuck.id, 3, at, at, at, JSON.stringify(REVIEW));
     db.prepare(
       `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
          content_rev, requested_at, started_at, ended_at, test_report)
@@ -140,12 +155,15 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(e.page.getByTestId("drawer-more-menu")).toHaveCount(0);
   await expect(drawer, "Escape closed the menu, not the drawer").toBeVisible();
 
-  // Findings: most severe first, each a card with its severity; the long path and text stay inside.
-  const groups = drawer.getByTestId("drawer-review-group");
-  await expect(groups).toHaveCount(4);
-  expect(await groups.evaluateAll((els) => els.map((el) => el.getAttribute("data-severity")))).toEqual(["blocker", "major", "minor", "nit"]);
+  // UI v2: the verdict with its round, then the findings in one list, most severe first, each with
+  // its severity chip; the long path and text stay inside.
+  await expect(drawer.getByTestId("drawer-review-result")).toHaveText("Changes requested");
+  await expect(drawer.getByTestId("drawer-review-rounds")).toHaveText("Round 3 of 3");
+  await expect(drawer.getByTestId("drawer-review-tally")).toHaveText("2 blocker · 1 major · 1 minor · 1 nit");
   const findings = drawer.getByTestId("drawer-review-finding");
   await expect(findings).toHaveCount(5);
+  expect(await findings.evaluateAll((els) => els.map((el) => el.getAttribute("data-severity")))).toEqual(["blocker", "blocker", "major", "minor", "nit"]);
+  await expect(findings.nth(2).getByTestId("drawer-review-severity")).toHaveText("Major");
   await expect(findings.nth(0).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-A");
   await expect(findings.nth(1).getByTestId("drawer-review-finding-text")).toContainText("BLOCKER-B");
   await expect(findings.nth(0).getByTestId("drawer-review-finding-loc")).toHaveText(`${LONG_PATH}:1204`);
@@ -153,18 +171,45 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expectNoSidewaysOverflow(drawer, findings, "long findings");
   const fontPx = await findings.nth(0).getByTestId("drawer-review-finding-text").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
   expect(fontPx, "finding text at the 13 px base").toBeGreaterThanOrEqual(13);
-  // The previous round is folded until asked for.
-  await expect(drawer.getByTestId("drawer-review-previous")).toBeHidden();
-  await drawer.getByTestId("drawer-review-previous-toggle").click();
-  await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
-  await expect(drawer.getByTestId("drawer-review-previous-check").first()).toBeVisible();
+  // The previous round, as this review checked it: its tally, then each check named by the
+  // anchor's finding (past the reused copy of this verdict), the fixed one struck through.
+  await expect(drawer.getByTestId("drawer-review-previous")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-review-previous-tally")).toHaveText("1 fixed · 1 not fixed");
+  const checks = drawer.getByTestId("drawer-review-previous-check");
+  await expect(checks).toHaveCount(2);
+  await expect(checks.first()).toBeVisible();
+  await expect(checks.nth(0)).toHaveAttribute("data-status", "fixed");
+  const fixedText = checks.nth(0).getByTestId("drawer-review-previous-text");
+  await expect(fixedText).toContainText("ANCHOR-ONE the total drifts on refresh");
+  await expect(fixedText).toHaveCSS("text-decoration-line", "line-through");
+  await expect(checks.nth(0).getByTestId("drawer-review-severity")).toHaveText("Major");
+  await expect(checks.nth(0)).toContainText("src/cart/totals.ts:12");
+  await expect(checks.nth(1)).toHaveAttribute("data-status", "not-fixed");
+  const openText = checks.nth(1).getByTestId("drawer-review-previous-text");
+  await expect(openText).toContainText("ANCHOR-TWO rounding happens per line");
+  await expect(openText).not.toHaveCSS("text-decoration-line", "line-through");
+  await expect(checks.nth(1).getByTestId("drawer-review-previous-status")).toHaveText("not fixed (still open)");
+  await expect(checks.nth(1)).toContainText("still rounds per line");
+  await expect(drawer.getByTestId("drawer-review-previous")).not.toContainText("Finding 1");
+  // Automatic rounds: the pipeline's switch, once the setting is read, with the design's hint.
+  const auto = drawer.getByTestId("drawer-review-auto");
+  const autoSwitch = auto.getByRole("switch", { name: "Automatic rounds" });
+  await expect(autoSwitch).toBeEnabled({ timeout: UI_MS });
+  await expect(autoSwitch).toHaveAttribute("aria-checked", /^(true|false)$/);
+  await expect(auto).toContainText("The agent fixes findings and asks for review again, up to 3 rounds");
+  // It is the board-wide pipeline switch, and the row says so where it can be seen (and to a
+  // screen reader, as the switch's description).
+  const scope = auto.getByTestId("drawer-review-auto-scope");
+  await expect(scope).toBeVisible();
+  await expect(scope).toHaveText("Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.");
+  await expect(autoSwitch).toHaveAccessibleDescription(/for every project, not only this card/);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
-  // Activity: a timeline, oldest first; the long line wraps inside the drawer.
+  // Activity: a timeline, newest first (UI v2); the long line wraps inside the drawer.
   await drawerTab(e.page, "activity");
   const lines = drawer.getByTestId("drawer-activity-line");
-  await expect(lines).toHaveText(["Created in To do", "Moved to In progress", ACTIVITY_LONG]);
-  const lineBox = (await lines.nth(2).boundingBox())!;
+  await expect(lines).toHaveText([ACTIVITY_LONG, "Moved to In progress", "Created in To do"]);
+  const lineBox = (await lines.nth(0).boundingBox())!;
   expect(lineBox.height, "the long line wraps onto several lines").toBeGreaterThan(30);
   await expectNoSidewaysOverflow(drawer, lines, "long activity");
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "activity");
@@ -178,6 +223,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   // The failed card: Tests; counts as chips; the 40-line message folded to six lines until asked.
   await card(e.page, "failed tests card").getByTestId("board-card-handle").click();
   await expect(drawer).toHaveAttribute("data-tab", "tests", { timeout: UI_MS });
+  // UI v2: the header's state says how many specs failed.
+  await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("1 of 4 specs failed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("3 passed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("1 failed");
   await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
@@ -203,7 +250,14 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("Idle");
   await expect(drawer.getByTestId("drawer-status").locator('[data-primary="true"]')).toHaveCount(0);
   await expect(drawer.getByTestId("drawer-meta-agent")).toBeVisible();
+  // UI v2 Overview: the owner and the machine have their own rows.
+  await expect(drawer.getByTestId("drawer-meta-owner")).toContainText("You");
+  await expect(drawer.getByTestId("drawer-meta-machine")).toContainText("This Mac");
   await expect(drawer.getByTestId("drawer-meta-rounds")).toHaveText("0/3");
+  // UI v2 header: the project and board, who works the card, five tabs.
+  await expect(drawer.getByTestId("drawer-place")).toContainText("Local board");
+  await expect(drawer.getByTestId("drawer-agent-owner")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-tab")).toHaveText(["Overview", "Comments", "Review", "Tests", "Activity"]);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
 
   evidence("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", {

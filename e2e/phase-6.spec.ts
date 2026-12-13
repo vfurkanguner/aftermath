@@ -489,7 +489,7 @@ async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
   const boardBox = (await boardPanel(page, projectId).boundingBox())!;
   const chatBox = (await chat.boundingBox())!;
   expect(chatBox.x).toBeGreaterThanOrEqual(boardBox.x + boardBox.width - 2);
-  await expect(chat.getByTestId("chat-worktree-badge")).toHaveText("Worktree");
+  await expect(chat.getByTestId("chat-worktree-badge")).toHaveText("worktree");
   await expect(chat.getByTestId("chat-branch")).toContainText("aftermath/card-write-task", { timeout: UI_TIMEOUT_MS });
   await expect(chat.getByTestId("chat-diff-stat")).toHaveText(/\+1\s*−0/, { timeout: UI_TIMEOUT_MS });
   const stat = await statText(chat);
@@ -1179,7 +1179,7 @@ test("worktree-edge-cases", async () => {
   const detached = await startRpc(page, projectId, "echo detached", inReview);
   expect(detached.worktree?.baseRef).toBeNull();
   const dDrawer = await openDrawer(page, cardById(page, detached.card.id));
-  await expect(dDrawer.getByTestId("drawer-base")).toHaveText(`Based on ${short} @${short}`);
+  await expect(dDrawer.getByTestId("drawer-base")).toHaveText(short);
   await dDrawer.getByTestId("drawer-open-thread").click();
   await closeDrawer(page);
   const dChat = panelOf(page, detached.card.threadId!);

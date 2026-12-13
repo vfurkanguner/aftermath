@@ -292,6 +292,21 @@ export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): Revi
   return introduced.length === 0 ? null : { report: { ...last.report, findings: introduced }, sinceHead };
 };
 
+/**
+ * The verdict a review's `previous` checks number, among the card's earlier verdicts (newest
+ * first): the newest one that is not a reuse of the same verdict. A review skipped on unchanged
+ * content (`unchangedReviewWrite`) stores the reused verdict's report and thread verbatim, so a
+ * verdict on the same review thread, or with the same report, is that verdict again: the anchor
+ * lies before it. Null: none.
+ */
+export const anchorVerdictOf = (
+  shown: { readonly threadId: string | null; readonly report: ReviewReport },
+  earlier: ReadonlyArray<LastVerdict>,
+): LastVerdict | null => {
+  const same = JSON.stringify(shown.report);
+  return earlier.find((v) => !((shown.threadId !== null && v.threadId === shown.threadId) || JSON.stringify(v.report) === same)) ?? null;
+};
+
 /** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
 export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
 
@@ -967,6 +982,22 @@ export const testTurnChangedFinding = (paths: ReadonlyArray<string>): string =>
 
 /** Card activity of a suite settle that sent the card to Code Review (exact copy). */
 export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+
+/**
+ * Harness 2026-12-13 ("Unreviewed product code → Code Review" never started the review): whether
+ * a suite settle that sent the card to Code Review (`suiteSettleColumn` "review") also requests
+ * its review run, like a completed implement run that lands in Review. With the pipeline on and a
+ * card that has run (`reviewWouldStart`): yes, so the card goes on by itself (a round counts only
+ * if that review asks for changes; a start failure is retried like any review's). Not from a
+ * background retry of the settle's write (it never starts a run), and not with the pipeline off:
+ * the card then waits in Review with `review-error` and the finding (Retry review).
+ */
+export const productChangedReviewStarts = (p: {
+  readonly autoPipeline: boolean;
+  readonly cardThreadId: string | null;
+  /** The settle's write is a background retry (`settle`'s second write). */
+  readonly retry: boolean;
+}): boolean => !p.retry && reviewWouldStart(p);
 
 /** C0 §4: the card's changes could not be read once its test turn ended (fail closed). */
 export const PRODUCT_CHANGES_UNREAD_COPY = "the card's changes could not be checked against its approval.";

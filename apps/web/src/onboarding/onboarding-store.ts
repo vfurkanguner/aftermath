@@ -12,9 +12,13 @@ interface State {
   readonly paused: boolean;
   /** The progress just written, until the settings snapshot says the same. */
   readonly written: OnboardingPrefs | null;
+  /** The one-time offer is up in this window (already stored `done`, so it is never offered again). */
+  readonly offering: boolean;
+  /** Setup was just finished in this window: its summary shows until closed (never after a relaunch). */
+  readonly summary: boolean;
 }
 
-let state: State = { paused: false, written: null };
+let state: State = { paused: false, written: null, offering: false, summary: false };
 const listeners = new Set<() => void>();
 const set = (next: Partial<State>): void => {
   state = { ...state, ...next };
@@ -30,6 +34,13 @@ export const useOnboardingLocal = (): State => useSyncExternalStore(subscribe, (
 /** Steps aside (the steps close, a small card offers to resume); the stored progress stays `open`. */
 export const pauseOnboarding = (): void => set({ paused: true });
 export const resumeOnboarding = (): void => set({ paused: false });
+
+/** The offer shows (`true`) or is answered (`false`). */
+export const setOffering = (offering: boolean): void => set({ offering });
+
+/** The summary after the last step shows (Finish), or closes. */
+export const showSummary = (): void => set({ summary: true });
+export const closeSummary = (): void => set({ summary: false });
 
 /** The snapshot caught up with (or overtook) the last write. */
 export const forgetWritten = (): void => set({ written: null });

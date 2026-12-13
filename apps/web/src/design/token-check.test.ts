@@ -4,7 +4,21 @@ import { ARBITRARY_BASELINE } from "./arbitrary-baseline";
 import { STATUS_TONES } from "../components/ui/status";
 import { HUES, type Hue } from "../components/ui/hue";
 import { ILLUSTRATION_NAMES, illustrationHue } from "../components/ui/illustration";
-import { arbitraryLengths, contrast, over, rawColors, resolveColor, stripComments, themeVars } from "./token-check";
+import {
+  arbitraryLengths,
+  contrast,
+  declarationsOf,
+  over,
+  parseColor,
+  rawColors,
+  resolveColor,
+  localTokens,
+  RUNTIME_TOKEN,
+  stripComments,
+  substitute,
+  themeVars,
+  tokenRefs,
+} from "./token-check";
 
 /*
  * The design-system guardrail (UI 0). Every `.tsx` under `src/` takes its colours from the theme's
@@ -271,9 +285,9 @@ describe("token-check: every theme defines the tokens", () => {
         success: "green",
         warning: "amber",
         danger: "red",
-        running: "violet",
         waiting: "orange",
       };
+      // Running wears UI v2's signal (the theme's tint), not a palette hue.
       for (const [tone, hue] of Object.entries(ALIAS)) {
         expect(resolveColor(`--status-${tone}-fg`, vars), `${theme.id} ${tone} is --hue-${hue}-fg`).toEqual(resolveColor(`--hue-${hue}-fg`, vars));
       }
@@ -310,6 +324,94 @@ describe("token-check: every theme defines the tokens", () => {
         const tint = over(resolveColor(`--hue-${hue}-bg`, vars), surface);
         expect(contrast(over(resolveColor("--illo-line", vars), tint), tint), `${theme.id} illustration line on ${hue}`).toBeGreaterThanOrEqual(3);
       }
+    });
+  }
+});
+
+/*
+ * UI v2 polish works in every theme (spec 2026-12-13-ui-v2-board-cards.md, Goal 1): no token a
+ * source reads may be undefined in any theme (`--fail` once was), and the polish itself (selected
+ * row, running status, the content surface's top light, the lit primary button) resolves in each.
+ */
+describe("token-check: no token is undefined in any theme (UI v2 polish)", () => {
+  const walk = (dir: URL): URL[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : e.isFile() ? [new URL(e.name, dir)] : [],
+    );
+  const SRC = new URL("../", import.meta.url);
+  const sources = walk(SRC)
+    .filter((u) => /\.(?:tsx?|css)$/.test(u.pathname) && !/\.test\.tsx?$/.test(u.pathname))
+    .map((u) => [u.pathname.slice(SRC.pathname.length), fs.readFileSync(u, "utf8")] as const);
+  // Tailwind's `@theme inline` names (`--spacing`, `--color-*`) are read by utilities, and resolve too.
+  const themeBlock = declarationsOf(css, "@theme inline");
+  // Component-scoped properties (`--goal-fg` on a parent card) are set by their own stylesheet.
+  const local = new Set(sources.filter(([path]) => path.endsWith(".css")).flatMap(([, src]) => localTokens(src)));
+
+  test("the scan sees the stylesheets and the sources", () => {
+    const names = sources.map(([path]) => path);
+    expect(names).toContain("styles.css");
+    expect(names).toContain("app.tsx");
+    expect(themeBlock.get("--color-bg")).toBe("var(--bg)");
+  });
+
+  test("the reference scanner reads var() and Tailwind's -(--x), not fallbacks or comments", () => {
+    expect(tokenRefs("a { color: var(--fail); b: var(--x, red) } /* var(--gone) */ <i className='duration-(--motion-fast)'/>")).toEqual([
+      "--fail",
+      "--motion-fast",
+    ]);
+    // A component's own properties are local; the root's and a theme's are not (they must resolve).
+    expect(localTokens(':root { --a: 1 } :root[data-theme="x"] { --b: 2 } @theme inline { --c: 3 } .card[data-hue="blue"] { --goal-fg: red }')).toEqual([
+      "--goal-fg",
+    ]);
+  });
+
+  for (const theme of THEMES) {
+    test(`${theme.id}: every token a source reads, and every token's value, resolves`, () => {
+      const vars = new Map([...themeVars(css, theme.id, theme.scheme), ...themeBlock]);
+      const missing: string[] = [];
+      for (const [path, src] of sources)
+        for (const token of tokenRefs(src)) if (!RUNTIME_TOKEN.test(token) && !vars.has(token) && !local.has(token)) missing.push(`${path}: ${token}`);
+      expect(missing).toEqual([]);
+      const broken: string[] = [];
+      for (const [name, value] of vars) {
+        try {
+          substitute(value, new Map([...vars, ...[...value.matchAll(/var\(\s*(--[\w-]+)/g)].filter((m) => RUNTIME_TOKEN.test(m[1]!)).map((m) => [m[1]!, "0"] as const)]));
+        } catch (e) {
+          broken.push(`${name}: ${(e as Error).message}`);
+        }
+      }
+      expect(broken).toEqual([]);
+    });
+
+    test(`${theme.id}: the UI v2 polish resolves and reads`, () => {
+      const vars = themeVars(css, theme.id, theme.scheme);
+      for (const token of ["--selected-row", "--selected-row-edge", "--content-top-light", "--primary-lit-fill", "--primary-lit-shadow"]) {
+        expect(() => substitute(`var(${token})`, vars), token).not.toThrow();
+      }
+      // The selected row (ui.css `.sb-sel`): the signal at its start, over the sidebar: visible, yet quiet.
+      const sidebar = resolveColor("--sidebar", vars);
+      const row = over(parseColor(substitute("color-mix(in srgb, var(--signal) 14%, transparent)", vars)), sidebar);
+      expect(contrast(row, sidebar), `${theme.id} selected row`).toBeGreaterThan(1.05);
+      expect(contrast(row, sidebar), `${theme.id} selected row stays quiet`).toBeLessThan(2);
+      // Running wears the signal: the theme's tint, toward the text (it reads at 4.5:1 above).
+      const running = resolveColor("--status-running-fg", vars);
+      expect(running).toEqual(parseColor(substitute("color-mix(in srgb, var(--tint) 64%, var(--text))", vars)));
+      expect(running, `${theme.id} running is apart from info`).not.toEqual(resolveColor("--status-info-fg", vars));
+      // The top light: a touch of the text over --bg at the top, --bg itself by 320 px.
+      const bg = resolveColor("--bg", vars);
+      const top = parseColor(substitute("color-mix(in srgb, var(--text) 3%, var(--bg))", vars));
+      expect(top, `${theme.id} top light`).not.toEqual(bg);
+      expect(contrast(top, bg), `${theme.id} top light stays quiet`).toBeLessThan(1.2);
+      // The lit primary (ui.css `.btn-solid`): white on a dark scheme, near-black on a light one,
+      // lit from the top; its words read (4.5:1) on both ends of the gradient.
+      const lit = resolveColor("--primary-lit", vars);
+      const end = resolveColor("--primary-lit-end", vars);
+      const words = resolveColor("--primary-lit-foreground", vars);
+      if (theme.scheme === "dark") expect(lit).toEqual([255, 255, 255, 1]);
+      else expect(Math.max(end[0], end[1], end[2]), `${theme.id} near-black`).toBeLessThan(40);
+      expect(contrast(words, lit), `${theme.id} primary words (top)`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(words, end), `${theme.id} primary words (bottom)`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(lit, bg), `${theme.id} primary stands out`).toBeGreaterThanOrEqual(3);
     });
   }
 });

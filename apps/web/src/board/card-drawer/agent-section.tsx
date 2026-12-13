@@ -1,11 +1,19 @@
-import { type Account, accountLabel, type AgentInfo, type BoardCard, type PermissionMode } from "@aftermath/contracts";
+import {
+  type Account,
+  accountLabel,
+  type AgentInfo,
+  type BoardCard,
+  createdByCopy,
+  MACHINES_COPY,
+  type PermissionMode,
+} from "@aftermath/contracts";
 import type { ReactNode } from "react";
 import { MODE_LABEL } from "@/chat/chat-header";
 import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { DetailRow } from "./detail-row";
+import { DETAIL_TRIGGER, DetailRow } from "./detail-row";
 
 export interface AgentPatch {
   readonly agent?: AgentInfo["id"];
@@ -15,7 +23,7 @@ export interface AgentPatch {
 }
 
 export interface AgentRowsProps {
-  readonly card: Pick<BoardCard, "agent" | "model" | "accountId" | "permissionMode" | "threadId">;
+  readonly card: Pick<BoardCard, "agent" | "model" | "accountId" | "permissionMode" | "threadId" | "createdBy">;
   readonly agents: readonly AgentInfo[];
   /** Every account; the ones of the card's agent kind are offered. `null` while loading. */
   readonly accounts: ReadonlyArray<Account> | null;
@@ -25,11 +33,11 @@ export interface AgentRowsProps {
 const LOCKED = "Locked after the first run";
 const ACCOUNT_LOCKED = "Locked: the card's chat has started";
 const REMOVED_ACCOUNT = "Removed account";
+/** A local board's cards are the owner's and run on this Mac (UI v2: the drawer names both). */
+const OWNER = "You";
+const MACHINE = MACHINES_COPY.kinds["this-mac"];
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
 const MODE_ICON: Readonly<Partial<Record<PermissionMode, IconName>>> = { auto: "auto", ask: "ask" };
-
-/** A compact trigger at the body size, a leading mark that says what is being picked. */
-const TRIGGER = "h-8 w-full gap-2 px-2.5 text-ui-base data-[size=sm]:h-8";
 
 function Picker({
   title,
@@ -51,11 +59,11 @@ function Picker({
   children: ReactNode;
 }) {
   return (
-    <span title={title} className="min-w-0 flex-1 basis-32">
+    <span title={title} className="min-w-0">
       <Select value={value} disabled={disabled} onValueChange={onValueChange}>
-        <SelectTrigger data-testid={testId} aria-label={label} size="sm" className={TRIGGER}>
+        <SelectTrigger data-testid={testId} aria-label={label} size="sm" className={DETAIL_TRIGGER}>
           {lead}
-          <span className="min-w-0 flex-1 truncate text-left">
+          <span className="min-w-0 truncate text-left">
             <SelectValue />
           </span>
         </SelectTrigger>
@@ -65,9 +73,51 @@ function Picker({
   );
 }
 
+/** "Claude for Furkan" (the agent and the owner of the account it runs on), or the agent alone. */
+export const agentForOwner = (
+  card: Pick<BoardCard, "agent" | "accountId">,
+  agents: readonly AgentInfo[],
+  accounts: ReadonlyArray<Account> | null,
+): string => {
+  const agentName = agents.find((a) => a.id === card.agent)?.label ?? card.agent;
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  return account !== undefined ? `${agentName} for ${accountLabel(account)}` : agentName;
+};
+
 /**
- * The card's agent and model, account and permission mode, as detail rows: fixed once its chat
- * has started (the rows say so).
+ * Who works the card, on the header's status line: the agent's logo over its owner's avatar, then
+ * "Claude for Furkan · Opus 5.5" (the account is the owner the agent runs for).
+ */
+export function AgentOwner({
+  card,
+  agents,
+  accounts,
+}: {
+  readonly card: Pick<BoardCard, "agent" | "model" | "accountId">;
+  readonly agents: readonly AgentInfo[];
+  readonly accounts: ReadonlyArray<Account> | null;
+}) {
+  const agent = agents.find((a) => a.id === card.agent);
+  const model = agent?.models.find((m) => m.id === card.model)?.label ?? card.model;
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  const owner = account !== undefined ? accountLabel(account) : null;
+  const text = `${agentForOwner(card, agents, accounts)} · ${model}`;
+  return (
+    <span data-testid="drawer-agent-owner" title={text} className="inline-flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
+      <span className="flex shrink-0 items-center">
+        <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5.5 ring-2 ring-surface [&_svg]:size-3.5" />
+        {owner !== null ? (
+          <AccountAvatar name={owner} seed={card.accountId} className="-ml-1.5 size-4.5 ring-2 ring-surface" />
+        ) : null}
+      </span>
+      <span className="min-w-0 truncate">{text}</span>
+    </span>
+  );
+}
+
+/**
+ * The card's agent, owner, model, account, machine and permission mode, as detail rows (UI v2
+ * Overview order): agent, model and account are fixed once its chat has started (the rows say so).
  */
 export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) {
   const locked = card.threadId !== null;
@@ -84,7 +134,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
   ) : undefined;
   return (
     <>
-      <DetailRow icon="agent" label="Agent" hint={lockedHint} data-testid="drawer-meta-agent">
+      <DetailRow label="Agent" hint={lockedHint} data-testid="drawer-meta-agent">
         <Picker
           title={locked ? LOCKED : undefined}
           testId="drawer-agent"
@@ -104,6 +154,15 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
           ))}
           {agent === undefined ? <SelectItem value={card.agent}>{card.agent}</SelectItem> : null}
         </Picker>
+      </DetailRow>
+      <DetailRow
+        label="Owner"
+        hint={card.createdBy !== null ? <span data-testid="drawer-meta-created-by">{createdByCopy(card.createdBy)}</span> : undefined}
+        data-testid="drawer-meta-owner"
+      >
+        <span className="truncate">{OWNER}</span>
+      </DetailRow>
+      <DetailRow label="Model" hint={lockedHint}>
         <Picker
           title={locked ? LOCKED : undefined}
           testId="drawer-model"
@@ -111,7 +170,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
           value={card.model}
           disabled={locked}
           onValueChange={(v) => onChange({ model: v })}
-          lead={<Icon name="model" size="sm" className="text-text-muted" aria-hidden="true" />}
+          lead={null}
         >
           {models.map((m) => (
             <SelectItem key={m.id} value={m.id}>
@@ -122,7 +181,6 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
         </Picker>
       </DetailRow>
       <DetailRow
-        icon="account"
         label="Account"
         hint={
           locked ? (
@@ -149,7 +207,11 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
           {account === undefined ? <SelectItem value={card.accountId}>{REMOVED_ACCOUNT}</SelectItem> : null}
         </Picker>
       </DetailRow>
-      <DetailRow icon="trusted" label="Permissions">
+      <DetailRow label="Machine" data-testid="drawer-meta-machine">
+        <Icon name="computer" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+        <span className="truncate">{MACHINE}</span>
+      </DetailRow>
+      <DetailRow label="Permissions">
         <SegmentedControl
           data-testid="drawer-mode"
           data-value={card.permissionMode}

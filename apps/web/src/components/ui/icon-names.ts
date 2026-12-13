@@ -81,6 +81,8 @@ export const ICON_NAMES = [
   "retry",
   "undo",
   "discard",
+  "reply",
+  "mention",
   "download",
   "pull",
   "push",
@@ -112,6 +114,7 @@ export const ICON_NAMES = [
   "cloudOff",
   "preview",
   "bookmark",
+  "docs",
   "keepAwake",
   "sleep",
   "runs",
@@ -121,6 +124,7 @@ export const ICON_NAMES = [
   "clock",
   // Navigation and layout.
   "chevronDown",
+  "chevronUpDown",
   "chevronUp",
   "chevronLeft",
   "chevronRight",
@@ -138,6 +142,7 @@ export const ICON_NAMES = [
   "dot",
   "spinner",
   // Things.
+  "organization",
   "folder",
   "folderOpen",
   "folderAdd",
@@ -180,6 +185,11 @@ export const ICON_NAMES = [
   "model",
   "activity",
   "quota",
+  // The rail (Sidebar rail v2): every project, the needs-you bell, Skills and Plugins.
+  "allProjects",
+  "notifications",
+  "skills",
+  "plugins",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

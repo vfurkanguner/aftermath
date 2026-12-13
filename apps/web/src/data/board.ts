@@ -17,6 +17,7 @@ import {
   type RiskLevel,
   type CardPriority,
   type CardType,
+  type CardDetail,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
@@ -1392,6 +1393,12 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
+/** `GetBoardSettings` (across every project), or null when it could not be read. */
+export const getBoardSettings = async (): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings({}));
+  return r.ok ? r.value : null;
+};
+
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
@@ -1517,4 +1524,21 @@ export const setMergeSettings = async (
 ): Promise<{ readonly ok: true; readonly settings: MergeSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetMergeSettings({ projectId, ...patch }));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
+};
+
+/** Comments on cards: why `AddCardComment` refused, as the composer shows it. */
+export const COMMENT_INVALID_COPY = "Couldn't post the comment: it is empty, too long, or answers a comment that is gone.";
+
+/**
+ * Comments on cards `AddCardComment`: posts the comment (`parentId`: the comment it answers). The
+ * card's fresh detail, or the copy to show under the composer.
+ */
+export const addCardComment = async (
+  cardId: string,
+  body: string,
+  parentId: string | null,
+): Promise<{ readonly detail: CardDetail } | { readonly error: string }> => {
+  const r = await call((c) => c.AddCardComment({ cardId, body, ...(parentId === null ? {} : { parentId }) }));
+  if (r.ok) return { detail: r.value };
+  return { error: tagOf(r.error) === "CardInvalid" ? COMMENT_INVALID_COPY : actionErrorCopy(r.error) };
 };

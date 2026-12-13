@@ -17,11 +17,18 @@ import {
   COLUMN_HUE,
   goalHue,
   goalsInColumn,
+  MAX_PROGRESS_SEGMENTS,
   moreSubtasksText,
+  progressSegments,
+  subtaskTitles,
   parentMatches,
   SUBTASKS_SHOWN,
   subtaskIds,
   visibleSubtasks,
+  goalChildState,
+  goalHeaderBadge,
+  goalNeedsYouText,
+  planStepsDone,
 } from "./goal-view";
 import { HUES } from "@/components/ui/hue";
 
@@ -135,6 +142,24 @@ describe("parent cards", () => {
     expect(subtaskIds(["a", "b", "c", "x"], (id) => cards.get(id))).toEqual(["a", "c"]);
   });
 
+  test("the column's filter check reads the same subtasks as the card: no archived titles", () => {
+    const cards = new Map([
+      ["a", make("a", { column: "todo", parentId: "g", title: "alpha" })],
+      ["old", make("old", { column: "backlog", parentId: "g", title: "legacy export", badge: "cancelled" })],
+      ["z", make("z", { column: "todo", parentId: "other", title: "zeta" })],
+    ]);
+    const titles = subtaskTitles("g", lists({ backlog: ["old"], todo: ["a", "z"] }), (id) => cards.get(id));
+    expect(titles).toEqual(["alpha"]);
+    expect(parentMatches("g", "Ship", titles, "legacy", null)).toBe(false);
+  });
+
+  test("progress segments: one per card, done first; one bar past the cap or with no cards", () => {
+    expect(progressSegments({ done: 2, total: 4 })).toEqual([true, true, false, false]);
+    expect(progressSegments({ done: 0, total: 0 })).toBeNull();
+    expect(progressSegments({ done: 1, total: MAX_PROGRESS_SEGMENTS + 1 })).toBeNull();
+    expect(progressSegments({ done: 0, total: MAX_PROGRESS_SEGMENTS })).toHaveLength(MAX_PROGRESS_SEGMENTS);
+  });
+
   test("a long list folds to the first few behind +N more; expanded it shows all", () => {
     const ids = Array.from({ length: SUBTASKS_SHOWN + 3 }, (_, i) => `c${i}`);
     expect(visibleSubtasks(ids, false)).toEqual({ shown: ids.slice(0, SUBTASKS_SHOWN), more: 3 });
@@ -150,5 +175,40 @@ describe("parent cards", () => {
     expect(parentMatches("g1", "Ship checkout", ["design"], "CHECK", null)).toBe(true);
     expect(parentMatches("g1", "Ship checkout", ["Design the form"], "form", null)).toBe(true);
     expect(parentMatches("g1", "Ship checkout", ["design"], "billing", null)).toBe(false);
+  });
+});
+
+describe("goal drawer (UI v2)", () => {
+  test("the header's badge counts the cards that need the owner, else says the goal's status", () => {
+    expect(goalNeedsYouText(1)).toBe("1 card needs you");
+    expect(goalNeedsYouText(2)).toBe("2 cards need you");
+    expect(goalHeaderBadge(goal("g", "review", 1, 3, 2))).toEqual({ label: "2 cards need you", tone: "warning" });
+    expect(goalHeaderBadge(goal("g", "backlog", 0, 0))).toEqual({ label: GOAL_NO_CARDS, tone: "neutral" });
+    expect(goalHeaderBadge(goal("g", "done", 3, 3))).toEqual({ label: "Done", tone: "success" });
+  });
+
+  test("a card row's state: needs-you first, then its run, then merged; nothing at rest", () => {
+    const base = { badge: null, queuePosition: null, liveKind: null, column: "todo", merge: null } as const;
+    expect(goalChildState({ ...base, badge: "running" }, "Rounds used up")).toEqual({ text: "Rounds used up", tone: "warning" });
+    expect(goalChildState({ ...base, badge: "running" }, null)).toEqual({ text: "Running", tone: "running" });
+    expect(goalChildState({ ...base, badge: "queued", queuePosition: 2 }, null)).toEqual({ text: "Queued #2", tone: "neutral" });
+    expect(goalChildState({ ...base, badge: "tests-failed", column: "test" }, null)).toEqual({ text: "Tests failed", tone: "danger" });
+    const merged = { ...base, column: "done", merge: { state: "merged" } } as unknown as Parameters<typeof goalChildState>[0];
+    expect(goalChildState(merged, null)).toEqual({ text: "Merged", tone: "success" });
+    expect(goalChildState(base, null)).toBeNull();
+  });
+
+  test("an applied plan's step is done once its card is", () => {
+    const cards = new Map<string, Pick<BoardCard, "column">>([
+      ["a", { column: "done" }],
+      ["b", { column: "in_progress" }],
+      ["x", { column: "done" }],
+    ]);
+    const step = (key: string, cardId?: string) => ({ key, title: key, description: "", size: "S" as const, dependsOn: [], ...(cardId ? { cardId } : {}) });
+    const plan = { state: "applied" as const, cards: [step("1"), step("2"), step("3", "x")], appliedCardIds: ["a", "b", "x"] };
+    expect(planStepsDone(plan, (id) => cards.get(id))).toEqual([true, false, true]);
+    // Steps and applied cards that do not line up: only a step naming its card can be done.
+    expect(planStepsDone({ ...plan, appliedCardIds: ["a"] }, (id) => cards.get(id))).toEqual([false, false, true]);
+    expect(planStepsDone({ ...plan, state: "draft" }, (id) => cards.get(id))).toEqual([false, false, false]);
   });
 });

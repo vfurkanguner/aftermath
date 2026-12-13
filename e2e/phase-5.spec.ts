@@ -366,6 +366,7 @@ test("terminal-close-kills-pty", async () => {
   expect(pidAlive(jobPid)).toBe(true);
   await waitForPrompt(panel);
   await screenshot(page, "terminal-close-kills-pty", "job-running");
+  await terminalTab(page, terminalId).hover();
   await terminalTab(page, terminalId).getByTestId("dock-tab-close").click();
   const deadAfterMs = await waitPidsDead([shellPid, jobPid], CLOSE_KILLS_WITHIN_MS);
   await expect.poll(() => terminals(page), { timeout: UI_TIMEOUT_MS }).toEqual([]);
@@ -686,6 +687,7 @@ test("terminal-exit-command", async () => {
   await sleep(NO_CHANGE_SETTLE_MS);
   await expect(terminalTab(page, terminalId)).toHaveCount(1);
   await screenshot(page, "terminal-exit-command", "exited");
+  await terminalTab(page, terminalId).hover();
   await terminalTab(page, terminalId).getByTestId("dock-tab-close").click();
   await expect(terminalTab(page, terminalId)).toHaveCount(0);
 });
@@ -799,6 +801,7 @@ test("terminal-no-io-logged", async () => {
   await waitForLine(panel, marker);
   await waitForPrompt(panel);
   await screenshot(page, "terminal-no-io-logged", "echoed");
+  await terminalTab(page, terminalId).hover();
   await terminalTab(page, terminalId).getByTestId("dock-tab-close").click();
   await expect.poll(() => terminals(page), { timeout: UI_TIMEOUT_MS }).toEqual([]);
   await sleep(NO_CHANGE_SETTLE_MS);

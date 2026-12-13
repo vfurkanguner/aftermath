@@ -23,6 +23,8 @@ export const FIELDS_COPY = {
   typeUnsetHint: "Its agent sets it at the first run, from what the card asks.",
   bugTest: "Regression test",
   bugTestMissing: "None recorded yet: the review cannot approve this bug without one.",
+  bugTestRecorded: "Fails before the fix, passes after",
+  bugTestShow: "Show the test",
   failedBefore: "Before the fix",
   passedAfter: "After the fix",
 } as const;
@@ -34,10 +36,3 @@ export const priorityTitle = (priority: CardPriority, aged: CardPriority | undef
   }`;
 
 export const typeTitle = (type: CardType): string => `${FIELDS_COPY.type}: ${CARD_TYPE_LABELS[type]}`;
-
-/**
- * Whether the card shows its priority icon: every priority but the default Medium (most cards; it
- * says nothing), unless aging raised it.
- */
-export const showsPriority = (priority: CardPriority, aged: CardPriority | undefined): boolean =>
-  priority !== "medium" || aged !== undefined;

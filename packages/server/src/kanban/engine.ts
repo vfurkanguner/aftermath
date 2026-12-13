@@ -10,6 +10,7 @@ import {
   type CardPriority,
   DEFAULT_CARD_PRIORITY,
   priorityIndex,
+  testQueuedLong,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -100,6 +101,8 @@ import { ChatService, type TurnCaller, type TurnOrigin, WORKTREE_MISSING_MESSAGE
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
+import { withComments } from "./card-comments.js";
 import * as CardPrechecks from "../db/card-prechecks.js";
 import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -185,6 +188,8 @@ import {
   watchdogDue,
   watchdogInvalid,
   watchdogMessage,
+  testRunOverdue,
+  testRunStoppedMessage,
 } from "./watchdog.js";
 import * as Usage from "../db/usage.js";
 import {
@@ -234,6 +239,7 @@ import {
   parseAutoRounds,
   pipelineStart,
   PRODUCT_CHANGED_LINE,
+  productChangedReviewStarts,
   PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
@@ -326,6 +332,8 @@ import {
   testClaimable,
   testWaitingFor,
   turnTakesSlotNow,
+  dispatchFreeSlots,
+  waitsForTestTurn,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
@@ -587,6 +595,11 @@ export type FixSource =
  */
 type PipelineStep =
   | { readonly kind: "test" }
+  /**
+   * Harness 2026-12-13: a suite settle sent the card (with unreviewed product code) back to Code
+   * Review: its review run is requested, as after an implement run (no round by itself).
+   */
+  | { readonly kind: "review" }
   /** 2026-12-12: a suite that failed on an old main: the card, still in Test, is tested again (no round). */
   | { readonly kind: "retest" }
   /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
@@ -672,6 +685,14 @@ export interface LiveRun {
    * slot from then on (a requeue keeps it, so the next claim waits for both).
    */
   wantsTurn?: boolean;
+  /**
+   * Harness 2026-12-13: a `test` run's last claim (epoch ms; `testRunOverdue` times it from here),
+   * and when that backstop interrupted its turn. Cleared while it waits again.
+   */
+  claimedAtMs?: number;
+  overdueInterruptedAtMs?: number;
+  /** Harness 2026-12-13: a queued `test` run past `TEST_QUEUED_LONG_MS` was signalled to the boards. */
+  queuedLongSignalled?: boolean;
   /**
    * A `test` run's exclusive key (`app:<App URL>`, `test-slots.ts`), known once its set-up was
    * read; null: none (the project's settings start no app). Only runs of the same key wait.
@@ -1710,6 +1731,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     let lastWatchdogTickMs = Date.now();
     let sleepShiftedAtMs = 0;
+    /** Harness 2026-12-13: a sleep is never a claimed test run's time (`testRunOverdue`), as for turns. */
+    const shiftTestClaims = (sleptMs: number) => {
+      if (!(sleptMs > 0)) return;
+      for (const run of runs.values()) {
+        if (run.claimedAtMs !== undefined) run.claimedAtMs += sleptMs;
+        if (run.overdueInterruptedAtMs !== undefined) run.overdueInterruptedAtMs += sleptMs;
+      }
+    };
     let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
     /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
     const watchdogLimits = () => {
@@ -1931,6 +1960,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
       }
       return n;
+    };
+    /**
+     * Harness 2026-12-13: the agent slots a new To do card may take (`dispatchFreeSlots`): what
+     * queued agent runs and waiting test-writing turns leave.
+     */
+    const dispatchSlotsFree = () => {
+      const nowMs = Date.now();
+      let waitingTestTurns = 0;
+      for (const run of runs.values()) {
+        const held = retryWaiting(run.notBeforeMs, nowMs) || runLimited(run);
+        if (waitsForTestTurn({ kind: run.kind, phase: run.phase, wantsTurn: run.wantsTurn, slotless: run.slotless, held })) {
+          waitingTestTurns += 1;
+        }
+      }
+      return dispatchFreeSlots({
+        maxRunning,
+        used: usedSlots(),
+        queuedAgentRuns: queuedIdle(),
+        waitingTestTurns,
+        testSlotLimit: activeTests.limit,
+      });
     };
     /** Self-update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
@@ -2195,7 +2245,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
      */
-    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | null = null) =>
+    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | WatchdogReason | null = null) =>
       withProject(
         run.projectId,
         settle(
@@ -2627,7 +2677,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
                 );
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
-          const sentText = withMainNote(text, run.mainNote);
+          // 2026-12-13: the comments that mention this run's agent (the reviewer's, for a review)
+          // and were not sent to it yet come first; marked sent once the turn started.
+          const mentionTarget = run.kind === "review" ? "reviewer" : run.kind === "setup" ? null : "agent";
+          const mentioned =
+            mentionTarget === null ? [] : yield* CardComments.unsent(run.cardId, mentionTarget).pipe(withDb);
+          const sentText = withComments(withMainNote(text, run.mainNote), mentioned);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp =
             run.kind === "test" && run.test !== null && run.test.mcp !== null
@@ -2659,6 +2714,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return "requeue" as const;
             }
             return yield* Effect.fail(error._tag === "AttachmentRejected" ? ATTACHMENT_FAILURE : GENERIC_START_FAILURE);
+          }
+          if (mentionTarget !== null && mentioned.length > 0) {
+            yield* CardComments.markSent(mentioned.map((c) => c.id), mentionTarget, now()).pipe(
+              withDb,
+              Effect.catchCause(() => Effect.void),
+            );
           }
           // Registered at once, still under the lock: a fast turn's end (handled under the same
           // lock) always finds its run. From here the turn is live, so a DB failure below only
@@ -3312,11 +3373,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* logRun(run.id, `gate:${gateLogKind(gateStop)}`);
               } else if (card !== null && to === "review") {
                 // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
-                // all): to Code Review with the finding (Retry review starts the review), whatever
-                // the suite said. No fix run starts.
+                // all): to Code Review with the finding, whatever the suite said. No fix run starts.
+                // Harness 2026-12-13: with the pipeline on, its review run is requested now (the
+                // step, once the run is forgotten), so the card goes on by itself; the review's
+                // start clears the attention, so the finding is kept in the activity too. Else the
+                // card waits with `review-error` (Retry review starts the review).
                 yield* placeCard(card, "review", 0);
                 yield* Cards.setAttention(card.id, "review-error", productFinding);
                 yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
+                if (productChangedReviewStarts({ autoPipeline, cardThreadId: card.threadId, retry })) {
+                  yield* CardActivity.add(card.id, productFinding!);
+                  decided.step = { kind: "review" };
+                }
                 yield* logRun(run.id, "needs-review");
               } else if (card !== null) {
                 const commitRefusal = doneCommit === null ? COMMIT_BEFORE_DONE_COPY : doneCommit.refusal;
@@ -4083,6 +4151,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (best === undefined) break;
           best.phase = "starting";
           if (best.kind === "test") {
+            best.claimedAtMs = nowMs;
+            best.overdueInterruptedAtMs = undefined;
             activeTests.take(best);
             // Its set-up takes no agent slot; a run already known to need its turn takes one now.
             best.slotless = best.wantsTurn !== true;
@@ -4214,7 +4284,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             pickedDependsOn,
             held: heldFromDispatch.has(cardId),
             hasLiveRun: liveRunOf(cardId) !== undefined,
-            slotFree: slotFree(),
+            // Harness 2026-12-13: re-checked as the pick counted it (a test turn that started
+            // waiting meanwhile keeps its slot).
+            slotFree: !dispatchHeld && dispatchSlotsFree() > 0,
             autoPull: yield* autoPullOf(projectId),
             satisfied: reachability.satisfied,
           });
@@ -4342,7 +4414,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
       const pick = pickNext({
-        freeSlots: maxRunning - usedSlots() - queuedIdle(),
+        freeSlots: dispatchSlotsFree(),
         nowMs,
         projects: inputs,
         satisfied: reachability.satisfied,
@@ -4859,6 +4931,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (card.column !== "test") return;
               yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
               yield* logRun(ended.id, "pipeline:retest");
+              return;
+            }
+            if (step.kind === "review") {
+              // Harness 2026-12-13: the review of the product code a suite settle found
+              // unreviewed, behind the same undo window as any pipeline review. None starts
+              // (the pipeline turned off meanwhile): the card keeps `review-error` and the finding.
+              if (card.column !== "review") return;
+              const review = yield* requestReview(card, {
+                window: true,
+                caller: ended.caller,
+                starterAccountId: ended.starterAccountId,
+                inherited,
+              });
+              yield* logRun(ended.id, review === null ? "pipeline:review:none" : "pipeline:review");
               return;
             }
             if (step.kind === "test") {
@@ -5770,6 +5856,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // tick already saw the gap and shifted it).
         if (power.suspendAtMs !== null && sleepShiftedAtMs < power.suspendAtMs) {
           chat.shiftTurnClocks(nowMs - power.suspendAtMs);
+          shiftTestClaims(nowMs - power.suspendAtMs);
         }
         sleepShiftedAtMs = nowMs;
         lastWatchdogTickMs = nowMs;
@@ -7119,6 +7206,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       lastWatchdogTickMs = nowMs;
       if (gap > watchdogTickMs * 2 + WATCHDOG_SLEEP_GAP_MS) {
         chat.shiftTurnClocks(gap - watchdogTickMs);
+        shiftTestClaims(gap - watchdogTickMs);
         sleepShiftedAtMs = nowMs;
         yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
         return;
@@ -7141,7 +7229,57 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const reason: WatchdogReason = due === "idle" ? "watchdog-idle" : "watchdog-total";
         if (yield* chat.interruptTurn(run.threadId, undefined, reason, run.turnId)) yield* logRun(run.id, reason);
       }
+      // Harness 2026-12-13: a test run past its claim is bounded whatever its turn does
+      // (`testRunOverdue`), and a test run queued too long is shown on the boards' Needs you.
+      for (const run of [...runs.values()]) {
+        if (run.kind !== "test") continue;
+        if (run.phase === "queued" || run.phase === "window") {
+          run.claimedAtMs = undefined;
+          run.overdueInterruptedAtMs = undefined;
+          if (run.phase === "queued" && run.queuedLongSignalled !== true && testQueuedLong(run.requestedAt, nowMs)) {
+            run.queuedLongSignalled = true;
+            yield* changed(run.projectId);
+          }
+          continue;
+        }
+        if (run.phase !== "starting" && run.phase !== "running") continue;
+        if (run.claimedAtMs === undefined) {
+          run.claimedAtMs = nowMs;
+          continue;
+        }
+        const turn = run.threadId === null ? null : chat.turnActivity(run.threadId);
+        const turnLive = run.phase === "running" && run.turnId !== null && turn !== null && turn.turnId === run.turnId;
+        const due = testRunOverdue({
+          kind: run.kind,
+          phase: run.phase,
+          claimedAtMs: run.claimedAtMs,
+          turnLive,
+          interruptedAtMs: run.overdueInterruptedAtMs ?? null,
+          nowMs,
+          limits,
+        });
+        if (due === "interrupt" && run.threadId !== null && run.turnId !== null) {
+          run.overdueInterruptedAtMs = nowMs;
+          if (yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId)) yield* logRun(run.id, "watchdog-total");
+        } else if (due !== null) {
+          yield* stopOverdueTest(run, limits);
+        }
+      }
     });
+    /**
+     * Harness 2026-12-13: a test run `testRunOverdue` stopped outright: its turn (if any) is
+     * interrupted, the run fails as a watchdog stop (`test-error` on the card, "Run tests again"),
+     * and its test slot goes to the next waiting run.
+     */
+    const stopOverdueTest = (run: LiveRun, limits: ReturnType<typeof watchdogLimits>) =>
+      Effect.gen(function* () {
+        if (run.threadId !== null && run.turnId !== null) {
+          yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId);
+        }
+        yield* logRun(run.id, "watchdog-total:stopped");
+        yield* failRun(run, testRunStoppedMessage(limits), "watchdog-total");
+        yield* promote;
+      });
     const watchdogTickMs =
       opts.watchdogIdleMs === undefined ? WATCHDOG_TICK_MS : Math.max(50, Math.min(WATCHDOG_TICK_MS, Math.floor(opts.watchdogIdleMs / 4)));
     yield* Effect.forkScoped(

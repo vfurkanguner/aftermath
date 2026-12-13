@@ -52,25 +52,26 @@ export function GroupActions({ group, isGroupActive }: IDockviewHeaderActionsPro
 
 /**
  * The group's "+", right after its last tab (dockview's left actions slot), as in a browser: a
- * new chat in this group. The strip scrolls its tabs; this stays in view after them.
+ * new tab (a new chat) in this group. The strip scrolls its tabs; this stays in view after them.
+ * UI v2 (DockTabs.dc.html): "New tab", a 28 px ghost square with the 8 px radius.
  */
 export function GroupNewChat({ group }: IDockviewHeaderActionsProps) {
   const fallback = useFirstProjectId();
   return (
-    <div className="flex h-full items-center px-1">
+    <div className="flex h-full items-center pl-1">
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
             data-testid="dock-new-chat"
-            aria-label="New chat"
-            className="flex size-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-text-muted"
+            aria-label="New tab"
+            className="flex size-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-sidebar-hover hover:text-text focus-visible:outline-2 focus-visible:outline-text-muted"
             onClick={() => newChatInGroup(group.id, fallback)}
           >
             <Icon name="add" aria-hidden="true" />
           </button>
         </TooltipTrigger>
-        <TooltipContent side="bottom">New chat</TooltipContent>
+        <TooltipContent side="bottom">New tab</TooltipContent>
       </Tooltip>
     </div>
   );

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ONBOARDING_DEFAULTS, type OnboardingPrefs } from "@aftermath/contracts";
+import { newChatMode, ONBOARDING_DEFAULTS, type OnboardingPrefs } from "@aftermath/contracts";
 import { Effect, Layer } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
@@ -46,7 +46,8 @@ test(
   "the progress the window writes survives a restart, and wins over the e2e default",
   async () => {
     const dir = scratch();
-    const written: OnboardingPrefs = { status: "open", step: "project", finished: ["welcome"] };
+    // The workspace choice (UI v2 onboarding) is part of the progress and survives with it.
+    const written: OnboardingPrefs = { status: "open", step: "project", finished: ["welcome", "workspace"], workspace: "create" };
     const after = await withSettings(dir, (s) => s.update({ onboarding: written }));
     expect(after.onboarding).toEqual(written);
     const reloaded = await withSettings(dir, (s) => Effect.succeed(s.get().onboarding), { status: "done", step: "welcome", finished: [] });
@@ -63,3 +64,27 @@ test("the e2e default applies while nothing is stored", async () => {
 test("finished steps are stored once each, in the steps' order", () => {
   expect(cleanOnboardingPrefs({ status: "open", step: "phone", finished: ["phone", "welcome", "phone"] }).finished).toEqual(["welcome", "phone"]);
 });
+
+test("a progress from before the workspace step decodes without a choice", () => {
+  expect(cleanOnboardingPrefs({ status: "open", step: "agents", finished: [] })).not.toHaveProperty("workspace");
+});
+
+test("the preferences step is stored in the steps' order, before the phone", () => {
+  expect(cleanOnboardingPrefs({ status: "open", step: "phone", finished: ["phone", "prefs", "project"] }).finished).toEqual(["project", "prefs", "phone"]);
+});
+
+test(
+  "Approvals (onboarding's Preferences): new chats' mode is stored, and a sandbox patch without it keeps it",
+  async () => {
+    const dir = scratch();
+    expect(newChatMode((await withSettings(dir, (s) => Effect.succeed(s.get().sandbox))))).toBe("auto");
+    const asked = await withSettings(dir, (s) => s.update({ sandbox: { extraWritePaths: [], newChatMode: "ask" } }));
+    expect(newChatMode(asked.sandbox)).toBe("ask");
+    // A client from before the choice sends the section without it.
+    const older = await withSettings(dir, (s) => s.update({ sandbox: { extraWritePaths: [], newChats: "on" } }));
+    expect(older.sandbox).toEqual({ extraWritePaths: [], newChats: "on", newChatMode: "ask" });
+    const reloaded = await withSettings(dir, (s) => Effect.succeed(s.get().sandbox));
+    expect(newChatMode(reloaded)).toBe("ask");
+  },
+  UPDATE_MS * 2,
+);

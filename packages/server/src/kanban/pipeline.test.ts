@@ -2,6 +2,7 @@ import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  anchorVerdictOf,
   agentMoveGateRefusal,
   agentMoveTooDeep,
   approvalAfterCommit,
@@ -35,6 +36,7 @@ import {
   PIPELINE_STEP_FAILED_COPY,
   pipelineStart,
   PRODUCT_CHANGED_LINE,
+  productChangedReviewStarts,
   PRODUCT_CHANGES_UNREAD_COPY,
   productChangedFinding,
   REVIEW_APPROVAL_UNSAVED_COPY,
@@ -531,6 +533,37 @@ test("only tests changed since the approval: the suite decides (an agent's run t
   expect(settle("error", null)).toBe("test");
 });
 
+// Harness 2026-12-13: "Unreviewed product code → Code Review" and then nothing: the card sat in
+// Review with review-error until the owner moved it by hand (Sidebar rail v2, Sign in screens,
+// Join a shared board, Cloud 4, ...). The settle that sends a card to Review now starts its review.
+test("unreviewed product code at the settle starts the card's review (pipeline on)", () => {
+  const finding = productChangedFinding(["src/icon.tsx"]);
+  expect(settle("passed", finding)).toBe("review");
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: false })).toBe(true);
+  // The pipeline off: the card waits in Review with the finding (Retry review).
+  expect(productChangedReviewStarts({ autoPipeline: false, cardThreadId: "t-1", retry: false })).toBe(false);
+  // A card that never ran has nothing to review yet (Review Focus 3).
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: null, retry: false })).toBe(false);
+  // A background retry of the settle's write never starts a run.
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: true })).toBe(false);
+});
+
+// The card's third point: the test turn's own edits to tests (e2e/**, **/test/**, *.test.*) never
+// send the card to Review, whatever the suite said.
+test("the test turn's test-only edits never send the card to Review", () => {
+  const files = [
+    { path: "src/a.ts", sha256: "a1", untracked: false },
+    { path: "e2e/x.spec.ts", sha256: "x2", untracked: true },
+    { path: "e2e/helpers/new.ts", sha256: "h1", untracked: true },
+    { path: "packages/server/src/kanban/test/util.ts", sha256: "u1", untracked: true },
+    { path: "apps/desktop/src/ipc.test.ts", sha256: "i1", untracked: true },
+  ];
+  const finding = suiteProductFinding({ ...agent, approval: approved, files });
+  expect(finding).toBeNull();
+  expect(settle("passed", finding)).toBe("done");
+  expect(settle("failed", finding)).toBe("in_progress");
+});
+
 // 2026-12-06: a Test run re-records the suite's tracked artifacts (screenshots, evidence JSON); a
 // rewritten, deleted or put-back artifact is not product code, at the settle nor before Done.
 test("e2e artifacts the suite rewrote are not product changes (settle and commit before Done)", () => {
@@ -833,4 +866,25 @@ test("gateOutcome: a secret pattern in generated output only is the harness's: R
 
 test("Retry review is offered on a harness-error stop in Review", () => {
   expect(retryReviewAllowed({ attention: "harness-error", hasThread: true, newest: null })).toBe(true);
+});
+
+// Card drawer (UI v2 Review tab): a re-review's `previous` numbers the verdict it anchored on;
+// a review skipped on unchanged content copies the reused verdict (report and thread) verbatim.
+test("anchorVerdictOf skips reuses of the shown verdict to the one it anchored on", () => {
+  const v = (runId: string, threadId: string | null, text: string, previous?: ReviewReport["previous"]) => ({
+    runId,
+    threadId,
+    fingerprint: null,
+    report: { verdict: "changes" as const, summary: "", findings: [{ severity: "major" as const, text }], ...(previous ? { previous } : {}) },
+  });
+  const v1 = v("v1", "t1", "A");
+  const v2 = v("v2", "t2", "C", [{ finding: 1, status: "not-fixed" }]);
+  // V2 itself: the anchor is V1.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v1])?.runId).toBe("v1");
+  // V3 reused V2 (same report, V2's thread): still V1.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v2, v1])?.runId).toBe("v1");
+  // A reuse with no thread recorded is still known by its report.
+  expect(anchorVerdictOf({ threadId: null, report: v2.report }, [{ ...v2, threadId: null }, v1])?.runId).toBe("v1");
+  // Nothing before: none.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v2])).toBeNull();
 });

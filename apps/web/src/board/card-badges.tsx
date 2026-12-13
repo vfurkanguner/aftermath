@@ -2,7 +2,6 @@ import {
   type BoardCard,
   createdByCopy,
   NEEDS_YOU_KINDS,
-  priorityOf,
   roundsText,
   sandboxSkipsCopy,
   TESTS_PASSED_COPY,
@@ -22,7 +21,7 @@ import { Icon } from "@/components/ui/icon";
 import { HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
 import { goalHue } from "./goal-view";
 import { riskChipText } from "./card-drawer/risk-view";
-import { PRIORITY_ICON, priorityTitle, showsPriority, TYPE_ICON, typeTitle } from "./card-drawer/fields-view";
+import { FIELDS_COPY, typeTitle } from "./card-drawer/fields-view";
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
@@ -89,18 +88,10 @@ type Segment = { readonly key: string; readonly node: ReactNode; readonly text: 
  * UI 7: the card's one status line under its title: the run state (lamp and short words), then
  * what it waits for, its merge, its tests or its stale base, each a few words and joined by " · ".
  * It never wraps: what does not fit is cut with an ellipsis, and the whole line is its tooltip. On
- * the right, the meta icons (`CardMeta`). The drawer holds everything at length.
+ * the right, the meta icons (`CardMeta`). The drawer holds everything at length. A card with no
+ * state and no meta has no status row (UI v2: the title, its chips, then the footer).
  */
-export const CardStatusRow = memo(function CardStatusRow({
-  card,
-  maxRounds,
-  hideGoal = false,
-}: {
-  card: BoardCard;
-  maxRounds: number;
-  /** Goals 2: the swimlanes already say the goal, so the card's own chip is left out there. */
-  hideGoal?: boolean;
-}) {
+export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { card: BoardCard; maxRounds: number }) {
   const branch = useBoardGitBranch(card.projectId);
   const {
     badge,
@@ -271,8 +262,11 @@ export const CardStatusRow = memo(function CardStatusRow({
     });
   }
 
+  const lockShown = waitingText !== null && todoWaiting?.kind === "dependency";
+  const meta = hasMeta(card, maxRounds, lockShown);
+  if (segments.length === 0 && !meta) return null;
   return (
-    <div data-testid="card-status-row" className="mt-1.5 flex h-5 min-w-0 items-center gap-2 text-ui-xs text-text-muted">
+    <div data-testid="card-status-row" className="mt-2.5 flex h-5 min-w-0 items-center gap-2 text-ui-xs text-text-muted">
       {segments.length > 0 ? (
         <div data-testid="card-status" title={segments.map((s) => s.text).join(" · ")} className="min-w-0 flex-1 truncate">
           {segments.map((s, n) => (
@@ -285,17 +279,17 @@ export const CardStatusRow = memo(function CardStatusRow({
       ) : (
         <div className="flex-1" />
       )}
-      <CardMeta card={card} maxRounds={maxRounds} lockShown={waitingText !== null && todoWaiting?.kind === "dependency"} hideGoal={hideGoal} />
+      {meta ? <CardMeta card={card} maxRounds={maxRounds} lockShown={lockShown} /> : null}
     </div>
   );
 });
 
 /**
- * Goals 2: a child card's goal on its meta line, a small chip with the goal's title (truncated; the
- * whole title is its tooltip). UI 12: tinted in the goal's hue (its parent card's), so a goal's
- * cards read as one family across the columns; a click on it opens the goal (`BoardCard` routes the
- * click: the chip sits inside the card's handle, so it is no control of its own; from the keyboard,
- * the card's drawer has the same link, `drawer-goal-link`).
+ * Goals 2: a child card's goal, a chip with the goal's title (truncated; the whole title is its
+ * tooltip). UI 12 / UI v2 (`BoardCard.dc.html`): tinted in the goal's hue (its parent card's) with
+ * the goal icon, so a goal's cards read as one family across the columns; a click on it opens the
+ * goal (`BoardCard` routes the click: the chip sits inside the card's handle, so it is no control
+ * of its own; from the keyboard, the card's drawer has the same link, `drawer-goal-link`).
  */
 export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId: string }) {
   const goal = useBoardCard(projectId, goalId);
@@ -307,59 +301,60 @@ export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId:
       data-goal-id={goalId}
       data-hue={hue}
       title={`Goal: ${goal.title}`}
-      className={cn("inline-flex h-4 max-w-28 min-w-0 cursor-pointer items-center gap-1 rounded-full px-1.5 hover:underline", HUE_TINT[hue], HUE_TEXT[hue])}
+      className={cn(CHIP_CLASS, "max-w-full min-w-0 cursor-pointer gap-1.5 hover:underline", HUE_TINT[hue], HUE_TEXT[hue])}
     >
-      <Icon name="goal" size="auto" className="size-2.5 shrink-0" aria-hidden="true" />
+      <Icon name="goal" size="auto" className="size-3 shrink-0" aria-hidden="true" />
       <span className="sr-only">Goal: </span>
       <span className="min-w-0 truncate">{goal.title}</span>
     </span>
   );
 }
 
-/** The meta icons at the end of the status row: quiet, icons and short numbers only. */
-function CardMeta({
-  card,
-  maxRounds,
-  lockShown,
-  hideGoal,
-}: {
-  card: BoardCard;
-  maxRounds: number;
-  lockShown: boolean;
-  hideGoal: boolean;
-}) {
-  const dependencyCount = card.dependsOn.length;
-  const priority = priorityOf(card);
-  const rounds = card.rounds ?? 0;
-  const agentTitle = [AGENT_LABEL[card.agent] ?? card.agent, card.model, card.branch].filter((x) => x !== null && x !== "").join(" · ");
+/** A chip on the card's chip row (22 px, `BoardCard.dc.html`). */
+const CHIP_CLASS = "inline-flex h-5.5 items-center rounded-md px-2 text-ui-xs whitespace-nowrap";
+
+/**
+ * UI v2: the row under the title: the card's goal (tinted in its hue) and its type ("feature",
+ * outlined). Nothing to say: no row.
+ */
+export function CardChips({ card, hideGoal = false }: { card: BoardCard; hideGoal?: boolean }) {
+  const goal = card.parentId !== undefined && !hideGoal;
+  if (!goal && card.type === undefined) return null;
   return (
-    <div data-testid="card-meta" className="flex min-w-0 shrink-0 items-center gap-2">
-      {showsPriority(priority, card.agedPriority) ? (
-        <span
-          data-testid="card-priority"
-          data-priority={priority}
-          data-aged={card.agedPriority}
-          role="img"
-          aria-label={priorityTitle(priority, card.agedPriority)}
-          title={priorityTitle(priority, card.agedPriority)}
-          className={cn("inline-flex items-center", priority === "urgent" && "text-status-danger", priority === "high" && "text-text")}
-        >
-          <Icon name={PRIORITY_ICON[card.agedPriority ?? priority]} size="auto" className="size-3.5" aria-hidden="true" />
-        </span>
-      ) : null}
+    <div data-testid="card-chips" className="mt-2.5 flex min-w-0 flex-wrap gap-1.5">
+      {goal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId!} /> : null}
       {card.type !== undefined ? (
         <span
           data-testid="card-type"
           data-type={card.type}
-          role="img"
-          aria-label={typeTitle(card.type)}
           title={typeTitle(card.type)}
-          className={cn("inline-flex items-center", card.type === "bug" && "text-status-danger")}
+          className={cn(CHIP_CLASS, "border border-border", card.type === "bug" ? "text-status-danger" : "text-text-muted")}
         >
-          <Icon name={TYPE_ICON[card.type]} size="auto" className="size-3.5" aria-hidden="true" />
+          <span className="sr-only">{`${FIELDS_COPY.type}: `}</span>
+          {card.type}
         </span>
       ) : null}
-      {card.parentId !== undefined && !hideGoal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId} /> : null}
+    </div>
+  );
+}
+
+/** Whether the status row has meta to show (`CardMeta`): with no status either, the row is left out. */
+const hasMeta = (card: BoardCard, maxRounds: number, lockShown: boolean): boolean =>
+  ((card.rounds ?? 0) > 0 && maxRounds > 0) ||
+  (card.dependsOn.length > 0 && !lockShown) ||
+  card.permissionMode !== "auto" ||
+  card.imageCount > 0 ||
+  card.createdBy !== null;
+
+/**
+ * The meta icons at the end of the status row: quiet, icons and short numbers only. The goal and
+ * the type are on the chip row; the source, priority and assignee in the footer (`CardFooter`).
+ */
+function CardMeta({ card, maxRounds, lockShown }: { card: BoardCard; maxRounds: number; lockShown: boolean }) {
+  const dependencyCount = card.dependsOn.length;
+  const rounds = card.rounds ?? 0;
+  return (
+    <div data-testid="card-meta" className="flex min-w-0 shrink-0 items-center gap-2">
       {rounds > 0 && maxRounds > 0 ? (
         <span
           data-testid="card-rounds"
@@ -413,12 +408,9 @@ function CardMeta({
           <span className="sr-only">{createdByCopy(card.createdBy)}</span>
         </span>
       ) : null}
-      <span data-testid="card-agent" title={agentTitle} className="inline-flex items-center">
-        <Icon name="claude" size="auto" className="size-3 text-brand-claude" aria-hidden="true" />
-        <span className="sr-only">{agentTitle}</span>
-      </span>
     </div>
   );
 }
 
-const AGENT_LABEL: Readonly<Record<string, string>> = { claude: "Claude" };
+/** The agent that works a card, by name ("Claude"; an unknown agent by its id). */
+export { agentName as agentLabel } from "./card-footer-view";

@@ -15,22 +15,15 @@ import { ConfirmDialog } from "@/board/confirm-dialog";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
 import {
   activeProjectId,
-  addProjectAndOpen,
   closeThreadPanels,
   openBoard,
   openDraft,
-  openSettings,
   openThread,
   openFromTerminal,
-  openScheduled,
-  openUsage,
   useDockState,
 } from "@/dock/dock-store";
-import { formatShortcut } from "@/dock/shortcuts";
 import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
-import { openSpotlight } from "@/spotlight/spotlight-host";
-import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -61,7 +54,18 @@ import {
   nextNeedsYou,
   shortAgo,
 } from "./sidebar-details";
-import { UsagePlanChip } from "@/usage/plan-chip";
+import {
+  AccountButton,
+  type BoardMember,
+  BoardButton,
+  FooterIcons,
+  NEW_CHAT_MENU_TRIGGER,
+  NewChatButton,
+  PanelSection,
+  ProjectHeader,
+  RunningList,
+  UsageBar,
+} from "./sidebar-panel";
 import {
   buildSidebarTree,
   childDeletable,
@@ -77,16 +81,24 @@ import {
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
-import { useOutsideLists, useScheduledLists } from "./global-lists";
-import { outsideCount, scheduledCount } from "./global-list-words";
+import { useOutsideLists } from "./global-lists";
+import { outsideCount } from "./global-list-words";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
-import { openSettingsTab } from "@/settings/settings-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
+import { revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import {
+  PERSONAL_WORKSPACE,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+} from "./workspace-store";
+import { addLocalProject } from "./add-local-project";
 import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
 
 /**
@@ -145,12 +157,6 @@ function KeepAwakeMark() {
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
-const STATUS_DOT: Record<AppInfoState["status"], string> = {
-  connected: "bg-ok",
-  connecting: "bg-text-muted",
-  disconnected: "bg-danger",
-};
-
 /** Collapsed projects in the sidebar's list, kept across restarts (every project starts open). */
 const COLLAPSED_KEY = "aftermath.sidebar.collapsedProjects";
 const readCollapsed = (): ReadonlySet<string> => {
@@ -180,6 +186,8 @@ const toggleCollapsed = (projectId: string): void => {
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
   if (t.kind !== "thread" && t.kind !== "project") return;
+  // A rail pick of another project would hide the target: the pick follows it.
+  revealRailProject(t.projectId);
   if (collapsed.has(t.projectId)) toggleCollapsed(t.projectId);
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
@@ -191,12 +199,6 @@ const useCollapsedProjects = (): ReadonlySet<string> =>
     }, []),
     () => collapsed,
   );
-
-function statusText({ status, info }: AppInfoState): string {
-  if (status === "connected" && info) return `Connected · v${info.version}`;
-  if (status === "connecting") return "Connecting…";
-  return "Disconnected";
-}
 
 const DELETE_REFUSED: Record<"busy" | "card", string> = {
   busy: "A turn is running in this chat. Stop it first, then delete the chat.",
@@ -460,7 +462,7 @@ function ThreadRow({
         ROW_FOCUS,
         // Room for the caret on the left and the count before the menu slot.
         parent !== undefined && "pr-14 pl-6",
-        active ? "bg-selection hover:bg-selection" : open && "bg-surface/50",
+        active ? "bg-selected-row hover:bg-transparent" : open && "bg-surface/50",
         menuOpen && !active && "bg-surface",
       )}
     >
@@ -695,7 +697,7 @@ function ChildRow({
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
-          active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
+          active ? "bg-selected-row text-text hover:bg-transparent" : open && "bg-surface/50",
           menuOpen && !active && "bg-surface text-text",
         )}
       >
@@ -981,7 +983,7 @@ function ThreadListScroller({ children }: { children: ReactNode }) {
   );
 }
 
-/** The global section's rows (Search, New chat, Usage, Scheduled, From terminal): one look. */
+/** The global section's rows (Search, Scheduled, Machines, From terminal): one look. */
 const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-1 text-ui-base text-text";
 /** A row's count on its right, in the same small muted figures everywhere. */
 const ROW_COUNT = "ml-auto text-ui-xs text-text-muted tabular-nums";
@@ -1064,26 +1066,10 @@ function ActivitySummary({
  * RPCs are owner-only (decisions 2026-12-06).
  */
 function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
-  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
+  // Scheduled and Machines moved to the rail (Sidebar rail v2); From terminal stays here.
   const sessions = outsideCount(useOutsideLists(projectIds, true));
   return (
     <>
-      <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <RowMark name="scheduled" hue="teal" />
-        Scheduled
-        {scheduled > 0 ? (
-          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className={ROW_COUNT}>
-            {scheduled}
-          </span>
-        ) : null}
-      </Button>
-      {/* Cloud 2: every machine this Mac can use (Settings → Machines). This Mac's window only. */}
-      {isRemoteWindow() ? null : (
-        <Button data-testid="open-machines" onClick={() => openSettingsTab("machines")} variant="ghost" className={GLOBAL_ROW}>
-          <RowMark name="computer" hue="blue" />
-          Machines
-        </Button>
-      )}
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
         <RowMark name="fromTerminal" hue="amber" />
         From terminal
@@ -1097,6 +1083,28 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
   );
 }
 
+/** + beside "Recent": add a project (the same action as the empty state's button). */
+function AddProjectButton() {
+  return (
+    <Button
+      data-testid="add-project"
+      variant="ghost"
+      size="icon"
+      aria-label="Add project"
+      onClick={() => addLocalProject()}
+      className="no-drag size-6 text-text-muted"
+    >
+      <Icon name="add" />
+    </Button>
+  );
+}
+
+/**
+ * The project's shared-board people: only an organization workspace shares a board, and this
+ * build has none yet (Goal 5), so every board is local and the header shows no avatars.
+ */
+const NO_MEMBERS: ReadonlyArray<BoardMember> = [];
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
@@ -1105,13 +1113,25 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
-  const projects = workspace?.projects ?? [];
+  const allProjects = workspace?.projects ?? [];
+  // The rail's pick (Sidebar rail v2): All, or one project's chats only.
+  const railProject = useRailProject();
+  // The current workspace's boards only (Workspaces: Personal and organizations).
+  const workspaces = useWorkspaceState();
+  const currentWorkspace = currentWorkspaceOf(workspaces);
+  const projects = visibleProjects(projectsInWorkspace(allProjects, workspaces, currentWorkspace.id), railProject);
   const collapsedProjects = useCollapsedProjects();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
-  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
+  const projectIds = useMemo(() => allProjects.map(({ project }) => project.id), [allProjects]);
+  // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
+  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds.
+  const activeChatProject = allProjects.find(({ threads }) => threads.some((t) => t.id === dock.activeThreadId))?.project.id;
+  useEffect(() => {
+    if (activeChatProject !== undefined) revealRailProject(activeChatProject);
+  }, [activeChatProject, dock.activeThreadId]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -1119,9 +1139,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     pruneExpandedChoices(new Set(workspace.projects.flatMap(({ threads }) => threads.map((thread) => thread.id))));
   }, [workspace]);
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
+  // UI v2: the panel is about the active project (the dock's), else the first one.
+  const activeId = activeProjectId();
+  const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
   const newChat = (worktree: boolean) => {
-    const projectId = activeProjectId() ?? projects[0]?.project.id;
-    if (projectId === undefined) void addProjectAndOpen(true);
+    const projectId = current?.project.id;
+    if (projectId === undefined) addLocalProject(true);
     else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
   };
   return (
@@ -1136,111 +1159,100 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
       <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
-      <div className="no-drag flex flex-col gap-1 px-2 pt-1">
-        <Button
-          data-testid="open-spotlight"
-          onClick={() => openSpotlight()}
-          variant="ghost"
-          className={GLOBAL_ROW}
-        >
-          <RowMark name="search" />
-          Search
-          <span className="ml-auto text-ui-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
-        </Button>
-        <div className="flex items-center">
-          <Button
-            data-testid="new-chat"
-            onClick={() => newChat(false)}
-            variant="ghost"
-            className={cn(GLOBAL_ROW, "flex-1")}
-          >
-            <RowMark name="compose" />
-            New chat
-          </Button>
-          {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                data-testid="new-chat-menu"
-                variant="ghost"
-                size="icon"
-                aria-label="New chat options"
-                className="size-8 shrink-0 rounded-md text-text-muted"
-              >
-                <Icon name="chevronDown" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
-                <Icon name="compose" size="auto" />
-                New chat
-              </DropdownMenuItem>
-              <NewChatWorktreeItem
-                projectId={activeProjectId() ?? projects[0]?.project.id}
-                onSelect={() => newChat(true)}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-usage"
-              onClick={openUsage}
-              variant="ghost"
-              className={GLOBAL_ROW}
-            >
-              <RowMark name="usage" hue="violet" />
-              Usage
-              <UsagePlanChip />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">Usage ⌘U</TooltipContent>
-        </Tooltip>
+      {/* UI v2: the project, New chat and its board on top. */}
+      <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-2">
+        <ProjectHeader
+          project={current?.project}
+          members={NO_MEMBERS}
+          wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
+        />
+        <NewChatButton
+          onClick={() => newChat(false)}
+          menu={
+            // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <button type="button" data-testid="new-chat-menu" aria-label="New chat options" className={NEW_CHAT_MENU_TRIGGER}>
+                  <Icon name="chevronDown" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
+                  <Icon name="compose" size="auto" />
+                  New chat
+                </DropdownMenuItem>
+                <NewChatWorktreeItem projectId={current?.project.id} onSelect={() => newChat(true)} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          }
+        />
+        {current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
+      </div>
+      {/* Search, Scheduled, Machines and Settings live in the rail (rail.tsx, Sidebar rail v2). */}
+      <div className="no-drag mt-3 flex flex-col gap-0.5 px-2">
         {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
       </div>
 
       {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
-      <div className="mt-4 flex min-h-0 flex-1 flex-col px-2">
-        <div className="flex h-8 items-center gap-2 pl-2">
-          <div className="text-ui-xs font-semibold text-text-muted">Projects</div>
-          <div className="ml-auto" />
-          <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
-          <Button
-            data-testid="add-project"
-            variant="ghost"
-            size="icon"
-            aria-label="Add project"
-            onClick={() => void addProjectAndOpen()}
-            className="no-drag size-6 text-text-muted"
-          >
-            <Icon name="add" />
-          </Button>
-        </div>
+      <div className="mt-2 flex min-h-0 flex-1 flex-col px-2">
         {error ? (
           <div data-testid="sidebar-error" className="mt-2 text-xs text-danger">
             {error}
           </div>
         ) : null}
-        {projects.length === 0 ? (
-          <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
-            <div className="flex items-center gap-2 text-sm text-text-muted">
-              <Icon name="folder" />
-              No projects yet
-            </div>
-            {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+        {projects.length === 0 && currentWorkspace.organization ? (
+          <div
+            data-testid="projects-empty"
+            data-workspace-id={currentWorkspace.id}
+            className="no-drag mt-2 flex flex-col items-start gap-2"
+          >
+            <div className="text-sm text-text-muted">No shared boards in {currentWorkspace.name} yet</div>
+            {/* A local board lives in Personal; sharing one moves it here. */}
             <Button
-              data-testid="projects-empty-add"
+              data-testid="projects-empty-personal"
               variant="secondary"
-              onClick={() => void addProjectAndOpen()}
-              className="h-8 gap-2 px-3 text-[13px]"
+              onClick={() => {
+                selectWorkspace(PERSONAL_WORKSPACE.id);
+                selectRailProject(null);
+              }}
+              className="h-8 gap-2 px-3 text-ui-sm"
             >
-              <Icon name="add" />
-              Add a project
+              Go to Personal
             </Button>
+          </div>
+        ) : projects.length === 0 ? (
+          <div className="flex flex-col">
+            <PanelSection title="Recent">
+              <AddProjectButton />
+            </PanelSection>
+            <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2 text-sm text-text-muted">
+                <Icon name="folder" />
+                No projects yet
+              </div>
+              {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+              <Button
+                data-testid="projects-empty-add"
+                variant="secondary"
+                onClick={() => addLocalProject()}
+                className="h-8 gap-2 px-3 text-[13px]"
+              >
+                <Icon name="add" />
+                Add a project
+              </Button>
+            </div>
           </div>
         ) : (
           <ThreadListScroller>
+            <RunningList
+              projects={projects}
+              activeThreadId={dock.activeThreadId}
+              time={(iso) => <RowTime iso={iso} className="pt-px" />}
+            />
+            <PanelSection title="Recent" testId="sidebar-recent">
+              <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
+              <AddProjectButton />
+            </PanelSection>
             {projects.map(({ project, threads }) => {
               const open = !collapsedProjects.has(project.id);
               const listId = `project-threads-${project.id}`;
@@ -1372,41 +1384,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         )}
       </div>
 
-      <div className="no-drag flex items-center gap-1 border-t border-border p-3">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              data-testid="server-status"
-              className="flex min-w-0 flex-1 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface"
-            >
-              <span className={cn("size-2 rounded-full", STATUS_DOT[app.status])} />
-              {statusText(app)}
-            </div>
-          </TooltipTrigger>
-          {info ? (
-            <TooltipContent side="top" align="start">
-              <span data-testid="server-status-details">
-                {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
-              </span>
-            </TooltipContent>
-          ) : null}
-        </Tooltip>
-        <KeepAwakeMark />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-settings"
-              variant="ghost"
-              size="icon"
-              aria-label="Settings"
-              onClick={openSettings}
-              className="size-8 shrink-0 text-text-muted"
-            >
-              <Icon name="settings" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">Settings ⌘,</TooltipContent>
-        </Tooltip>
+      {/* UI v2: the 5-hour bar, then the account with Pull requests and Docs beside it. */}
+      <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-3 border-t border-border p-3">
+        <UsageBar />
+        <div className="flex items-center gap-0.5">
+          <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
+          <span className="flex-1" />
+          <FooterIcons owner={hostOwner} />
+          <KeepAwakeMark />
+        </div>
       </div>
       </div>
     </aside>

@@ -44,12 +44,14 @@
 import { createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { type AddressInfo, createServer } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, request, test } from "@playwright/test";
-import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { CAPTURE_BROWSERS_DIR, captureBrowser, captureBrowserExecutable, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, streamValues } from "./helpers/board";
 import { macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { DESKTOP_CLIENT_ID, FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer, IOS_CLIENT_ID, startFakeIssuer } from "./helpers/fake-oidc";
@@ -471,6 +473,31 @@ const waitFor = async (check: () => Promise<boolean>, ms: number): Promise<numbe
 };
 
 // ---------------------------------------------------------------- tests
+
+// Harness fix (2026-12-13): e2e/.browsers is git-ignored, so a card worktree never had the capture
+// browser and the board's adapter skipped this whole spec there ("needs the capture browser in
+// e2e/.browsers"). The adapter now copies it from the main checkout before it selects tests
+// (scripts/board-e2e/capture-browser.mjs). This spec running in a card worktree is that copy at
+// work; this test checks the copy is this checkout's own (never the owner's Playwright cache) and
+// really launches and shows a page.
+test("capture-browser-in-this-checkout", async () => {
+  const executable = captureBrowserExecutable();
+  expect(executable.startsWith(`${CAPTURE_BROWSERS_DIR}/chromium_headless_shell-`), executable).toBe(true);
+  expect(CAPTURE_BROWSERS_DIR).toBe(join(dirname(fileURLToPath(import.meta.url)), ".browsers"));
+  expect(existsSync(executable), `capture browser missing at ${executable}`).toBe(true);
+  const server = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>capture</title><h1>Capture browser ready</h1>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    browser = await captureBrowser();
+    const page = await browser.follow(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    await expect(page.getByRole("heading", { name: "Capture browser ready" })).toBeVisible({ timeout: UI_MS });
+  } finally {
+    server.close();
+  }
+});
 
 test("discovery-lists-host", async () => {
   const t = "discovery-lists-host";
