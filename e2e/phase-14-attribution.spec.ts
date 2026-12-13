@@ -403,7 +403,8 @@ test("attribution-board", async () => {
   await openBoardViaKey(r.a.page, r.alpha);
   await card(r.a.page, `${HANG} attribution (edited)`).getByTestId("board-card-handle").click();
   const drawer = r.a.page.getByTestId("card-drawer");
-  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(expectedMade, { timeout: UI_MS });
+  // The drawer reads newest first (UI v2 Activity).
+  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText([...expectedMade].reverse(), { timeout: UI_MS });
   await expect(drawer.locator(`[data-testid="drawer-activity-line"][data-actor-account="${ayse.accountId}"]`)).toHaveCount(expectedMade.length);
   await screenshot(r.a.page, t, "a-drawer");
   await r.a.page.keyboard.press("Escape");

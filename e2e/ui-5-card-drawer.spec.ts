@@ -160,11 +160,11 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-review-previous-check").first()).toBeVisible();
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
-  // Activity: a timeline, oldest first; the long line wraps inside the drawer.
+  // Activity: a timeline, newest first (UI v2); the long line wraps inside the drawer.
   await drawerTab(e.page, "activity");
   const lines = drawer.getByTestId("drawer-activity-line");
-  await expect(lines).toHaveText(["Created in To do", "Moved to In progress", ACTIVITY_LONG]);
-  const lineBox = (await lines.nth(2).boundingBox())!;
+  await expect(lines).toHaveText([ACTIVITY_LONG, "Moved to In progress", "Created in To do"]);
+  const lineBox = (await lines.nth(0).boundingBox())!;
   expect(lineBox.height, "the long line wraps onto several lines").toBeGreaterThan(30);
   await expectNoSidewaysOverflow(drawer, lines, "long activity");
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "activity");

@@ -982,7 +982,8 @@ test("agent-tools-activity", async () => {
   // The drawer lists them.
   await card(e.page, "activity child renamed").getByTestId("board-card-handle").click();
   const drawer = e.page.getByTestId("card-drawer");
-  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(childLines, { timeout: UI_MS });
+  // The drawer reads newest first (UI v2 Activity).
+  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText([...childLines].reverse(), { timeout: UI_MS });
   await screenshot(e.page, "agent-tools-activity", "drawer");
   evidence("agent-tools-activity", { child: childLines, parent: parentLines });
 });
