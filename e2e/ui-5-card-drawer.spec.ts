@@ -175,13 +175,12 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-description")).toBeVisible();
   await drawer.getByTestId("drawer-close").click();
 
-  // The failed card: Tests; counts as chips; the 40-line message folded to six lines until asked.
+  // The failed card: Tests; passed of total over a bar; the 40-line message folded to six lines until asked.
   await card(e.page, "failed tests card").getByTestId("board-card-handle").click();
   await expect(drawer).toHaveAttribute("data-tab", "tests", { timeout: UI_MS });
   // UI v2: the header's state says how many specs failed.
   await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("1 of 4 specs failed");
-  await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("3 passed");
-  await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("1 failed");
+  await expect(drawer.getByTestId("drawer-tests-counts")).toHaveText("3 / 4 passed");
   await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
   const failure = drawer.getByTestId("drawer-test-failure");
   await expect(failure).toHaveCount(1);
