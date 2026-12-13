@@ -147,20 +147,6 @@
 }
 
 /*
-<<<<<<< HEAD
- * UI v2, Goal 5 (`docs/design/ui-v2/Board.dc.html`, scope "join"): the offer to join an
- * organization's board, a soft wash of the theme's accent with a hairline ring of it.
- */
-.board-join-banner {
-  background: color-mix(in srgb, var(--tint) 9%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 28%, transparent);
-}
-.board-join-faces > * + * {
-  margin-left: -6px;
-}
-.board-join-faces > * {
-  box-shadow: 0 0 0 2px var(--surface);
-=======
  * UI v2 (`docs/design/ui-v2/ParentCard.dc.html`): a goal's parent card, in its goal's hue, drawn
  * as a stack of cards. `--goal-fg` / `--goal-bg` are the goal's hue tokens (`data-hue`).
  */
@@ -217,5 +203,19 @@
   margin-inline: 12px;
   background: color-mix(in srgb, var(--goal-fg) 9%, var(--surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 16%, transparent);
->>>>>>> 1bb8b773fd5cf8cdeb180ef74f29648a1aba836f
+}
+
+/*
+ * UI v2, Goal 5 (`docs/design/ui-v2/Board.dc.html`, scope "join"): the offer to join an
+ * organization's board, a soft wash of the theme's accent with a hairline ring of it.
+ */
+.board-join-banner {
+  background: color-mix(in srgb, var(--tint) 9%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 28%, transparent);
+}
+.board-join-faces > * + * {
+  margin-left: -6px;
+}
+.board-join-faces > * {
+  box-shadow: 0 0 0 2px var(--surface);
 }
