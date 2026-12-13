@@ -222,6 +222,8 @@ async function echoThread(page: Page, text: string): Promise<{ threadId: string;
 }
 
 async function closeTab(page: Page, threadId: string): Promise<void> {
+  // UI v2: an inactive tab shows its close mark only while hovered.
+  await tabOf(page, threadId).hover();
   await tabOf(page, threadId).getByTestId("dock-tab-close").click();
 }
 
@@ -1332,6 +1334,7 @@ test("layout-survives-restart", async () => {
   await panelById(page, topRight).getByTestId("composer-input").click();
   await rowOf(page, b).click();
   await expect(tabOf(page, b)).toHaveAttribute("data-active", "true");
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).getByTestId("dock-tab-close").click();
   await tabOf(page, a).click();
   await page.getByTestId("new-chat").click();
@@ -1469,6 +1472,7 @@ test("layout-restore-prunes-and-flags", async () => {
     "echo c",
   );
   await completedIn(panelOf(page, c));
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).getByTestId("dock-tab-close").click();
   await expect(page.getByTestId("dock-group")).toHaveCount(3);
   const groupsBefore = await groupCount(page);
