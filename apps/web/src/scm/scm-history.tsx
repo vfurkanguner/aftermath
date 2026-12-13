@@ -111,7 +111,7 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
                 data-lane={row.lane}
                 aria-current={open?.sha === row.sha || undefined}
                 onClick={() => void show(row.sha)}
-                className="absolute left-0 flex w-full items-center gap-2 px-3 text-left text-ui-base outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-selection"
+                className="absolute left-0 flex w-full items-center gap-2 px-3 text-left text-ui-base outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-selected-row"
                 style={{ top: v.start, height: ROW_H }}
               >
                 <svg width={width} height={ROW_H} className="shrink-0" aria-hidden>

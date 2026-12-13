@@ -7,6 +7,7 @@ import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor
 import { AlarmIcon } from "@phosphor-icons/react/Alarm";
 import { ArchiveIcon } from "@phosphor-icons/react/Archive";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
+import { ArrowBendUpLeftIcon } from "@phosphor-icons/react/ArrowBendUpLeft";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
 import { ArrowDownIcon } from "@phosphor-icons/react/ArrowDown";
 import { ArrowElbowDownLeftIcon } from "@phosphor-icons/react/ArrowElbowDownLeft";
@@ -21,6 +22,7 @@ import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
 import { ArrowsInIcon } from "@phosphor-icons/react/ArrowsIn";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
+import { AtIcon } from "@phosphor-icons/react/At";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
 import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
@@ -64,6 +66,8 @@ import { CpuIcon } from "@phosphor-icons/react/Cpu";
 import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
+import { BellIcon } from "@phosphor-icons/react/Bell";
+import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
 import { EraserIcon } from "@phosphor-icons/react/Eraser";
@@ -242,6 +246,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   retry: ArrowClockwiseIcon,
   undo: ArrowCounterClockwiseIcon,
   discard: ArrowUUpLeftIcon,
+  reply: ArrowBendUpLeftIcon,
+  mention: AtIcon,
   download: DownloadSimpleIcon,
   pull: ArrowLineDownIcon,
   push: ArrowLineUpIcon,
@@ -343,6 +349,10 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   model: CpuIcon,
   activity: PulseIcon,
   quota: GaugeIcon,
+  allProjects: TrayIcon,
+  notifications: BellIcon,
+  skills: LightningIcon,
+  plugins: PuzzlePieceIcon,
 };
 
 /**
