@@ -144,12 +144,16 @@ test("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme"
       const title = handle.querySelector<HTMLElement>('[data-testid="card-title"]')!;
       const row = handle.querySelector<HTMLElement>('[data-testid="card-status-row"]')!;
       const status = handle.querySelector<HTMLElement>('[data-testid="card-status"]')!;
+      const footer = handle.querySelector<HTMLElement>('[data-testid="card-footer"]')!;
       const lh = parseFloat(getComputedStyle(title).lineHeight);
       const s = getComputedStyle(handle);
       const inner = handle.getBoundingClientRect().height - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom);
       return {
         titleLines: Math.round(title.getBoundingClientRect().height / lh),
         rowHeight: row.getBoundingClientRect().height,
+        rowGap: parseFloat(getComputedStyle(row).marginTop),
+        footerHeight: footer.getBoundingClientRect().height,
+        footerGap: parseFloat(getComputedStyle(footer).marginTop),
         statusWraps: status.scrollHeight > status.clientHeight + 1,
         statusCut: status.scrollWidth > status.clientWidth,
         lineHeight: lh,
@@ -166,17 +170,20 @@ test("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme"
     expect(m.titleLines, `${theme.id}: the title is clamped at two lines`).toBeLessThanOrEqual(2);
     expect(m.rowLines, `${theme.id}: one status row`).toBe(1);
     expect(m.statusWraps, `${theme.id}: the status line never wraps`).toBe(false);
-    // Two title lines, the row's top margin and the row: three lines in all.
-    expect(m.inner, `${theme.id}: the card face is three lines`).toBeLessThanOrEqual(2 * m.lineHeight + m.rowHeight + 8);
+    // Two title lines, the status row and the footer (UI v2), each under its top margin.
+    expect(m.inner, `${theme.id}: the card face is the title, one row and the footer`).toBeLessThanOrEqual(
+      2 * m.lineHeight + m.rowGap + m.rowHeight + m.footerGap + m.footerHeight + 1,
+    );
     if (theme.id === "graphite" || theme.id === "daylight") {
       await screenshot(e.page, "board-card-with-every-badge-state-stays-within-three-lines-in-every-theme", theme.id);
     }
   }
   await applyTheme(e.page, DS_THEMES[0]);
 
-  // A plain card is the title and its quiet row (the agent mark only).
+  // A plain card is the title and its footer (the agent mark there), with no status row.
   const plainCard = e.page.locator(`[data-testid="board-card"][data-card-id="${plain.id}"]`);
-  await expect(plainCard.getByTestId("card-status")).toHaveCount(0);
-  await expect(plainCard.getByTestId("card-agent")).toHaveCount(1);
+  await expect(plainCard.getByTestId("card-status-row")).toHaveCount(0);
+  await expect(plainCard.getByTestId("card-footer").getByTestId("card-agent")).toHaveCount(1);
+  await expect(plainCard.getByTestId("card-source")).toHaveAttribute("data-source", "aftermath");
   evidence("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme", seen);
 });
