@@ -37,8 +37,10 @@ import {
   selectWorkspace,
   useWorkspaceState,
   workspaceDetail,
+  workspaceLetter,
   workspacesOf,
 } from "./workspace-store";
+import { useSignIn } from "@/settings/sign-in-section";
 
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
@@ -105,7 +107,15 @@ function RailButton({
 }
 
 /** A workspace's letter tile: an organization on the app icon's black-grey, Personal on a surface. */
-function WorkspaceMark({ workspace, className }: { readonly workspace: Workspace; readonly className?: string }) {
+function WorkspaceMark({
+  workspace,
+  personalName,
+  className,
+}: {
+  readonly workspace: Workspace;
+  readonly personalName: string | null;
+  readonly className?: string;
+}) {
   return (
     <span
       aria-hidden="true"
@@ -117,7 +127,7 @@ function WorkspaceMark({ workspace, className }: { readonly workspace: Workspace
         className,
       )}
     >
-      {workspace.name.slice(0, 1).toUpperCase()}
+      {workspaceLetter(workspace, personalName)}
     </span>
   );
 }
@@ -135,7 +145,14 @@ const switchWorkspace = (id: string): void => {
  * and picking one switches. Then "Create an organization" and "Organization settings", whose flows
  * are cards of their own (shown disabled until they land).
  */
-function WorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+function WorkspaceTile({
+  projectIds,
+  personalName,
+}: {
+  readonly projectIds: ReadonlyArray<string>;
+  /** Who is signed in, for Personal's letter (`null`: signed out, or not this Mac's owner). */
+  readonly personalName: string | null;
+}) {
   const state = useWorkspaceState();
   const workspaces = workspacesOf(state);
   const current = currentWorkspaceOf(state);
@@ -170,7 +187,7 @@ function WorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<stri
           }}
           className={cn(TILE, "ring-1 ring-border", FOCUS)}
         >
-          <WorkspaceMark workspace={current} className="size-9 rounded-lg text-ui-md" />
+          <WorkspaceMark workspace={current} personalName={personalName} className="size-9 rounded-lg text-ui-md" />
           <span
             aria-hidden="true"
             data-testid="rail-workspace-caret"
@@ -202,7 +219,7 @@ function WorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<stri
               onSelect={() => switchWorkspace(w.id)}
               className={cn("gap-2.5 py-1.5", isCurrent && "bg-surface-2")}
             >
-              <WorkspaceMark workspace={w} className="size-7 rounded-md text-ui-sm" />
+              <WorkspaceMark workspace={w} personalName={personalName} className="size-7 rounded-md text-ui-sm" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-ui-base text-text">{w.name}</span>
                 <span data-testid="rail-workspace-detail" className="truncate text-ui-sm text-text-muted">
@@ -229,6 +246,12 @@ function WorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<stri
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The owner's tile: Personal shows the signed-in name's initial (AuthState is the owner's). */
+function SignedInWorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+  const { state } = useSignIn();
+  return <WorkspaceTile projectIds={projectIds} personalName={state.signedIn ? state.name : null} />;
 }
 
 /** Picking a project or All also brings the panel back when it was folded away. */
@@ -433,7 +456,11 @@ export function Rail() {
         >
           <AftermathMark className="w-6.5" />
         </span>
-        <WorkspaceTile projectIds={projectIds} />
+        {hostOwner && !isRemoteWindow() ? (
+          <SignedInWorkspaceTile projectIds={projectIds} />
+        ) : (
+          <WorkspaceTile projectIds={projectIds} personalName={null} />
+        )}
         <Tooltip>
           <TooltipTrigger asChild>
             <button

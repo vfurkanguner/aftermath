@@ -14,6 +14,7 @@ import {
   resetWorkspaceStateForTests,
   selectWorkspace,
   workspaceDetail,
+  workspaceLetter,
   workspacesOf,
   type WorkspaceState,
 } from "./workspace-store";
@@ -57,6 +58,13 @@ describe("workspaces", () => {
     expect(workspaceDetail(acme, 0)).toBe("1 member · no shared boards");
     expect(workspaceDetail(acme, 1)).toBe("1 member · 1 shared board");
     expect(workspaceDetail({ ...acme, members: 5 }, 2)).toBe("5 members · 2 shared boards");
+  });
+
+  it("letters: an organization's initial; Personal shows yours", () => {
+    expect(workspaceLetter(acme, "Furkan")).toBe("A");
+    expect(workspaceLetter(PERSONAL_WORKSPACE, "furkan")).toBe("F");
+    expect(workspaceLetter(PERSONAL_WORKSPACE, null)).toBe("P");
+    expect(workspaceLetter(PERSONAL_WORKSPACE, "  ")).toBe("P");
   });
 
   it("Add project from an organization says the board is local", () => {

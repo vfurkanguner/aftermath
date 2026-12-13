@@ -82,6 +82,15 @@ export const workspaceDetail = (workspace: Workspace, boards: number): string =>
   return `${plural(Math.max(1, workspace.members ?? 1), "member", "members")} · ${shared}`;
 };
 
+/**
+ * A workspace's letter: an organization's initial; Personal shows yours (the signed-in name, as
+ * the design's "F"), else "P".
+ */
+export const workspaceLetter = (workspace: Workspace, personalName: string | null): string => {
+  const source = workspace.organization ? workspace.name : (personalName?.trim() || workspace.name);
+  return (source.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase();
+};
+
 /** Add project's tooltip: from an organization it says the new board is a local one, in Personal. */
 export const addProjectHint = (inOrganization: boolean): string =>
   inOrganization ? "Add project (a local board, in Personal)" : "Add project";
