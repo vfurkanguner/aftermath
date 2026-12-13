@@ -9,6 +9,9 @@
 //    "Start a chat" closes it.
 //  - onboarding-skip-all: Escape steps it aside, the paused card's "Skip setup" closes it for good
 //    and a relaunch does not bring it back.
+//  - onboarding-default-launch-leaves-nothing-over-the-window: a launch that does not ask for
+//    onboarding (every other spec's) ends with nothing over the window; packaged, the launch helper
+//    presses Escape, then the paused card's Skip setup, and the setup is stored done.
 //  - onboarding-existing-user-offer: an upgrade (projects already there, nothing stored) is only
 //    offered it, once: no dialog, a card; "Not now" and a relaunch show nothing.
 //  - onboarding-sign-in-fake-worker: with the fake OIDC Worker as `AFTERMATH_AUTH_URL`, Settings →
@@ -305,6 +308,30 @@ test("onboarding-skip-all", async () => {
   await storedOnboarding(again.page, (o) => o.status === "done");
   await expect(dialog(again.page)).toHaveCount(0);
   await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
+});
+
+test("onboarding-default-launch-leaves-nothing-over-the-window", async () => {
+  // Every other spec launches without asking for onboarding. In the dev build that counts it as
+  // done; the packaged build ignores test switches and shows it for real, so the launch helper
+  // steps it aside (Escape: the dialog has no Skip setup of its own) and ends it from the paused
+  // card. Either way nothing is left over the window: no dialog, no paused card, no offer.
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const { page } = await launchTracked(tr, h);
+  await expect(page.getByTestId("add-project")).toBeVisible({ timeout: UI_MS });
+  // Packaged: the skip runs in the background once the dialog shows; wait until it is stored done
+  // (Skip setup clicked on the paused card), so the checks below are not made before it showed.
+  if (target() === "packaged") {
+    type O = { status: string };
+    await streamValues(page, "WatchSettings", {}, { until: (v) => v.some((x) => (x as { onboarding: O }).onboarding.status === "done"), ms: 70_000 });
+  }
+  await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-paused")).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-offer")).toHaveCount(0);
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  // The window takes input: Add project is reachable, not under an overlay.
+  await page.getByTestId("add-project").hover();
+  await shot(page, "default-launch-clear");
 });
 
 test("onboarding-existing-user-offer", async () => {
