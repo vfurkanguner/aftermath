@@ -241,10 +241,10 @@ export const ChatHeader = memo(function ChatHeader({
     >
       <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-md font-semibold text-text">
         {title}
-        <span data-testid="chat-project" className="sr-only">
-          {projectName}
-        </span>
       </h2>
+      <span data-testid="chat-project" className="sr-only">
+        {projectName}
+      </span>
       {meta?.unattended === true ? (
         <span
           data-testid="chat-unattended-badge"

@@ -118,6 +118,15 @@ test("chat-header-dock-tabs-v2", async () => {
     const perTheme: Record<string, unknown> = {};
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);
+      // Tabs ease their colours over --motion-fast: measure once the theme's transitions are done.
+      await page.evaluate(() =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => a instanceof CSSTransition)
+            .map((a) => a.finished.catch(() => undefined)),
+        ),
+      );
       // Close marks: the shown tab's, and an inactive tab's only while it is hovered.
       await page.mouse.move(0, 0);
       await expect(tabOf(page, shown.id).getByTestId("dock-tab-close"), theme.id).toBeVisible();
