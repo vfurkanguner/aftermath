@@ -53,7 +53,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, request, test } from "@playwright/test";
 import { CAPTURE_BROWSERS_DIR, captureBrowser, captureBrowserExecutable, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, streamValues } from "./helpers/board";
-import { macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { macNames, macRenamed, markMacRenamed, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { DESKTOP_CLIENT_ID, FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer, IOS_CLIENT_ID, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapPairMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
@@ -130,10 +130,12 @@ const PEER_FAILURES = "peer-failures";
 /** Deny-and-timeout: long enough for an account round, short enough to wait out. */
 const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
-// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd). Two adverts at once could
-// collide and have macOS rename the Mac, and the rename guard (`renamed`, beforeEach) only stops
-// the tests that run after it in the same worker.
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it.
+// The rename guard's flag is a file (`macRenamed`), so it outlives the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-pairing";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type Pairing = { closesAt: number; connecting: boolean; pending: unknown } | null;
@@ -154,13 +156,12 @@ const track = (inst: Instance): Instance => {
 // The owner's Mac must keep its names (2026-12-01: a self-run mDNS responder once made it rename
 // itself). Read before the first test; checked after every test's teardown and once at the end.
 let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
 const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
 test.beforeAll(() => {
   namesBefore = macNames();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(macRenamed(test.info().project.outputDir, SPEC), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -175,7 +176,7 @@ test.afterEach(async () => {
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
   nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) markMacRenamed(info.project.outputDir, SPEC, { before: namesBefore, after });
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(async () => {

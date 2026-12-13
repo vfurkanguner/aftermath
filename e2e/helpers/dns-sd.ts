@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 /*
@@ -159,6 +161,21 @@ export async function register(name: string, type: string, port: number, txt: Re
 export function macNames(): { computerName: string; localHostName: string } {
   const get = (key: string) => spawnSync("/usr/sbin/scutil", ["--get", key], { encoding: "utf8" }).stdout.trim();
   return { computerName: get("ComputerName"), localHostName: get("LocalHostName") };
+}
+
+/**
+ * The Mac-name guard's flag ("this Mac renamed itself during one of `spec`'s tests: no further
+ * adverts"), kept as a file in the lane's output dir (`testInfo.project.outputDir`, cleared at each
+ * run's start) instead of a module variable: a failed test restarts the worker, and the spec's
+ * later tests must still see the flag in the new one.
+ */
+const macRenamedFile = (outputDir: string, spec: string): string => join(outputDir, `${spec}.mac-renamed.json`);
+export function macRenamed(outputDir: string, spec: string): boolean {
+  return existsSync(macRenamedFile(outputDir, spec));
+}
+export function markMacRenamed(outputDir: string, spec: string, names: { before: unknown; after: unknown }): void {
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(macRenamedFile(outputDir, spec), JSON.stringify(names));
 }
 
 /** Our `dns-sd` processes (by service type in their argv) still alive anywhere on the machine. */

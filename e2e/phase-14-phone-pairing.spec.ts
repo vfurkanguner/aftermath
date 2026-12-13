@@ -67,9 +67,10 @@ const COPY_PHONE_LABEL = "iPhone";
 const COPY_ANOTHER_PERSON = "Another person";
 const COPY_NOT_VERIFIED = "not verified";
 
-// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd); two adverts at once could
-// collide and have macOS rename the Mac (the names are checked before and after the file).
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test tears down its own rig, so one failure must not skip the tests after it.
+test.describe.configure({ mode: "default" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type PhoneHost = {
