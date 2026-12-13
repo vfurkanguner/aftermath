@@ -13,3 +13,8 @@ const FROM_TERMINAL_ATTRS = { "data-kind": "from-terminal" } as const;
 export function FromTerminalTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
   return <DockTab api={api} title="From terminal" attrs={FROM_TERMINAL_ATTRS} icon="fromTerminal" showIcon />;
 }
+
+const DOCS_ATTRS = { "data-kind": "docs" } as const;
+export function DocsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
+  return <DockTab api={api} title="Docs" attrs={DOCS_ATTRS} icon="docs" showIcon />;
+}

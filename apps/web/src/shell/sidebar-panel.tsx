@@ -19,7 +19,7 @@ import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectGit } from "@/data/project-git";
 import { usePlanLimits } from "@/data/usage";
-import { openBoard, openScm, openThread, openUsage } from "@/dock/dock-store";
+import { openBoard, openDocs, openScm, openThread, openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -475,7 +475,7 @@ function FooterIcon({
 
 /**
  * Pull requests (the project's Source Control, where its branches and PRs live) and Docs, at the
- * account row's right end. Docs has no screen yet (Goal 7): it says so instead of opening nothing.
+ * account row's right end. Docs opens the Docs panel: every project's pages (docs/docs-panel.tsx).
  */
 export function FooterIcons({ project }: { readonly project: Project | undefined }) {
   return (
@@ -487,7 +487,7 @@ export function FooterIcons({ project }: { readonly project: Project | undefined
         disabled={project === undefined}
         onClick={() => project !== undefined && openScm(project.id)}
       />
-      <FooterIcon testId="sidebar-docs" label="Docs (coming soon)" icon="docs" disabled />
+      <FooterIcon testId="sidebar-docs" label="Docs" icon="docs" onClick={openDocs} />
     </>
   );
 }

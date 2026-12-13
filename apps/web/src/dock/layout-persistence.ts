@@ -23,6 +23,7 @@ import {
   USAGE_PANEL_ID,
   SCHEDULED_COMPONENT,
   FROM_TERMINAL_COMPONENT,
+  DOCS_COMPONENT,
   asRestore,
   boardPanelId,
   scmPanelId,
@@ -164,6 +165,7 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
     scheduled: { component: SCHEDULED_COMPONENT, tab: SCHEDULED_COMPONENT },
     "from-terminal": { component: FROM_TERMINAL_COMPONENT, tab: FROM_TERMINAL_COMPONENT },
+    docs: { component: DOCS_COMPONENT, tab: DOCS_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
     scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
     settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
@@ -235,7 +237,7 @@ const prune = (
       continue;
     }
     // UI 1: Scheduled and From terminal are singletons under their kind's id, like Usage.
-    if (p.kind === "scheduled" || p.kind === "from-terminal") {
+    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "docs") {
       if (panel.id !== p.kind || seenSingletons.has(p.kind)) doomed.push(panel);
       else seenSingletons.add(p.kind);
       continue;
