@@ -342,7 +342,6 @@ export function AgentsStep() {
     const ofKind = accountsOf(kind);
     return ofKind.find((a) => a.isDefault && a.status !== "ok") ?? ofKind.find((a) => a.status !== "ok") ?? null;
   };
-  const toLogIn = toLogInOf("claude");
   const plan = planName((claudeAccounts.find((a) => a.isDefault && a.status === "ok") ?? claudeAccounts.find((a) => a.status === "ok"))?.identity?.plan);
   const signIn = (kind: "claude" | "codex") => {
     const existing = toLogInOf(kind);

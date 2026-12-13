@@ -133,13 +133,21 @@ test("onboarding-first-launch", async () => {
   await expect(page.getByTestId("onboarding-default-model")).toContainText("Claude", { timeout: UI_MS });
   await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
   // Each agent reads its own state (found on this runner's PATH or not), and its action follows:
-  // one not on this Mac offers Install (its maker's page); the others Aftermath can't run yet
-  // but are installed offer nothing.
+  // one not on this Mac offers Install (its maker's page). Codex runs in Aftermath: like Claude
+  // Code, its state comes from its accounts (the seeded codex-default), and it offers Sign in
+  // when installed but not signed in. The others Aftermath can't run yet offer nothing when
+  // installed.
   for (const id of AGENTS.slice(1)) {
     const row = agents.and(page.locator(`[data-agent="${id}"]`));
     const state = await row.getAttribute("data-state");
-    expect(["found", "absent"], `${id}: ${state}`).toContain(state);
     const install = row.getByTestId("onboarding-agent-install");
+    if (id === "codex") {
+      expect(["ready", "needs-login", "missing"], `${id}: ${state}`).toContain(state);
+      if (state === "missing") await expect(install).toHaveAttribute("href", /^https:\/\//);
+      if (state === "needs-login") await expect(row.getByTestId("onboarding-agent-login")).toBeVisible();
+      continue;
+    }
+    expect(["found", "absent"], `${id}: ${state}`).toContain(state);
     if (state === "absent") await expect(install).toHaveAttribute("href", /^https:\/\//);
     else await expect(install).toHaveCount(0);
   }
