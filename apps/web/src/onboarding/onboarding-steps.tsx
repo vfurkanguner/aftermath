@@ -1,6 +1,4 @@
 import {
-  ACCOUNT_KIND_INFO,
-  accountLabel,
   DETECTABLE_AGENTS,
   type DetectableAgent,
   type DetectedAgent,
@@ -11,21 +9,23 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
-import { AgentLogo } from "@/components/agent-logo";
+import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
 import { AccountAvatar } from "@/components/agent-mark";
+import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
 import { SectionGroup } from "@/components/ui/section";
-import { StatusBadge, type StatusTone } from "@/components/ui/status";
-import { refreshAccounts, selectAccount, useAccounts } from "@/data/accounts";
+import { StatusBadge } from "@/components/ui/status";
+import { refreshAccounts, useAccounts } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
-import { STATUS_LABEL, STATUS_TONE } from "@/settings/account-row";
+import { cn } from "@/lib/utils";
 import { useAddAccount } from "@/settings/accounts-section";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
 import { startAuth, useSignIn } from "@/settings/sign-in-section";
-import { type AgentState, agentState, type OrgMatch, pickedWorkspace, RUNNABLE_AGENTS, workEmailDomain } from "./onboarding-model";
+import { planName } from "@/usage/plan-left";
+import { type AgentState, agentState, type OrgMatch, pickedWorkspace, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
 
 /*
@@ -39,13 +39,13 @@ export const STEP_COPY = {
   welcome: { label: "Welcome", title: "Welcome to Aftermath", description: "A few steps to get you going. Each one can be skipped, and Settings has all of them later." },
   workspace: {
     label: "Workspace",
-    title: "Where your boards live",
-    description: "Work with your team in an organization, or on your own. Chats, code and agent accounts always stay on this Mac.",
+    title: "How will you use Aftermath?",
+    description: "With your team in an organization, or on your own. You can belong to several and switch from the sidebar.",
   },
   agents: {
     label: "Agents",
-    title: "Agents on this Mac",
-    description: "The coding agents installed here, and the one new chats start with. Aftermath only checks whether each is installed and logged in; it never reads credentials.",
+    title: "Your agents",
+    description: "Found on this Mac. Each agent signs in with its own account. Aftermath starts them, it never reads your keys.",
   },
   machines: {
     label: "Machines",
@@ -103,42 +103,75 @@ export function WelcomeStep({ accountSignIn }: { readonly accountSignIn: boolean
 }
 
 const COPY_JOIN = (name: string) => `Join ${name}`;
-const COPY_JOIN_META = (domain: string) => `Your team's organization: everyone with an @${domain} email can join.`;
+const COPY_SUGGESTED = "Suggested";
+const COPY_JOIN_META = (domain: string) => `Matched by @${domain}`;
 const COPY_NO_ORG = (domain: string) => `No organization uses @${domain} yet. Create one, or start on your own.`;
 const COPY_NOT_SIGNED_IN_ORG = "Sign in with your work email to find your team's organization.";
 const COPY_JUST_ME = "Just me";
-const COPY_JUST_ME_META = "Boards stay on this Mac, in Personal. Share one with a team any time.";
+const COPY_JUST_ME_META = "Boards stay on this Mac until you share one";
 const COPY_CREATE_ORG = "Create an organization";
-const COPY_CREATE_ORG_META = "Name it, invite your team and connect GitHub, Jira or Linear after setup.";
+const COPY_CREATE_ORG_META = "For a team that is not on Aftermath yet";
 
-/** One workspace choice: a whole row is the radio. */
-function ChoiceRow({
+/** A 40 px rounded tile at the head of a workspace choice or an agent row (UI v2 onboarding). */
+function Tile({ children }: { readonly children: ReactNode }) {
+  return (
+    <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
+      {children}
+    </span>
+  );
+}
+
+/**
+ * One workspace choice, a card of its own: the whole card is the radio, with its tile, its words
+ * and a radio mark at the end (the picked one ringed in the tint).
+ */
+function ChoiceCard({
   choice,
   picked,
-  icon,
+  tile,
   title,
+  badge,
   meta,
   onPick,
 }: {
   readonly choice: OnboardingWorkspaceChoice;
   readonly picked: boolean;
-  readonly icon: IconName;
+  readonly tile: ReactNode;
   readonly title: string;
+  readonly badge?: string;
   readonly meta: string;
   readonly onPick: (choice: OnboardingWorkspaceChoice) => void;
 }) {
   return (
-    <ListItem
-      asChild
-      selected={picked}
-      className="rounded-none px-4 py-3"
-      icon={<RowIcon name={icon} />}
-      title={<span className="font-medium">{title}</span>}
-      meta={meta}
-      trailing={picked ? <Icon name="success" size="md" weight="fill" className="text-tint" /> : undefined}
+    <button
+      type="button"
+      role="radio"
+      aria-checked={picked}
+      data-testid={`onboarding-workspace-${choice}`}
+      data-picked={picked ? "true" : "false"}
+      onClick={() => onPick(choice)}
+      className={cn(
+        "flex w-full items-center gap-4 rounded-xl px-4 py-3 text-left outline-none ring-1 focus-visible:ring-3 focus-visible:ring-ring/50",
+        picked ? "bg-selection ring-tint" : "bg-surface ring-border hover:bg-surface-2",
+      )}
     >
-      <button type="button" role="radio" aria-checked={picked} data-testid={`onboarding-workspace-${choice}`} data-picked={picked ? "true" : "false"} onClick={() => onPick(choice)} />
-    </ListItem>
+      {tile}
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span data-slot="choice-title" className="flex items-center gap-2 text-ui-base font-medium text-text">
+          {title}
+          {badge === undefined ? null : (
+            <StatusBadge data-testid="onboarding-workspace-suggested" tone="info">
+              {badge}
+            </StatusBadge>
+          )}
+        </span>
+        <span className="truncate text-ui-sm text-text-muted">{meta}</span>
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn("size-4 shrink-0 rounded-full", picked ? "border-4 border-tint" : "border border-text-muted")}
+      />
+    </button>
   );
 }
 
@@ -163,13 +196,43 @@ export function WorkspaceStep({
   const note = match !== null ? null : domain !== null ? COPY_NO_ORG(domain) : state.signedIn ? null : COPY_NOT_SIGNED_IN_ORG;
   return (
     <div data-testid="onboarding-step-workspace" className="flex flex-col gap-6">
-      <Rows role="radiogroup" aria-label={STEP_COPY.workspace.title}>
+      <div role="radiogroup" aria-label={STEP_COPY.workspace.title} className="flex flex-col gap-3">
         {match === null ? null : (
-          <ChoiceRow choice="join" picked={picked === "join"} icon="accounts" title={COPY_JOIN(match.name)} meta={COPY_JOIN_META(match.domain)} onPick={onPick} />
+          <ChoiceCard
+            choice="join"
+            picked={picked === "join"}
+            tile={<Avatar name={match.name} seed={match.domain} size="lg" className="rounded-lg" />}
+            title={COPY_JOIN(match.name)}
+            badge={COPY_SUGGESTED}
+            meta={COPY_JOIN_META(match.domain)}
+            onPick={onPick}
+          />
         )}
-        <ChoiceRow choice="personal" picked={picked === "personal"} icon="account" title={COPY_JUST_ME} meta={COPY_JUST_ME_META} onPick={onPick} />
-        <ChoiceRow choice="create" picked={picked === "create"} icon="add" title={COPY_CREATE_ORG} meta={COPY_CREATE_ORG_META} onPick={onPick} />
-      </Rows>
+        <ChoiceCard
+          choice="personal"
+          picked={picked === "personal"}
+          tile={
+            <Tile>
+              <Icon name="account" size="lg" />
+            </Tile>
+          }
+          title={COPY_JUST_ME}
+          meta={COPY_JUST_ME_META}
+          onPick={onPick}
+        />
+        <ChoiceCard
+          choice="create"
+          picked={picked === "create"}
+          tile={
+            <Tile>
+              <Icon name="organization" size="lg" />
+            </Tile>
+          }
+          title={COPY_CREATE_ORG}
+          meta={COPY_CREATE_ORG_META}
+          onPick={onPick}
+        />
+      </div>
       {note === null ? null : (
         <span data-testid="onboarding-workspace-note" className="text-ui-sm text-text-muted">
           {note}
@@ -187,31 +250,51 @@ const AGENT_LABEL: Readonly<Record<DetectableAgent, string>> = {
   antigravity: "Antigravity",
 };
 
-const STATE_BADGE: Readonly<Record<AgentState, { readonly tone: StatusTone; readonly label: string }>> = {
-  checking: { tone: "neutral", label: "Checking…" },
-  ready: { tone: "success", label: "Ready" },
-  "needs-login": { tone: "warning", label: "Needs a login" },
-  missing: { tone: "warning", label: "Not installed" },
-  found: { tone: "info", label: "Installed" },
-  absent: { tone: "neutral", label: "Not found" },
+/** Where each agent is installed from (its maker's own page). */
+const INSTALL_URL: Readonly<Record<DetectableAgent, string>> = {
+  claude: "https://docs.claude.com/en/docs/claude-code/setup",
+  codex: "https://github.com/openai/codex",
+  gemini: "https://github.com/google-gemini/gemini-cli",
+  antigravity: "https://antigravity.google",
 };
 
 const STATE_META: Readonly<Record<AgentState, string>> = {
   checking: "Looking on this Mac…",
-  ready: "Installed and logged in.",
-  "needs-login": "Installed. Log in with your own account to use it.",
-  missing: "Install Claude Code, then check again.",
-  found: "Installed. Aftermath can't run it yet: coming soon.",
-  absent: "Not installed on this Mac.",
+  ready: "Signed in",
+  "needs-login": "Installed, not signed in",
+  missing: "Not installed",
+  found: "Installed · Aftermath runs it soon",
+  absent: "Not installed",
 };
 
-const COPY_DEFAULT = "Default";
-const COPY_DEFAULT_HINT = "New chats and cards start with this agent.";
-const COPY_ADD_AGENT = "Add Claude account";
+const COPY_READY = "Ready";
+const COPY_DEFAULT_AGENT = "default agent";
+const COPY_ADD_AGENT = "Sign in";
 const COPY_ADD_AGENT_HINT = "Opens a login in a terminal. Setup steps aside meanwhile; resume it when you are done.";
-const COPY_LOG_IN = "Log in";
-const COPY_MAKE_DEFAULT = "Make default";
+const COPY_LOG_IN = "Sign in";
+const COPY_INSTALL = "Install";
 const COPY_CHECK_AGAIN = "Check again";
+const COPY_DEFAULT_FOR_NEW = "Default for new chats";
+const COPY_DEFAULT_FOR_NEW_META = "Change it any time in the composer";
+
+/** The composer's default agent and model (`GetNewChatOptions`), as "Claude · Opus 5.5"; `null` until known. */
+function useDefaultModel(): string | null {
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetNewChatOptions({})).then((r) => {
+      if (!live || !r.ok) return;
+      const { agents, defaults } = r.value;
+      const agent = agents.find((a) => a.id === defaults.agent);
+      const model = agent?.models.find((m) => m.id === defaults.model);
+      setLabel(agent === undefined ? null : model === undefined ? agent.label : `${agent.label} · ${model.label}`);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return label;
+}
 
 /** This Mac's agents (`DetectAgents`, a file check), `null` until the first answer. */
 function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | null; readonly recheck: () => void } {
@@ -232,13 +315,14 @@ function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | 
 
 /**
  * The agents found on this Mac: Claude Code, Codex, Gemini CLI and Antigravity, each with its real
- * logo and its state, and the default agent. Claude Code is the one Aftermath runs today, so it is
- * the default; its accounts (the existing accounts feature) are listed under it with their login
- * state, a Log in, and which account is the default.
+ * logo, its state and what to do next (sign in, install), then the default for new chats. Claude
+ * Code is the one Aftermath runs today, so it is the default agent; its state comes from its
+ * accounts (the existing accounts feature): the default account's plan shows once signed in.
  */
 export function AgentsStep() {
   const accounts = useAccounts();
   const detected = useDetectedAgents();
+  const defaultModel = useDefaultModel();
   const adder = useAddAccount("claude", accounts ?? []);
   // A fresh read on arrival: a login finished in a terminal while the step was away.
   useEffect(() => void refreshAccounts(), []);
@@ -246,11 +330,15 @@ export function AgentsStep() {
   const foundOf = (id: DetectableAgent): boolean | null => detected.agents?.find((a) => a.id === id)?.found ?? (detected.agents === null ? null : false);
   const claudeState = agentState("claude", foundOf("claude"), accounts === null ? null : claudeAccounts.map((a) => a.status));
   const ready = claudeState === "ready";
-  const login = (accountId: string) => {
-    openAccountTerminal(accountId, "login");
-    pauseOnboarding();
-  };
-  const add = () => {
+  // The account to sign in: the default one, else the first; none yet → a new account.
+  const toLogIn = claudeAccounts.find((a) => a.isDefault && a.status !== "ok") ?? claudeAccounts.find((a) => a.status !== "ok") ?? null;
+  const plan = planName((claudeAccounts.find((a) => a.isDefault && a.status === "ok") ?? claudeAccounts.find((a) => a.status === "ok"))?.identity?.plan);
+  const signIn = () => {
+    if (toLogIn !== null) {
+      openAccountTerminal(toLogIn.id, "login");
+      pauseOnboarding();
+      return;
+    }
     // Steps aside for the login terminal; a refusal stays here, its reason shown.
     void adder.add().then((made) => made && pauseOnboarding());
   };
@@ -258,93 +346,90 @@ export function AgentsStep() {
     detected.recheck();
     void refreshAccounts();
   };
+  const meta = (id: DetectableAgent, state: AgentState): ReactNode => {
+    if (id !== "claude") return STATE_META[state];
+    const parts = [STATE_META[state], ...(state === "ready" && plan !== null ? [`Claude ${plan}`] : [])];
+    return (
+      <>
+        {parts.join(" · ")} · <span data-testid="onboarding-agent-default">{COPY_DEFAULT_AGENT}</span>
+      </>
+    );
+  };
+  const action = (id: DetectableAgent, state: AgentState): ReactNode => {
+    if (state === "ready")
+      return (
+        <span data-testid="onboarding-agents-status" data-ready="true" className="flex items-center gap-1 text-ui-sm text-status-success">
+          <Icon name="check" size="sm" />
+          {COPY_READY}
+        </span>
+      );
+    if (state === "needs-login")
+      return (
+        <Button data-testid="onboarding-agent-login" variant="outline" size="sm" title={COPY_ADD_AGENT_HINT} disabled={adder.busy} onClick={signIn}>
+          {toLogIn === null ? COPY_ADD_AGENT : COPY_LOG_IN}
+        </Button>
+      );
+    if (state === "missing" || state === "absent")
+      return (
+        <Button data-testid="onboarding-agent-install" asChild variant="outline" size="sm">
+          <a href={INSTALL_URL[id]} target="_blank" rel="noreferrer">
+            {COPY_INSTALL}
+          </a>
+        </Button>
+      );
+    return null;
+  };
   return (
     <div data-testid="onboarding-step-agents" className="flex flex-col gap-6">
       <Rows>
         {DETECTABLE_AGENTS.map((id) => {
           const state = id === "claude" ? claudeState : agentState(id, foundOf(id), null);
-          const badge = STATE_BADGE[state];
           const path = detected.agents?.find((a) => a.id === id)?.path ?? null;
+          const trailing = action(id, state);
           return (
             <ListItem
               key={id}
               data-testid="onboarding-agent"
               data-agent={id}
               data-state={state}
-              className="rounded-none px-4 py-3"
+              className="rounded-none px-4 py-2"
               icon={<AgentLogo agent={id} />}
-              title={<span className="font-medium">{AGENT_LABEL[id]}</span>}
-              meta={<span title={path ?? undefined}>{STATE_META[state]}</span>}
+              title={AGENT_LABEL[id]}
+              meta={<span title={path ?? undefined}>{meta(id, state)}</span>}
               trailing={
-                <>
-                  {RUNNABLE_AGENTS.has(id) ? (
-                    <StatusBadge data-testid="onboarding-agent-default" tone="info" title={COPY_DEFAULT_HINT}>
-                      {COPY_DEFAULT}
-                    </StatusBadge>
-                  ) : null}
-                  <StatusBadge
-                    data-testid={id === "claude" ? "onboarding-agents-status" : undefined}
-                    data-ready={id === "claude" ? (ready ? "true" : "false") : undefined}
-                    tone={badge.tone}
-                    dot
-                  >
-                    {badge.label}
-                  </StatusBadge>
-                </>
+                id === "claude" && state !== "ready" ? (
+                  // The Claude row always carries its status for the specs, ready or not.
+                  <span data-testid="onboarding-agents-status" data-ready="false" className="flex items-center gap-2">
+                    {trailing}
+                  </span>
+                ) : (
+                  (trailing ?? undefined)
+                )
               }
             />
           );
         })}
       </Rows>
-      {claudeAccounts.length === 0 ? null : (
-        <Rows aria-label={`${AGENT_LABEL.claude} accounts`}>
-          {claudeAccounts.map((a) => (
-            <ListItem
-              key={a.id}
-              data-testid="onboarding-agent-row"
-              data-status={a.status}
-              data-default={a.isDefault ? "true" : "false"}
-              className="rounded-none px-4 py-3"
-              icon={<AccountAvatar name={a.identity?.email ?? accountLabel(a)} seed={a.id} className="size-8 text-ui-xs" />}
-              title={accountLabel(a)}
-              meta={a.isDefault ? `${ACCOUNT_KIND_INFO[a.kind].label} · default account` : ACCOUNT_KIND_INFO[a.kind].label}
-              trailing={
-                <>
-                  <StatusBadge tone={STATUS_TONE[a.status]} dot>
-                    {STATUS_LABEL[a.status]}
-                  </StatusBadge>
-                  {a.status === "ok" ? null : (
-                    <Button data-testid="onboarding-agent-login" variant="secondary" size="sm" onClick={() => login(a.id)}>
-                      {COPY_LOG_IN}
-                    </Button>
-                  )}
-                  {a.isDefault || a.status !== "ok" ? null : (
-                    <Button data-testid="onboarding-agent-make-default" variant="secondary" size="sm" onClick={() => selectAccount(a.id)}>
-                      {COPY_MAKE_DEFAULT}
-                    </Button>
-                  )}
-                </>
-              }
-            />
-          ))}
-        </Rows>
-      )}
+      <div className="flex items-center gap-4">
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-ui-base text-text">{COPY_DEFAULT_FOR_NEW}</span>
+          <span className="text-ui-sm text-text-muted">{COPY_DEFAULT_FOR_NEW_META}</span>
+        </span>
+        <span data-testid="onboarding-default-model" className="flex h-8 items-center gap-2 rounded-md px-3 text-ui-base text-text ring-1 ring-border">
+          <AgentLogoMark agent="claude" size="sm" />
+          {defaultModel ?? AGENT_LABEL.claude}
+        </span>
+      </div>
       <div className="flex items-center justify-end gap-2">
         {adder.error === null ? null : (
           <span data-testid="onboarding-agent-error" className="mr-auto text-ui-sm text-status-danger">
             {adder.error}
           </span>
         )}
-        <Button data-testid="onboarding-agent-refresh" variant="secondary" size="sm" onClick={recheck}>
+        <Button data-testid="onboarding-agent-refresh" variant="ghost" size="sm" onClick={recheck}>
           <Icon name="refresh" size="sm" />
           {COPY_CHECK_AGAIN}
         </Button>
-        {ready ? null : (
-          <Button data-testid="onboarding-agent-add" variant="default" size="sm" title={COPY_ADD_AGENT_HINT} disabled={adder.busy} onClick={add}>
-            <Icon name="add" size="sm" />
-            {COPY_ADD_AGENT}
-          </Button>
-        )}
       </div>
     </div>
   );

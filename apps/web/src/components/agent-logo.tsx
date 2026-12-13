@@ -26,17 +26,26 @@ const TINT: Readonly<Record<DetectableAgent, string>> = {
   antigravity: "text-text",
 };
 
-/** An agent's logo on a round tile; decorative (the row beside it names the agent). */
+/** An agent's logo alone, at an icon size (`sm` 14 px, `lg` 20 px); decorative. */
+export function AgentLogoMark({ agent, size = "lg", className }: { readonly agent: DetectableAgent; readonly size?: "sm" | "lg"; readonly className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={cn("shrink-0", size === "sm" ? "size-icon-sm" : "size-icon-lg", TINT[agent], className)}
+      fill="currentColor"
+      fillRule="evenodd"
+    >
+      <path d={PATHS[agent]} />
+    </svg>
+  );
+}
+
+/** An agent's logo on a 40 px rounded tile (UI v2 onboarding); decorative (the row names the agent). */
 export function AgentLogo({ agent, className }: { readonly agent: DetectableAgent; readonly className?: string }) {
   return (
-    <span
-      aria-hidden="true"
-      data-agent-logo={agent}
-      className={cn("flex size-8 shrink-0 items-center justify-center rounded-full", agent === "claude" ? "bg-brand-claude-bg" : "bg-surface-2", className)}
-    >
-      <svg viewBox="0 0 24 24" className={cn("size-icon-md", TINT[agent])} fill="currentColor" fillRule="evenodd">
-        <path d={PATHS[agent]} />
-      </svg>
+    <span aria-hidden="true" data-agent-logo={agent} className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-2", className)}>
+      <AgentLogoMark agent={agent} />
     </span>
   );
 }

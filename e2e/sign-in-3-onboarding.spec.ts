@@ -129,7 +129,8 @@ test("onboarding-first-launch", async () => {
   const agents = page.getByTestId("onboarding-agent");
   await expect(agents).toHaveCount(AGENTS.length, { timeout: UI_MS });
   expect(await agents.evaluateAll((els) => els.map((el) => el.getAttribute("data-agent")))).toEqual(AGENTS);
-  await expect(page.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
+  await expect(agents.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
+  await expect(page.getByTestId("onboarding-default-model")).toBeVisible();
   await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
   await expect(page.getByTestId("onboarding-agent-default")).toHaveCount(1);
   await expect(agents.first().getByTestId("onboarding-agent-default")).toBeVisible();
@@ -352,8 +353,9 @@ test("onboarding-every-theme", async () => {
       frame.getByRole("heading").first(),
       frame.locator('[data-slot="dialog-description"]'),
       frame.locator('[aria-current="step"] span').last(),
-      // A step's first row; the projects step on a fresh home has none, only its "none found" note.
-      frame.locator('[data-slot="list-item"], [data-testid="onboarding-project-none"]').first(),
+      // A step's first row (the workspace step's first choice card, by its title); the projects
+      // step on a fresh home has none, only its "none found" note.
+      frame.locator('[data-slot="list-item"], [data-slot="choice-title"], [data-testid="onboarding-project-none"]').first(),
     ];
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);

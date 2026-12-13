@@ -26,6 +26,7 @@ import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
 import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
 import { BugIcon } from "@phosphor-icons/react/Bug";
+import { BuildingsIcon } from "@phosphor-icons/react/Buildings";
 import { CalendarDotsIcon } from "@phosphor-icons/react/CalendarDots";
 import { BroomIcon } from "@phosphor-icons/react/Broom";
 import { CardsIcon } from "@phosphor-icons/react/Cards";
@@ -318,6 +319,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   code: CodeIcon,
   web: GlobeIcon,
   bug: BugIcon,
+  organization: BuildingsIcon,
   tool: WrenchIcon,
   priorityUrgent: SirenIcon,
   priorityHigh: CellSignalHighIcon,
