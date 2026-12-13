@@ -130,8 +130,22 @@ test("onboarding-first-launch", async () => {
   await expect(agents).toHaveCount(AGENTS.length, { timeout: UI_MS });
   expect(await agents.evaluateAll((els) => els.map((el) => el.getAttribute("data-agent")))).toEqual(AGENTS);
   await expect(agents.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
-  await expect(page.getByTestId("onboarding-default-model")).toBeVisible();
+  await expect(page.getByTestId("onboarding-default-model")).toContainText("Claude", { timeout: UI_MS });
   await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
+  // Each agent reads its own state (found on this runner's PATH or not), and its action follows:
+  // one not on this Mac offers Install (its maker's page); the others Aftermath can't run yet
+  // but are installed offer nothing.
+  for (const id of AGENTS.slice(1)) {
+    const row = agents.and(page.locator(`[data-agent="${id}"]`));
+    const state = await row.getAttribute("data-state");
+    expect(["found", "absent"], `${id}: ${state}`).toContain(state);
+    const install = row.getByTestId("onboarding-agent-install");
+    if (state === "absent") await expect(install).toHaveAttribute("href", /^https:\/\//);
+    else await expect(install).toHaveCount(0);
+  }
+  const claudeState = await agents.first().getAttribute("data-state");
+  expect(["ready", "needs-login", "missing"], `claude: ${claudeState}`).toContain(claudeState);
+  await expect(page.getByTestId("onboarding-agents-status")).toHaveAttribute("data-ready", claudeState === "ready" ? "true" : "false");
   await expect(page.getByTestId("onboarding-agent-default")).toHaveCount(1);
   await expect(agents.first().getByTestId("onboarding-agent-default")).toBeVisible();
   await expect(page.getByTestId("onboarding-agents-status")).toBeVisible({ timeout: UI_MS });
@@ -168,6 +182,9 @@ test("onboarding-first-launch", async () => {
   const again = await launchFresh(h);
   await atStep(again.page, "project");
   await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
+  // The workspace pick survives the relaunch with the progress.
+  expect((stored as { workspace?: string }).workspace).toBe("personal");
+  await storedOnboarding(again.page, (o) => (o as { workspace?: string }).workspace === "personal");
 
   // Phone: the download row; without a Worker, no "same account" row.
   await again.page.getByTestId("onboarding-continue").click();
@@ -282,6 +299,8 @@ test("onboarding-sign-in-fake-worker", async () => {
   await atStep(page, "workspace");
   await expect(page.getByTestId("onboarding-workspace-join")).toHaveCount(0);
   await expect(page.getByTestId("onboarding-workspace-personal")).toHaveAttribute("data-picked", "true");
+  const ownerDomain = owner.email.slice(owner.email.indexOf("@"));
+  await expect(page.getByTestId("onboarding-workspace-note")).toContainText(ownerDomain);
   await shot(page, "workspace-step-signed-in");
   for (const step of ["agents", "machines", "project", "phone"]) {
     await page.getByTestId("onboarding-continue").click();
