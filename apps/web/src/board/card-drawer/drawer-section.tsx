@@ -3,7 +3,8 @@ import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "@/components/ui/icon";
 
 export interface DrawerSectionProps {
-  readonly icon: IconName;
+  /** Only where a heading needs one; UI v2 headings are words alone. */
+  readonly icon?: IconName;
   readonly title: string;
   /** Quiet words after the title ("1 of 8"). */
   readonly hint?: ReactNode;
@@ -16,15 +17,15 @@ export interface DrawerSectionProps {
 }
 
 /**
- * One block of a drawer tab: an icon-led heading in the body's colour (never grey on grey), an
- * optional action at its end, then its content. Blocks stack with the tab's own gap.
+ * One block of a drawer tab (UI v2 `CardDrawer`): a small quiet heading, an optional action at its
+ * end, then its content. Blocks stack with the tab's own gap.
  */
 export function DrawerSection({ icon, title, hint, action, children, className, ...data }: DrawerSectionProps) {
   return (
     <section aria-label={title} className={cn("flex min-w-0 flex-col gap-2.5", className)} {...data}>
-      <div className="flex min-h-7 items-center gap-2">
-        <h3 className="inline-flex min-w-0 items-center gap-2 text-ui-base font-semibold text-text">
-          <Icon name={icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
+      <div className="flex min-h-6 items-center gap-2">
+        <h3 className="inline-flex min-w-0 items-center gap-2 text-ui-sm font-semibold text-text-muted">
+          {icon !== undefined ? <Icon name={icon} size="sm" className="shrink-0" aria-hidden="true" /> : null}
           <span className="truncate">{title}</span>
         </h3>
         {hint !== undefined ? <span className="text-ui-sm text-text-muted tabular-nums">{hint}</span> : null}

@@ -67,6 +67,7 @@ import {
 import { call } from "@/data/connection";
 import { ConfirmDialog } from "./confirm-dialog";
 import { EnvironmentSettings } from "./environment-settings";
+import { ShareBoardButton } from "./share/share-board-button";
 import { Icon } from "@/components/ui/icon";
 
 // The open signal lives in its own module (the environment dialog uses it without a cycle).
@@ -77,7 +78,7 @@ const STEP_CLASS =
   "flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40";
 
 /** Which settings dialog the toolbar's menu asks to open, and how often it has (`OpenSignal`). */
-export type BoardDialog = "tests" | "agents" | "environment" | "pipeline" | "merge" | "folders" | "orphans";
+export type BoardDialog = "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "folders" | "orphans";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
 /**
@@ -87,6 +88,7 @@ export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 export function BoardSettingsDialogs({ projectId, signals }: { projectId: string; signals: BoardDialogSignals }) {
   return (
     <>
+      <ShareBoardButton projectId={projectId} signal={signals.share ?? 0} />
       <TestSettingsButton projectId={projectId} signal={signals.tests ?? 0} />
       <AgentSettingsButton projectId={projectId} signal={signals.agents ?? 0} />
       <EnvironmentSettings projectId={projectId} signal={signals.environment ?? 0} />

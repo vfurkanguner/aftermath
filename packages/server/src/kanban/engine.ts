@@ -10,6 +10,7 @@ import {
   type CardPriority,
   DEFAULT_CARD_PRIORITY,
   priorityIndex,
+  testQueuedLong,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -187,6 +188,8 @@ import {
   watchdogDue,
   watchdogInvalid,
   watchdogMessage,
+  testRunOverdue,
+  testRunStoppedMessage,
 } from "./watchdog.js";
 import * as Usage from "../db/usage.js";
 import {
@@ -328,6 +331,8 @@ import {
   testClaimable,
   testWaitingFor,
   turnTakesSlotNow,
+  dispatchFreeSlots,
+  waitsForTestTurn,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
@@ -674,6 +679,14 @@ export interface LiveRun {
    * slot from then on (a requeue keeps it, so the next claim waits for both).
    */
   wantsTurn?: boolean;
+  /**
+   * Harness 2026-12-13: a `test` run's last claim (epoch ms; `testRunOverdue` times it from here),
+   * and when that backstop interrupted its turn. Cleared while it waits again.
+   */
+  claimedAtMs?: number;
+  overdueInterruptedAtMs?: number;
+  /** Harness 2026-12-13: a queued `test` run past `TEST_QUEUED_LONG_MS` was signalled to the boards. */
+  queuedLongSignalled?: boolean;
   /**
    * A `test` run's exclusive key (`app:<App URL>`, `test-slots.ts`), known once its set-up was
    * read; null: none (the project's settings start no app). Only runs of the same key wait.
@@ -1712,6 +1725,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     let lastWatchdogTickMs = Date.now();
     let sleepShiftedAtMs = 0;
+    /** Harness 2026-12-13: a sleep is never a claimed test run's time (`testRunOverdue`), as for turns. */
+    const shiftTestClaims = (sleptMs: number) => {
+      if (!(sleptMs > 0)) return;
+      for (const run of runs.values()) {
+        if (run.claimedAtMs !== undefined) run.claimedAtMs += sleptMs;
+        if (run.overdueInterruptedAtMs !== undefined) run.overdueInterruptedAtMs += sleptMs;
+      }
+    };
     let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
     /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
     const watchdogLimits = () => {
@@ -1933,6 +1954,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
       }
       return n;
+    };
+    /**
+     * Harness 2026-12-13: the agent slots a new To do card may take (`dispatchFreeSlots`): what
+     * queued agent runs and waiting test-writing turns leave.
+     */
+    const dispatchSlotsFree = () => {
+      const nowMs = Date.now();
+      let waitingTestTurns = 0;
+      for (const run of runs.values()) {
+        const held = retryWaiting(run.notBeforeMs, nowMs) || runLimited(run);
+        if (waitsForTestTurn({ kind: run.kind, phase: run.phase, wantsTurn: run.wantsTurn, slotless: run.slotless, held })) {
+          waitingTestTurns += 1;
+        }
+      }
+      return dispatchFreeSlots({
+        maxRunning,
+        used: usedSlots(),
+        queuedAgentRuns: queuedIdle(),
+        waitingTestTurns,
+        testSlotLimit: activeTests.limit,
+      });
     };
     /** Self-update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
@@ -2197,7 +2239,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
      */
-    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | null = null) =>
+    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | WatchdogReason | null = null) =>
       withProject(
         run.projectId,
         settle(
@@ -4097,6 +4139,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (best === undefined) break;
           best.phase = "starting";
           if (best.kind === "test") {
+            best.claimedAtMs = nowMs;
+            best.overdueInterruptedAtMs = undefined;
             activeTests.take(best);
             // Its set-up takes no agent slot; a run already known to need its turn takes one now.
             best.slotless = best.wantsTurn !== true;
@@ -4228,7 +4272,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             pickedDependsOn,
             held: heldFromDispatch.has(cardId),
             hasLiveRun: liveRunOf(cardId) !== undefined,
-            slotFree: slotFree(),
+            // Harness 2026-12-13: re-checked as the pick counted it (a test turn that started
+            // waiting meanwhile keeps its slot).
+            slotFree: !dispatchHeld && dispatchSlotsFree() > 0,
             autoPull: yield* autoPullOf(projectId),
             satisfied: reachability.satisfied,
           });
@@ -4356,7 +4402,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
       const pick = pickNext({
-        freeSlots: maxRunning - usedSlots() - queuedIdle(),
+        freeSlots: dispatchSlotsFree(),
         nowMs,
         projects: inputs,
         satisfied: reachability.satisfied,
@@ -5784,6 +5830,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // tick already saw the gap and shifted it).
         if (power.suspendAtMs !== null && sleepShiftedAtMs < power.suspendAtMs) {
           chat.shiftTurnClocks(nowMs - power.suspendAtMs);
+          shiftTestClaims(nowMs - power.suspendAtMs);
         }
         sleepShiftedAtMs = nowMs;
         lastWatchdogTickMs = nowMs;
@@ -7133,6 +7180,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       lastWatchdogTickMs = nowMs;
       if (gap > watchdogTickMs * 2 + WATCHDOG_SLEEP_GAP_MS) {
         chat.shiftTurnClocks(gap - watchdogTickMs);
+        shiftTestClaims(gap - watchdogTickMs);
         sleepShiftedAtMs = nowMs;
         yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
         return;
@@ -7155,7 +7203,57 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const reason: WatchdogReason = due === "idle" ? "watchdog-idle" : "watchdog-total";
         if (yield* chat.interruptTurn(run.threadId, undefined, reason, run.turnId)) yield* logRun(run.id, reason);
       }
+      // Harness 2026-12-13: a test run past its claim is bounded whatever its turn does
+      // (`testRunOverdue`), and a test run queued too long is shown on the boards' Needs you.
+      for (const run of [...runs.values()]) {
+        if (run.kind !== "test") continue;
+        if (run.phase === "queued" || run.phase === "window") {
+          run.claimedAtMs = undefined;
+          run.overdueInterruptedAtMs = undefined;
+          if (run.phase === "queued" && run.queuedLongSignalled !== true && testQueuedLong(run.requestedAt, nowMs)) {
+            run.queuedLongSignalled = true;
+            yield* changed(run.projectId);
+          }
+          continue;
+        }
+        if (run.phase !== "starting" && run.phase !== "running") continue;
+        if (run.claimedAtMs === undefined) {
+          run.claimedAtMs = nowMs;
+          continue;
+        }
+        const turn = run.threadId === null ? null : chat.turnActivity(run.threadId);
+        const turnLive = run.phase === "running" && run.turnId !== null && turn !== null && turn.turnId === run.turnId;
+        const due = testRunOverdue({
+          kind: run.kind,
+          phase: run.phase,
+          claimedAtMs: run.claimedAtMs,
+          turnLive,
+          interruptedAtMs: run.overdueInterruptedAtMs ?? null,
+          nowMs,
+          limits,
+        });
+        if (due === "interrupt" && run.threadId !== null && run.turnId !== null) {
+          run.overdueInterruptedAtMs = nowMs;
+          if (yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId)) yield* logRun(run.id, "watchdog-total");
+        } else if (due !== null) {
+          yield* stopOverdueTest(run, limits);
+        }
+      }
     });
+    /**
+     * Harness 2026-12-13: a test run `testRunOverdue` stopped outright: its turn (if any) is
+     * interrupted, the run fails as a watchdog stop (`test-error` on the card, "Run tests again"),
+     * and its test slot goes to the next waiting run.
+     */
+    const stopOverdueTest = (run: LiveRun, limits: ReturnType<typeof watchdogLimits>) =>
+      Effect.gen(function* () {
+        if (run.threadId !== null && run.turnId !== null) {
+          yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId);
+        }
+        yield* logRun(run.id, "watchdog-total:stopped");
+        yield* failRun(run, testRunStoppedMessage(limits), "watchdog-total");
+        yield* promote;
+      });
     const watchdogTickMs =
       opts.watchdogIdleMs === undefined ? WATCHDOG_TICK_MS : Math.max(50, Math.min(WATCHDOG_TICK_MS, Math.floor(opts.watchdogIdleMs / 4)));
     yield* Effect.forkScoped(

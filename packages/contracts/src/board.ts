@@ -1142,6 +1142,11 @@ export const BoardCard = Schema.Struct({
   retryAt: Schema.NullOr(Schema.String),
   /** 1-based; only with the `queued` badge. */
   queuePosition: Schema.NullOr(PositiveInt),
+  /**
+   * Harness 2026-12-13: with the `queued` badge and a waiting test run only: how long it has waited
+   * since it was requested (ms; "Needs you" flags it from `TEST_QUEUED_LONG_MS`). Absent otherwise.
+   */
+  testQueuedMs: Schema.optionalKey(NonNegativeInt),
   /** Only while `starting`, or `queued` within its undo window. */
   undoRunId: Schema.NullOr(Schema.String),
   undoRemainingMs: Schema.NullOr(NonNegativeInt),
@@ -1614,6 +1619,11 @@ export const CardTestRunMetrics = Schema.Struct({
   passed: Schema.NullOr(Schema.Boolean),
   /** 2026-12-11: a pre-review run the card's own agent asked for (`board_run_e2e`), not a Test stage run. */
   precheck: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Harness 2026-12-13: from the run's request to its start (slots, its test-writing turn's agent
+   * slot): how long it waited in the queue. Absent on a pre-review run and on older rows.
+   */
+  queuedMs: Schema.optionalKey(NonNegativeInt),
 });
 export type CardTestRunMetrics = typeof CardTestRunMetrics.Type;
 
@@ -1825,6 +1835,8 @@ export const BoardMetricsAggregates = Schema.Struct({
   approvedToTest: MetricsSpread,
   testToMerge: MetricsSpread,
   testRun: MetricsSpread,
+  /** Harness 2026-12-13: test runs' time queued (request → start), over the runs that have it. Absent on older reads. */
+  testQueued: Schema.optionalKey(MetricsSpread),
   /** Time in each column, over the cards that sat in it. */
   columns: Schema.Record(Schema.String, MetricsSpread),
   /** Σ known cost of every card in the window. */
@@ -1874,6 +1886,8 @@ export const METRICS_LINK_KEYS = [
   "rateLimit",
   // 2026-12-12: merged cards that later needed a fix-forward or a revert.
   "brokeLater",
+  // Harness 2026-12-13: cards whose test runs waited in the queue.
+  "testQueued",
 ] as const;
 export type MetricsLinkKey = (typeof METRICS_LINK_KEYS)[number];
 /** The `behind` key of a stall reason's cards. */

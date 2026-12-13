@@ -4,6 +4,7 @@ import { dbBoundary, dbBoundaryStream } from "../handlers/chat.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { AccountService } from "./account-service.js";
 import { CodexKeys } from "./codex-keys.js";
+import { detectInstalledAgents } from "./detect-agents.js";
 
 /**
  * Account RPCs (phase 9). Task 5 composes this layer in `http.ts` in place of the stub. Names,
@@ -15,6 +16,7 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
     const terminals = yield* TerminalService;
     const codexKeys = yield* CodexKeys;
     return {
+      DetectAgents: () => Effect.promise(detectInstalledAgents),
       WatchAccounts: () => accounts.changes.pipe(dbBoundaryStream("WatchAccounts")),
       CreateAccount: ({ kind, name, configDir, shareSetup }) =>
         accounts.create({ kind, name, configDir, shareSetup }).pipe(dbBoundary("CreateAccount")),

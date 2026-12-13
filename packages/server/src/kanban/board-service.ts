@@ -531,6 +531,10 @@ export const boardServiceLayer = (
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
+        ...(badge === "queued" && live !== undefined && live.kind === "test" && live.phase === "queued"
+          ? // Whole minutes: a board read does not change the card every millisecond.
+            { testQueuedMs: Math.max(0, Math.floor((nowMs - (Date.parse(live.requestedAt) || nowMs)) / 60_000) * 60_000) }
+          : {}),
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,

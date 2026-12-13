@@ -1,9 +1,8 @@
-import { ACCOUNT_KIND_INFO, type Account, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, type PlanLimits, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "@/components/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
-import { usePlanLimits } from "@/data/usage";
 import { cn } from "@/lib/utils";
 import { type PlanChip, nextReset, planChip } from "./plan-math";
 import { planCopy, planName } from "./plan-left";
@@ -100,10 +99,11 @@ function ChipTooltip({
  * current for it, `—` and a tooltip saying why. Hovering shows the account and its windows. It
  * follows a switch of account and each new limits emit live; one timer at the account's next reset
  * re-renders it (no ticker), so a window that resets stops showing its old share. Its tooltip
- * also lists the other agent's selected account (Codex): its reading, or why it has none.
+ * also lists the other agent's selected account (Codex): its reading, or why it has none. UI v2:
+ * it sits on the sidebar's 5-hour bar, which holds the one `usePlanLimits` stream and hands it
+ * `limits`.
  */
-export function UsagePlanChip() {
-  const limits = usePlanLimits();
+export function UsagePlanChip({ limits }: { readonly limits: PlanLimits | null }) {
   const accounts = useAccounts();
   const { primary: account, others: otherAccounts } = chipAccounts(accounts);
   const accountId = account?.id;

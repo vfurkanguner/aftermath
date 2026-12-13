@@ -127,6 +127,39 @@ export const testWaitingFor = (p: {
  */
 export const turnTakesSlotNow = (p: { readonly agentSlotFree: boolean }): boolean => p.agentSlotFree;
 
+/**
+ * Harness 2026-12-13 (test runs starved): the agent slots the dispatcher may give to new To do
+ * cards. Queued agent runs (`queuedIdle`: reviews, fixes, resumes) come first, as before; so do
+ * the test runs that need (or may yet need) their test-writing turn: queued ones known to want it
+ * (`wantsTurn`) and claimed ones still deciding (`slotless`). Those are capped at the test slots
+ * (`maxTestRuns`): no more test turns can ever run at once. A finished implementation's slot thus
+ * goes to the card already past review, never to the next To do card first. Never negative.
+ */
+export const dispatchFreeSlots = (p: {
+  readonly maxRunning: number;
+  readonly used: number;
+  readonly queuedAgentRuns: number;
+  readonly waitingTestTurns: number;
+  readonly testSlotLimit: number;
+}): number =>
+  Math.max(0, p.maxRunning - p.used - p.queuedAgentRuns - Math.min(p.waitingTestTurns, Math.max(0, p.testSlotLimit)));
+
+/**
+ * Whether a test run counts toward `dispatchFreeSlots`' `waitingTestTurns`: queued and known to
+ * want its turn (not held by a retry's wait or its account's rate limit, which hold no slot), or
+ * claimed without an agent slot and still deciding whether it needs one.
+ */
+export const waitsForTestTurn = (run: {
+  readonly kind: string;
+  readonly phase: string;
+  readonly wantsTurn?: boolean;
+  readonly slotless?: boolean;
+  /** A retry's `not_before` not yet reached, or its account rate limited. */
+  readonly held: boolean;
+}): boolean =>
+  run.kind === "test" &&
+  ((run.phase === "queued" && run.wantsTurn === true && !run.held) || (run.phase === "starting" && run.slotless === true));
+
 /** The workers one suite uses alone (Aftermath's functional lane; scripts/board-e2e/workers.mjs). */
 export const LONE_RUN_WORKERS = 4;
 

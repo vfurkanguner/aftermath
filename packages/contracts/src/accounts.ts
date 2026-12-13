@@ -211,7 +211,32 @@ export const API_KEY_MAX = 512;
 export const AccountApiKeyState = Schema.Struct({ set: Schema.Boolean });
 export type AccountApiKeyState = typeof AccountApiKeyState.Type;
 
+/**
+ * The coding agents onboarding looks for on this Mac (UI v2, "Onboarding: workspace and agents").
+ * Claude Code and Codex run in Aftermath; the others are listed so the owner sees what was found.
+ */
+export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity"] as const;
+export type DetectableAgent = (typeof DETECTABLE_AGENTS)[number];
+
+/**
+ * One agent as found on this Mac: `found` when its command is on the PATH Aftermath runs agents
+ * with (or, for Antigravity, its app is in Applications). Nothing is run and nothing is read:
+ * only whether the file is there. `path` is where it was found, for the row's tooltip.
+ */
+export const DetectedAgent = Schema.Struct({
+  id: Schema.Literals(DETECTABLE_AGENTS),
+  found: Schema.Boolean,
+  path: Schema.NullOr(Schema.String),
+});
+export type DetectedAgent = typeof DetectedAgent.Type;
+
 export const AccountRpcs = RpcGroup.make(
+  /** Which coding agents are installed on this Mac (a file check, nothing run). */
+  Rpc.make("DetectAgents", {
+    payload: {},
+    success: Schema.Array(DetectedAgent),
+    error: DbError,
+  }),
   /** Emits on subscribe and on every change; never polls. Removed accounts are left out. */
   Rpc.make("WatchAccounts", {
     payload: {},
