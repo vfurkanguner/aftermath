@@ -2,6 +2,7 @@ import { REVIEW_CHANGED_WORKTREE_COPY, REVIEW_NO_VERDICT_COPY, type ReviewReport
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
 import {
+  anchorVerdictOf,
   agentMoveGateRefusal,
   agentMoveTooDeep,
   approvalAfterCommit,
@@ -865,4 +866,25 @@ test("gateOutcome: a secret pattern in generated output only is the harness's: R
 
 test("Retry review is offered on a harness-error stop in Review", () => {
   expect(retryReviewAllowed({ attention: "harness-error", hasThread: true, newest: null })).toBe(true);
+});
+
+// Card drawer (UI v2 Review tab): a re-review's `previous` numbers the verdict it anchored on;
+// a review skipped on unchanged content copies the reused verdict (report and thread) verbatim.
+test("anchorVerdictOf skips reuses of the shown verdict to the one it anchored on", () => {
+  const v = (runId: string, threadId: string | null, text: string, previous?: ReviewReport["previous"]) => ({
+    runId,
+    threadId,
+    fingerprint: null,
+    report: { verdict: "changes" as const, summary: "", findings: [{ severity: "major" as const, text }], ...(previous ? { previous } : {}) },
+  });
+  const v1 = v("v1", "t1", "A");
+  const v2 = v("v2", "t2", "C", [{ finding: 1, status: "not-fixed" }]);
+  // V2 itself: the anchor is V1.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v1])?.runId).toBe("v1");
+  // V3 reused V2 (same report, V2's thread): still V1.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v2, v1])?.runId).toBe("v1");
+  // A reuse with no thread recorded is still known by its report.
+  expect(anchorVerdictOf({ threadId: null, report: v2.report }, [{ ...v2, threadId: null }, v1])?.runId).toBe("v1");
+  // Nothing before: none.
+  expect(anchorVerdictOf({ threadId: "t2", report: v2.report }, [v2])).toBeNull();
 });
