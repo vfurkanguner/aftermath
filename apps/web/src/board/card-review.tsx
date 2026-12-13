@@ -42,7 +42,8 @@ const COPY = {
   finding: (n: number) => `Finding ${n}`,
   rounds: "Automatic rounds",
   roundsHint: (max: number) => `The agent fixes findings and asks for review again, up to ${max} round${max === 1 ? "" : "s"}`,
-  roundsTitle: "Run the pipeline automatically, on every project",
+  /** The switch is "Run the pipeline automatically": the row says it reaches every project. */
+  roundsScope: "Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.",
   roundsFailed: "Couldn't change automatic rounds.",
   round: (n: number, max: number) => `Round ${n} of ${max}`,
   reviewedBy: (who: string) => `reviewed by ${who}`,
@@ -241,12 +242,15 @@ function AutoRoundsRow({ max }: { max: number }) {
     });
   };
   return (
-    <div data-testid="drawer-review-auto" className="flex items-center gap-4" title={COPY.roundsTitle}>
+    <div data-testid="drawer-review-auto" className="flex items-center gap-4">
       <div className="flex min-w-0 flex-1 flex-col gap-0.75">
         <span id="drawer-review-auto-label" className="text-ui-base text-text">
           {COPY.rounds}
         </span>
         <span className="text-ui-sm text-text-muted">{COPY.roundsHint(max)}</span>
+        <span id="drawer-review-auto-scope" data-testid="drawer-review-auto-scope" className="text-ui-sm text-text-muted">
+          {COPY.roundsScope}
+        </span>
         {error !== null ? (
           <span role="alert" className="text-ui-sm text-status-danger">
             {error}
@@ -256,6 +260,7 @@ function AutoRoundsRow({ max }: { max: number }) {
       <Switch
         data-testid="drawer-review-auto-switch"
         aria-labelledby="drawer-review-auto-label"
+        aria-describedby="drawer-review-auto-scope"
         checked={on ?? false}
         disabled={on === null || busy}
         onCheckedChange={change}

@@ -166,6 +166,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(checks.nth(1)).toContainText("still rounds per line");
   // Automatic rounds: the pipeline's switch, once the setting is read.
   await expect(drawer.getByTestId("drawer-review-auto-switch")).toBeEnabled();
+  // It is the board-wide pipeline switch, and the row says so where it can be seen.
+  await expect(drawer.getByTestId("drawer-review-auto-scope")).toContainText("for every project");
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
   // Activity: a timeline, oldest first; the long line wraps inside the drawer.
