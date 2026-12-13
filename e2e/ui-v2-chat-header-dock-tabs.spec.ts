@@ -1,6 +1,7 @@
 // Chat header and dock tabs v2 match the design (docs/design/ui-v2/Chat.dc.html <header>,
 // DockTabs.dc.html and `.dtab` in docs/design/ui-v2/ui.css), in every theme, on the real built app.
-//  - chat-header-dock-tabs-v2: in each of the eleven themes the chat header is 48 px with the
+//  - chat-header-dock-tabs-v2: in every theme the app ships (DS_THEMES: the design's eleven less
+//    dusk, which the app has not added yet) the chat header is 48 px with the
 //    sidebar-line hairline and the thread title as a 14/600 heading; the tab strip sits on the shell
 //    chrome with no border; a tab is 28 px with the 8 px radius; the shown tab takes the page
 //    background with an inset hairline and its close mark, an inactive tab has neither until
@@ -81,6 +82,10 @@ const measure = (page: Page, shownId: string, waitingId: string) =>
         shownEdge: shownHost.boxShadow,
         glyph: glyph === null ? null : { status: glyph.dataset.statusGlyph, size: Math.round(glyph.getBoundingClientRect().width) },
         plus: { label: plus.getAttribute("aria-label"), size: Math.round(plus.getBoundingClientRect().width) },
+        // The tab's own content carries the insets: 10 left; 4 right on the shown tab, 10 on an idle inactive one.
+        shownInsets: [getComputedStyle(tab(shownId)).paddingLeft, getComputedStyle(tab(shownId)).paddingRight],
+        idleInsets: [getComputedStyle(tab(waitingId)).paddingLeft, getComputedStyle(tab(waitingId)).paddingRight],
+        tabMaxWidth: getComputedStyle(tab(shownId)).maxWidth,
       };
     },
     { shownId, waitingId },
@@ -146,6 +151,9 @@ test("chat-header-dock-tabs-v2", async () => {
       expect(m.shownEdge, `${theme.id}: the shown tab's hairline`).toContain("inset");
       expect(m.glyph, `${theme.id}: needs-you glyph`).toEqual({ status: "needs-you", size: 12 });
       expect(m.plus, `${theme.id}: the "+"`).toEqual({ label: "New tab", size: 28 });
+      expect(m.shownInsets, `${theme.id}: shown tab insets`).toEqual(["10px", "4px"]);
+      expect(m.idleInsets, `${theme.id}: inactive tab insets`).toEqual(["10px", "10px"]);
+      expect(m.tabMaxWidth, `${theme.id}: tab max width`).toBe("200px");
       await hostOf(page, waiting.id).hover();
       await expect(tabOf(page, waiting.id).getByTestId("dock-tab-close"), theme.id).toBeVisible();
       perTheme[theme.id] = m;
