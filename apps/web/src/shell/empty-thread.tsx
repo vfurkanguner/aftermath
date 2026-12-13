@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { StatusDot } from "@/components/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AftermathMark } from "@/chat/aftermath-mark";
 import { insertIntoComposer } from "@/chat/composer";
 import { useHasProjects, useWorkspace } from "@/data/store";
 import { activeProjectId, addProjectAndOpen, openDraft, openFromTerminal, openThread } from "@/dock/dock-store";
@@ -30,19 +31,6 @@ const ADD_PROJECT = "Add a project";
 const PLACEHOLDER = "Ask Claude to build, fix or explain something";
 const PICK_UP = "Pick up where you left off";
 const AGO_TICK_MS = 60_000;
-
-/** Aftermath's mark (apps/desktop/build/icon.svg without its tile): a sun clearing the horizon. */
-function AftermathMark({ className }: { readonly className?: string }) {
-  return (
-    <svg viewBox="256 380 512 348" aria-hidden="true" className={className} fill="none" stroke="currentColor" strokeLinecap="round">
-      <path d="M352 560 A160 160 0 0 1 672 560" strokeWidth="36" />
-      <path d="M276 560 H748" strokeWidth="36" />
-      <path d="M372 640 H652" strokeWidth="28" strokeOpacity="0.6" />
-      <path d="M444 708 H580" strokeWidth="24" strokeOpacity="0.3" />
-      <path d="M440 560 A72 72 0 0 1 584 560 Z" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
 
 /** The current time, read again every minute (the cards' "5m ago"). */
 const useNow = (): number => {
