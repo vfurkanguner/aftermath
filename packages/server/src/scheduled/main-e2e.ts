@@ -40,6 +40,16 @@ export interface MainE2eDeps {
     readonly sha: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
   }) => Effect.Effect<MainSuiteResult>;
+  /**
+   * 2026-12-13 (main batch bisection): at the merge commit `sha`, in a fresh detached worktree, the
+   * merge's own affected tests (against its first parent) plus `specs`, on the board's slots.
+   */
+  readonly probe: (p: {
+    readonly projectId: string;
+    readonly runId: string;
+    readonly sha: string;
+    readonly specs: ReadonlyArray<string>;
+  }) => Effect.Effect<MainSuiteResult>;
 }
 
 /** The nightly's own folder under the project's `.aftermath/` (never a card's). */
@@ -90,6 +100,7 @@ export const makeMainE2e = (p: {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+    readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
   }) => Effect.Effect<SuiteOutcome>;
 }): MainE2eDeps => {
   const gitOf = (projectId: string): Effect.Effect<HarnessGit, string> =>
@@ -167,5 +178,20 @@ export const makeMainE2e = (p: {
       );
     }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of main could not be made: ${e}` })));
 
-  return { head, merges, runSuite };
+  const probe: MainE2eDeps["probe"] = (q) =>
+    Effect.gen(function* () {
+      const git = yield* gitOf(q.projectId);
+      const parent = shaOf(yield* git.run(git.realRoot, ["rev-parse", "-q", "--verify", `${q.sha}^1^{commit}`], { readOnly: true }).pipe(Effect.mapError(message)));
+      if (parent === null) return yield* Effect.fail("the merge's first parent could not be read");
+      return yield* Effect.acquireUseRelease(
+        prepare(git, q.projectId, q.sha),
+        (dir) =>
+          p
+            .runMainSuite({ projectId: q.projectId, id: q.runId, dir, onWaiting: () => Effect.void, probe: { base: parent, specs: q.specs } })
+            .pipe(Effect.map(mainSuiteResultOf)),
+        (dir) => remove(git, dir),
+      );
+    }).pipe(Effect.catch((e: string) => Effect.succeed<MainSuiteResult>({ kind: "error", message: `The worktree of the merge could not be made: ${e}` })));
+
+  return { head, merges, runSuite, probe };
 };

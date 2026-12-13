@@ -1017,6 +1017,7 @@ export const startServer = (
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,
           dispatchHeld: board.dispatchHeld,
+          testRunsQueued: board.testRunsQueued,
           accountBlockOf: board.accountBlockOf,
           classifyFailure: board.classifyRunFailure,
           changes: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),

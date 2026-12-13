@@ -161,6 +161,9 @@ function parseArgs(argv) {
   };
   // The board's nightly on main tells its suite `E2E_NIGHTLY=1` (it appends only `--output`).
   if (process.env.E2E_NIGHTLY === "1") opts.nightly = true;
+  // 2026-12-13: the main batch's bisection runs a merge commit's affected tests against its first
+  // parent (`E2E_BASE=<sha>`), plus the batch's failing specs (`E2E_TEST_INSTRUCTIONS`).
+  if (typeof process.env.E2E_BASE === "string" && /^[0-9a-f]{40}$/.test(process.env.E2E_BASE)) opts.base = process.env.E2E_BASE;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;

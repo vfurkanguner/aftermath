@@ -1,0 +1,70 @@
+import { Effect } from "effect";
+import { expect, test } from "vite-plus/test";
+import { batchDue, bisectMerges, MAIN_BATCH_INTERVAL_MS, type ProbeResult } from "./main-batch.js";
+
+const MIN = 60_000;
+const A = "a".repeat(40);
+const H = "f".repeat(40);
+const base = { head: H, lastSha: A, lastAtMs: 0, merges: 2, nowMs: 100 * MIN, testRunsQueued: 0 };
+
+test("the batch interval is 60 min", () => {
+  expect(MAIN_BATCH_INTERVAL_MS).toBe(60 * MIN);
+});
+
+test("a batch is due after a merge, when 60 min passed or no test run is queued", () => {
+  // Idle: due at once.
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - MIN })).toBe(true);
+  // Busy: only once the interval passed.
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - 59 * MIN, testRunsQueued: 2 })).toBe(false);
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - 60 * MIN, testRunsQueued: 2 })).toBe(true);
+  // Never without a merge, never at the same head, never with no start recorded.
+  expect(batchDue({ ...base, merges: 0 })).toBe(false);
+  expect(batchDue({ ...base, head: A })).toBe(false);
+  expect(batchDue({ ...base, lastSha: null })).toBe(false);
+  // A run start unknown counts as long ago.
+  expect(batchDue({ ...base, lastAtMs: null, testRunsQueued: 5 })).toBe(true);
+  // A custom interval.
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - 10 * MIN, testRunsQueued: 1, intervalMs: 5 * MIN })).toBe(true);
+});
+
+const merges = (n: number) => Array.from({ length: n }, (_, i) => ({ sha: String(i).repeat(40).slice(0, 40), subject: `Merge ${i}` }));
+
+/** Bisects `n` merges (oldest first) whose first red one is `firstRed`; returns the result and the probed indexes. */
+const run = (n: number, firstRed: number, error: number | null = null) => {
+  const ms = merges(n);
+  const probed: number[] = [];
+  const result = Effect.runSync(
+    bisectMerges(ms, (m) =>
+      Effect.sync((): ProbeResult => {
+        const i = ms.indexOf(m);
+        probed.push(i);
+        if (i === error) return "error";
+        return i >= firstRed ? "red" : "green";
+      }),
+    ),
+  );
+  return { result, probed, ms };
+};
+
+test("bisection names the first red merge, in at most ⌈log2 n⌉ probes", () => {
+  for (const n of [1, 2, 3, 5, 8, 13]) {
+    for (let firstRed = 0; firstRed < n; firstRed++) {
+      const { result, probed, ms } = run(n, firstRed);
+      expect(result).toMatchObject({ kind: "found", merge: ms[firstRed] });
+      expect(probed.length).toBeLessThanOrEqual(Math.ceil(Math.log2(n)));
+      // Main's head (the last merge) is known red: never probed again.
+      expect(probed).not.toContain(n - 1);
+    }
+  }
+});
+
+test("a batch of one merge names it with no probe; none: unknown", () => {
+  expect(run(1, 0)).toMatchObject({ result: { kind: "found", probes: 0 }, probed: [] });
+  expect(Effect.runSync(bisectMerges([], () => Effect.succeed<ProbeResult>("red")))).toMatchObject({ kind: "unknown", probes: 0 });
+});
+
+test("a probe that cannot finish stops the bisection: the culprit is not guessed", () => {
+  const { result } = run(8, 5, 3);
+  expect(result.kind).toBe("unknown");
+  if (result.kind === "unknown") expect(result.reason).toMatch(/could not finish/);
+});
