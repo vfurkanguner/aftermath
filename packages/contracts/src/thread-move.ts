@@ -236,10 +236,6 @@ export class ThreadMoveRefused extends Schema.TaggedError<ThreadMoveRefused>()("
 }) {}
 
 export const MOVE_COPY = {
-  move: "Move",
-  continueHere: "Continue on this Mac",
-  moveTo: "Move to {name}",
-  noHosts: "No other machine is paired",
   moving: "Moving to {name}… {pct}%",
   arriving: "Arriving from {name}…",
   movedTo: "Moved to {name}",
