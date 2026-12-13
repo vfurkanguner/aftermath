@@ -1,10 +1,11 @@
-import { type Diagnosis, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type CloudUsage, type Diagnosis, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
@@ -13,7 +14,7 @@ import { call, onConnected } from "@/data/connection";
 import { AddDeviceDialog } from "@/remote/add-device-dialog";
 import type { DevicePath } from "@/remote/add-device-model";
 import { RowNote } from "@/settings/row-note";
-import { machineSubtitle, primaryAction, routeText, stageTone, stateTone } from "./machine-words";
+import { canRemoveCloud, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
 /*
  * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, in one list —
@@ -49,6 +50,24 @@ export function MachinesSection() {
     });
   }, []);
   const forget = (m: Machine) => void call((c) => c.ForgetHost({ hostId: m.id }));
+  /** Cloud 3: removing a cloud host takes a second click ("Remove for good"). */
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removeCloud = useCallback((m: Machine) => {
+    setBusy(m.id);
+    void call((c) => c.RemoveCloudHost({ machineId: m.id })).then((r) => {
+      setBusy(null);
+      setRemoving(null);
+      setErrors((e) => ({ ...e, [m.id]: r.ok ? "" : cloudFailureText(r.error, "remove") }));
+    });
+  }, []);
+  /** Cloud 3: a person wakes a sleeping cloud host (or retries a failed wake); nothing else does. */
+  const wake = useCallback((m: Machine) => {
+    setBusy(m.id);
+    void call((c) => c.WakeMachine({ machineId: m.id })).then((r) => {
+      setBusy(null);
+      setErrors((e) => ({ ...e, [m.id]: r.ok ? "" : failureText(r.error) }));
+    });
+  }, []);
 
   return (
     <Section
@@ -68,6 +87,7 @@ export function MachinesSection() {
         machines.map((m) => {
           const action = primaryAction(m);
           const error = errors[m.id];
+          const badge = stateBadge(m);
           return (
             <ListItem
               key={m.id}
@@ -75,6 +95,7 @@ export function MachinesSection() {
               data-machine-id={m.id}
               data-kind={m.kind}
               data-state={m.state}
+              data-cloud-state={m.cloud?.state ?? "none"}
               data-route={m.route ?? "none"}
               className="rounded-none px-4 py-2.5"
               icon={<TintedIcon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "cloud"} hue={m.kind === "this-mac" || m.kind === "mac" ? "violet" : "blue"} size="md" />}
@@ -83,8 +104,8 @@ export function MachinesSection() {
                   <span data-testid="machine-name" className="truncate">
                     {m.name}
                   </span>
-                  <StatusBadge data-testid="machine-state" tone={stateTone(m.state)} dot>
-                    {MACHINES_COPY.states[m.state]}
+                  <StatusBadge data-testid="machine-state" tone={badge.tone} dot>
+                    {badge.text}
                   </StatusBadge>
                   {m.kind === "this-mac" ? null : (
                     <span data-testid="machine-route" className="text-ui-xs text-text-muted">
@@ -99,6 +120,11 @@ export function MachinesSection() {
                   {m.notices.map((n) => (
                     <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-danger" : "text-warn"}>
                       {n.text}
+                    </span>
+                  ))}
+                  {limitNotices(m).map((text) => (
+                    <span key={text} data-testid="machine-limit" className="text-warn">
+                      {text}
                     </span>
                   ))}
                   {error ? (
@@ -120,6 +146,11 @@ export function MachinesSection() {
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
+                  {action === "wake" || action === "retry" ? (
+                    <Button data-testid="machine-wake" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => wake(m)}>
+                      {action === "wake" ? MACHINES_COPY.cloud.wake : MACHINES_COPY.cloud.retry}
+                    </Button>
+                  ) : null}
                   {action === "pair" ? (
                     <Button data-testid="machine-pair" variant="secondary" size="sm" onClick={() => setAdding({ initial: "mac" })}>
                       {MACHINES_COPY.connect}
@@ -130,6 +161,18 @@ export function MachinesSection() {
                       {MACHINES_COPY.diagnose}
                     </Button>
                   )}
+                  {canRemoveCloud(m) ? (
+                    <Button
+                      data-testid="machine-remove-cloud"
+                      variant="danger"
+                      size="sm"
+                      disabled={busy === m.id}
+                      title={MACHINES_COPY.removeCloudNote}
+                      onClick={() => (removing === m.id ? removeCloud(m) : setRemoving(m.id))}
+                    >
+                      {removing === m.id ? MACHINES_COPY.removeCloudConfirm : MACHINES_COPY.removeCloud}
+                    </Button>
+                  ) : null}
                   {m.connected && m.kind !== "this-mac" ? (
                     <Button data-testid="machine-forget" variant="danger" size="sm" onClick={() => forget(m)}>
                       {MACHINES_COPY.forget}
@@ -141,6 +184,7 @@ export function MachinesSection() {
           );
         })
       )}
+      {machines?.some((m) => m.kind === "cloud") ? <CloudUsageSection /> : null}
       {machines !== null && machines.every((m) => m.kind === "this-mac") ? (
         // UI 9: only this Mac so far: the machines illustration and the way to add one.
         <EmptyState
@@ -237,5 +281,125 @@ export function DiagnosisDialog({ machine, onClose, onForget }: { readonly machi
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Cloud 3: one click (and a name) makes a cloud host for this Mac's account. */
+export function CreateCloudHost({ onCreated }: { readonly onCreated: () => void }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const create = () => {
+    setBusy(true);
+    setError(null);
+    void call((c) => c.CreateCloudHost({ name: name.trim() === "" ? MACHINES_COPY.cloudCreate.namePlaceholder : name.trim() })).then((r) => {
+      setBusy(false);
+      if (r.ok) onCreated();
+      else setError(cloudFailureText(r.error));
+    });
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs text-text-muted">{MACHINES_COPY.cloudCreate.nameLabel}</span>
+      <div className="flex gap-2">
+        <Input
+          data-testid="add-cloud-name"
+          value={name}
+          placeholder={MACHINES_COPY.cloudCreate.namePlaceholder}
+          maxLength={100}
+          onChange={(e) => {
+            setName(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !busy) create();
+          }}
+        />
+        <Button type="button" data-testid="add-cloud-create" disabled={busy} onClick={create}>
+          {busy ? MACHINES_COPY.cloudCreate.creating : MACHINES_COPY.cloudCreate.create}
+        </Button>
+      </div>
+      <span className="text-xs text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
+      {error === null ? null : (
+        <span data-testid="add-cloud-error" className="text-xs text-danger">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const PERIODS = ["daily", "weekly", "monthly"] as const;
+
+/** Cloud 3: this month's usage of the account's cloud hosts, and its spend limits. */
+function CloudUsageSection() {
+  const [usage, setUsage] = useState<CloudUsage | null | undefined>(undefined);
+  const [drafts, setDrafts] = useState<Partial<Record<(typeof PERIODS)[number], string>>>({});
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    void call((c) => c.GetCloudUsage({})).then((r) => setUsage(r.ok ? r.value : null));
+  }, []);
+  useEffect(load, [load]);
+  if (usage === undefined) return null;
+  if (usage === null) return <RowNote data-testid="cloud-usage-unavailable">{MACHINES_COPY.usage.unavailable}</RowNote>;
+  const own = (p: (typeof PERIODS)[number]) => usage.limits.find((l) => l.accountId === null && l.period === p);
+  const save = (p: (typeof PERIODS)[number]) => {
+    const value = parseLimit(drafts[p] ?? "");
+    if (value === undefined) return;
+    setError(null);
+    void call((c) => c.SetCloudLimit({ period: p, usd: value })).then((r) => {
+      if (!r.ok) setError((r.error as { message?: string } | undefined)?.message?.trim() || MACHINES_COPY.usage.unavailable);
+      else {
+        setDrafts((d) => ({ ...d, [p]: undefined }));
+        load();
+      }
+    });
+  };
+  return (
+    <div data-testid="cloud-usage" className="flex flex-col gap-2 border-t border-border px-4 py-3">
+      <span className="text-sm text-text">{MACHINES_COPY.usage.title}</span>
+      <span className="text-xs text-text-muted">{MACHINES_COPY.usage.note}</span>
+      <dl className="grid grid-cols-4 gap-2">
+        {usageTotals(usage).map((t) => (
+          <div key={t.label} data-testid="cloud-usage-total" className="flex flex-col">
+            <dt className="text-xs text-text-muted">{t.label}</dt>
+            <dd className="text-sm text-text">{t.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <span className="mt-1 text-sm text-text">{MACHINES_COPY.usage.limitsTitle}</span>
+      <span className="text-xs text-text-muted">{MACHINES_COPY.usage.limitsNote}</span>
+      {PERIODS.map((p) => {
+        const current = own(p);
+        const draft = drafts[p];
+        const parsed = draft === undefined ? undefined : parseLimit(draft);
+        return (
+          <div key={p} data-testid="cloud-limit" data-period={p} className="flex items-center gap-2">
+            <span className="w-24 text-xs text-text-muted">{MACHINES_COPY.usage.periods[p]}</span>
+            <Input
+              data-testid="cloud-limit-input"
+              className="w-28"
+              inputMode="decimal"
+              placeholder={MACHINES_COPY.usage.noLimit}
+              value={draft ?? (current === undefined ? "" : String(current.limitUsd))}
+              onChange={(e) => setDrafts((d) => ({ ...d, [p]: e.target.value }))}
+            />
+            <Button type="button" size="sm" variant="secondary" data-testid="cloud-limit-save" disabled={draft === undefined || parsed === undefined} onClick={() => save(p)}>
+              {MACHINES_COPY.usage.save}
+            </Button>
+            {current === undefined ? null : (
+              <span data-testid="cloud-limit-state" className={current.reached ? "text-xs text-danger" : "text-xs text-text-muted"}>
+                {limitText(current)}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      {error === null ? null : (
+        <span data-testid="cloud-limit-error" className="text-xs text-danger">
+          {error}
+        </span>
+      )}
+    </div>
   );
 }

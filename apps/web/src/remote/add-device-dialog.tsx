@@ -21,6 +21,7 @@ import { Stepper } from "@/components/ui/stepper";
 import { TintedIcon } from "@/components/ui/tinted-icon";
 import type { Hue } from "@/components/ui/hue";
 import { call, onConnected } from "@/data/connection";
+import { CreateCloudHost } from "@/machines/machines-section";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
 import { announcePairedHostsChanged, DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, type StepState, stepAt, timeLeft } from "./add-device-model";
@@ -428,9 +429,11 @@ function ServerFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
           {error}
         </span>
       )}
-      <span data-testid="add-device-cloud-note" className="pt-2 text-ui-sm text-text-muted">
-        {ADD_DEVICE_COPY.server.cloudSoon}
-      </span>
+      {/* Cloud 3: a managed cloud host, made here (a name and Create). */}
+      <div data-testid="add-device-cloud" className="flex flex-col gap-1.5 pt-3">
+        <span className="text-ui-sm text-text-muted">{MACHINES_COPY.addOptions.cloud.label}</span>
+        <CreateCloudHost onCreated={() => setState("done")} />
+      </div>
     </div>
   );
 }

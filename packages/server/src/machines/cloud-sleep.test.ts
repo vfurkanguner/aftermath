@@ -1,0 +1,279 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NotFound } from "@aftermath/contracts";
+import { Effect, Layer, ManagedRuntime, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import { cloudHostOf, type CloudHostRow } from "../auth/account-client.js";
+import { makeSealer } from "../auth/sealed.js";
+import { dbLayer } from "../db/client.js";
+import { CLOUD_EVERY_MS, makeCloudGate } from "./cloud-gate.js";
+import { makeMachinesService } from "./machines-service.js";
+
+/*
+ * Cloud 3: a sleeping cloud host is never dialed. A loopback TCP server stands in for the host's
+ * endpoint and counts every connection; the control plane is a fake whose states the test sets.
+ * Listing, connecting and the staged check leave a sleeping host untouched; only `wake` (a person
+ * opening it) asks the control plane, and connecting works once it reports the host running.
+ */
+
+const HOST_ID = "c-cloudhost0001";
+const NOISE_PUB = Buffer.alloc(32, 7).toString("base64url");
+
+const closers: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close();
+});
+
+/** A port that counts the connections it gets (and drops them). */
+const countingPort = async () => {
+  let connections = 0;
+  const server: Server = createServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  closers.push(() => new Promise<void>((ok) => server.close(() => ok())));
+  return { port: (server.address() as { port: number }).port, connections: () => connections };
+};
+
+const row = (state: CloudHostRow["state"], detail: string | null = null): CloudHostRow => ({ hostId: HOST_ID, name: "Team box", state, detail, limitsReached: [] });
+
+const setup = async () => {
+  const host = await countingPort();
+  const control = { state: row("asleep"), reads: 0, wakes: 0 };
+  let clock = 0;
+  const gate = makeCloudGate({
+    read: async () => {
+      control.reads += 1;
+      return [control.state];
+    },
+    now: () => clock,
+  });
+  const dir = mkdtempSync(join(tmpdir(), "cloud-sleep-"));
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+  closers.push(() => runtime.dispose());
+  const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+  const entry = { hostId: HOST_ID, name: "Team box", noisePub: NOISE_PUB, routes: [`wss://127.0.0.1:${host.port}/noise?kind=cloud`] };
+  const service = makeMachinesService({
+    sql,
+    links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+    sealer: makeSealer(randomBytes(32)),
+    dataDir: dir,
+    self: Effect.succeed({ hostId: null, name: "Studio" }),
+    workspace: () => Stream.empty,
+    localNetwork: Stream.empty,
+    auth: { machineHostToken: () => Effect.succeed("an-account-token"), directoryMachines: Effect.succeed([entry]) },
+    cloud: {
+      gate,
+      wake: () =>
+        Effect.sync(() => {
+          control.wakes += 1;
+          control.state = row("waking");
+          return control.state;
+        }),
+    },
+  });
+  const machine = async () => (await Effect.runPromise(service.snapshot)).find((m) => m.id === HOST_ID)!;
+  return { host, control, gate, service, machine, advance: (ms: number) => (clock += ms) };
+};
+
+describe("Cloud 3: a sleeping cloud host is never dialed", () => {
+  test("the list shows it asleep from the control plane, without a connection", async () => {
+    const t = await setup();
+    expect(await t.machine()).toMatchObject({ kind: "cloud", state: "asleep", connected: false, cloud: { state: "asleep", detail: null, limitsReached: [] } });
+    expect(t.host.connections()).toBe(0);
+  });
+
+  test("Connect and Diagnose do not dial it; Diagnose says it is asleep and how to wake it", async () => {
+    const t = await setup();
+    const refused = await Effect.runPromise(Effect.flip(t.service.connect(HOST_ID)));
+    expect(refused).toMatchObject({ reason: "asleep" });
+    const check = await Effect.runPromise(t.service.diagnose(HOST_ID));
+    expect(check.stages.find((s) => s.stage === "network")).toMatchObject({ status: "failed", text: "It is asleep to save cost; it was not dialed.", fix: "Press Wake to start it." });
+    expect(t.host.connections()).toBe(0);
+  });
+
+  test("a failed wake shows its reason; Wake retries through the control plane only", async () => {
+    const t = await setup();
+    t.control.state = row("wake_failed", "start refused by the provider.");
+    t.advance(CLOUD_EVERY_MS);
+    expect((await t.machine()).cloud).toMatchObject({ state: "wake_failed", detail: "start refused by the provider." });
+    const check = await Effect.runPromise(t.service.diagnose(HOST_ID));
+    expect(check.stages.find((s) => s.stage === "network")).toMatchObject({ text: "It did not wake: start refused by the provider.", fix: "Press Try again to wake it." });
+
+    await Effect.runPromise(t.service.wake(HOST_ID));
+    expect(t.control.wakes).toBe(1);
+    expect((await t.machine()).cloud?.state).toBe("waking");
+    // Waking is not awake: still not dialed.
+    expect(await Effect.runPromise(Effect.flip(t.service.connect(HOST_ID)))).toMatchObject({ reason: "asleep" });
+    expect(t.host.connections()).toBe(0);
+  });
+
+  test("once the control plane reports it running, Connect dials it", async () => {
+    const t = await setup();
+    t.control.state = row("running");
+    await Effect.runPromise(Effect.exit(t.service.connect(HOST_ID)));
+    expect(t.host.connections()).toBeGreaterThan(0);
+  });
+
+  test("the dial gate: no for a cloud host not running, yes for others; reads the control plane at most every 15 s", async () => {
+    const t = await setup();
+    expect(await t.gate.mayDial(HOST_ID)).toBe(false);
+    expect(await t.gate.mayDial("some-mac-host")).toBe(true);
+    const reads = t.control.reads;
+    t.control.state = row("running");
+    expect(await t.gate.mayDial(HOST_ID)).toBe(false);
+    expect(t.control.reads).toBe(reads);
+    t.advance(CLOUD_EVERY_MS);
+    expect(await t.gate.mayDial(HOST_ID)).toBe(true);
+  });
+
+  test("an unreadable control plane keeps the last view (a sleeping host stays held back)", async () => {
+    let fail = false;
+    let clock = 0;
+    const gate = makeCloudGate({ read: async () => (fail ? undefined : [row("asleep")]), now: () => clock });
+    expect(await gate.mayDial(HOST_ID)).toBe(false);
+    fail = true;
+    clock += CLOUD_EVERY_MS;
+    expect(await gate.mayDial(HOST_ID)).toBe(false);
+  });
+
+  test("the control plane's host rows are read strictly", () => {
+    expect(cloudHostOf({ hostId: HOST_ID, name: "Team box", state: "asleep", stateDetail: null, limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }] })).toEqual({
+      hostId: HOST_ID,
+      name: "Team box",
+      state: "asleep",
+      detail: null,
+      limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }],
+    });
+    expect(cloudHostOf({ hostId: HOST_ID, state: "hibernating" })).toBeUndefined();
+    expect(cloudHostOf({ hostId: HOST_ID, state: "running", limitsReached: [{ period: "hourly" }] })?.limitsReached).toEqual([]);
+  });
+});
+
+describe("Cloud 3: one click makes a cloud host; removing it asks the control plane", () => {
+  const make = async () => {
+    const control = new Map<string, CloudHostRow>();
+    const asked: string[] = [];
+    let refuse: { status: number; message: string } | undefined;
+    const gate = makeCloudGate({ read: async () => [...control.values()] });
+    const dir = mkdtempSync(join(tmpdir(), "cloud-create-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const service = makeMachinesService({
+      sql,
+      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+      sealer: makeSealer(randomBytes(32)),
+      dataDir: dir,
+      self: Effect.succeed({ hostId: null, name: "Studio" }),
+      workspace: () => Stream.empty,
+      localNetwork: Stream.empty,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      cloud: {
+        gate,
+        wake: () => Effect.succeed(undefined),
+        create: (name) =>
+          Effect.sync(() => {
+            asked.push(`create ${name}`);
+            if (refuse !== undefined) return { ok: false as const, ...refuse };
+            const host: CloudHostRow = { hostId: "c-new0000001", name, state: "waking", detail: null, limitsReached: [] };
+            control.set(host.hostId, host);
+            return { ok: true as const, host };
+          }),
+        remove: (hostId) =>
+          Effect.sync(() => {
+            asked.push(`remove ${hostId}`);
+            control.delete(hostId);
+            return { ok: true as const };
+          }),
+      },
+    });
+    return { service, asked, setRefuse: (r: typeof refuse) => (refuse = r) };
+  };
+
+  test("Create makes it and the list shows it at once, waking, before it joined the directory", async () => {
+    const t = await make();
+    expect(await Effect.runPromise(t.service.createCloud("  Team box "))).toEqual({ machineId: "c-new0000001" });
+    expect(t.asked).toEqual(["create Team box"]);
+    const list = await Effect.runPromise(t.service.snapshot);
+    expect(list.find((m) => m.id === "c-new0000001")).toMatchObject({ kind: "cloud", name: "Team box", state: "asleep", connected: false, cloud: { state: "waking" } });
+  });
+
+  test("a refusal comes back in the control plane's words; an empty name is not sent", async () => {
+    const t = await make();
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud(" ")))).toMatchObject({ reason: "refused" });
+    t.setRefuse({ status: 409, message: "At most 3 cloud hosts." });
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud("x")))).toMatchObject({ reason: "refused", message: "At most 3 cloud hosts." });
+    t.setRefuse({ status: 503, message: "Cloud hosts are not set up on this server." });
+    expect(await Effect.runPromise(Effect.flip(t.service.createCloud("x")))).toMatchObject({ reason: "not-set-up" });
+    expect(t.asked).toEqual(["create x", "create x"]);
+  });
+
+  test("Remove asks the control plane for a host it lists, and the host leaves the list", async () => {
+    const t = await make();
+    await Effect.runPromise(t.service.createCloud("Team box"));
+    expect(await Effect.runPromise(Effect.flip(t.service.removeCloud("c-not-mine00")))).toMatchObject({ _tag: "NotFound" });
+    await Effect.runPromise(t.service.removeCloud("c-new0000001"));
+    expect(t.asked).toEqual(["create Team box", "remove c-new0000001"]);
+    expect((await Effect.runPromise(t.service.snapshot)).some((m) => m.id === "c-new0000001")).toBe(false);
+  });
+});
+
+describe("Cloud 3: usage and limits through the Mac", () => {
+  const make = async (usage: unknown, setLimit?: (period: string, usd: number | null) => { ok: true } | { ok: false; status: number; message: string }) => {
+    const dir = mkdtempSync(join(tmpdir(), "cloud-usage-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    return makeMachinesService({
+      sql,
+      links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+      sealer: makeSealer(randomBytes(32)),
+      dataDir: dir,
+      self: Effect.succeed({ hostId: null, name: "Studio" }),
+      workspace: () => Stream.empty,
+      localNetwork: Stream.empty,
+      auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+      cloud: {
+        gate: makeCloudGate({ read: async () => [] }),
+        wake: () => Effect.succeed(undefined),
+        usage: Effect.succeed(usage),
+        ...(setLimit === undefined ? {} : { setLimit: (p, usd) => Effect.sync(() => setLimit(p, usd)) }),
+      },
+    });
+  };
+  const WORKER_ANSWER = {
+    from: "2026-12-01",
+    to: "2026-12-12",
+    owner: { kind: "account", id: "ada" },
+    total: { hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 },
+    hosts: [{ hostId: "c-1", name: "Box", hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 }],
+    members: [{ accountId: "ada", usd: 2.5, models: [{ model: "claude-opus-5-5", usd: 2.5 }] }],
+    models: [{ model: "claude-opus-5-5", usd: 2.5 }],
+    limits: [{ accountId: null, period: "daily", limitUsd: 10, spentUsd: 2.5, resetsAt: 1, reached: false }],
+  };
+
+  test("the Worker's usage answer is read as is; anything else is no usage", async () => {
+    expect(await Effect.runPromise((await make(WORKER_ANSWER)).cloudUsage)).toMatchObject({ total: { hours: 1.5, storageGbHours: 800 }, limits: [{ period: "daily", reached: false }] });
+    expect(await Effect.runPromise((await make({ total: "x" })).cloudUsage)).toBeNull();
+    expect(await Effect.runPromise((await make(undefined)).cloudUsage)).toBeNull();
+  });
+
+  test("a limit is set through the control plane; a negative one is not sent; a refusal says why", async () => {
+    const sent: unknown[] = [];
+    const svc = await make(WORKER_ANSWER, (period, usd) => (sent.push([period, usd]), usd === 7 ? { ok: false, status: 400, message: "nope" } : { ok: true }));
+    await Effect.runPromise(svc.setCloudLimit("daily", 10));
+    await Effect.runPromise(svc.setCloudLimit("weekly", null));
+    expect(await Effect.runPromise(Effect.flip(svc.setCloudLimit("daily", -1)))).toMatchObject({ reason: "refused" });
+    expect(await Effect.runPromise(Effect.flip(svc.setCloudLimit("daily", 7)))).toMatchObject({ reason: "refused", message: "nope" });
+    expect(sent).toEqual([["daily", 10], ["weekly", null], ["daily", 7]]);
+  });
+});

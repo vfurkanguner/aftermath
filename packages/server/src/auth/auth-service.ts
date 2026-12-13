@@ -26,7 +26,7 @@ import {
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
-import { type AccountClient, type DirectoryRow, type Fetch, type MacRow, makeAccountClient } from "./account-client.js";
+import { type AccountClient, type CloudHostRow, type DirectoryRow, type Fetch, type MacRow, makeAccountClient } from "./account-client.js";
 import {
   ACCOUNT_CALLBACK_PATH,
   AUTH_TABLES,
@@ -199,6 +199,15 @@ export interface AuthServiceShape {
    */
   readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
+  /** Cloud 3: the control plane's view of the account's cloud hosts (never dials one). */
+  readonly cloudHosts: Effect.Effect<readonly CloudHostRow[] | undefined>;
+  /** Cloud 3: wakes a cloud host through the control plane (a person opened it). */
+  readonly wakeCloudHost: (hostId: string) => Effect.Effect<CloudHostRow | undefined>;
+  /** Cloud 3: creates / removes a cloud host on the control plane (undefined: not signed in). */
+  readonly createCloudHost: (name: string) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
+  readonly removeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["removeCloudHost"]>> | undefined>;
+  readonly cloudUsage: Effect.Effect<unknown>;
+  readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<Awaited<ReturnType<AccountClient["setCloudLimit"]>> | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
   readonly start: (method: AuthMethod, purpose: AuthPurpose) => Effect.Effect<{ url: string }, AuthUnavailable>;
@@ -985,6 +994,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         machineHostToken: (hostId, nonce) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
+        cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
+        wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
+        createCloudHost: (name) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name))),
+        cloudUsage: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudUsage())),
+        setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
+        removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>
           Effect.suspend(() => {

@@ -310,7 +310,6 @@ export const ADD_DEVICE_COPY = {
     doneBody: "It shows under Other Macs and Machines. Connect opens its window.",
   },
   server: {
-    cloudSoon: "Cloud hosts are coming with Aftermath Cloud. For now, pair an own server with the link it printed.",
     connecting: "Connecting to the server…",
     doneTitle: "Server added",
     doneBody: "It shows under Machines.",

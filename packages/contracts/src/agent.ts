@@ -186,6 +186,14 @@ export interface TurnContext {
    */
   readonly agentEnvAllow?: ReadonlyArray<string>;
   /**
+   * Project environments (cloud spec UX 2): the project's own vars and secrets, set explicitly by
+   * the owner, so they reach the child past the allowlist or denylist (applied after the adapter's
+   * filtered env, before `agentEnv`). Secret values: never log or persist this. The server already
+   * refused names the adapter strips (credentials, routing, `AFTERMATH_*`) except
+   * `ANTHROPIC_API_KEY` (BYOK); the adapter drops any such name again. Absent: none.
+   */
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  /**
    * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */

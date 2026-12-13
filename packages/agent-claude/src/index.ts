@@ -43,6 +43,7 @@ import {
   childEnvOptionsFor,
   claudeAccountRecipe,
   isLoopbackTestApi,
+  projectEnvFor,
   unexpectedOwnEnvKey,
   unexpectedSpawnEnvKey,
   withoutPrivateEnv,
@@ -78,6 +79,7 @@ export {
   PASS_THROUGH_ENV_KEYS,
   SDK_SET_ENV_KEYS,
   isAccountStrippedEnvKey,
+  projectEnvFor,
   FAKE_API_KEY,
   childEnvFor,
   childEnvOptionsFor,
@@ -979,9 +981,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
       // A sandboxed card or review turn (C0 trust §2) inherits only the allowlist plus the
       // project's `agentEnvAllow`; an owner chat keeps the denylist.
+      // Plus the project environment's vars and secrets (cloud spec UX 2): set by the owner, so
+      // past the allowlist; stripped names dropped again (`projectEnvFor`).
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
       const env: Options["env"] = {
         ...childEnvFor(ctx.account, opts.testApi, childEnvOptionsFor(ctx.agentEnvAllow)),
+        ...projectEnvFor(ctx.projectEnv, opts.testApi),
         ...ctx.agentEnv,
       };
       const key = keyOf(ctx, env, plainMcp);

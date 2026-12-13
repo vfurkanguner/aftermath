@@ -1,3 +1,8 @@
+import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
+import type { CloudProvider } from "./cloud/provider.js";
+import { providerFromEnv } from "./cloud/setup.js";
+import { createTeam, joinRoute, listTeams, memberRoute } from "./cloud/teams.js";
+import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
 import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./email.js";
@@ -16,6 +21,15 @@ import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./p
 export interface Deps {
   now?: () => number;
   fetch?: typeof fetch;
+  /** The cloud host provider; default: the one the env sets up (none yet). */
+  cloud?: CloudProvider | null;
+  /**
+   * Work that goes on after the answer (the Worker's `ctx.waitUntil`): provider calls take longer
+   * than a client waits. Absent: the work still runs, unawaited.
+   */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Tests: deferred work as thunks, run (or dropped, as a cancelled run) by the caller. */
+  deferWork?: (work: () => Promise<unknown>) => void;
 }
 
 const MAC_PATH = /^\/directory\/macs\/([^/]+)$/;
@@ -43,6 +57,17 @@ const route = async (ctx: Ctx): Promise<Response> => {
       return json(429, { error: "temporarily_unavailable", error_description: "too many requests" }, { "retry-after": "60" });
     }
     return pathname === "/token" ? token(ctx, nativeApple) : pathname === "/host-token" ? hostToken(ctx) : revoke(ctx);
+  }
+
+  if (pathname.startsWith("/cloud/")) {
+    if (pathname === "/cloud/hosts" && get) return listHosts(ctx);
+    if (pathname === "/cloud/hosts" && method === "POST") return createHost(ctx);
+    if (pathname === "/cloud/host/heartbeat" && method === "POST") return heartbeat(ctx);
+    if (pathname === "/cloud/usage" && get) return usage(ctx);
+    if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);
+    if (pathname === "/cloud/teams" && get) return listTeams(ctx);
+    if (pathname === "/cloud/teams" && method === "POST") return createTeam(ctx);
+    return (await hostRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? notFound();
   }
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);
@@ -76,7 +101,16 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
     issuer: url.origin,
     nowS: Math.floor((deps.now ?? Date.now)() / 1000),
     fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
+    cloud: null,
+    defer: (work) => {
+      if (deps.deferWork !== undefined) return deps.deferWork(work);
+      const settled = Promise.resolve()
+        .then(work)
+        .catch(() => undefined);
+      if (deps.waitUntil !== undefined) deps.waitUntil(settled);
+    },
   };
+  ctx.cloud = deps.cloud !== undefined ? deps.cloud : providerFromEnv(env, ctx.fetch);
   try {
     return await route(ctx);
   } catch {

@@ -413,11 +413,20 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchMachines: HOST_ONLY,
   DiagnoseMachine: HOST_ONLY,
   ConnectMachine: HOST_ONLY,
+  WakeMachine: HOST_ONLY,
+  CreateCloudHost: HOST_ONLY,
+  RemoveCloudHost: HOST_ONLY,
+  GetCloudUsage: HOST_ONLY,
+  SetCloudLimit: HOST_ONLY,
   AddServer: HOST_ONLY,
   GetHostHealth: OPEN,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
+  // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
+  GetEnvironment: OWNER_REMOTE,
+  SetEnvironment: OWNER_REMOTE,
+  RunSetup: OWNER_REMOTE,
   // Agent import: the owner's own terminal transcripts (every account's), never a grantee's.
   ListOutsideSessions: OWNER_REMOTE,
   PreviewOutsideSession: OWNER_REMOTE,

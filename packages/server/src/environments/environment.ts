@@ -1,0 +1,136 @@
+import { isAccountStrippedEnvKey } from "@aftermath/agent-claude";
+import {
+  ENV_MAX_ENTRIES,
+  ENV_NAME_PATTERN,
+  ENV_VALUE_MAX_CHARS,
+  RESERVED_ENV_NAMES,
+  RESERVED_ENV_PREFIX,
+  RUNTIME_ENV_PREFIX,
+  RUNTIME_TOOL_PATTERN,
+  RUNTIME_VERSION_PATTERN,
+  SETUP_SCRIPT_MAX_CHARS,
+} from "@aftermath/contracts";
+
+/*
+ * Project environments, the pure part: which names and values a project may set, the runtimes'
+ * env, and masking secret values out of a setup run's output.
+ *
+ * Names: `ENV_NAME_PATTERN`; never `PATH`, `HOME`, `USER`, `SHELL` or `AFTERMATH_*`; never a
+ * credential or routing name the Claude child is stripped of (agent-claude's
+ * `isAccountStrippedEnvKey`: `CLAUDE_*`, `ANTHROPIC_*`, `AWS_*`, `GOOGLE_*`, `NODE_*`, trust-store
+ * overrides…), because the adapter refuses to spawn a child that holds one. The one exception is
+ * `ANTHROPIC_API_KEY`: BYOK is the cloud's credential route, and the adapter allows that key.
+ */
+
+/** The one stripped name a project may set (BYOK). */
+export const BYOK_ENV_NAME = "ANTHROPIC_API_KEY";
+
+/** Why a variable name is refused, or `null` when a project may set it. */
+export const envNameProblem = (name: string): string | null => {
+  if (!ENV_NAME_PATTERN.test(name)) return "not a valid variable name";
+  if (RESERVED_ENV_NAMES.includes(name)) return "reserved by the shell";
+  if (name.startsWith(RESERVED_ENV_PREFIX)) return "reserved by Aftermath";
+  if (name !== BYOK_ENV_NAME && isAccountStrippedEnvKey(name)) return "a credential or routing variable agents never get";
+  return null;
+};
+
+/**
+ * Why a plain variable's name is refused: every `envNameProblem`, and the BYOK key too. A key is
+ * a secret: plain vars reach a remote grantee's turns, and the owner's key must never.
+ */
+export const varNameProblem = (name: string): string | null =>
+  name === BYOK_ENV_NAME ? "an API key is a secret: set it as a secret, not a variable" : envNameProblem(name);
+
+/** Why a value is refused, or `null`. */
+export const envValueProblem = (value: string): string | null => {
+  if (value.length > ENV_VALUE_MAX_CHARS) return "too long";
+  if (value.includes("\0")) return "holds a NUL character";
+  return null;
+};
+
+export const runtimeProblem = (tool: string, version: string): string | null => {
+  if (!RUNTIME_TOOL_PATTERN.test(tool)) return "not a valid tool name";
+  if (!RUNTIME_VERSION_PATTERN.test(version)) return "not a valid version";
+  return null;
+};
+
+export const setupScriptProblem = (script: string): string | null =>
+  script.length > SETUP_SCRIPT_MAX_CHARS ? "too long" : script.includes("\0") ? "holds a NUL character" : null;
+
+/** The first refused field of a change, as `{ detail }` (a field or a name, never a value). */
+export interface ChangeProblem {
+  readonly detail: string;
+}
+
+export interface EnvironmentChange {
+  readonly setupScript?: string;
+  readonly runtimes?: Readonly<Record<string, string>>;
+  readonly vars?: Readonly<Record<string, string>>;
+  readonly secrets?: Readonly<Record<string, string | null>>;
+}
+
+/**
+ * Checks a change against the stored state it applies to: every name and value, no name both a
+ * var and a secret, and at most `ENV_MAX_ENTRIES` of each kind. `secretNames`: the secret names
+ * after the change.
+ */
+export const changeProblem = (
+  change: EnvironmentChange,
+  after: { readonly vars: Readonly<Record<string, string>>; readonly secretNames: ReadonlyArray<string> },
+): ChangeProblem | null => {
+  if (change.setupScript !== undefined && setupScriptProblem(change.setupScript) !== null) return { detail: "setupScript" };
+  if (change.runtimes !== undefined) {
+    if (Object.keys(change.runtimes).length > ENV_MAX_ENTRIES) return { detail: "runtimes" };
+    for (const [tool, version] of Object.entries(change.runtimes)) {
+      if (runtimeProblem(tool, version) !== null) return { detail: `runtimes.${safeLabel(tool)}` };
+    }
+  }
+  if (change.vars !== undefined) {
+    for (const [name, value] of Object.entries(change.vars)) {
+      if (varNameProblem(name) !== null || envValueProblem(value) !== null) return { detail: `vars.${safeLabel(name)}` };
+    }
+  }
+  if (change.secrets !== undefined) {
+    for (const [name, value] of Object.entries(change.secrets)) {
+      if (envNameProblem(name) !== null || (value !== null && envValueProblem(value) !== null)) {
+        return { detail: `secrets.${safeLabel(name)}` };
+      }
+    }
+  }
+  if (Object.keys(after.vars).length > ENV_MAX_ENTRIES) return { detail: "vars" };
+  if (after.secretNames.length > ENV_MAX_ENTRIES) return { detail: "secrets" };
+  const both = after.secretNames.find((name) => Object.hasOwn(after.vars, name));
+  if (both !== undefined) return { detail: `secrets.${both}` };
+  return null;
+};
+
+/** A name as it may appear in an error: a refused name could be anything, so it is cut and cleaned. */
+const safeLabel = (name: string): string => name.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 64);
+
+/** `{ node: "22" }` → `{ AFTERMATH_RUNTIME_NODE: "22" }` (`-` becomes `_`). */
+export const runtimeEnv = (runtimes: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(runtimes).map(([tool, version]) => [`${RUNTIME_ENV_PREFIX}${tool.toUpperCase().replace(/-/g, "_")}`, version]),
+  );
+
+/** Secret values shorter than this are not masked (masking `1` or `on` would garble the output). */
+export const MASK_MIN_CHARS = 4;
+export const MASK = "••••••";
+
+/** `text` with every secret value of at least `MASK_MIN_CHARS` replaced by `MASK` (longest first). */
+export const maskSecrets = (text: string, values: ReadonlyArray<string>): string => {
+  const masked = [...new Set(values.filter((v) => v.length >= MASK_MIN_CHARS))].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const value of masked) out = out.split(value).join(MASK);
+  return out;
+};
+
+/** The last `maxBytes` bytes of `text` as UTF-8 (a split character at the cut is dropped). */
+export const tailBytes = (text: string, maxBytes: number): string => {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  let start = bytes.length - maxBytes;
+  // Skip UTF-8 continuation bytes, so the tail starts on a character.
+  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start += 1;
+  return bytes.subarray(start).toString("utf8");
+};

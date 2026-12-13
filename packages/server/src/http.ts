@@ -27,6 +27,11 @@ import { RemoteService, remoteServiceLayer } from "./remote/remote-service.js";
 import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
+import { makeCloudGate } from "./machines/cloud-gate.js";
+import { makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { controlToken } from "./cloud-host/control-token.js";
+import { hostActive } from "./cloud-host/activity.js";
+import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
@@ -119,6 +124,8 @@ import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
+import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
+import { makeEnvironmentsService } from "./environments/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
@@ -683,6 +690,11 @@ export const startServer = (
     const managedMcp = Context.get(mcpServers, McpServersService);
     chatService.setProjectMcp({ servers: managedMcp.turnServers, noteStatus: managedMcp.noteStatus });
 
+    // Project environments (cloud spec UX 2): setup script, runtimes, vars and data-key-sealed
+    // secrets per project; the vars and secrets reach every turn in the project.
+    const environments = makeEnvironmentsService({ sql: Context.get(db, SqlClient.SqlClient), sealer: opts.secrets?.sealer });
+    chatService.setProjectEnv(environments.turnEnv);
+
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(
       mcpAppsLayer({ managed: (projectId, server) => Effect.runPromise(managedMcp.connection(projectId, server)) }).pipe(
@@ -859,9 +871,13 @@ export const startServer = (
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
+    // Cloud 3: the control plane's view of the account's cloud hosts. Every dial asks it first, so
+    // nothing in the background reaches (or wakes) a sleeping cloud host.
+    const cloudGate = makeCloudGate({ read: () => Effect.runPromise(Context.get(auth, AuthService).cloudHosts) });
     // The client link (Task 7): one link per paired host, and the proxy the remote windows use.
     const links = yield* Layer.buildWithScope(
       linkManagerLayer({
+        mayDial: cloudGate.mayDial,
         sealer: opts.secrets?.sealer,
         dialer: LanTcpDialer,
         appVersion: opts.version,
@@ -898,8 +914,40 @@ export const startServer = (
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
       auth: Context.get(auth, AuthService),
+      cloud: {
+        gate: cloudGate,
+        wake: (hostId) => Context.get(auth, AuthService).wakeCloudHost(hostId),
+        create: (name) => Context.get(auth, AuthService).createCloudHost(name),
+        remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
+        usage: Context.get(auth, AuthService).cloudUsage,
+        setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
+      },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
+    // Cloud 3: on a managed cloud host, report health to the control plane about once a minute:
+    // whether anything runs here (so it sleeps when idle) and the next schedule (so it wakes for it).
+    const hostControlToken = controlToken();
+    if (hostControlToken !== undefined && opts.authUrl !== undefined) {
+      const sqlClient = Context.get(db, SqlClient.SqlClient);
+      const nextScheduled = sqlClient<{ next: number | null }>`SELECT MIN(next_run_at) AS next FROM scheduled_tasks WHERE enabled = 1`.pipe(
+        Effect.map((rows) => rows[0]?.next ?? null),
+        Effect.orElseSucceed(() => null),
+      );
+      const control = makeControlClient({
+        authUrl: opts.authUrl,
+        token: hostControlToken,
+        activity: async () => {
+          const next = await Effect.runPromise(nextScheduled);
+          return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
+        },
+        log: (line) => console.error(line),
+      });
+      // Spend limits: every turn's cost goes to the control plane (for the member who started it,
+      // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
+      chatService.setCloudSpend(spendHooks(control));
+      const stopHeartbeat = startHeartbeat(control);
+      yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
+    }
     const threadMove = yield* Layer.buildWithScope(
       threadMoveLayer({
         dataDir: opts.dataDir,
@@ -1028,6 +1076,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),

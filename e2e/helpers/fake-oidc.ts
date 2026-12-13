@@ -52,6 +52,20 @@ const LOOPBACK = "127.0.0.1";
 /** Interactions, grants and issuer sessions outlive any one test. */
 const ARTIFACT_TTL_S = 600;
 
+/**
+ * A cloud host as the fake control plane lists it (`GET /cloud/hosts`, Cloud 3). The test sets
+ * its state; the app's Wake, Create and Remove change it as the Worker would.
+ */
+export type FakeCloudHost = {
+  hostId: string;
+  name: string;
+  state: "waking" | "running" | "asleep" | "wake_failed" | "failed" | "removing";
+  stateDetail: string | null;
+  limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
+};
+
+const CLOUD_PREFIX = "/cloud/";
+
 export type FakeIssuer = {
   /** `http://127.0.0.1:<port>`: what the app gets as `AFTERMATH_AUTH_URL`. */
   authUrl: string;
@@ -69,6 +83,12 @@ export type FakeIssuer = {
   macs(): FakeMac[];
   /** Every request this issuer got (path only), for the "no network when off" check. */
   requests(): string[];
+  /** Cloud 3: sets (or adds) one of `account`'s cloud hosts as the control plane reports it. */
+  setCloudHost(account: FakeAccountName, host: FakeCloudHost): void;
+  /** The cloud hosts now (the app's Create and Remove included). */
+  cloudHosts(): FakeCloudHost[];
+  /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
+  cloudWakes(): string[];
   close(): Promise<void>;
 };
 
@@ -88,6 +108,9 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   const refreshTokens: string[] = [];
   const revoked: string[] = [];
   const macs = new Map<string, FakeMac>();
+  const cloud = new Map<string, FakeCloudHost & { sub: string }>();
+  const wakes: string[] = [];
+  let made = 0;
   const seen: string[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
 
@@ -213,9 +236,62 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     json(res, 404, { error: "not_found" });
   };
 
+  /**
+   * Cloud 3's control plane, as the app calls it: the account's hosts, Create (one click), Wake,
+   * Remove, this month's usage and its limits. Answers like the Worker's routes (`hosts.ts`).
+   */
+  const controlPlane = async (req: IncomingMessage, res: ServerResponse, path: string): Promise<void> => {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
+    const sub = token?.accountId;
+    if (sub === undefined) return json(res, 401, { error: "invalid_token" });
+    const view = ({ sub: _owner, ...host }: FakeCloudHost & { sub: string }) => host;
+    const mine = () => [...cloud.values()].filter((h) => h.sub === sub);
+    if (req.method === "GET" && path === "/cloud/hosts") return json(res, 200, { hosts: mine().map(view), cloud: { setUp: true, regions: ["fsn1"] } });
+    if (req.method === "POST" && path === "/cloud/hosts") {
+      const body = JSON.parse((await bodyOf(req)) || "{}") as { name?: string };
+      made += 1;
+      const host = { hostId: `c-e2e${String(made).padStart(8, "0")}`, name: body.name ?? "Cloud host", state: "waking" as const, stateDetail: null, limitsReached: [], sub };
+      cloud.set(host.hostId, host);
+      return json(res, 202, { host: view(host) });
+    }
+    if (req.method === "GET" && path === "/cloud/usage") {
+      return json(res, 200, {
+        from: "2026-12-01",
+        to: "2026-12-12",
+        total: { hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 },
+        hosts: mine().map((h) => ({ hostId: h.hostId, name: h.name, hours: 1.5, asleepHours: 20, storageGbHours: 800, usd: 2.5 })),
+        members: [],
+        models: [],
+        limits: [],
+      });
+    }
+    if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
+    const match = /^\/cloud\/hosts\/([^/]+)(\/wake)?$/.exec(path);
+    const host = match === null ? undefined : cloud.get(decodeURIComponent(match[1]!));
+    if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
+    if (req.method === "POST" && match![2] === "/wake") {
+      wakes.push(host.hostId);
+      if (host.state === "asleep" || host.state === "wake_failed") Object.assign(host, { state: "waking", stateDetail: null });
+      return json(res, 200, { host: view(host) });
+    }
+    if (req.method === "DELETE" && match![2] === undefined) {
+      cloud.delete(host.hostId);
+      return json(res, 202, { host: { ...view(host), state: "removing" } });
+    }
+    json(res, 404, { error: "not_found" });
+  };
+
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     seen.push((req.url ?? "").split("?")[0] ?? "");
     const path = (req.url ?? "").split("?")[0] ?? "";
+    if (path.startsWith(CLOUD_PREFIX)) {
+      controlPlane(req, res, path).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
     if (path === DIRECTORY_PREFIX || path.startsWith(`${DIRECTORY_PREFIX}/`)) {
       directory(req, res, path).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
@@ -259,6 +335,11 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     revoked: () => [...revoked],
     macs: () => [...macs.values()],
     requests: () => [...seen],
+    setCloudHost: (account, host) => {
+      cloud.set(host.hostId, { ...host, sub: FAKE_ACCOUNTS[account].sub });
+    },
+    cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
+    cloudWakes: () => [...wakes],
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

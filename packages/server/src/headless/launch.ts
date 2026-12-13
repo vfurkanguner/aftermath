@@ -12,6 +12,8 @@ import { HEADLESS_SECRETS_DIR } from "../config.js";
  *   AFTERMATH_TOKEN         optional: the access token (else `<secrets>/token`); removed from the
  *                           environment at once, so nothing the server starts inherits it
  *   AFTERMATH_AUTH_URL      optional: the auth Worker (read by `readConfig`)
+ *   AFTERMATH_CONTROL_TOKEN optional: a managed cloud host's control token (Cloud 3); removed from
+ *                           the environment at once (`cloud-host/control-token.ts`)
  */
 
 export const HEADLESS_DEFAULT_PORT = 4780;

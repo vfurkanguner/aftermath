@@ -11,7 +11,7 @@ import { FIXTURES_DIR } from "./helpers/project";
 /*
  * Cloud 2: one Machines list. The sidebar's Machines entry opens Settings → Machines, which lists this
  * Mac with an honest state (never "Offline" or "Unknown" for itself) and no route or Forget. "Add a
- * machine" offers a cloud host (a placeholder until Cloud 3), an own server (its pair link) and
+ * machine" offers a cloud host (Cloud 3: a name and Create), an own server (its pair link) and
  * another Mac (the pairing dialog). A pasted line that is not a pair link says so; a well-formed link
  * on a Mac that is not signed in says to sign in first (the server is bound to an account), before
  * anything is dialed. Then the staged check against local fake cloud hosts (rows seeded as
@@ -66,11 +66,19 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
   await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Server or cloud: the pair link, with cloud hosts said to come later.
+  // Server or cloud: a cloud host (Cloud 3: a name and Create) and an own server's pair link. This
+  // Mac is not signed in: the cloud host says so, and nothing is added (a cloud host belongs to an
+  // account; the control plane is never asked).
   await dialog.getByTestId("add-device-server").click();
   await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
-  await expect(dialog.getByTestId("add-device-cloud-note")).toHaveText(/coming with Aftermath Cloud/);
+  await expect(dialog.getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
+  await expect(dialog).toContainText("wakes when you open it, in about a minute");
+  await dialog.getByTestId("add-cloud-name").fill("Team box");
+  await dialog.getByTestId("add-cloud-create").click();
+  await expect(dialog.getByTestId("add-cloud-error")).toHaveText("Sign in on this Mac first: cloud hosts belong to your account.", { timeout: UI_MS });
+  await expect(section.getByTestId("machine-row")).toHaveCount(1);
+  await expect(section.getByTestId("cloud-usage")).toHaveCount(0);
   const link = dialog.getByTestId("add-server-link");
   await expect(link).toBeVisible();
   await expect(dialog.getByTestId("add-server-go")).toBeDisabled();
