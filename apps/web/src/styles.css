@@ -1246,39 +1246,70 @@
 }
 
 /*
- * Home v2 (UI v2, Goal 2): the empty dock. Every colour is a mix of the theme's own tokens, so
- * all eleven themes, light ones included, draw it in their own palette.
- *  - the dot field: a 20 px grid of the muted text colour, fading out toward the edges;
- *  - the glow: the theme's tint, soft, above the tile;
- *  - the glass tile: a translucent surface with a hairline and a light along its top edge;
- *  - the title: the text colour running into the muted one.
+ * Home v2 (UI v2, docs/design/ui-v2/HomeV2.dc.html): the empty dock. Every colour is a mix of
+ * the theme's own tokens (the design's --signal and --afterglow are the app's --signal), so all
+ * eleven themes, light ones included, draw it in their own palette.
+ *  - the dot field: an 18 px grid of the text colour at 22 %, fading out toward the edges;
+ *  - the glow: the theme's signal, soft, above the tile;
+ *  - the tile: the surfaces with a hairline, a light along its top edge and the signal's glow;
+ *  - the pill: the signal's dot in a soft halo; the title: the text colour fading toward the bg;
+ *  - the rule: a hairline that lights up in the signal at its middle;
+ *  - the cards: the surface with a hairline; "Open" in the signal's text shade.
  */
 .home-dots {
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 28%, transparent) 1px, transparent 1.5px);
-  background-size: 20px 20px;
-  background-position: center;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 20%, transparent 80%);
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 22%, transparent) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+  -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
+  mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
 }
 .home-glow {
-  background: radial-gradient(ellipse 45% 70% at 50% 30%, color-mix(in srgb, var(--tint) 16%, transparent), transparent 75%);
-  filter: blur(24px);
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--signal) 20%, transparent), transparent 68%);
 }
 .home-tile {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 80%, transparent), color-mix(in srgb, var(--surface) 60%, transparent));
-  border: 0.5px solid color-mix(in srgb, var(--text) 16%, transparent);
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text) 18%, transparent),
-    0 8px 24px color-mix(in srgb, var(--bg) 60%, transparent),
-    0 0 32px color-mix(in srgb, var(--tint) 18%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  backdrop-filter: blur(16px) saturate(1.6);
+    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
+    0 18px 40px color-mix(in srgb, var(--bg) 55%, transparent),
+    0 0 64px color-mix(in srgb, var(--signal) 22%, transparent);
+}
+.home-pill {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+}
+.home-pill:enabled:hover {
+  background: var(--surface);
+}
+.home-pill-dot {
+  background: var(--signal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
 }
 .home-title {
-  background-image: linear-gradient(180deg, var(--text) 30%, var(--text-muted));
+  background-image: linear-gradient(180deg, var(--text) 20%, color-mix(in srgb, var(--text) 58%, var(--bg)));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   padding-bottom: 2px;
+}
+.home-rule {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--text) 18%, transparent) 25%,
+    color-mix(in srgb, var(--signal) 60%, transparent) 50%,
+    color-mix(in srgb, var(--text) 18%, transparent) 75%,
+    transparent
+  );
+}
+.home-card {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+}
+.home-card:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent);
+}
+/* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
+.home-open {
+  color: var(--status-running-fg);
 }
 .home-composer:focus-within {
   border-color: var(--composer-focus-border);
