@@ -288,7 +288,8 @@ test("accounts-default-seeded", async () => {
   await shot(page, t, "settings-default");
   await closeSettings(page);
   await openThread(page, "Seeded before accounts");
-  await expect(page.getByTestId("account-chip").first()).toContainText(DEFAULT_ACCOUNT_NAME);
+  // UI v2: the header no longer repeats the account; the thread's composer picker names it.
+  await expect(page.locator('[data-panel-kind="thread"]').getByTestId("account-picker").first()).toContainText(DEFAULT_ACCOUNT_NAME);
   await shot(page, t, "thread-chip");
 
   // Review M2: the owner's real ~/.claude is never touched, not even stat-ed. Instead every symlink
@@ -393,7 +394,6 @@ test("accounts-composer-lock", async () => {
   await options.filter({ hasText: /^B$/ }).click();
   await page.getByTestId("composer-input").fill("echo-options");
   await page.getByTestId("composer-send").click();
-  await expect(page.getByTestId("account-chip").first()).toContainText("B", { timeout: UI_MS });
   // The thread keeps its picker (the owner switches a chat's account from it), showing B.
   await expect(page.locator('[data-panel-kind="thread"]').getByTestId("account-picker")).toContainText("B", { timeout: UI_MS });
   const [row] = dbAll<{ id: string; accountId: string }>(dataDir, "SELECT id, account_id AS accountId FROM threads ORDER BY created_at DESC LIMIT 1");
