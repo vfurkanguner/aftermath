@@ -289,6 +289,37 @@ export const mainAheadOf = (input: {
     return contains.ok ? null : { main: mainBranch, mainSha };
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
+/**
+ * Harness 2026-12-13 (main's baseline): which of these main commits the card's branch holds, and
+ * the branch's merge base with main (null: unknown). Read only; a git failure holds nothing.
+ */
+export const branchHoldsMain = (input: {
+  readonly root: string;
+  readonly worktreePath: string;
+  readonly shas: ReadonlyArray<string>;
+}): Effect.Effect<{ readonly holds: ReadonlySet<string>; readonly mergeBase: string | null }> =>
+  Effect.gen(function* () {
+    const git = yield* harnessGit(input.root);
+    const dir = yield* git.cardDir(input.worktreePath);
+    const head = sha((yield* readHeads(dir)).head);
+    const mainSha = sha((yield* readHeads(git.realRoot)).head);
+    const holds = new Set<string>();
+    if (head === null) return { holds, mergeBase: null };
+    for (const s of new Set(input.shas)) {
+      if (sha(s) === null) continue;
+      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", s, head])).ok) holds.add(s);
+    }
+    const mergeBase = mainSha === null ? null : sha(yield* git.run(git.realRoot, ["merge-base", head, mainSha], { readOnly: true }));
+    return { holds, mergeBase };
+  }).pipe(Effect.catch(() => Effect.succeed({ holds: new Set<string>(), mergeBase: null })));
+
+/** Main's head sha in the project's checkout, or null. Read only. */
+export const mainHeadSha = (root: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const git = yield* harnessGit(root);
+    return sha((yield* readHeads(git.realRoot)).head);
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
+
 /** The card's activity line for a result, or null when it says nothing new. */
 export const cardSyncActivity = (result: CardSyncResult): string | null => {
   switch (result.kind) {

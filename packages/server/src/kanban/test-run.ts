@@ -243,8 +243,18 @@ export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
  * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
  */
 export type SuiteOutcome =
-  | { readonly kind: "passed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
-  | { readonly kind: "failed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | {
+      readonly kind: "passed";
+      readonly report: TestReport;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "failed";
+      readonly report: TestReport;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+    }
   | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string; readonly flakyAll?: ReadonlyArray<TestFailure> }
   | {
       readonly kind: "error";
@@ -257,6 +267,8 @@ export type SuiteOutcome =
        */
       readonly harness?: string;
     };
+// `passedAll`: every test the run passed, by name (`reportPassedAll`): main's baseline reads a
+// nightly's (kanban/main-baseline.ts).
 // `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
 // `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
 
@@ -829,6 +841,12 @@ export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> 
       message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
     }));
 
+/** Every test the run passed (a flaky one included: it passed), by its report name, uncapped. */
+export const reportPassedAll = (doc: ReportDocument): ReadonlyArray<string> =>
+  doc.run.results
+    .filter((r) => r.selected !== false && (r.status === "passed" || r.status === "expected" || r.status === "flaky"))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
+
 /**
  * UI 5: the failures the adapter saw at main's head too, each with its last attempt's message (no
  * screenshot), at most `TEST_FAILURES_KEPT_MAX`, and how many more. Listed, never counted.
@@ -1054,8 +1072,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
-        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll };
-        return { kind: "passed", report, flakyAll };
+        const passedAll = reportPassedAll(doc.value);
+        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll, passedAll };
+        return { kind: "passed", report, flakyAll, passedAll };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };

@@ -417,6 +417,15 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(card!.description).toContain("e2e/badges.spec.ts › it works · Error: expected the badge to show");
   expect(card!.description).toContain("Report: file://");
   expect(nights()[0]?.card_id).toBe(card!.id);
+  // Harness 2026-12-13: the night's results are main's baseline (a card's failure in that test is
+  // then "red on main", not the card's).
+  expect(
+    query<{ name: string; failed: number; sha: string; source: string }>(
+      dataDir,
+      "SELECT name, failed, sha, source FROM main_test_results WHERE project_id = ?",
+      projectId,
+    ),
+  ).toEqual([{ name: "e2e/badges.spec.ts › it works", failed: 1, sha: shaA, source: "nightly" }]);
   expect(query(dataDir, "SELECT id FROM threads WHERE scheduled_task_id = ?", task.id)).toEqual([]);
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
   await screenshot(page, t, "red");
