@@ -1309,6 +1309,17 @@
   color: transparent;
   padding-bottom: 2px;
 }
+/* Usage v2: the screen title and the spend figure (sizes above the UI scale). */
+.usage-title {
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+.usage-figure {
+  font-size: 32px;
+  line-height: 38px;
+  letter-spacing: -0.02em;
+}
 .home-rule {
   background: linear-gradient(
     90deg,

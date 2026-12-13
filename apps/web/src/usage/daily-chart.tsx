@@ -12,7 +12,7 @@ import { formatCost, formatCostExact, formatDay, formatTokens, formatTokensExact
 export type ChartMetric = "cost" | "tokens";
 type Day = UsageSummary["daily"][number];
 
-const HEIGHT = 160;
+const HEIGHT = 180;
 /** Room for the y tick labels on the left and the x labels below. */
 const PAD_LEFT = 44;
 const PAD_RIGHT = 4;
@@ -24,6 +24,8 @@ const BAR_RADIUS = 2;
 /** A zero day still draws a stub this tall, so the day stays visible. */
 const MIN_BAR_PX = 1;
 const GRID_LINES = 3;
+/** Gridlines are dashed, as in the design. */
+const GRID_DASH = "3 3";
 const NICE_STEPS = [1, 2, 2.5, 5, 10] as const;
 const HALF_STEP = 2.5;
 /**
@@ -38,9 +40,6 @@ const TODAY_MARK_GAP_PX = 2;
 const MIN_STEP: Readonly<Record<ChartMetric, number>> = { cost: 0.01, tokens: 1 };
 /** Before the first measurement. */
 const DEFAULT_WIDTH = 600;
-/** X labels on the first day, every 7th and the last; a 7th this close to the last is skipped. */
-const X_LABEL_EVERY = 7;
-const X_LABEL_MIN_GAP = 4;
 const TOOLTIP_WIDTH = 168;
 
 const valueOf = (d: Day, metric: ChartMetric): number =>
@@ -59,8 +58,8 @@ const niceStep = (max: number, metric: ChartMetric): number => {
 const tickText = (v: number, metric: ChartMetric): string =>
   metric === "cost" ? formatCost(v) : formatTokens(v);
 
-const showXLabel = (i: number, last: number): boolean =>
-  i === 0 || i === last || (i % X_LABEL_EVERY === 0 && last - i >= X_LABEL_MIN_GAP);
+/** X labels on the first day, the middle one and the last ("Today · $41.80"), as in the design. */
+const showXLabel = (i: number, last: number): boolean => i === 0 || i === last || i === Math.floor(last / 2);
 
 /** Recorded cost and partial flag, for the bar's data attributes. */
 const costAttr = (d: Day): string => (d.totals.costUsd === null ? "null" : String(d.totals.costUsd));
@@ -146,18 +145,19 @@ export function DailyChart({
         onPointerLeave={() => setHover(null)}
         className="block"
       >
-        {Array.from({ length: GRID_LINES }, (_, k) => {
-          const v = step * (k + 1);
+        {/* The baseline and three steps above it, dashed (UI v2). */}
+        {Array.from({ length: GRID_LINES + 1 }, (_, k) => {
+          const v = step * k;
           const y = baseY - (v / top) * plotH;
           return (
             <g key={k}>
-              <line x1={PAD_LEFT} x2={width - PAD_RIGHT} y1={y} y2={y} className="stroke-chart-grid" />
+              <line x1={PAD_LEFT} x2={width - PAD_RIGHT} y1={y} y2={y} strokeDasharray={GRID_DASH} className="stroke-chart-grid" />
               <text
-                x={PAD_LEFT - 6}
+                x={PAD_LEFT - 8}
                 y={y}
                 textAnchor="end"
                 dominantBaseline="middle"
-                className="fill-text-muted text-[11px] tabular-nums"
+                className="fill-text-muted font-mono text-ui-xs tabular-nums"
               >
                 {tickText(v, metric)}
               </text>
@@ -206,9 +206,9 @@ export function DailyChart({
               x={PAD_LEFT + band * (i + 0.5)}
               y={HEIGHT - 6}
               textAnchor={i === 0 ? "start" : i === last ? "end" : "middle"}
-              className={cn("text-[11px]", i === last ? "fill-text font-medium" : "fill-text-muted")}
+              className={cn("font-mono text-ui-xs", i === last ? "fill-text" : "fill-text-muted")}
             >
-              {formatDay(d.day)}
+              {i === last ? `Today · ${tickText(valueOf(d, metric), metric)}` : formatDay(d.day)}
             </text>
           ) : null,
         )}
