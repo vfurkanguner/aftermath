@@ -446,6 +446,14 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(after).toHaveLength(1);
   expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
   expect(after[0]!.description).toContain(shaB);
+  // 2026-12-13: the main batch's tick runs beside the nightly. Main moved by a plain commit (no
+  // merge), so it started no batch run (the nights above are the only runs), and each night's
+  // whole-suite run closed the batch at its sha. No green yet: no merge is blamed.
+  expect(runsOf(dataDir, task.id).filter((r) => r.status !== "missed")).toHaveLength(2);
+  expect(
+    query<{ value: string }>(dataDir, "SELECT value FROM settings WHERE key = ?", `scheduled.mainBatch.${projectId}`)[0]?.value.split(" ")[0],
+  ).toBe(shaB);
+  expect(after[0]!.description).not.toContain("Bisected:");
 
   // Night 3: green. Main's sha is recorded; no new card.
   writeFileSync(join(state, "mode"), "green");
