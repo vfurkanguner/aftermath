@@ -203,6 +203,8 @@ export const deriveCardMetrics = (input: MetricsInput, now: number): CardMetrics
     durationMs: r.test?.runMs ?? r.test?.durationMs ?? span(ms(r.startedAt), ms(r.endedAt)),
     scope: r.test === null ? null : r.test.slot === "whole-suite" ? "whole" : r.test.slot === "test" ? "affected" : null,
     passed: r.test === null || r.test.failed === null ? null : r.test.failed === 0 && r.state === "completed",
+    // Harness 2026-12-13: its wait in the queue (request → start).
+    ...queuedOf(r),
   }));
   // 2026-12-11: the agent's own pre-review runs take test slots and machine time too. A run still
   // going has no time yet; a stopped one counts what it ran.
@@ -280,6 +282,12 @@ export const timeToStartOf = (
   const todo = columnMoves.slice(0, startIndex).reverse().find((t) => t.value === "todo");
   const from = ms(todo?.at ?? createdAt);
   return span(from, start);
+};
+
+/** Harness 2026-12-13: a started test run's time queued, request → start (`{}` when not known). */
+const queuedOf = (r: Pick<MetricsRun, "requestedAt" | "startedAt">): { queuedMs?: number } => {
+  const q = span(ms(r.requestedAt), ms(r.startedAt));
+  return q === null ? {} : { queuedMs: q };
 };
 
 /** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
@@ -432,6 +440,7 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>, outcomes?: B
     approvedToMerge: ids(cards.filter((c) => (c.approvedToMergeMs ?? null) !== null)),
     testWhole: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "whole"))),
     testAffected: ids(cards.filter((c) => c.testRuns.some((r) => r.scope === "affected"))),
+    testQueued: ids(cards.filter((c) => c.testRuns.some((r) => r.queuedMs !== undefined))),
     cost: ids(cards.filter((c) => (c.cost.costUsd ?? 0) > 0)),
     rateLimit: ids(cards.filter((c) => (c.rateLimit?.pauses ?? 0) > 0)),
     brokeLater: (outcomes?.brokeLater ?? []).map((c) => c.cardId),
@@ -452,6 +461,7 @@ export const aggregateMetrics = (cards: ReadonlyArray<CardMetrics>, outcomes?: B
     approvedToTest: spreadOf(notNull(cards.map((c) => c.approvedToTestMs))),
     testToMerge: spreadOf(notNull(cards.map((c) => c.testToMergeMs))),
     testRun: spreadOf(notNull(cards.flatMap((c) => c.testRuns.map((r) => r.durationMs)))),
+    testQueued: spreadOf(notNull(cards.flatMap((c) => c.testRuns.map((r) => r.queuedMs ?? null)))),
     columns,
     costUsd: cards.reduce((n, c) => n + (c.cost.costUsd ?? 0), 0),
     costPerFinishedCardUsd:
@@ -577,6 +587,9 @@ export const metricsSummary = (m: {
       `Waits from review approved: to test start ${toTest ?? "none yet"}; to merged ${toMerge ?? "none yet"}.`,
     );
   }
+  // Harness 2026-12-13: how long test runs waited in the queue.
+  const queued = a.testQueued === undefined ? null : spreadText(a.testQueued);
+  if (queued !== null) lines.push(`Test runs queued: ${queued}.`);
   const t = a.testTime;
   if (t.wholeMs + t.affectedMs + t.otherMs > 0) {
     lines.push(
@@ -658,7 +671,13 @@ export const metricsToolResult = (m: {
     testToMergeMs: c.testToMergeMs,
     approvedToMergeMs: c.approvedToMergeMs ?? null,
     rateLimit: c.rateLimit ?? null,
-    testRuns: c.testRuns.map((r) => ({ durationMs: r.durationMs, scope: r.scope, passed: r.passed, ...(r.precheck ? { precheck: true } : {}) })),
+    testRuns: c.testRuns.map((r) => ({
+      durationMs: r.durationMs,
+      scope: r.scope,
+      passed: r.passed,
+      ...(r.precheck ? { precheck: true } : {}),
+      ...(r.queuedMs === undefined ? {} : { queuedMs: r.queuedMs }),
+    })),
     cost: c.cost,
     stalls: c.stalls,
     ...(c.recorded ? { deleted: true } : {}),

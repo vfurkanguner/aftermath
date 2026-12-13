@@ -160,7 +160,7 @@ test("BoardMetrics: runs, usage by run (review threads included), stalls; finish
   const c1 = result.first.cards[0]!;
   expect(c1.runs).toEqual({ implement: 1, review: 1, test: 1, fix: 0, mergeCheck: 0 });
   expect(c1.cost).toEqual({ inputTokens: 150, outputTokens: 15, costUsd: 1.75, unknownCostTurns: 0 });
-  expect(c1.testRuns).toEqual([{ runId: "c1-turn-3", durationMs: 2000, scope: "whole", passed: true }]);
+  expect(c1.testRuns).toEqual([{ runId: "c1-turn-3", durationMs: 2000, scope: "whole", passed: true, queuedMs: expect.any(Number) }]);
   expect(c1.merged).toBe(true);
   expect(c1.firstPassYield).toBe(true);
   expect(c1.stalls).toMatchObject([{ reason: "harness-error", ownerActed: true }]);
