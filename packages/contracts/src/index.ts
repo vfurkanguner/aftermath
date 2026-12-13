@@ -35,6 +35,7 @@ export * from "./browser.js";
 export * from "./computer.js";
 export * from "./mcp-apps.js";
 export * from "./mcp-servers.js";
+export * from "./skills.js";
 export * from "./thread-move.js";
 export * from "./needs-you.js";
 export * from "./environments.js";

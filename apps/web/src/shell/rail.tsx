@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/data/store";
-import { openScheduled, openSettings, openThread } from "@/dock/dock-store";
+import { openPlugins, openScheduled, openSettings, openSkills, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -504,8 +504,13 @@ export function Rail() {
           icon="search"
           onClick={() => openSpotlight()}
         />
-        <RailButton testId="rail-skills" label="Skills" hint="Skills (coming soon)" icon="skills" disabled />
-        <RailButton testId="rail-plugins" label="Plugins" hint="Plugins (coming soon)" icon="plugins" disabled />
+        {/* Skills and Plugins read and switch the host owner's ~/.claude: this Mac's own window only. */}
+        {hostOwner && !isRemoteWindow() ? (
+          <>
+            <RailButton testId="rail-skills" label="Skills" icon="skills" onClick={openSkills} />
+            <RailButton testId="rail-plugins" label="Plugins" icon="plugins" onClick={openPlugins} />
+          </>
+        ) : null}
         {RULE}
         {hostOwner ? <ScheduledEntry projectIds={projectIds} /> : null}
         {isRemoteWindow() ? null : (

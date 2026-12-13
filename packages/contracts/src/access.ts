@@ -296,6 +296,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveMcpServer: HOST_ONLY,
   PreviewMcpShare: HOST_ONLY,
   ShareMcpServer: HOST_ONLY,
+  // Skills and Plugins (UI v2): the owner's ~/.claude and its settings.json; the owner's own window only.
+  ListSkills: HOST_ONLY,
+  SetSkillEnabled: HOST_ONLY,
+  CreateSkill: HOST_ONLY,
+  ListPlugins: HOST_ONLY,
+  SetPluginEnabled: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,

@@ -11,6 +11,7 @@ import { FrameRpcs } from "./browser.js";
 import { ComputerRpcs } from "./computer.js";
 import { McpAppRpcs } from "./mcp-apps.js";
 import { McpServerRpcs } from "./mcp-servers.js";
+import { SkillsRpcs } from "./skills.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
@@ -300,6 +301,7 @@ export const AftermathRpcs = AppRpcs.merge(
   FrameRpcs,
   McpAppRpcs,
   McpServerRpcs,
+  SkillsRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
