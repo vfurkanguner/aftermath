@@ -155,7 +155,7 @@ export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
  * skippable, so a step absent here was skipped or never reached).
  */
 export const ONBOARDING_SETTINGS_KEY = "onboarding";
-export const ONBOARDING_STEPS = ["welcome", "agents", "project", "sign-in", "phone"] as const;
+export const ONBOARDING_STEPS = ["welcome", "agents", "machines", "project", "sign-in", "phone"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 export const ONBOARDING_STATUSES = ["new", "open", "done"] as const;
 export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];

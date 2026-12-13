@@ -1173,3 +1173,43 @@
   padding: 4px 8px;
   font-size: var(--font-size-ui-sm);
 }
+
+/*
+ * Home v2 (UI v2, Goal 2): the empty dock. Every colour is a mix of the theme's own tokens, so
+ * all eleven themes, light ones included, draw it in their own palette.
+ *  - the dot field: a 20 px grid of the muted text colour, fading out toward the edges;
+ *  - the glow: the theme's tint, soft, above the tile;
+ *  - the glass tile: a translucent surface with a hairline and a light along its top edge;
+ *  - the title: the text colour running into the muted one.
+ */
+.home-dots {
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 28%, transparent) 1px, transparent 1.5px);
+  background-size: 20px 20px;
+  background-position: center;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 20%, transparent 80%);
+}
+.home-glow {
+  background: radial-gradient(ellipse 45% 70% at 50% 30%, color-mix(in srgb, var(--tint) 16%, transparent), transparent 75%);
+  filter: blur(24px);
+}
+.home-tile {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 80%, transparent), color-mix(in srgb, var(--surface) 60%, transparent));
+  border: 0.5px solid color-mix(in srgb, var(--text) 16%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text) 18%, transparent),
+    0 8px 24px color-mix(in srgb, var(--bg) 60%, transparent),
+    0 0 32px color-mix(in srgb, var(--tint) 18%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.6);
+}
+.home-title {
+  background-image: linear-gradient(180deg, var(--text) 30%, var(--text-muted));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  padding-bottom: 2px;
+}
+.home-composer:focus-within {
+  border-color: var(--composer-focus-border);
+  box-shadow: 0 0 0 3px var(--composer-focus-glow);
+}
