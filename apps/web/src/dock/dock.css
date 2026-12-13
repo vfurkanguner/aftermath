@@ -3,7 +3,7 @@
   --dv-group-view-background-color: var(--bg);
   --dv-tabs-and-actions-container-background-color: var(--sidebar);
   --dv-tabs-and-actions-container-height: var(--tabs-strip-height);
-  --dv-tabs-and-actions-container-font-size: 13px;
+  --dv-tabs-and-actions-container-font-size: var(--font-size-ui-base);
   --dv-activegroup-visiblepanel-tab-background-color: var(--control);
   --dv-activegroup-visiblepanel-tab-color: var(--text);
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
