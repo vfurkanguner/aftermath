@@ -1,3 +1,4 @@
+import { type CardSourceId, sourceOf } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 
 /*
@@ -65,10 +66,95 @@ export const useGoalFilter = (projectId: string): string | null => {
 export const matchesGoal = (parentId: string | undefined, goal: string | null): boolean =>
   goal === null || parentId === goal;
 
-/** Clears both filters (a drag, or a reveal the owner asked for, shows the whole board). */
+/*
+ * UI v2 "One board for Aftermath, Jira and Linear cards" (`docs/design/ui-v2/Board.dc.html`): the
+ * board shows every source's cards at once. Under the header, each source is a chip the owner
+ * turns off to hide its cards, and a shared board adds whose cards show: Everyone, Mine (the cards
+ * whose account is one of mine) or My agents (those of mine an agent has taken up: it has a thread).
+ */
+
+export type Whose = "everyone" | "mine" | "agents";
+
+export interface CardFacets {
+  /** The sources turned off: their cards are hidden. */
+  readonly hidden: ReadonlySet<CardSourceId>;
+  readonly whose: Whose;
+  /** My accounts (what "Mine" and "My agents" match a card's `accountId` against). */
+  readonly mine: ReadonlySet<string>;
+}
+
+/** What a card shows of itself to the facets. */
+export interface FacetCard {
+  readonly source?: CardSourceId;
+  readonly accountId: string;
+  readonly threadId: string | null;
+}
+
+export const NO_FACETS: CardFacets = { hidden: new Set(), whose: "everyone", mine: new Set() };
+const facetsByProject = new Map<string, CardFacets>();
+
+export const getCardFacets = (projectId: string): CardFacets => facetsByProject.get(projectId) ?? NO_FACETS;
+
+const putFacets = (projectId: string, next: CardFacets): void => {
+  if (next.hidden.size === 0 && next.whose === "everyone") facetsByProject.delete(projectId);
+  else facetsByProject.set(projectId, next);
+  notify(filterListeners, projectId);
+};
+
+/** A source chip's click: hides that source's cards, or shows them again. */
+export const toggleSource = (projectId: string, source: CardSourceId): void => {
+  const f = getCardFacets(projectId);
+  const hidden = new Set(f.hidden);
+  if (hidden.has(source)) hidden.delete(source);
+  else hidden.add(source);
+  putFacets(projectId, { ...f, hidden });
+};
+
+/** Everyone / Mine / My agents; `mine`: my account ids, read when the owner chooses. */
+export const setWhose = (projectId: string, whose: Whose, mine: readonly string[]): void => {
+  const f = getCardFacets(projectId);
+  if (f.whose === whose && whose === "everyone") return;
+  putFacets(projectId, { ...f, whose, mine: new Set(mine) });
+};
+
+export const useCardFacets = (projectId: string): CardFacets => {
+  const sub = useCallback((cb: Listener) => listen(filterListeners, projectId, cb), [projectId]);
+  const snap = () => getCardFacets(projectId);
+  return useSyncExternalStore(sub, snap, snap);
+};
+
+/** Whether a card passes the source chips and Everyone / Mine / My agents (a missing card: no). */
+export const passesFacets = (card: FacetCard | undefined, f: CardFacets): boolean => {
+  if (card === undefined) return f.hidden.size === 0 && f.whose === "everyone";
+  if (f.hidden.has(sourceOf(card))) return false;
+  if (f.whose === "everyone") return true;
+  if (!f.mine.has(card.accountId)) return false;
+  return f.whose === "mine" || card.threadId !== null;
+};
+
+/** How many of the board's cards come from each source (the chips' counts; the filters left out). */
+export const sourceCounts = (
+  ids: readonly string[],
+  card: (id: string) => { readonly source?: CardSourceId } | undefined,
+): Record<CardSourceId, number> => {
+  const counts: Record<CardSourceId, number> = { aftermath: 0, jira: 0, linear: 0 };
+  for (const id of ids) {
+    const c = card(id);
+    if (c !== undefined) counts[sourceOf(c)] += 1;
+  }
+  return counts;
+};
+
+/** Shows every source's cards again, and everyone's. */
+export const clearCardFacets = (projectId: string): void => {
+  if (facetsByProject.has(projectId)) putFacets(projectId, NO_FACETS);
+};
+
+/** Clears every filter (a drag, or a reveal the owner asked for, shows the whole board). */
 export const clearBoardFilters = (projectId: string): void => {
   setBoardFilter(projectId, "");
   setGoalFilter(projectId, null);
+  clearCardFacets(projectId);
 };
 
 export const useBoardFilter = (projectId: string): string => {
@@ -95,10 +181,19 @@ export const shownCount = (
   query: string,
   goal: string | null = null,
   parentOf: (id: string) => string | undefined = () => undefined,
-): number =>
-  query.trim() === "" && goal === null
-    ? ids.length
-    : ids.filter((id) => title(id) !== undefined && matchesFilter(title(id) ?? "", query) && matchesGoal(parentOf(id), goal)).length;
+  facets: CardFacets = NO_FACETS,
+  cardOf: (id: string) => FacetCard | undefined = () => undefined,
+): number => {
+  const noFacets = facets.hidden.size === 0 && facets.whose === "everyone";
+  if (query.trim() === "" && goal === null && noFacets) return ids.length;
+  return ids.filter(
+    (id) =>
+      title(id) !== undefined &&
+      matchesFilter(title(id) ?? "", query) &&
+      matchesGoal(parentOf(id), goal) &&
+      (noFacets || passesFacets(cardOf(id), facets)),
+  ).length;
+};
 
 /** The column header's count: `shown/total` while the filter hides some of its cards. */
 export const columnCountText = (shown: number, total: number): string => (shown === total ? `${total}` : `${shown}/${total}`);
@@ -112,20 +207,29 @@ export type RevealPlan = "show" | "clear" | "skip";
 export const revealPlan = (title: string, query: string, asked: boolean, goalOk = true): RevealPlan =>
   matchesFilter(title, query) && goalOk ? "show" : asked ? "clear" : "skip";
 
-/** Clears the filters when they hide this card (`parentId`: its goal); true when it did. */
-export const unfilterFor = (projectId: string, title: string, parentId?: string): boolean => {
-  const goalOk = matchesGoal(parentId, getGoalFilter(projectId));
-  if (revealPlan(title, getBoardFilter(projectId), true, goalOk) !== "clear") return false;
+/**
+ * Clears the filters when they hide this card (`parentId`: its goal; `card`: its source and
+ * account, for the source chips and Everyone / Mine / My agents); true when it did.
+ */
+export const unfilterFor = (projectId: string, title: string, parentId?: string, card?: FacetCard): boolean => {
+  const ok = matchesGoal(parentId, getGoalFilter(projectId)) && (card === undefined || passesFacets(card, getCardFacets(projectId)));
+  if (revealPlan(title, getBoardFilter(projectId), true, ok) !== "clear") return false;
   clearBoardFilters(projectId);
   return true;
 };
 
-/** Whether this card passes the board's filter (its title) and the goal filter (its goal). */
-export const useCardMatches = (projectId: string, title: string, parentId?: string): boolean => {
+/**
+ * Whether this card passes the board's filter (its title), the goal filter (its goal) and, given
+ * `card`, the source chips and Everyone / Mine / My agents.
+ */
+export const useCardMatches = (projectId: string, title: string, parentId?: string, card?: FacetCard): boolean => {
   const sub = useCallback((cb: Listener) => listen(filterListeners, projectId, cb), [projectId]);
   return useSyncExternalStore(
     sub,
-    () => matchesFilter(title, filters.get(projectId) ?? "") && matchesGoal(parentId, goalFilters.get(projectId) ?? null),
+    () =>
+      matchesFilter(title, filters.get(projectId) ?? "") &&
+      matchesGoal(parentId, goalFilters.get(projectId) ?? null) &&
+      (card === undefined || passesFacets(card, getCardFacets(projectId))),
   );
 };
 

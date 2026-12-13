@@ -19,6 +19,7 @@ import {
   MAX_RUNNING_MIN,
 } from "./board-settings";
 import { BoardPresence, useBoardSharing } from "./board-presence";
+import { BoardSources } from "./board-sources";
 import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
@@ -30,8 +31,9 @@ import { NeedsYouStrip } from "./needs-you-strip";
  * Since UI v2 (Shared board, card 2) the name is followed by where the board lives: "Shared
  * board" with its people, or "Local board · only you".
  * Right: the view (Flat or Group by goal), Share, New card and New goal, Auto-pull, the merge queue chip
- * and `…` (the board's settings and the rarely used actions). Under it, only when there is
- * something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
+ * and `…` (the board's settings and the rarely used actions). Under it, the sources row (UI v2,
+ * Shared board card 1: a chip per source, "+ Source", and on a shared board Everyone / Mine /
+ * My agents), then, only when there is something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
@@ -376,6 +378,7 @@ export function BoardToolbar({
           <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
+      <BoardSources projectId={projectId} sharing={sharing} />
       <BoardSettingsDialogs projectId={projectId} signals={signals} />
       <GoalsStrip projectId={projectId} />
       {meta.stale ? (

@@ -75,7 +75,7 @@ export function NewCard({
     setBusy(false);
     if (r.ok) {
       // A new card the filters would hide looks lost: the filters go, so the card shows.
-      unfilterFor(projectId, r.card.title, r.card.parentId);
+      unfilterFor(projectId, r.card.title, r.card.parentId, r.card);
       close();
     } else setError(r.error);
   }, [title, projectId, column, account, goal, close]);
