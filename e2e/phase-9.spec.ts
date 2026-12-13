@@ -992,9 +992,10 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("name-41", "CreateAccount", { kind: "claude", name: "x".repeat(ACCOUNT_NAME_MAX + 1), shareSetup: false }, "name");
   const first = await createAccount(page, "A1", { shareSetup: false });
   // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
-  // The seeded defaults count too (every kind): Claude's and Codex's (`codex-default`).
-  for (let i = 2; i < ACCOUNTS_MAX - 1; i++) await createAccount(page, `A${i}`, { shareSetup: false });
-  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
+  // Claude's seeded default counts; the seeded Codex default (`codex-default`, added by an
+  // update) does not, so an owner keeps every place they had: ACCOUNTS_MAX counted, plus it.
+  for (let i = 2; i < ACCOUNTS_MAX; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 1);
   await expectRefused("ninth-account", "CreateAccount", { kind: "claude", name: "A9", shareSetup: false }, "limit");
   await rpcValue(page, "RemoveAccount", { accountId: first.id });
   await expectRefused("thread-removed-account", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: first.id }, "removed");

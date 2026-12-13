@@ -57,6 +57,7 @@ import {
   type UserInput,
 } from "./protocol.js";
 import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
+import { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner } from "./mcp-proxy.js";
 import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
 
 export * from "./map.js";
@@ -108,6 +109,10 @@ export interface CodexAdapterOptions {
   readonly onChildExited?: (pid: number) => void;
   /** A card turn's failure ends the thread's whole process tree. */
   readonly endProcessTree?: (threadId: string) => Promise<void>;
+  /** Starts a proxied stdio MCP server (tests pass a fake). */
+  readonly mcpSpawner?: StdioSpawner;
+  /** Dials a proxied HTTP MCP server (tests pass a fake). */
+  readonly mcpFetch?: FetchLike;
   /** The process env the child env is built from (tests). */
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
 }
@@ -120,7 +125,7 @@ const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "
  * `CODEX_HOME` and the turn's `agentEnv` go on top either way.
  */
 export const codexEnv = (
-  ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow">,
+  ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow" | "projectEnv">,
   base: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> => {
   const env: Record<string, string> = {};
@@ -132,7 +137,14 @@ export const codexEnv = (
     if ((CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)) continue;
     env[key] = value;
   }
-  return { ...env, ...codexAccountRecipe.env(ctx.account), ...ctx.agentEnv };
+  // Project environments: the owner's own vars and secrets for the project, past the allowlist
+  // or denylist (as for Claude), minus any name that would pick Codex's credential or Aftermath's.
+  const project = Object.fromEntries(
+    Object.entries(ctx.projectEnv ?? {}).filter(
+      ([key]) => !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) && !key.startsWith("AFTERMATH_"),
+    ),
+  );
+  return { ...env, ...codexAccountRecipe.env(ctx.account), ...project, ...ctx.agentEnv };
 };
 
 const defaultSpawn = (req: SpawnRequest): CodexChild => {
@@ -161,6 +173,15 @@ const defaultSpawn = (req: SpawnRequest): CodexChild => {
 export const MIN_PROFILE_VERSION: ReadonlyArray<number> = [0, 138, 0];
 export const CODEX_TOO_OLD_MESSAGE =
   "This Codex is too old to run a sandboxed turn (it needs 0.138 or later for permission profiles). Update the Codex CLI, or turn the sandbox off for this chat.";
+/** A usage check's app-server child is recorded under this id prefix (no thread owns it). */
+export const USAGE_CHILD_PREFIX = "codex-usage:";
+/** A usage check that does not answer within this ends, and its child is killed. */
+export const PLAN_USAGE_TIMEOUT_MS = 30_000;
+export const CODEX_MCP_UNREADABLE_MESSAGE =
+  "Codex's MCP servers could not be read, so they could not be turned off for this turn. The turn was not started.";
+/** The backstop's failure: Codex called an MCP server the approval gate never sees. */
+export const ungatedMcpMessage = (server: string): string =>
+  `Codex called the MCP server "${server}", which is not one of Aftermath's for this turn; the turn was stopped.`;
 export const CODEX_NO_READ_DENIES_MESSAGE =
   "This turn's sandbox denies no reads, so Codex could re-run a denied command outside it. The turn was not started.";
 export const CODEX_SANDBOX_MISMATCH_MESSAGE =
@@ -213,6 +234,14 @@ interface Session {
   readonly bridge: ToolBridge | null;
   /** Codex's `mcpToolCall` items started and not yet asked about, per `server/tool`: the ask's id. */
   readonly mcpItems: Map<string, string[]>;
+  /** Aftermath's own MCP servers this session proxies through the bridge (`mcp-proxy.ts`). */
+  readonly upstreams: ReadonlyArray<BridgeUpstream>;
+  /** The MCP servers the bridge serves (tool servers and upstreams): the only ones gated. */
+  readonly bridgedNames: ReadonlySet<string>;
+  /** The account's own Codex MCP servers turned off for this session's thread (restricted turns). */
+  readonly disabledServers: ReadonlyArray<string>;
+  /** A restricted session (card, remote non-owner): any other MCP server's call fails the turn. */
+  readonly restricted: boolean;
 }
 
 interface ActiveTurn {
@@ -309,24 +338,31 @@ export const apiKeyConfig: Readonly<Record<string, unknown>> = {
 };
 
 /**
- * Turn-scoped stdio MCP servers and the bridged in-process tool servers (`bridged`: their
- * `mcp_servers` entries, from `ToolBridge.config`) as Codex `mcp_servers` config.
+ * The thread's `mcp_servers` config: every MCP server a Codex turn may call is behind the bridge
+ * (`bridged`: the in-process tool servers and Aftermath's own proxied servers, from
+ * `ToolBridge.config`), so each call goes through the gate. `disabled`: the account's own Codex
+ * servers (its config.toml) turned off for this thread (`enabled = false`: Codex never starts
+ * them), on a turn no owner watches (a card, a remote non-owner).
  */
-const mcpConfig = (ctx: TurnContext, bridged: Record<string, unknown>): Record<string, unknown> | undefined => {
-  const servers: Record<string, unknown> = { ...bridged };
-  for (const [name, server] of Object.entries(ctx.turnMcpServers ?? {})) {
-    servers[name] = { command: server.command, args: [...server.args], env: { ...server.env } };
-  }
+const mcpConfig = (bridged: Record<string, unknown>, disabled: ReadonlyArray<string>): Record<string, unknown> | undefined => {
+  const servers: Record<string, unknown> = {};
+  for (const name of disabled) if (bridged[name] === undefined) servers[name] = { enabled: false };
+  Object.assign(servers, bridged);
   return Object.keys(servers).length === 0 ? undefined : { mcp_servers: servers };
 };
+
+/** A turn no owner watches: its agent may call only Aftermath's own MCP servers, all gated. */
+export const restrictedTurn = (ctx: Pick<TurnContext, "cardTurn" | "forceAsk">): boolean =>
+  ctx.cardTurn === true || ctx.forceAsk === true;
 
 export const threadParams = (
   ctx: TurnContext,
   bridged: Record<string, unknown> = {},
   apiKey = false,
+  disabledServers: ReadonlyArray<string> = [],
 ): ThreadStartParams => {
   const policy = codexPolicy(ctx);
-  const mcp = mcpConfig(ctx, bridged);
+  const mcp = mcpConfig(bridged, disabledServers);
   const parts = { ...policy.profile, ...mcp, ...(apiKey ? apiKeyConfig : {}) };
   const config = Object.keys(parts).length === 0 ? undefined : parts;
   const developer = [
@@ -404,6 +440,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
     session.turn?.end();
     session.client.close();
     session.bridge?.close();
+    for (const upstream of session.upstreams) upstream.close();
   };
 
   const wire = (threadId: string, session: Session): void => {
@@ -492,10 +529,15 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       // so the thread is resumed on a fresh child with it, and its profile is checked again.
       // The model is not: turn/start sends it every turn.
       const { model: _model, ...threadConfig } = threadParams(ctx, {}, key !== null);
+      const restricted = restrictedTurn(ctx);
       const envKey = JSON.stringify({
         env: { ...env, ...(key === null ? {} : { [API_KEY_ENV]: createHash("sha256").update(key).digest("hex") }) },
         tools: toolNames,
         thread: threadConfig,
+        // Aftermath's own MCP servers (their configs may hold secrets: a digest only) and whether
+        // the account's own servers are off: a change starts a fresh child and bridge.
+        mcp: createHash("sha256").update(JSON.stringify({ turn: ctx.turnMcpServers ?? {}, project: ctx.projectMcpServers ?? {} })).digest("hex"),
+        restricted,
       });
       let session = sessions.get(ctx.threadId);
       // A changed account, env (sandbox switched, account moved, key set or cleared) or set of
@@ -508,16 +550,51 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       if (session === undefined) {
         const client = await connect(ctx.cwd, env, ctx.threadId);
         const mcpItems = new Map<string, string[]>();
+        // Aftermath's own MCP servers: proxied, so each call reaches the gate.
+        const { upstreams } = aftermathUpstreams(
+          { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
+          { env, cwd: ctx.cwd },
+          { ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }), ...(opts.mcpFetch === undefined ? {} : { fetcher: opts.mcpFetch }) },
+        );
+        const bridgedNames = new Set([...(ctx.turnToolServers ?? []).map((t) => t.name), ...upstreams.map((u) => u.name)]);
+        // A turn no owner watches: the account's own Codex servers are read (names only, from
+        // Codex's own config/read: nothing started, no file read here) and turned off. A read that
+        // fails refuses the turn rather than leave them on.
+        let disabledServers: ReadonlyArray<string> = [];
+        if (restricted) {
+          try {
+            const read = await client.request<{ config?: { mcp_servers?: unknown } }>("config/read", { cwd: ctx.cwd });
+            const servers = read?.config?.mcp_servers;
+            disabledServers = isRecord(servers) ? Object.keys(servers).filter((name) => !bridgedNames.has(name)) : [];
+          } catch {
+            client.close();
+            for (const upstream of upstreams) upstream.close();
+            throw new AgentError({ message: CODEX_MCP_UNREADABLE_MESSAGE, reason: "sandbox-unavailable" });
+          }
+        }
         // Every call runs the running turn's tool, after that turn's gate allowed it.
         let holder: Session | undefined;
         const bridge =
-          (ctx.turnToolServers ?? []).length === 0
+          bridgedNames.size === 0
             ? null
             : await startToolBridge(
                 () => holder?.turn?.ctx.turnToolServers,
                 (call) => bridgeGate(holder, call),
+                () => holder?.upstreams ?? [],
               );
-        session = { client, accountId: ctx.account.id, envKey, codexThreadId: null, turn: null, bridge, mcpItems };
+        session = {
+          client,
+          accountId: ctx.account.id,
+          envKey,
+          codexThreadId: null,
+          turn: null,
+          bridge,
+          mcpItems,
+          upstreams,
+          bridgedNames,
+          disabledServers,
+          restricted,
+        };
         holder = session;
         sessions.set(ctx.threadId, session);
         wire(ctx.threadId, session);
@@ -539,8 +616,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         closeSession(ctx.threadId);
         throw new AgentError({ message: CODEX_NO_READ_DENIES_MESSAGE, reason: "sandbox-unavailable" });
       }
-      const bridged = s.bridge === null ? {} : s.bridge.config((ctx.turnToolServers ?? []).map((t) => t.name));
-      const params = threadParams(ctx, bridged, key !== null);
+      const bridged = s.bridge === null ? {} : s.bridge.config([...s.bridgedNames]);
+      const params = threadParams(ctx, bridged, key !== null, s.disabledServers);
       if (s.codexThreadId === null) {
         if (ctx.resumeSessionId !== null) {
           try {
@@ -577,7 +654,16 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           // A bridged tool's call: its item id becomes the id of the gate's ask for it.
           if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "mcpToolCall") {
             const item = raw["item"];
-            const key = `${String(item["server"])}/${String(item["tool"])}`;
+            const server = String(item["server"]);
+            // Backstop: on a restricted turn, a call to an MCP server the gate never sees (one not
+            // behind the bridge) ends the turn as failed, and Codex is told to stop.
+            if (s.restricted && !s.bridgedNames.has(server)) {
+              feed.push({ type: "turn-failed", message: ungatedMcpMessage(server) });
+              void interruptTurn(s, turn);
+              turn.end();
+              return;
+            }
+            const key = `${server}/${String(item["tool"])}`;
             s.mcpItems.set(key, [...(s.mcpItems.get(key) ?? []), String(item["id"])]);
           }
           if (method === "item/started" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
@@ -654,13 +740,29 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           return { available: false, windows: [], extraUsage: null } satisfies PlanUsageReport;
         }
         const env = codexEnv({ account, agentEnv: {} }, baseEnv);
-        const client = await connect(process.cwd(), env, null);
+        // Registered like a turn's child (under a usage id), so a hard-killed server's next boot
+        // sweeps it; and bounded, so a check that hangs ends and kills it.
+        const client = await connect(process.cwd(), env, `${USAGE_CHILD_PREFIX}${account.id}`);
+        const bounded = <T>(request: Promise<T>): Promise<T> =>
+          new Promise<T>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("The Codex usage check did not answer")), PLAN_USAGE_TIMEOUT_MS);
+            request.then(
+              (v) => {
+                clearTimeout(timer);
+                resolve(v);
+              },
+              (e: unknown) => {
+                clearTimeout(timer);
+                reject(e instanceof Error ? e : new Error(String(e)));
+              },
+            );
+          });
         try {
-          const read = await client.request<{ account?: CodexAccount }>("account/read", {});
+          const read = await bounded(client.request<{ account?: CodexAccount }>("account/read", {}));
           if (read?.account === null || read?.account?.type !== "chatgpt") {
             return { available: false, windows: [], extraUsage: null } satisfies PlanUsageReport;
           }
-          const limits = await client.request<{ rateLimits?: RateLimitSnapshot }>("account/rateLimits/read", {});
+          const limits = await bounded(client.request<{ rateLimits?: RateLimitSnapshot }>("account/rateLimits/read", {}));
           const windows = rateLimitSignals(limits?.rateLimits ?? {}).map((s) => ({
             window: s.window,
             usedPct: s.usedPct,

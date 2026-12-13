@@ -56,8 +56,14 @@ export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
 export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 
 export const ACCOUNT_NAME_MAX = 40;
-/** Non-removed accounts, all kinds. */
+/**
+ * Non-removed accounts the owner keeps, all kinds. The seeded default Codex account is not
+ * counted: it arrived with an update (0068), so it never takes a place an owner already had.
+ */
 export const ACCOUNTS_MAX = 8;
+
+/** Whether an account takes one of the `ACCOUNTS_MAX` places (every account but `codex-default`). */
+export const countsTowardAccountsMax = (account: { readonly id: string }): boolean => account.id !== DEFAULT_CODEX_ACCOUNT_ID;
 
 export const ACCOUNT_STATUSES = ["unknown", "ok", "needs-login"] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];

@@ -8,6 +8,7 @@ import {
   ACCOUNT_KINDS,
   ACCOUNT_NAME_MAX,
   ACCOUNTS_MAX,
+  countsTowardAccountsMax,
   type Account,
   type AccountContext,
   AccountInvalid,
@@ -413,7 +414,7 @@ export const accountServiceLayer = (
           Effect.gen(function* () {
             const name = yield* validName(input.kind, input.name);
             let live = 0;
-            for (const row of rows.values()) if (isLive(row)) live += 1;
+            for (const row of rows.values()) if (isLive(row) && countsTowardAccountsMax(row)) live += 1;
             if (live >= ACCOUNTS_MAX) return yield* Effect.fail(new AccountInvalid({ reason: "limit" }));
             const id = `${ACCOUNT_ID_PREFIX}${randomUUID()}`;
             const managed = input.configDir === undefined;

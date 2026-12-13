@@ -31,6 +31,8 @@ export class FakeAppServer {
   private readonly answers = new Map<number | string, (result: unknown) => void>();
   private serverRequestId = 1000;
   closed = false;
+  /** A pid the spawned "child" reports (tests of the pid record); none by default. */
+  pid: number | undefined = undefined;
 
   constructor() {
     this.on("initialize", () => ({ userAgent: "codex_cli_rs/0.140.1 (Mac OS 26.1; arm64) aftermath" }));
@@ -40,6 +42,8 @@ export class FakeAppServer {
     this.on("thread/resume", (params) => ({ thread: { id: (params as { threadId: string }).threadId }, ...activeProfile(params) }));
     this.on("turn/start", () => ({ turn: { id: "codex-turn-1", status: "inProgress" } }));
     this.on("turn/interrupt", () => ({}));
+    // The account's own Codex config: no MCP servers unless a test sets some.
+    this.on("config/read", () => ({ config: {} }));
   }
 
   on(method: string, handler: Handler): this {
@@ -67,7 +71,7 @@ export class FakeAppServer {
         this.closed = true;
       },
     };
-    return { transport };
+    return this.pid === undefined ? { transport } : { transport, pid: this.pid };
   };
 
   notify(method: string, params: unknown): void {
