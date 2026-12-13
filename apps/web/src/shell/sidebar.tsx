@@ -460,7 +460,7 @@ function ThreadRow({
         ROW_FOCUS,
         // Room for the caret on the left and the count before the menu slot.
         parent !== undefined && "pr-14 pl-6",
-        active ? "bg-selection hover:bg-selection" : open && "bg-surface/50",
+        active ? "bg-selected-row hover:bg-transparent" : open && "bg-surface/50",
         menuOpen && !active && "bg-surface",
       )}
     >
@@ -695,7 +695,7 @@ function ChildRow({
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
-          active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
+          active ? "bg-selected-row text-text hover:bg-transparent" : open && "bg-surface/50",
           menuOpen && !active && "bg-surface text-text",
         )}
       >

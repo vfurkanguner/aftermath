@@ -105,6 +105,9 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
                 Discard
               </Button>
               <Button size="sm">Merge</Button>
+              <Button data-testid="ds-primary-lit" size="sm" variant="primary">
+                Ship
+              </Button>
             </CardFooter>
           </Card>
         </div>

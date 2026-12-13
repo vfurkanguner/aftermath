@@ -1,15 +1,11 @@
 {
   "steps": [
     {
-      "type": "turnTool",
-      "server": "aftermath-review",
-      "tool": "board_submit_review",
-      "input": {
-        "verdict": "approve",
-        "summary": "The major one is fixed; the minor one is still there.",
-        "findings": "[]",
-        "previous": "[{\"finding\":1,\"status\":\"fixed\"},{\"finding\":2,\"status\":\"not-fixed\"}]"
-      }
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/anchor.ts" },
+      "output": "Wrote src/anchor.ts",
+      "apply": [{ "op": "write", "path": "src/anchor.ts", "text": "export const anchor = 1;\n" }]
     },
     {
       "type": "turnTool",
@@ -19,6 +15,17 @@
         "verdict": "changes",
         "summary": "One major, one minor.",
         "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"ANCHOR-MAJOR: a is never read\"},{\"severity\":\"minor\",\"text\":\"ANCHOR-MINOR: the name is vague\"}]"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "approve",
+        "summary": "The major one is fixed; the minor one is still there.",
+        "findings": "[]",
+        "previous": "[{\"finding\":1,\"status\":\"fixed\"},{\"finding\":2,\"status\":\"not-fixed\"}]"
       }
     },
     { "type": "text", "text": "Reviewed." }
