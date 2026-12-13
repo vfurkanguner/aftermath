@@ -1130,16 +1130,13 @@ export interface KanbanEngineShape {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
-<<<<<<< HEAD
     /**
      * 2026-12-13 (main batch bisection): not the whole suite but the affected tests of the merge
      * checked out in `dir` against its first parent `base`, plus `specs` (the batch's failing specs).
      */
     readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
-=======
     /** Harness 2026-12-13: main's commit it runs at: its results become main's baseline. */
     readonly sha?: string;
->>>>>>> 79e98786a127f309aaac7d83e8d16927041276a3
   }) => Effect.Effect<SuiteOutcome>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).

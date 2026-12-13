@@ -104,12 +104,9 @@ export const makeMainE2e = (p: {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
-<<<<<<< HEAD
     readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
-=======
     /** Main's commit it runs at (its results become main's baseline). */
     readonly sha?: string;
->>>>>>> 79e98786a127f309aaac7d83e8d16927041276a3
   }) => Effect.Effect<SuiteOutcome>;
 }): MainE2eDeps => {
   const gitOf = (projectId: string): Effect.Effect<HarnessGit, string> =>
