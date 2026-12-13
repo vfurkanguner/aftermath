@@ -120,12 +120,20 @@ describe("settings", () => {
     expect(parseWatchdogLimits(Option.some("garbage"))).toEqual(WATCHDOG_DEFAULTS);
     expect(
       parseWatchdogLimits(Option.some(JSON.stringify({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20 }))),
-    ).toEqual({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20 });
+    ).toEqual({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20, suiteIdleMin: 10 });
     // A field out of range falls back to its default; the others are kept.
     expect(parseWatchdogLimits(Option.some(JSON.stringify({ idleMin: 0, implementMin: 60 })))).toEqual({
       ...WATCHDOG_DEFAULTS,
       implementMin: 60,
     });
+  });
+
+  it("harness 2026-12-13: the suite runner's silence limit defaults to 10 min and can be set", () => {
+    expect(WATCHDOG_DEFAULTS.suiteIdleMin).toBe(10);
+    expect(limitsMs(WATCHDOG_DEFAULTS).suiteIdleMs).toBe(10 * 60_000);
+    expect(parseWatchdogLimits(Option.some(JSON.stringify({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 3 }))).suiteIdleMin).toBe(3);
+    expect(parseWatchdogLimits(Option.some(JSON.stringify({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 0 }))).suiteIdleMin).toBe(10);
+    expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 0 })).toBe(true);
   });
 
   it("refuses limits out of range", () => {
