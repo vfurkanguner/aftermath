@@ -26,6 +26,7 @@ import {
   failedTests,
   failureSignature,
   mainCheckNote,
+  mainCheckResults,
   markPreExisting,
   noLaneReportCopy,
   toHtml,
@@ -115,6 +116,22 @@ test("failures that also fail at main's head are marked pre-existing, listed, an
   const html = toHtml(marked);
   assert.match(html, /2 failed · 2 pre-existing on main/);
   assert.match(html, /<h2>Pre-existing on main/);
+});
+
+test("main's baseline (harness 2026-12-13): what the check saw at main's sha, by the board's test names", () => {
+  // At main: the drawer failure fails the same way, the MCP one differently, the card's own passes.
+  const onMain = failedKeys([
+    lane([
+      ["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"],
+      ["phase-15-mcp-apps.spec.ts", "mcp-app-read-only", false, "something else"],
+      ["phase-13-test-runs.spec.ts", "mine", true],
+    ]),
+  ]);
+  assert.deepEqual(mainCheckResults(doc(), onMain, "7dbaccd7865ed0ab"), {
+    sha: "7dbaccd7865ed0ab",
+    passed: ["phase-13-test-runs.spec.ts › mine"],
+    failed: ["phase-13-drawer-tests.spec.ts › badge-tests-failed"],
+  });
 });
 
 test("nothing fails at main: the report is unchanged", () => {
