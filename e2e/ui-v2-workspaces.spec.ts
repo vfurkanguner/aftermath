@@ -3,18 +3,21 @@
 // Organizations are seeded the way the "Create an organization" and "Share board" flows store them
 // (localStorage "aftermath.workspaces"): Acme (5 members) holds the comet board, Globex holds none.
 // Design: docs/design/ui-v2/V2HomeWorkspaces.dc.html (menu in Sidebar.dc.html).
-//  - workspaces-switch: the tile starts on Personal; its menu lists Acme and Globex with their
-//    members and shared boards, then Personal ("Only you · local boards"), a check on the current one. Personal shows
-//    every local board but comet; picking Acme switches the tile and narrows the rail and the panel
-//    to comet, kept across a reload; an organization with no boards says so and leads back to
-//    Personal.
+//  - workspaces-switch: the tile starts on Personal (its letter "P": signed out); its menu lists
+//    Acme and Globex with their members and shared boards, then Personal ("Only you · local
+//    boards"), a check on the current one. Personal shows every local board but comet; picking Acme
+//    switches the tile (letter "A") and narrows the rail and the panel to comet, kept across a
+//    reload; an organization with no boards says so and leads back to Personal.
+//  - workspaces-add-project-goes-to-personal: Add project in the rail while Acme is current adds a
+//    local board, so the rail switches to Personal and the new project shows there.
 //  - workspaces-themes: the tile and its menu in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
-import { expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
-import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
+import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, repoOf, UI_MS, type P10Env } from "./helpers/phase10";
+import { repoName, stubFolderDialog } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-workspaces");
@@ -30,12 +33,12 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 /** The demo workspace, launched, with Acme (holding comet) and Globex (empty) on this Mac. */
-async function setup(): Promise<{ page: Page; seed: DemoSeed }> {
+async function setup(): Promise<{ app: ElectronApplication; page: Page; seed: DemoSeed }> {
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
   await closeApp(tr, { launched: first } as P10Env);
   const seed = seedDemoWorkspace(h.dataDir, h.home);
-  const { page } = await launchTracked(tr, h);
+  const { app, page } = await launchTracked(tr, h);
   await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
   await page.evaluate((comet) => {
     window.localStorage.setItem(
@@ -53,7 +56,7 @@ async function setup(): Promise<{ page: Page; seed: DemoSeed }> {
   }, seed.projectIds.comet!);
   await page.reload();
   await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
-  return { page, seed };
+  return { app, page, seed };
 }
 
 const openMenu = async (page: Page) => {
@@ -77,6 +80,7 @@ test("workspaces-switch", async () => {
   // Personal: the local boards, comet (shared into Acme) is not among them.
   await expect(tile).toHaveAttribute("data-workspace-id", "personal");
   await expect(tile).toHaveAttribute("aria-label", "Workspace: Personal");
+  await expect(tile).toHaveText("P");
   await expect(rail.getByTestId("rail-project")).toHaveCount(local, { timeout: UI_MS });
   await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveCount(0);
   await expect(page.getByTestId("project-group")).toHaveCount(local);
@@ -101,6 +105,7 @@ test("workspaces-switch", async () => {
   await expect(menu).toBeHidden({ timeout: UI_MS });
   await expect(tile).toHaveAttribute("data-workspace-id", "acme");
   await expect(tile).toHaveAttribute("data-organization", "true");
+  await expect(tile).toHaveText("A");
   await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
   await expect(rail.getByTestId("rail-project")).toHaveAttribute("data-project-id", comet);
   await expect(page.getByTestId("project-group")).toHaveCount(1);
@@ -124,6 +129,31 @@ test("workspaces-switch", async () => {
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "personal", { timeout: UI_MS });
   await expect(page.getByTestId("project-group")).toHaveCount(local, { timeout: UI_MS });
   evidence("workspaces-switch", { projects: all.length, local, organizations: 2 });
+});
+
+test("workspaces-add-project-goes-to-personal", async () => {
+  test.setTimeout(120_000);
+  const { app, page, seed } = await setup();
+  const rail = page.getByTestId("rail");
+  const tile = rail.getByTestId("rail-workspace");
+  const local = Object.values(seed.projectIds).length - 1;
+
+  // In Acme: only comet.
+  const menu = await openMenu(page);
+  await menu.locator('[data-testid="rail-workspace-item"][data-workspace-id="acme"]').click();
+  await expect(tile).toHaveAttribute("data-workspace-id", "acme", { timeout: UI_MS });
+  await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
+
+  // Add project: a new project is a local board, so it lands in Personal and the rail follows.
+  const repo = repoOf(tr);
+  await stubFolderDialog(app, repo);
+  await rail.getByTestId("rail-add-project").click();
+  await expect(tile).toHaveAttribute("data-workspace-id", "personal", { timeout: UI_MS });
+  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(rail.getByTestId("rail-project")).toHaveCount(local + 1, { timeout: UI_MS });
+  await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_MS });
+  await screenshot(page, "workspaces-add-project-goes-to-personal", "added");
+  evidence("workspaces-add-project-goes-to-personal", { personalBoards: local + 1 });
 });
 
 test("workspaces-themes", async () => {
