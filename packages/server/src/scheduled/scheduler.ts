@@ -27,10 +27,11 @@ import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
-import type { MainRedInput } from "../kanban/main-red.js";
+import { failingSpecs, type MainRedInput } from "../kanban/main-red.js";
+import { batchDue, type BisectResult, bisectMerges, type ProbeResult, probeResultOf } from "./main-batch.js";
 import { seedBoardReportTasks } from "./board-report-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
-import type { MainE2eDeps, MainQuarantineSignal, MainSuiteResult } from "./main-e2e.js";
+import { MERGES_MAX, type MainE2eDeps, type MainQuarantineSignal, type MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
 import { dateIn, renderPrompt, timeIn } from "./template.js";
 
@@ -130,6 +131,8 @@ export interface SchedulerDeps {
     readonly acquireSlot: (key: string) => Effect.Effect<boolean>;
     readonly releaseSlot: (key: string) => Effect.Effect<void>;
     readonly dispatchHeld: () => boolean;
+    /** 2026-12-13 (main batch): test runs waiting for a slot now (0: the tests are idle). */
+    readonly testRunsQueued: () => number;
     readonly accountBlockOf: (accountId: string) => { readonly kind: "login" } | { readonly kind: "rate-limit"; readonly untilMs: number } | null;
     readonly classifyFailure: (accountId: string, text: string | null, reason: TurnFailureReason | null) => Effect.Effect<FailureClass>;
     /** Board change signals (a slot freed, say): the runner looks again. */
@@ -365,6 +368,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const nowMs = deps.now();
         yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
         yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        // 2026-12-13: every whole-suite run on main closes the batch of merges before it.
+        yield* Store.setMainBatch(task.projectId, sha, nowMs).pipe(withDb);
         yield* changed(task.projectId);
         const onWaiting = (waiting: boolean) =>
           Store.patchRun(run.id, waiting ? { status: "waiting", waitingFor: "slot" } : { status: "running", waitingFor: null }).pipe(
@@ -399,6 +404,21 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             }
             const merges = green === null ? [] : yield* deps.mainE2e.merges(task.projectId, green, sha);
             const count = result.failures.length + result.failuresOmitted;
+            // 2026-12-13: the batch is bisected over the merges since main was last green (oldest
+            // first): the failing specs, and each probed merge's own affected tests, at its commit.
+            const specs = failingSpecs(result.failures);
+            let probes = 0;
+            const probe = (merge: { readonly sha: string }) =>
+              deps.mainE2e
+                .probe({ projectId: task.projectId, runId: `${run.id}-bisect-${++probes}`, sha: merge.sha, specs })
+                .pipe(Effect.map((r): ProbeResult => probeResultOf(r, specs)));
+            const bisect: BisectResult =
+              green === null
+                ? { kind: "unknown", reason: "no green whole-suite run on main is recorded yet", probes: 0 }
+                : specs.length === 0
+                  ? { kind: "unknown", reason: "the failures name no spec", probes: 0 }
+                  : // A cut list (more than MERGES_MAX merges since green): its oldest is not known green.
+                    yield* bisectMerges([...merges.slice(0, MERGES_MAX)].reverse(), probe, { truncated: merges.length > MERGES_MAX });
             const card = yield* deps.board
               .reportMainRed({
                 projectId: task.projectId,
@@ -409,6 +429,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
                 failures: result.failures,
                 failuresOmitted: result.failuresOmitted,
                 reportPath: result.reportPath,
+                bisect,
                 at: new Date(deps.now()).toISOString(),
                 agent: task.agent,
                 model: task.model,
@@ -571,12 +592,54 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       for (const projectId of seeded) yield* changed(projectId);
     });
 
+    /**
+     * 2026-12-13 (main batch): each project with an enabled nightly (`main-e2e`) task runs the whole
+     * suite on main once per batch of merges (`batchDue`): a run of that task, claimed here, when main
+     * moved by a merge since its last whole-suite run and the interval passed or no test run waits.
+     * With none recorded, main's last green sha (else its head) starts the first batch.
+     */
+    const batchTick = Effect.gen(function* () {
+      const nowMs = deps.now();
+      for (const task of yield* Store.enabledActionTasks("main-e2e").pipe(withDb)) {
+        if (mainLive.size > 0) return;
+        const head = yield* deps.mainE2e.head(task.projectId).pipe(Effect.result);
+        if (head._tag === "Failure") continue;
+        let last = yield* Store.mainBatch(task.projectId).pipe(withDb);
+        if (last === null) {
+          const green = yield* Store.mainGreen(task.projectId).pipe(withDb);
+          last = { sha: green ?? head.success.sha, atMs: green === null ? nowMs : 0 };
+          yield* Store.setMainBatch(task.projectId, last.sha, last.atMs).pipe(withDb);
+        }
+        if (last.sha === head.success.sha) continue;
+        const merges = yield* deps.mainE2e.merges(task.projectId, last.sha, head.success.sha);
+        const due = batchDue({
+          head: head.success.sha,
+          lastSha: last.sha,
+          lastAtMs: last.atMs,
+          merges: merges.length,
+          nowMs,
+          testRunsQueued: deps.engine.testRunsQueued(),
+        });
+        if (!due) continue;
+        const claimed = yield* Store.claimManual(task, nowMs, "schedule").pipe(withDb);
+        if (claimed.kind === "claimed") {
+          yield* deps.log(`main batch: ${merges.length} merge(s) on main since ${last.sha.slice(0, 10)}, whole suite at ${head.success.sha.slice(0, 10)}`);
+          yield* changed(task.projectId);
+        }
+      }
+    });
+
     const tick: Effect.Effect<void> = lock
       .withPermits(1)(
         Effect.gen(function* () {
           yield* seedReports;
           const { projects } = yield* Store.claimDue(deps.now()).pipe(withDb);
           for (const projectId of projects) yield* changed(projectId);
+          yield* batchTick.pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : deps.log(`main batch check failed: ${Cause.pretty(cause)}`),
+            ),
+          );
           yield* pump;
         }),
       )

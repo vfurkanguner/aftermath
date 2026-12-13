@@ -116,6 +116,14 @@ export const parseMaxTestRuns = (raw: string | null | undefined): number => {
   const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
   return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : MAX_TEST_RUNS_DEFAULT;
 };
+/**
+ * 2026-12-13 (owner): a card's Test stage runs its affected tests only; the whole suite runs on main
+ * once per batch of merges (every merge since the last whole-suite run), at most this often, or
+ * sooner when no test run is queued. A failing batch is bisected over its merges.
+ */
+export const MAIN_BATCH_INTERVAL_MIN = 60;
+/** The settings' line for the main batch (exact copy). */
+export const MAIN_BATCH_COPY = `The whole suite runs on main once per batch of merges: at most every ${MAIN_BATCH_INTERVAL_MIN} min, or sooner when no test run is queued. Cards run only their affected tests.`;
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
@@ -529,6 +537,24 @@ export const QUARANTINE_RELEASE_AFTER_MAX = 50;
 export const BOARD_QUARANTINE_RELEASE_KEY_PREFIX = "board.quarantineReleaseAfter";
 /** The env var a suite is told the board's automatic quarantine list in (scripts/board-e2e reads it). */
 export const E2E_QUARANTINE_AUTO_ENV = "E2E_QUARANTINE_AUTO";
+/** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
+export const TEST_RESULT_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
+export type TestResultStatus = (typeof TEST_RESULT_STATUSES)[number];
+/**
+ * One test of a run, for the card's Tests tab (specs per file): its spec file (empty when the
+ * suite did not say), its title (`describe › test`), its outcome, and how long it took when said.
+ * `preExisting`: a failure that fails at main's head too. Text only, like every name.
+ */
+export const TestResult = Schema.Struct({
+  file: Schema.String,
+  title: Schema.String,
+  status: Schema.Literals(TEST_RESULT_STATUSES),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+  preExisting: Schema.optionalKey(Schema.Boolean),
+});
+export type TestResult = typeof TestResult.Type;
+/** Tests a kept report lists one by one (the rest are counted in `resultsOmitted`). */
+export const TEST_RESULTS_KEPT_MAX = 500;
 
 export const TestReport = Schema.Struct({
   /** The run's quarantine list, each with how it did here (at most `QUARANTINE_KEPT_MAX`). */
@@ -587,6 +613,13 @@ export const TestReport = Schema.Struct({
    * a harness failure, never the card's (no automatic round spent).
    */
   incomplete: Schema.optionalKey(Schema.Literals(TEST_RUN_INCOMPLETE_REASONS)),
+  /**
+   * Every test the run selected, in the suite's order (at most `TEST_RESULTS_KEPT_MAX`; the rest
+   * are counted in `resultsOmitted`). Absent in reports kept before it existed: the Tests tab then
+   * lists only the failing, flaky and skipped tests it knows of.
+   */
+  results: Schema.optionalKey(Schema.Array(TestResult)),
+  resultsOmitted: Schema.optionalKey(NonNegativeInt),
 });
 export type TestReport = typeof TestReport.Type;
 

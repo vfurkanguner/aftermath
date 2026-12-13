@@ -15,8 +15,11 @@ import {
   QUARANTINE_STATUSES,
   type QuarantinedTest,
   TEST_REPEAT_MAX,
+  TEST_RESULTS_KEPT_MAX,
   TEST_SKIPS_KEPT_MAX,
   type TestInstruction,
+  type TestResult,
+  type TestResultStatus,
   type TestSkip,
   type TestFailure,
   type TestReport,
@@ -735,6 +738,8 @@ const ReportResult = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   selected: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
+  /** How long the test took (scripts/board-e2e: its deciding attempt); a bad value is ignored. */
+  durationMs: Schema.optionalKey(Schema.Unknown),
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
   /**
    * Set by an adapter that re-ran the failure at the base branch's head and saw it fail there too
@@ -869,6 +874,40 @@ export const reportSkips = (doc: ReportDocument): { readonly skipped: ReadonlyAr
   return { skipped, omitted: results.length - skipped.length };
 };
 
+/** A result's status as the Tests tab lists it; null for one it does not know (not listed). */
+const resultStatus = (status: string): TestResultStatus | null =>
+  status === "passed" || status === "flaky"
+    ? status
+    : FAILED_STATUSES.has(status)
+      ? "failed"
+      : SKIPPED_STATUSES.has(status)
+        ? "skipped"
+        : null;
+
+/**
+ * Every test of the run for the card's Tests tab (specs per file), in the suite's order: its file,
+ * its title, its outcome and its time when the suite said, at most `TEST_RESULTS_KEPT_MAX`, and how
+ * many more. Names are clipped like the failures' (so a failure's `name` is `file › title`).
+ */
+export const reportResults = (doc: ReportDocument): { readonly results: ReadonlyArray<TestResult>; readonly omitted: number } => {
+  const listed: TestResult[] = [];
+  for (const result of doc.run.results) {
+    if (result.selected === false) continue;
+    const status = resultStatus(result.status);
+    if (status === null) continue;
+    const took = result.durationMs;
+    listed.push({
+      file: clip(result.file ?? "", NAME_MAX),
+      title: clip(result.titlePath.filter((p) => p !== "").join(NAME_SEPARATOR), NAME_MAX),
+      status,
+      ...(typeof took === "number" && Number.isFinite(took) && took >= 0 ? { durationMs: Math.round(took) } : {}),
+      ...(status === "failed" && result.preExistingOnMain === true ? { preExisting: true } : {}),
+    });
+  }
+  const results = listed.slice(0, TEST_RESULTS_KEPT_MAX);
+  return { results, omitted: listed.length - results.length };
+};
+
 /** A commit sha as the suite may report it (anything else is not kept). */
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
@@ -993,6 +1032,7 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   const skips = reportSkips(doc);
   const flaky = reportFlaky(doc);
   const quarantine = reportQuarantine(doc);
+  const listed = reportResults(doc);
   return {
     ...(quarantine.length > 0 ? { quarantine } : {}),
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
@@ -1009,6 +1049,8 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
     ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
+    ...(listed.results.length > 0 ? { results: listed.results } : {}),
+    ...(listed.omitted > 0 ? { resultsOmitted: listed.omitted } : {}),
     reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),
   };
 };

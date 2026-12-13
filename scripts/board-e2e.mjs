@@ -163,9 +163,18 @@ function parseArgs(argv) {
     retry: true,
     nightly: false,
     quarantineState: null,
+    probe: false,
   };
   // The board's nightly on main tells its suite `E2E_NIGHTLY=1` (it appends only `--output`).
   if (process.env.E2E_NIGHTLY === "1") opts.nightly = true;
+  // 2026-12-13: the main batch's bisection runs a merge commit's affected tests against its first
+  // parent (`E2E_BASE=<sha>`), plus the batch's failing specs (`E2E_TEST_INSTRUCTIONS`).
+  // Such a probe runs every asked spec (no --max cap) and the quarantined tests too, as the batch
+  // did: a failure the batch saw must be able to show up in it.
+  if (typeof process.env.E2E_BASE === "string" && /^[0-9a-f]{40}$/.test(process.env.E2E_BASE)) {
+    opts.base = process.env.E2E_BASE;
+    opts.probe = true;
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--output") opts.output = argv[++i] ?? null;
@@ -498,7 +507,7 @@ const asked = applyInstructions(
         countOf: (name, tests) => (tests === null ? testBlocksOf(specSources.get(name) ?? "").blocks.length : tests.length),
       }),
   readInstructions(process.env),
-  { specs, captureBrowserInstalled, suiteTests },
+  { specs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
 );
 const { notes: askedNotes, repeatEach } = asked;
 // Known-flaky tests (e2e/quarantine.json, plus the board's automatic list): every run runs them
@@ -508,9 +517,10 @@ const autoQuarantine = parseAutoQuarantine(process.env[QUARANTINE_AUTO_ENV]);
 const quarantined = mergeQuarantine(quarantine.tests, autoQuarantine.tests);
 const titlesOf = (name) => testBlocksOf(specSources.get(name) ?? "").blocks.map((b) => b.title);
 const grepInvert = null;
-const selection = opts.nightly
-  ? { ...asked.selection, quarantined: [] }
-  : quarantinedInSelection(asked.selection, quarantined, { titlesOf });
+const selection =
+  opts.nightly || opts.probe
+    ? { ...asked.selection, quarantined: [] }
+    : quarantinedInSelection(asked.selection, quarantined, { titlesOf });
 const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
 if (autoQuarantine.error !== null) notes.push(`The board's quarantine list was not read: ${autoQuarantine.error}.`);

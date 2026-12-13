@@ -65,6 +65,7 @@ import {
   type TurnFailureReason,
   type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
+  E2E_BASE_ENV,
   E2E_NIGHTLY_ENV,
   E2E_QUARANTINE_AUTO_ENV,
   E2E_MCP_SERVER_NAME,
@@ -327,6 +328,7 @@ import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewTo
 import {
   deleteKeptReports,
   E2E_PARALLEL_RUNS_ENV,
+  E2E_TEST_INSTRUCTIONS_ENV,
   runSuite,
   SUITE_HARNESS_WHERE,
   type SuiteGrant,
@@ -973,6 +975,11 @@ export interface KanbanEngineShape {
   /** True while self-update holds the dispatcher (`setDispatchHold`). */
   readonly dispatchHeld: () => boolean;
   /**
+   * 2026-12-13 (main batch): test runs waiting now: card test runs queued for a slot, suites on
+   * main waiting for one, and runs waiting for the whole-suite slot. 0: the board's tests are idle.
+   */
+  readonly testRunsQueued: () => number;
+  /**
    * Scheduled tasks §3: why the account cannot start work now (the board's rule: it needs login,
    * or it is rate limited until `untilMs`), or null.
    */
@@ -1142,6 +1149,11 @@ export interface KanbanEngineShape {
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+    /**
+     * 2026-12-13 (main batch bisection): not the whole suite but the affected tests of the merge
+     * checked out in `dir` against its first parent `base`, plus `specs` (the batch's failing specs).
+     */
+    readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
     /** Harness 2026-12-13: main's commit it runs at: its results become main's baseline. */
     readonly sha?: string;
   }) => Effect.Effect<SuiteOutcome>;
@@ -6315,8 +6327,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           baseMs,
           outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
           reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
-          extraEnv: { [E2E_NIGHTLY_ENV]: "1", ...(yield* quarantineEnv(p.projectId)) },
-          // The whole suite: its plan takes the one whole-suite slot (or waits for it).
+          extraEnv: {
+            ...(p.probe === undefined
+              ? { [E2E_NIGHTLY_ENV]: "1" }
+              : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
+            // Automatic quarantine (2026-12-13): the board's quarantine list.
+            ...(yield* quarantineEnv(p.projectId)),
+          },
+          // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
+          // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
         }).pipe(
           Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)),
@@ -7610,6 +7629,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return Effect.andThen(changed(ALL_PROJECTS), promote);
         }),
       dispatchHeld: () => dispatchHeld,
+      testRunsQueued: () =>
+        [...runs.values()].filter((run) => run.kind === "test" && run.phase === "queued").length + mainWaiting.length + wholeSuite.queued,
       accountBlockOf: (accountId) => {
         if (accountNeedsLogin(accountId)) return { kind: "login" };
         const until = accountLimitedUntil(accountId);
