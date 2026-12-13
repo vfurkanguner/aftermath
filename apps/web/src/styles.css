@@ -10,6 +10,8 @@
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   --sidebar-width: 260px;
+  /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
+  --rail-width: 56px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
   --tabs-strip-height: 36px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
@@ -221,6 +223,10 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
+  --workspace-tile-from: #3b3e45;
+  --workspace-tile-to: #141518;
+  --workspace-tile-fg: #ffffff;
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
   --brand-linear: #5e6ad2;
@@ -590,6 +596,9 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-workspace-tile-from: var(--workspace-tile-from);
+  --color-workspace-tile-to: var(--workspace-tile-to);
+  --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
   --color-brand-linear: var(--brand-linear);
   --color-new-chat: var(--new-chat);
