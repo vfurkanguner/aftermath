@@ -338,3 +338,44 @@ esac
   writeFileSync(join(e.repo, "x.txt"), "x\n");
   await expect(row(page, "untracked", "x.txt")).toBeVisible({ timeout: UI_MS });
 });
+
+// UI v2 Pull requests: the sidebar's Pull requests opens every project's PRs (from `gh pr list`),
+// what they ask of the owner above the list; Merged reads the merged ones.
+test("pull-requests-screen", async () => {
+  test.setTimeout(120_000);
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-gh-"));
+  const bin = join(dir, "gh");
+  const seen = join(dir, "args.txt");
+  const pr = (n: number, title: string, extra: string) =>
+    `{"number":${n},"url":"https://github.com/o/r/pull/${n}","title":"${title}","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefName":"me/b${n}","baseRefName":"main","additions":${n * 10},"deletions":${n},"updatedAt":"2026-12-13T00:00:0${n}Z",${extra}}`;
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+echo "$@" >> ${seen}
+case "$*" in
+*"pr list"*"--state open"*) echo '[${pr(1, "Lane drags keep the goal filter", `"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]`)},${pr(2, "Webhook retry backoff", `"reviewDecision":"APPROVED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]`)}]' ;;
+*"pr list"*) echo '[]' ;;
+esac
+`,
+  );
+  chmodSync(bin, 0o755);
+  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
+  const page = e.page;
+  await page.getByTestId("sidebar-pull-requests").click({ timeout: UI_MS });
+  const screen = page.getByTestId("pull-requests");
+  const rows = screen.getByTestId("pull-requests-row");
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  // Newest first.
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  await expect(rows.first().getByTestId("pull-requests-review")).toHaveText("Approved");
+  await expect(rows.nth(1).getByTestId("pull-requests-checks")).toHaveText("1 check failing");
+  await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Needs your review");
+  await expect(rows.nth(1)).toHaveAttribute("href", "https://github.com/o/r/pull/1");
+  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 needs your review");
+  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 has failing checks");
+  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
+  await screen.getByTestId("pull-requests-merged").click();
+  await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: UI_MS });
+  await expect(rows).toHaveCount(0);
+  expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state merged");
+});

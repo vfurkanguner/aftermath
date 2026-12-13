@@ -1,6 +1,18 @@
-import { SCM_MESSAGE_MAX, type ScmPr, ScmRefused } from "@aftermath/contracts";
+import { SCM_MESSAGE_MAX, SCM_PR_LIST_LIMIT, type ScmPr, type ScmPrListItem, type ScmPrListState, ScmRefused } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { CHECKS_PENDING_EXIT, checksFrom, isNoPr, parsePrView, PR_CHECK_FIELDS, PR_CREATE_TIMEOUT_MS, PR_VIEW_FIELDS, runGh, unavailable } from "../gh.js";
+import {
+  CHECKS_PENDING_EXIT,
+  checksFrom,
+  isNoPr,
+  parsePrList,
+  parsePrView,
+  PR_CHECK_FIELDS,
+  PR_CREATE_TIMEOUT_MS,
+  PR_LIST_FIELDS,
+  PR_VIEW_FIELDS,
+  runGh,
+  unavailable,
+} from "../gh.js";
 import { readHeads } from "../sync.js";
 import { isPlainBranchName } from "./paths.js";
 import { type ScmRepo, scmRead, scmReadValue, scmToRefused } from "./scm-service.js";
@@ -80,6 +92,25 @@ export const prStatus = (repo: ScmRepo): Effect.Effect<ScmPr, ScmRefused> =>
     return checks === null
       ? ({ state: "pr", branch: facts.branch, ...pr, checks: [], checksUnavailable: true } as const)
       : ({ state: "pr", branch: facts.branch, ...pr, checks } as const);
+  });
+
+/**
+ * UI v2 Pull requests: the owner's pull requests of one project in `state` (`gh pr list --author
+ * @me`). Never fails: a `gh` that cannot answer is the project's hint.
+ */
+export const prList = (
+  repo: ScmRepo,
+  project: { readonly id: string; readonly name: string },
+  state: ScmPrListState,
+  agentBranches: ReadonlySet<string>,
+): Effect.Effect<{ readonly items: readonly ScmPrListItem[] } | { readonly hint: string }> =>
+  Effect.gen(function* () {
+    const r = yield* runGh(repo.dir, ["pr", "list", "--author", "@me", "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS]);
+    if (!r.ok) return { hint: unavailable(r).hint };
+    return yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
+      Effect.map((items) => ({ items })),
+      Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
+    );
   });
 
 const readable = (branch: string) => {
