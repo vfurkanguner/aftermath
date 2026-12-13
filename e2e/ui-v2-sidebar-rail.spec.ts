@@ -92,8 +92,17 @@ test("rail-v2-layout", async () => {
   const menu = page.getByTestId("rail-workspace-menu");
   await expect(menu).toBeVisible({ timeout: UI_MS });
   await expect(menu.getByTestId("rail-workspace-item")).toContainText(["Personal"]);
+  await expect(menu.getByTestId("rail-workspace-item").first()).toContainText("Only you · local boards");
+  await expect(menu.getByTestId("rail-workspace-item").first()).toHaveAttribute("aria-current", "true");
   await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
+  // Organizations come with Goal 5: both entries are shown, not yet usable.
+  await expect(menu.getByTestId("rail-create-organization")).toHaveAttribute("data-disabled", "");
+  await expect(menu.getByTestId("rail-organization-settings")).toHaveAttribute("data-disabled", "");
+  // Beside the rail, to its right.
+  const menuBox = (await menu.boundingBox())!;
+  const railBox = (await rail.boundingBox())!;
+  expect(menuBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
   await screenshot(page, "rail-v2-layout", "workspace-menu");
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden({ timeout: UI_MS });
@@ -130,7 +139,10 @@ test("rail-v2-bell", async () => {
     expect(Math.abs(popBox.y + popBox.height - (bellBox.y + bellBox.height))).toBeLessThanOrEqual(8);
     expect(popBox.y).toBeLessThan(bellBox.y);
     await screenshot(page, "rail-v2-bell", "popover");
-    await pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`).click();
+    const waitingRow = pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`);
+    await expect(waitingRow).toContainText("Rail waiting chat");
+    await expect(waitingRow).toContainText("Waiting for approval");
+    await waitingRow.click();
     await expect(pop).toBeHidden({ timeout: UI_MS });
     await expect(row(page, waitingId!)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
     evidence("rail-v2-bell", { needsYou: 1 });

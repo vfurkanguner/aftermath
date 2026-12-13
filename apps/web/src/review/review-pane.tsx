@@ -255,7 +255,11 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
       data-testid="review-file-body"
       data-mounted={active && loaded ? "true" : "false"}
       style={active && loaded ? undefined : { height }}
-      className={active && !loaded ? "overflow-hidden" : undefined}
+      // A focused diff draws the same ring as in the Changes tab (UI audit: focus-invisible).
+      className={cn(
+        "[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text",
+        active && !loaded && "overflow-hidden",
+      )}
     >
       {active && failed !== undefined ? (
         <div data-testid="review-file-failed" className="flex items-center gap-2 px-4 py-3 text-[12px] text-text-muted">

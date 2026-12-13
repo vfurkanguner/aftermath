@@ -38,8 +38,9 @@ test("cloud2-machines-list-and-add", async () => {
   const { page } = app;
   await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
 
-  // The sidebar entry opens Settings on the Machines tab.
-  await page.getByTestId("open-machines").click();
+  // The rail's Machines entry (Sidebar rail v2) opens Settings on the Machines tab; the panel has none.
+  await expect(page.getByTestId("sidebar").getByTestId("open-machines")).toHaveCount(0);
+  await page.getByTestId("rail").getByTestId("open-machines").click();
   const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(panel).toHaveAttribute("data-tab", "machines");
@@ -182,7 +183,7 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     seedCloudHost(dataDir, { hostId: "downhostaaaaaaaa", name: "down-box", port: await closedPort() });
     seedCloudHost(dataDir, { hostId: "silenthostaaaaaa", name: "silent-box", port: silent.port });
 
-    await page.getByTestId("open-machines").click();
+    await page.getByTestId("rail").getByTestId("open-machines").click();
     const section = page.locator('[data-testid="settings-panel"][data-state="ready"]').getByTestId("settings-machines");
     await expect(section).toBeVisible({ timeout: UI_MS });
 
