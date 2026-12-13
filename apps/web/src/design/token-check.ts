@@ -63,6 +63,22 @@ export const tokenRefs = (src: string): string[] => {
 };
 
 /**
+ * The custom properties a stylesheet sets on its own components (any rule but `:root` and
+ * `@theme`): `.board-parent-card[data-hue="blue"] { --goal-fg: … }`. They are scoped to that
+ * component, not theme tokens, so a theme need not set them.
+ */
+export const localTokens = (css: string): string[] => {
+  const clean = css.replace(/(^|\s)\/\*[\s\S]*?\*\//g, "$1");
+  const out = new Set<string>();
+  for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const head = m[1]!.split(/[;\n]/).map((x) => x.trim()).filter(Boolean).at(-1) ?? "";
+    if (head.startsWith(":root") || head.startsWith("@theme")) continue;
+    for (const d of m[2]!.matchAll(/(--[\w-]+)\s*:/g)) out.add(d[1]!);
+  }
+  return [...out];
+};
+
+/**
  * Properties set outside the theme: Radix's positioning variables, Tailwind's internals, Shiki's
  * per-token colours and the ones the app sets inline at run time (`style={{ "--spread": … }}`).
  */

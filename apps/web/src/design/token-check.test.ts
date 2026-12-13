@@ -12,6 +12,7 @@ import {
   parseColor,
   rawColors,
   resolveColor,
+  localTokens,
   RUNTIME_TOKEN,
   stripComments,
   substitute,
@@ -343,6 +344,8 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
     .map((u) => [u.pathname.slice(SRC.pathname.length), fs.readFileSync(u, "utf8")] as const);
   // Tailwind's `@theme inline` names (`--spacing`, `--color-*`) are read by utilities, and resolve too.
   const themeBlock = declarationsOf(css, "@theme inline");
+  // Component-scoped properties (`--goal-fg` on a parent card) are set by their own stylesheet.
+  const local = new Set(sources.filter(([path]) => path.endsWith(".css")).flatMap(([, src]) => localTokens(src)));
 
   test("the scan sees the stylesheets and the sources", () => {
     const names = sources.map(([path]) => path);
@@ -356,6 +359,10 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
       "--fail",
       "--motion-fast",
     ]);
+    // A component's own properties are local; the root's and a theme's are not (they must resolve).
+    expect(localTokens(':root { --a: 1 } :root[data-theme="x"] { --b: 2 } @theme inline { --c: 3 } .card[data-hue="blue"] { --goal-fg: red }')).toEqual([
+      "--goal-fg",
+    ]);
   });
 
   for (const theme of THEMES) {
@@ -363,7 +370,7 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
       const vars = new Map([...themeVars(css, theme.id, theme.scheme), ...themeBlock]);
       const missing: string[] = [];
       for (const [path, src] of sources)
-        for (const token of tokenRefs(src)) if (!RUNTIME_TOKEN.test(token) && !vars.has(token)) missing.push(`${path}: ${token}`);
+        for (const token of tokenRefs(src)) if (!RUNTIME_TOKEN.test(token) && !vars.has(token) && !local.has(token)) missing.push(`${path}: ${token}`);
       expect(missing).toEqual([]);
       const broken: string[] = [];
       for (const [name, value] of vars) {
