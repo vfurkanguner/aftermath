@@ -165,7 +165,7 @@ function FindingRow({
     <li data-testid="drawer-review-finding" data-severity={finding.severity} data-round={round} data-n={item.n} className={ROW}>
       <SeverityChip severity={finding.severity} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p data-testid="drawer-review-finding-text" className="text-ui-base leading-[19px] break-words whitespace-pre-wrap text-text">
+        <p data-testid="drawer-review-finding-text" className="text-ui-base break-words whitespace-pre-wrap text-text">
           {finding.text}
         </p>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs text-text-muted">
@@ -192,7 +192,7 @@ function PreviousCheck({ row }: { row: PreviousRow }) {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p
           data-testid="drawer-review-previous-text"
-          className={cn("text-ui-base leading-[19px] break-words whitespace-pre-wrap", closed ? "text-text-muted line-through" : "text-text")}
+          className={cn("text-ui-base break-words whitespace-pre-wrap", closed ? "text-text-muted line-through" : "text-text")}
         >
           <span className="sr-only">{`${STATUS_COPY[check.status]}: `}</span>
           {finding !== null ? finding.text : COPY.finding(check.finding)}
