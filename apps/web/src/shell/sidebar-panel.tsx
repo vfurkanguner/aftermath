@@ -24,17 +24,25 @@ import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
-import { UsagePlanChip } from "@/usage/plan-chip";
 import { planName } from "@/usage/plan-left";
 import { nextReset, windowView } from "@/usage/plan-math";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
-import { fiveHourText, headerGitText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
+import {
+  allProjectsText,
+  fiveHourText,
+  headerGitText,
+  inProgressCount,
+  inProgressText,
+  runningChats,
+  runningSubline,
+} from "./sidebar-panel-words";
 
 /*
  * UI v2 sidebar panel (docs/design/ui-v2/Sidebar.dc.html, the panel beside the rail; spec Goal 1
- * card 3): the project header, the blue New chat, the Board button, the Running list, the 5-hour
- * bar and the account row with Pull requests and Docs. Theme tokens only, so all 11 themes carry it.
+ * card 3): the project header (or All projects'), the blue New chat, the Board button, the Running
+ * list, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
+ * 11 themes carry it.
  */
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
@@ -119,18 +127,36 @@ export function ProjectHeader({
 }
 
 /**
- * New chat, full width in Vercel blue (`--new-chat`, the same in every theme), white text. Its
- * options (a chat in a worktree) open from the small caret at its right end.
+ * The All projects view's header (Sidebar.dc.html, `view="all"`): "All projects", then how many
+ * projects it spans and how many of their chats run. No Board button: a board is one project's.
+ */
+export function AllProjectsHeader({ projects, running }: { readonly projects: number; readonly running: number }) {
+  return (
+    <div data-testid="sidebar-all-header" className="flex flex-col gap-1.5 pt-0.5 pr-0.5 pl-1">
+      <h2 data-testid="sidebar-all-name" className="m-0 min-w-0 truncate text-ui-lg font-semibold tracking-tight text-text">
+        All projects
+      </h2>
+      <span data-testid="sidebar-all-count" className="truncate font-mono text-ui-xs text-text-muted">
+        {allProjectsText(projects, running)}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * New chat, full width in Vercel blue (`--new-chat`, the same in every theme), white text, its label
+ * centred on the whole button. Its options (a chat in a worktree) open from the small caret laid
+ * over its right end, so the caret never pushes the label off-centre.
  */
 export function NewChatButton({ onClick, menu }: { readonly onClick: () => void; readonly menu: ReactNode }) {
   return (
-    <div className="flex h-8 w-full items-stretch overflow-hidden rounded-lg bg-new-chat text-new-chat-fg">
+    <div className="relative flex h-8 w-full items-stretch overflow-hidden rounded-lg bg-new-chat text-new-chat-fg">
       <button
         type="button"
         data-testid="new-chat"
         onClick={onClick}
         className={cn(
-          "flex min-w-0 flex-1 items-center justify-center gap-2 pl-8 text-ui-base font-medium transition-colors hover:bg-new-chat-hover",
+          "flex min-w-0 flex-1 items-center justify-center gap-2 px-8 text-ui-base font-medium transition-colors hover:bg-new-chat-hover",
           FOCUS,
           "focus-visible:ring-inset",
         )}
@@ -145,7 +171,7 @@ export function NewChatButton({ onClick, menu }: { readonly onClick: () => void;
 
 /** The class the New chat menu's trigger takes, so it reads as the button's own right end. */
 export const NEW_CHAT_MENU_TRIGGER = cn(
-  "flex w-8 shrink-0 items-center justify-center text-new-chat-fg/80 transition-colors hover:bg-new-chat-hover hover:text-new-chat-fg",
+  "absolute inset-y-0 right-0 flex w-8 items-center justify-center text-new-chat-fg/80 transition-colors hover:bg-new-chat-hover hover:text-new-chat-fg",
   FOCUS,
   "focus-visible:ring-inset",
 );
@@ -161,6 +187,7 @@ export function BoardButton({ project, threads }: { readonly project: Project; r
     <button
       type="button"
       data-testid="sidebar-board"
+      data-project-id={project.id}
       data-count={n}
       onClick={() => openBoard(project.id)}
       aria-label={`Open board${count === "" ? "" : `, ${count}`}`}
@@ -204,16 +231,19 @@ export function PanelSection({
 
 /**
  * Running: every chat that runs or waits for the owner, across projects, the waiting ones first.
- * Each row has two lines: the status and title with its time, then the project in muted text.
- * Nothing shows while all is quiet.
+ * Each row has two lines: the status and title with its time, then what the chat is doing in
+ * muted text (in All projects, its project first). Nothing shows while all is quiet.
  */
 export function RunningList({
   projects,
   activeThreadId,
   time,
+  showProject,
 }: {
   readonly projects: ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }>;
   readonly activeThreadId: string | null | undefined;
+  /** All projects: each row's second line names its project before the activity. */
+  readonly showProject: boolean;
   /** The row's time on the right (the sidebar's ticking `RowTime`). */
   readonly time: (iso: string) => ReactNode;
 }) {
@@ -225,7 +255,7 @@ export function RunningList({
       <PanelSection title="Running" count={chats.length} />
       {chats.map((t) => {
         const state = threadLampState(t.status);
-        const project = names.get(t.projectId) ?? "";
+        const subline = runningSubline(t, showProject ? (names.get(t.projectId) ?? "") : null);
         return (
           <button
             key={t.id}
@@ -234,8 +264,8 @@ export function RunningList({
             data-thread-id={t.id}
             data-state={state}
             aria-current={t.id === activeThreadId ? "page" : undefined}
-            // Title and project are truncated in the row: the full text on hover (the audit's rule).
-            title={`${t.title}\n${project}`}
+            // Title and activity are truncated in the row: the full text on hover (the audit's rule).
+            title={`${t.title}\n${subline}`}
             onClick={() => openThread(t.id, t.projectId)}
             className={cn(
               "flex w-full min-w-0 items-start gap-2 rounded-lg p-2 text-left text-ui-base text-text hover:bg-surface aria-[current=page]:bg-surface-2",
@@ -251,7 +281,9 @@ export function RunningList({
                 <span className="min-w-0 flex-1 truncate">{t.title}</span>
                 {time(t.updatedAt)}
               </span>
-              <span className="truncate text-ui-sm text-text-muted">{project}</span>
+              <span data-testid="running-row-activity" className="truncate text-ui-sm text-text-muted">
+                {subline}
+              </span>
             </span>
           </button>
         );
@@ -265,8 +297,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * The 5-hour bar: the selected Claude account's 5-hour window, "5-hour limit" and "42% used" over
- * a 2 px line in the text colour. The whole block opens Usage. The account's plan chip (its
- * weekly share left) sits on the label line; one `WatchPlanLimits` stream feeds both.
+ * a 2 px line in the text colour. The whole block opens Usage.
  */
 export function UsageBar() {
   const limits = usePlanLimits();
@@ -310,7 +341,6 @@ export function UsageBar() {
         >
           <div className="flex items-center gap-2 text-ui-sm">
             <span className="flex-1 text-text-muted">5-hour limit</span>
-            <UsagePlanChip limits={limits} />
             <span data-testid="usage-five-hour-text" className="font-mono text-ui-xs text-text tabular-nums">
               {text}
             </span>
@@ -355,8 +385,9 @@ const accountSubline = (account: Account | undefined): string => {
 
 /**
  * The account button (avatar, name, plan, ⇅) and its menu: switch the selected Claude account
- * (new chats start on it), or open Settings › Accounts. The server's state is the dot on the
- * avatar, its words in the dot's tooltip.
+ * (new chats start on it), or open Settings › Accounts. The server's state is in the button's
+ * tooltip; the design shows no mark for it, so a dot on the avatar appears only while the server
+ * is not connected (connecting, or lost), the one time it needs the eye.
  */
 function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; readonly signedInName: string | null }) {
   const accounts = useAccounts();
@@ -366,7 +397,9 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
   const { info } = app;
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
         <button
           type="button"
           data-testid="sidebar-account"
@@ -375,27 +408,17 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
         >
           <span className="relative shrink-0">
             <Avatar name={name} seed={account?.id ?? name} size="sm" />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  data-testid="server-status"
-                  data-status={app.status}
-                  className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])}
-                >
-                  <span className="sr-only">{statusText(app)}</span>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top" align="start">
-                <span className="flex flex-col">
-                  <span>{statusText(app)}</span>
-                  {info ? (
-                    <span data-testid="server-status-details" className="opacity-70">
-                      {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
-                    </span>
-                  ) : null}
-                </span>
-              </TooltipContent>
-            </Tooltip>
+            <span
+              data-testid="server-status"
+              data-status={app.status}
+              className={
+                app.status === "connected"
+                  ? "sr-only"
+                  : cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])
+              }
+            >
+              <span className="sr-only">{statusText(app)}</span>
+            </span>
           </span>
           <span className="flex min-w-0 flex-col gap-0.5">
             <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
@@ -407,7 +430,19 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
           </span>
           <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
         </button>
-      </DropdownMenuTrigger>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="start">
+          <span className="flex flex-col">
+            <span>{statusText(app)}</span>
+            {info ? (
+              <span data-testid="server-status-details" className="opacity-70">
+                {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
+              </span>
+            ) : null}
+          </span>
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent side="top" align="start" className="w-60">
         {signedInName === null ? null : <DropdownMenuLabel>{signedInName}</DropdownMenuLabel>}
         {claude.length > 1 ? (

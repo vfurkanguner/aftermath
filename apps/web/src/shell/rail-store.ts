@@ -35,6 +35,9 @@ export const selectRailProject = (projectId: string | null): void => {
   for (const l of listeners) l();
 };
 
+/** The picked project id as stored, read outside React (a reveal event). */
+export const getRailProject = (): string | null => selected;
+
 /** The picked project id as stored (it may name a project that is gone: see `railProjectOf`). */
 export const useRailProject = (): string | null =>
   useSyncExternalStore(
