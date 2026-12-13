@@ -124,7 +124,18 @@ const SubtaskRow = memo(function SubtaskRow({ projectId, cardId }: { projectId: 
  * The goal's progress: one segment per card, the done ones filled in the goal's hue (a goal with
  * many cards, or none, gets one bar). A meter, outside the head's button (no nested target).
  */
-function GoalProgressBar({ title, done, total }: { title: string; done: number; total: number }) {
+export function GoalProgressBar({
+  title,
+  done,
+  total,
+  segmentClassName = "h-1",
+}: {
+  title: string;
+  done: number;
+  total: number;
+  /** The segments' height (the goal drawer's are a little taller). */
+  segmentClassName?: string;
+}) {
   const segments = progressSegments({ done, total });
   const valueText = goalProgressValueText({ done, total });
   if (segments === null) {
@@ -152,7 +163,7 @@ function GoalProgressBar({ title, done, total }: { title: string; done: number; 
     >
       {segments.map((isDone, i) => (
         // Segments never reorder: the index is their identity.
-        <span key={i} data-done={isDone ? "true" : undefined} className="board-parent-seg h-1 min-w-0 flex-1 rounded-full" />
+        <span key={i} data-done={isDone ? "true" : undefined} className={cn("board-parent-seg min-w-0 flex-1 rounded-full", segmentClassName)} />
       ))}
     </div>
   );

@@ -148,16 +148,25 @@
 
 /*
  * UI v2 (`docs/design/ui-v2/ParentCard.dc.html`): a goal's parent card, in its goal's hue, drawn
- * as a stack of cards. `--goal-fg` / `--goal-bg` are the goal's hue tokens (`data-hue`).
+ * as a stack of cards. `--goal-fg` / `--goal-bg` are the goal's hue tokens (`data-hue`); the goal's
+ * drawer (`GoalDrawer.dc.html`) reads the same ones.
  */
-.board-parent-card[data-hue="blue"] { --goal-fg: var(--hue-blue-fg); --goal-bg: var(--hue-blue-bg); }
-.board-parent-card[data-hue="teal"] { --goal-fg: var(--hue-teal-fg); --goal-bg: var(--hue-teal-bg); }
-.board-parent-card[data-hue="green"] { --goal-fg: var(--hue-green-fg); --goal-bg: var(--hue-green-bg); }
-.board-parent-card[data-hue="amber"] { --goal-fg: var(--hue-amber-fg); --goal-bg: var(--hue-amber-bg); }
-.board-parent-card[data-hue="orange"] { --goal-fg: var(--hue-orange-fg); --goal-bg: var(--hue-orange-bg); }
-.board-parent-card[data-hue="red"] { --goal-fg: var(--hue-red-fg); --goal-bg: var(--hue-red-bg); }
-.board-parent-card[data-hue="pink"] { --goal-fg: var(--hue-pink-fg); --goal-bg: var(--hue-pink-bg); }
-.board-parent-card[data-hue="violet"] { --goal-fg: var(--hue-violet-fg); --goal-bg: var(--hue-violet-bg); }
+.board-parent-card[data-hue="blue"],
+.goal-drawer[data-hue="blue"] { --goal-fg: var(--hue-blue-fg); --goal-bg: var(--hue-blue-bg); }
+.board-parent-card[data-hue="teal"],
+.goal-drawer[data-hue="teal"] { --goal-fg: var(--hue-teal-fg); --goal-bg: var(--hue-teal-bg); }
+.board-parent-card[data-hue="green"],
+.goal-drawer[data-hue="green"] { --goal-fg: var(--hue-green-fg); --goal-bg: var(--hue-green-bg); }
+.board-parent-card[data-hue="amber"],
+.goal-drawer[data-hue="amber"] { --goal-fg: var(--hue-amber-fg); --goal-bg: var(--hue-amber-bg); }
+.board-parent-card[data-hue="orange"],
+.goal-drawer[data-hue="orange"] { --goal-fg: var(--hue-orange-fg); --goal-bg: var(--hue-orange-bg); }
+.board-parent-card[data-hue="red"],
+.goal-drawer[data-hue="red"] { --goal-fg: var(--hue-red-fg); --goal-bg: var(--hue-red-bg); }
+.board-parent-card[data-hue="pink"],
+.goal-drawer[data-hue="pink"] { --goal-fg: var(--hue-pink-fg); --goal-bg: var(--hue-pink-bg); }
+.board-parent-card[data-hue="violet"],
+.goal-drawer[data-hue="violet"] { --goal-fg: var(--hue-violet-fg); --goal-bg: var(--hue-violet-bg); }
 
 /* The card itself: a hairline in its hue and a soft lift above the layers under it. */
 .board-parent-face {
@@ -176,6 +185,19 @@
 .board-parent-head {
   background-color: var(--goal-bg);
   background-image: linear-gradient(180deg, transparent, color-mix(in srgb, var(--goal-bg) 35%, var(--surface)));
+}
+/* The goal drawer's head: the goal's tint fading into the drawer. */
+.goal-drawer-head {
+  background-image: linear-gradient(180deg, var(--goal-bg), var(--surface));
+}
+/* A plan step's number: in the hue once its card is done, quiet before. */
+.goal-plan-step-num {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+.goal-plan-step-num[data-done="true"] {
+  background: var(--goal-bg);
+  color: var(--goal-fg);
 }
 /* Progress: done segments in the hue, the rest a faint trace of it. */
 .board-parent-seg {

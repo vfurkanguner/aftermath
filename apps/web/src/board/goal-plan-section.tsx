@@ -8,7 +8,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { useBoardCard } from "@/data/board";
+import { useBoardCard, useBoardSelect } from "@/data/board";
 import {
   approveGoalPlan,
   discardGoalPlan,
@@ -19,15 +19,23 @@ import {
   setGoalAutoApprove,
 } from "@/data/goal-plans";
 import { cn } from "@/lib/utils";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { useSignIn } from "@/settings/sign-in-section";
 import { DrawerSection } from "./card-drawer/drawer-section";
+import { planStepsDone } from "./goal-view";
 import { addCard, depLabel, type DraftCard, draftChanged, editCard, moveCard, removeCard, SIZE_LABELS, toggleDep } from "./goal-plan-draft";
 
 /*
  * Goals 3 (2026-12-11): the goal drawer's Plan section. "Plan this goal" starts the planning run
  * (a read-only turn in the goal's own chat); its plan shows here as editable draft cards (edit,
  * delete, reorder, add, which cards each waits on), with the planner's reasons. Approve makes the
- * cards in To do; Discard drops the draft. A goal with cards offers "Re-plan". The project's
- * "Approve goal plans automatically" switch sits here too. The planner's text is shown as text only.
+ * cards in To do; Discard drops the draft. A goal with cards offers "Re-plan". The planner's text
+ * is shown as text only.
+ *
+ * UI v2 (`docs/design/ui-v2/GoalDrawer.dc.html`): an applied plan reads as its numbered steps, each
+ * number in the goal's hue once its card is done, with who approved it at the heading's end. The
+ * project's "Approve goal plans automatically" is its own row at the drawer's end
+ * (`GoalAutoApproveRow`).
  */
 
 export const PLAN_COPY = {
@@ -56,8 +64,12 @@ export const PLAN_COPY = {
   waitsOn: "Waits on",
   adjusts: "Adjusts an existing card",
   auto: "Approve goal plans automatically",
-  autoHint: "Plans are applied as soon as they are ready, and you are notified.",
+  autoTitle: "Agents start the cards of a new plan without waiting",
   appliedCards: (n: number) => `${n} card${n === 1 ? "" : "s"} made or adjusted in To do.`,
+  approvedBy: (name: string) => `Approved by ${name}`,
+  approvedAuto: "Approved automatically",
+  steps: "Plan steps",
+  you: "you",
 } as const;
 
 const SAVE_DELAY_MS = 600;
@@ -68,8 +80,8 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
   const [draft, setDraft] = useState<DraftCard[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [auto, setAuto] = useState<boolean | null>(null);
   const stored = useRef<DraftCard[]>([]);
+  const signIn = useSignIn();
 
   // The plan is read again whenever the board says it moved (state or time).
   const version = summary === undefined ? "none" : `${summary.state}@${summary.updatedAt}`;
@@ -87,16 +99,6 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
       live = false;
     };
   }, [goal.id, version]);
-
-  useEffect(() => {
-    let live = true;
-    void getGoalAutoApprove(projectId).then((v) => {
-      if (live) setAuto(v);
-    });
-    return () => {
-      live = false;
-    };
-  }, [projectId]);
 
   // The owner's edits are saved shortly after they stop typing (Approve sends them anyway).
   useEffect(() => {
@@ -140,18 +142,14 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
     }
   }, [goal.id]);
 
-  const toggleAuto = useCallback(
-    async (on: boolean) => {
-      setAuto(on);
-      if (!(await setGoalAutoApprove(projectId, on))) setAuto(!on);
-    },
-    [projectId],
-  );
-
   const hasCards = (goal.progress?.total ?? 0) > 0;
   const state = plan?.state ?? null;
   const startLabel = hasCards || state === "applied" ? PLAN_COPY.replan : PLAN_COPY.plan;
   const canStart = state !== "planning" && state !== "draft";
+  // Who approved it: the owner is this Mac's sign-in (a remote window never learns it: "you").
+  const ownerName = isRemoteWindow() ? PLAN_COPY.you : (signIn.state.name ?? signIn.state.email ?? PLAN_COPY.you);
+  const approved =
+    state === "applied" && plan !== null ? (plan.appliedBy === "auto" ? PLAN_COPY.approvedAuto : PLAN_COPY.approvedBy(ownerName)) : null;
 
   return (
     <DrawerSection
@@ -160,25 +158,24 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
       data-testid="goal-plan"
       data-state={state ?? "none"}
       action={
-        canStart ? (
-          <Button type="button" variant="secondary" size="xs" data-testid="goal-plan-start" disabled={busy} onClick={() => void start()}>
-            <Icon name="plan" aria-hidden="true" />
-            {startLabel}
-          </Button>
-        ) : null
+        approved !== null || canStart ? (
+          <>
+            {approved !== null ? (
+              <span data-testid="goal-plan-approved" className="text-ui-sm text-text-muted">
+                {approved}
+              </span>
+            ) : null}
+            {canStart ? (
+              <Button type="button" variant="ghost" size="xs" data-testid="goal-plan-start" disabled={busy} onClick={() => void start()}>
+                <Icon name="plan" aria-hidden="true" />
+                {startLabel}
+              </Button>
+            ) : null}
+          </>
+        ) : undefined
       }
     >
       <div className="flex flex-col gap-3">
-        <label className="flex items-center justify-between gap-3 text-ui-sm text-text-muted" title={PLAN_COPY.autoHint}>
-          <span>{PLAN_COPY.auto}</span>
-          <Switch
-            data-testid="goal-plan-auto"
-            aria-label={PLAN_COPY.auto}
-            checked={auto === true}
-            disabled={auto === null}
-            onCheckedChange={(on) => void toggleAuto(on)}
-          />
-        </label>
 
         {error !== null ? (
           <p role="alert" data-testid="goal-plan-error" className="text-ui-sm text-status-danger">
@@ -211,11 +208,12 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
             </Button>
           </div>
         ) : state === "applied" && plan !== null ? (
-          <div className="flex flex-col gap-2" data-testid="goal-plan-applied">
-            <StatusBadge dot tone="success" className="self-start">
-              {plan.appliedBy === "auto" ? PLAN_COPY.appliedAuto : PLAN_COPY.applied}
-            </StatusBadge>
-            <p className="text-ui-sm text-text-muted">{PLAN_COPY.appliedCards(plan.appliedCardIds.length)}</p>
+          <div className="flex flex-col gap-2" data-testid="goal-plan-applied" data-applied-by={plan.appliedBy ?? undefined}>
+            {plan.cards.length > 0 ? (
+              <PlanSteps projectId={projectId} plan={plan} />
+            ) : (
+              <p className="text-ui-sm text-text-muted">{PLAN_COPY.appliedCards(plan.appliedCardIds.length)}</p>
+            )}
             <Reasons plan={plan} />
           </div>
         ) : plan !== null ? (
@@ -223,6 +221,69 @@ export function GoalPlanSection({ projectId, goal }: { projectId: string; goal: 
         ) : null}
       </div>
     </DrawerSection>
+  );
+}
+
+/** An applied plan's steps, numbered; a step's number is in the goal's hue once its card is done. */
+function PlanSteps({ projectId, plan }: { projectId: string; plan: GoalPlan }) {
+  // As one string, so the steps re-render only when one of their cards is done or undone.
+  const flags = useBoardSelect(projectId, (_shown, card) => planStepsDone(plan, card).map((x) => (x ? "1" : "0")).join(""));
+  const done = plan.cards.map((_, i) => flags[i] === "1");
+  return (
+    <div className="rounded-xl border border-border bg-surface px-4 py-3.5">
+      <ol data-testid="goal-plan-steps" aria-label={PLAN_COPY.steps} className="flex flex-col gap-2">
+        {plan.cards.map((step, i) => (
+          <li key={step.key} data-testid="goal-plan-step" data-done={done[i] ? "true" : undefined} className="flex gap-2.5 text-ui-base text-text">
+            <span
+              data-done={done[i] ? "true" : undefined}
+              className="goal-plan-step-num inline-flex size-5 shrink-0 items-center justify-center rounded-md font-mono text-ui-xs tabular-nums"
+            >
+              {i + 1}
+            </span>
+            <span className="min-w-0 break-words">{step.title}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/**
+ * The project's "Approve goal plans automatically" (UI v2: the goal drawer's last row): with it on,
+ * a new plan's cards are made and started without waiting for the owner.
+ */
+export function GoalAutoApproveRow({ projectId }: { projectId: string }) {
+  const [auto, setAuto] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void getGoalAutoApprove(projectId).then((v) => {
+      if (live) setAuto(v);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const toggle = useCallback(
+    async (on: boolean) => {
+      setAuto(on);
+      if (!(await setGoalAutoApprove(projectId, on))) setAuto(!on);
+    },
+    [projectId],
+  );
+  return (
+    <label data-testid="goal-plan-auto-row" className="flex items-center gap-4">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.75">
+        <span className="text-ui-base text-text">{PLAN_COPY.auto}</span>
+        <span className="text-ui-sm text-text-muted">{PLAN_COPY.autoTitle}</span>
+      </span>
+      <Switch
+        data-testid="goal-plan-auto"
+        aria-label={PLAN_COPY.auto}
+        checked={auto === true}
+        disabled={auto === null}
+        onCheckedChange={(on) => void toggle(on)}
+      />
+    </label>
   );
 }
 
