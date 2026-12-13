@@ -84,6 +84,11 @@ test("agent-account-api-key-sealed-test-replace-remove", async () => {
   await expect(section.getByTestId("agent-account-status")).toHaveAttribute("data-state", "needed");
   await expect(section.getByTestId("agent-account-status")).toContainText("Agent sign-in needed");
   await expect(section.getByTestId("agent-account-status")).toContainText("Settings › Agent account");
+  // What the Machines list shows for this machine (`GetHostHealth`, which clients ask each host for):
+  // the method and "Agent sign-in needed" with the fix, never the key.
+  const neededHealth = await rpcValue<{ agentAuth?: Record<string, unknown> }>(page, "GetHostHealth", {});
+  expect(neededHealth.agentAuth).toMatchObject({ method: "api-key", provider: "anthropic", state: "needed", fix: expect.stringContaining("Settings › Agent account") });
+  expect(JSON.stringify(neededHealth)).not.toContain(BAD_KEY);
 
   // Replace with a working key: Test passes, the status says which method the agents use.
   await key.getByTestId("agent-key-replace").click();
@@ -94,6 +99,12 @@ test("agent-account-api-key-sealed-test-replace-remove", async () => {
   await expect(key.getByTestId("agent-key-test")).toHaveText("The key works", { timeout: UI_MS });
   await expect(section.getByTestId("agent-account-status")).toHaveAttribute("data-state", "ready");
   await expect(section.getByTestId("agent-account-status")).toContainText("Agents use: API key (Anthropic API key)");
+  expect((await rpcValue<{ agentAuth?: Record<string, unknown> }>(page, "GetHostHealth", {})).agentAuth).toEqual({
+    method: "api-key",
+    provider: "anthropic",
+    state: "ready",
+    fix: null,
+  });
   expect(anthropic.seen).toEqual(["GET /v1/models?limit=1 other", "GET /v1/models?limit=1 good"]);
 
   // Never answered back, never stored in plain text.
@@ -162,5 +173,12 @@ test("agent-account-claude-sign-in-runs-the-cli-own-login", async () => {
     managed: false,
     subscriptionAllowed: true,
     subscriptionStatus: "ok",
+  });
+  // The Machines list's view of this machine: the Claude account, ready.
+  expect((await rpcValue<{ agentAuth?: Record<string, unknown> }>(page, "GetHostHealth", {})).agentAuth).toEqual({
+    method: "subscription",
+    provider: null,
+    state: "ready",
+    fix: null,
   });
 });
