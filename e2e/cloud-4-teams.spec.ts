@@ -13,9 +13,11 @@
 // - the host is told about projects the member was not given, or keeps admitting a declined
 //   invitee or a removed member;
 // - a manager who is not an owner gives permissions or projects they do not hold.
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { handle } from "../infra/auth-worker/src/app";
@@ -26,6 +28,7 @@ import { DIRECTORY_SCOPE, TYP } from "../infra/auth-worker/src/oidc";
 import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
 import { d1 } from "../infra/auth-worker/test/harness";
 
+const ROOT = join(import.meta.dirname, "..");
 const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const START_MS = Date.UTC(2026, 11, 13, 9, 0, 0);
@@ -197,4 +200,60 @@ test("cloud4-invite-consent-accept-granted-projects-only", async () => {
   // Removing bob: the host's next roster no longer admits him.
   expect((await ada.api(`/cloud/teams/${team.teamId}/members/${bob.id}`, "DELETE")).status).toBe(204);
   expect((await w.roster()).map((m) => m.accountId)).toEqual([ada.id]);
+});
+
+test("cloud4-invite-emails-limited-per-team-and-sender-not-per-address", async () => {
+  const w = (world = await startWorker());
+  const ada = w.account("ada@example.com");
+  const zed = w.account("zed@example.com");
+  const team = ((await (await ada.api("/cloud/teams", "POST", { name: "Spam" })).json()) as { team: { teamId: string } }).team.teamId;
+  // Making and withdrawing invites again and again: at most 5 emails to the address from this team.
+  for (let n = 0; n < 5; n++) {
+    const res = await ada.api(`/cloud/teams/${team}/invites`, "POST", { email: "dee@example.com", role: "viewer" });
+    expect(res.status).toBe(201);
+    const { invite } = (await res.json()) as { invite: Sent };
+    expect((await ada.api(`/cloud/teams/${team}/invites/${invite.inviteId}`, "DELETE")).status).toBe(204);
+  }
+  const refused = await ada.api(`/cloud/teams/${team}/invites`, "POST", { email: "dee@example.com", role: "viewer" });
+  expect(refused.status).toBe(429);
+  expect(((await refused.json()) as { error: string }).error).toBe("too_many_invite_emails");
+  expect(w.mail.filter((m) => m.to === "dee@example.com")).toHaveLength(5);
+  // A stranger's sends never block a real team: Zed's team still invites Dee.
+  const real = ((await (await zed.api("/cloud/teams", "POST", { name: "Real" })).json()) as { team: { teamId: string } }).team.teamId;
+  expect((await zed.api(`/cloud/teams/${real}/invites`, "POST", { email: "dee@example.com", role: "member" })).status).toBe(201);
+  expect(w.mail.filter((m) => m.to === "dee@example.com")).toHaveLength(6);
+});
+
+/**
+ * The review asked for these unit suites to run in the Test stage (the reviewer's sandbox could not):
+ * the Worker's teams suite and the host's account admission (team members, the roster governing the
+ * host's own account, before and after the roster loads).
+ */
+test("cloud4-unit-suites-teams-and-admission", async () => {
+  test.setTimeout(200_000);
+  const run = spawnSync(
+    join(ROOT, "node_modules", ".bin", "vp"),
+    ["test", "run", "infra/auth-worker/test/teams.test.ts", "packages/server/src/remote/account-admission.test.ts", "--reporter=verbose"],
+    { cwd: ROOT, encoding: "utf8", timeout: 170_000, env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" } },
+  );
+  // eslint-disable-next-line no-control-regex
+  const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
+  expect(run.status, out.slice(-4000)).toBe(0);
+  for (const name of [
+    "invites by email > invite → email with what access allows → the invitee sees the consent → accepts → member of the projects chosen only",
+    "invites by email > an invite is for its address only; declining leaves no membership",
+    "permissions, not roles > a manager gives only permissions they hold and changes only members who hold no more; a team keeps an owner",
+    "migration 0003: roles become permissions > each stored role becomes its preset's permissions; a pending invite by account keeps its account and hides its email",
+    "review round 1 > an existing member accepting another invite changes nothing: the only owner stays owner",
+    "review round 2 > making and withdrawing invites again and again does not send more invite emails than the daily limit",
+    "a team member's token admits it as a person, granted only its projects with its permissions",
+    "a member the roster dropped between reading the request and registering is not admitted",
+    "with a roster, the host's own account demoted to Viewer is admitted as a person with its grant only",
+    "with a roster, the host's own account removed from the team is refused",
+    "before the roster loads, the host's own account that a roster demoted stays a person with its grants",
+    "before the roster loads, the host's own account that a roster removed is refused (no fresh owner row)",
+  ]) {
+    expect(out, `unit test ran and passed: ${name}`).toContain(`✓ `);
+    expect(out.split("\n").some((line) => line.includes("✓") && line.includes(name)), `passed: ${name}`).toBe(true);
+  }
 });
