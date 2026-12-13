@@ -81,6 +81,8 @@ export const ICON_NAMES = [
   "retry",
   "undo",
   "discard",
+  "reply",
+  "mention",
   "download",
   "pull",
   "push",

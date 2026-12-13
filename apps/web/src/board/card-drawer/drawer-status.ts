@@ -10,10 +10,11 @@ import { BADGE_LAMP, badgeText } from "../badge-view";
  */
 
 /** The drawer's four tabs. */
-export const DRAWER_TABS = ["overview", "review", "tests", "activity"] as const;
+export const DRAWER_TABS = ["overview", "comments", "review", "tests", "activity"] as const;
 export type DrawerTab = (typeof DRAWER_TABS)[number];
 export const DRAWER_TAB_LABEL: Readonly<Record<DrawerTab, string>> = {
   overview: "Overview",
+  comments: "Comments",
   review: "Review",
   tests: "Tests",
   activity: "Activity",

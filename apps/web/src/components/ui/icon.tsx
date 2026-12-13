@@ -7,6 +7,7 @@ import type { Icon as PhosphorIcon, IconProps as PhosphorProps } from "@phosphor
 import { AlarmIcon } from "@phosphor-icons/react/Alarm";
 import { ArchiveIcon } from "@phosphor-icons/react/Archive";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/ArrowClockwise";
+import { ArrowBendUpLeftIcon } from "@phosphor-icons/react/ArrowBendUpLeft";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/ArrowCounterClockwise";
 import { ArrowDownIcon } from "@phosphor-icons/react/ArrowDown";
 import { ArrowElbowDownLeftIcon } from "@phosphor-icons/react/ArrowElbowDownLeft";
@@ -21,6 +22,7 @@ import { ArrowsClockwiseIcon } from "@phosphor-icons/react/ArrowsClockwise";
 import { ArrowsInIcon } from "@phosphor-icons/react/ArrowsIn";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
+import { AtIcon } from "@phosphor-icons/react/At";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
@@ -239,6 +241,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   retry: ArrowClockwiseIcon,
   undo: ArrowCounterClockwiseIcon,
   discard: ArrowUUpLeftIcon,
+  reply: ArrowBendUpLeftIcon,
+  mention: AtIcon,
   download: DownloadSimpleIcon,
   pull: ArrowLineDownIcon,
   push: ArrowLineUpIcon,

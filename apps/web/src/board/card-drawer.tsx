@@ -5,7 +5,7 @@ import { Meter } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
-import { mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
+import { addCardComment, mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
 import { useAgents } from "@/data/store";
 import { AgentRows } from "./card-drawer/agent-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
@@ -41,7 +41,9 @@ import { GoalDrawer } from "./goal-drawer";
 import { GoalLink } from "./parent-card";
 import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
-import type { CardMerge } from "@aftermath/contracts";
+import type { CardComment, CardMerge } from "@aftermath/contracts";
+import { useSignIn } from "@/settings/sign-in-section";
+import { CommentsSection } from "./card-drawer/comments-section";
 import { canMerge, MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 
 export interface CardDrawerProps {
@@ -62,7 +64,10 @@ const COPY = {
   noActivity: "Nothing yet",
   noActivityHint: "Runs and what agents do to the card show here.",
   tabs: "Card sections",
+  you: "You",
 } as const;
+
+const NO_COMMENTS: ReadonlyArray<CardComment> = [];
 
 /** A merge state's tone: merged is a success, a refusal or conflict says so, else its lamp's. */
 const mergeStatusTone = (merge: CardMerge): StatusTone => {
@@ -95,7 +100,7 @@ const useNow = (ticking: boolean): number => {
 /**
  * The card drawer (`card-drawer`): a sheet at the right of the board panel (UI 5). The header
  * holds the title, one status line with the one action for the card's state, and what went
- * wrong; under it four tabs (Overview · Review · Tests · Activity) scroll. It opens on the tab
+ * wrong; under it five tabs (Overview · Comments · Review · Tests · Activity) scroll. It opens on the tab
  * that explains the card's state, picked once as it opens (`openingTab`): a later state change
  * never switches tabs under the owner. Its state lives in `useCardDrawer`;
  * the parts under `card-drawer/` only draw it. Escape closes it; focus stays inside it while it is
@@ -105,6 +110,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const d = useCardDrawer({ projectId, cardId, onClose });
   const agents = useAgents();
   const accounts = useAccounts();
+  const signIn = useSignIn();
   const { detail, live, shown, worktree, actions } = d;
   const maxRounds = useBoardAutoRounds(projectId);
   const mergeAuto = useBoardMergeAuto(projectId);
@@ -146,6 +152,9 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const failed = testsCount(live?.badge, detail?.testReport);
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
+  const comments = detail?.comments ?? NO_COMMENTS;
+  const postComment = useCallback((body: string, parentId: string | null) => addCardComment(cardId, body, parentId), [cardId]);
+  const ownerName = signIn.state.name ?? signIn.state.email ?? COPY.you;
   // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
   const cardThreadId = live?.threadId ?? null;
   const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
@@ -201,15 +210,16 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="shrink-0 border-b border-border px-4 pb-3">
           <TabsList aria-label={COPY.tabs} className="w-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
-              const count = t === "review" ? findings : t === "tests" ? failed : 0;
+              const count = t === "review" ? findings : t === "tests" ? failed : t === "comments" ? comments.length : 0;
+              const tone = t === "tests" ? "danger" : t === "comments" ? "neutral" : reviewTone;
               return (
                 <TabsTrigger key={t} value={t} data-testid="drawer-tab" data-tab={t} className="px-2">
                   {DRAWER_TAB_LABEL[t]}
                   {count > 0 ? (
                     <span
                       data-testid="drawer-tab-count"
-                      data-tone={t === "tests" ? "danger" : reviewTone}
-                      className={cn("rounded-full px-1.5 text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
+                      data-tone={tone}
+                      className={cn("rounded-full px-1.5 text-ui-xs tabular-nums", COUNT_TONE_CLASS[tone])}
                     >
                       {count}
                     </span>
@@ -302,6 +312,12 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             ) : null}
 
             {detail !== null ? <ProgressSection progress={detail.progress} /> : null}
+          </TabsContent>
+
+          <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="min-h-full data-[state=inactive]:hidden">
+            {live !== undefined ? (
+              <CommentsSection post={postComment} agent={live.agent} comments={comments} ownerName={ownerName} onDetail={d.takeDetail} />
+            ) : null}
           </TabsContent>
 
           <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
