@@ -185,6 +185,8 @@ export const ICON_NAMES = [
   "notifications",
   "skills",
   "plugins",
+  "switchWorkspace",
+  "organization",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

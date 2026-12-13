@@ -198,8 +198,8 @@
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
   /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
-  --workspace-tile-from: #4a4a4a;
-  --workspace-tile-to: #0a0a0a;
+  --workspace-tile-from: #3b3e45;
+  --workspace-tile-to: #141518;
   --workspace-tile-fg: #ffffff;
   /* Account avatars: calm fills, readable under white initials in both schemes. */
   --avatar-1: #3f9d5b;
