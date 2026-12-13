@@ -196,10 +196,23 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           if (still === undefined) return { refused: "removed" as const };
           member = still;
         }
-        const kind = member === undefined || member.projects === null ? "owner" : "person";
+        // Cloud 4: the host's own account once a team roster governed it (`team_member = 1`), admitted
+        // while no roster is loaded yet (the first heartbeat after a start or a wake): the access
+        // table the last roster left is the authority. Its live row is used as it is (its kind, its
+        // grants); a revoked one (removed from the team) admits nobody; never a fresh owner row.
+        const governed =
+          member === undefined
+            ? (yield* sql<{ id: string; kind: "owner" | "person"; revokedAt: string | null }>`
+                SELECT id, kind, revoked_at AS revokedAt FROM remote_accounts
+                WHERE google_sub = ${account.sub} AND team_member = 1 ORDER BY revoked_at IS NULL DESC LIMIT 1`)[0]
+            : undefined;
+        if (governed !== undefined && governed.revokedAt !== null) return { refused: "removed" as const };
+        const kind = governed?.kind ?? (member === undefined || member.projects === null ? "owner" : "person");
         // A team member's account is found whatever kind it had (its kind follows the roster).
         const live =
-          member === undefined
+          governed !== undefined
+            ? [{ id: governed.id }]
+            : member === undefined
             ? yield* sql<{ id: string }>`SELECT id FROM remote_accounts
                 WHERE google_sub = ${account.sub} AND kind = 'owner' AND team_member = 0 AND revoked_at IS NULL LIMIT 1`
             : yield* sql<{ id: string }>`SELECT id FROM remote_accounts
@@ -243,7 +256,7 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           push = { hostPushKexPub: kex.pub, hostNonce };
         }
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
-          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind, verification: request.claim === undefined ? (member === undefined ? "account" : "team") : "claim", account: live[0] === undefined ? "new" : "existing", grants: kind === "owner" ? null : (member?.projects ?? []), deviceKind: kindOf(request) })})`;
+          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind, verification: request.claim === undefined ? (member === undefined && governed === undefined ? "account" : "team") : "claim", account: live[0] === undefined ? "new" : "existing", grants: kind === "owner" ? null : governed !== undefined ? "kept" : (member?.projects ?? []), deviceKind: kindOf(request) })})`;
         return { refused: undefined, deviceId, push, kind };
       }).pipe((effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect))),
     );

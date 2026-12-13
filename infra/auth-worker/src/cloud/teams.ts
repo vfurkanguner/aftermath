@@ -48,25 +48,36 @@ export const PROJECTS_PER_GRANT = 100;
 export const INVITE_SENDS_MAX = 5;
 export const RESEND_GAP_S = 60;
 /**
- * Invite emails, however they come about (new invites, resends, invites withdrawn and made again):
- * at most this many to one address, and from one team, per `INVITE_EMAIL_WINDOW_S`. Every email
- * sent is counted in `team_invite_emails`, which a withdrawal does not touch.
+ * Invite emails, however they come about (new invites, resends, invites withdrawn and made again),
+ * per `INVITE_EMAIL_WINDOW_S`: to one address, at most `INVITE_EMAILS_PER_ADDRESS` from one team
+ * and as many from one sending account (whatever teams it makes); from one team at most
+ * `INVITE_EMAILS_PER_TEAM`; from one account at most `INVITE_EMAILS_PER_SENDER`. Every email sent is
+ * counted in `team_invite_emails`, which a withdrawal does not touch. The address limit is never
+ * global: a stranger's invites to an address cannot block a real team's.
  */
 export const INVITE_EMAILS_PER_ADDRESS = 5;
 export const INVITE_EMAILS_PER_TEAM = 50;
+export const INVITE_EMAILS_PER_SENDER = 100;
 export const INVITE_EMAIL_WINDOW_S = 24 * 60 * 60;
 
-/** True when one more invite email to `email` from `teamId` stays within the limits. */
-const mayEmail = async (db: D1Database, teamId: string, email: string, nowS: number): Promise<boolean> => {
+/** True when one more invite email to `email` from `teamId`, sent by `sender`, stays within the limits. */
+const mayEmail = async (db: D1Database, teamId: string, sender: string, email: string, nowS: number): Promise<boolean> => {
   const since = nowS - INVITE_EMAIL_WINDOW_S;
   const counts = await db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM team_invite_emails WHERE email = ? AND sent_at > ?) AS address,
-              (SELECT COUNT(*) FROM team_invite_emails WHERE team_id = ? AND sent_at > ?) AS team`,
+      `SELECT (SELECT COUNT(*) FROM team_invite_emails WHERE email = ? AND team_id = ? AND sent_at > ?) AS teamAddress,
+              (SELECT COUNT(*) FROM team_invite_emails WHERE email = ? AND sent_by = ? AND sent_at > ?) AS senderAddress,
+              (SELECT COUNT(*) FROM team_invite_emails WHERE team_id = ? AND sent_at > ?) AS team,
+              (SELECT COUNT(*) FROM team_invite_emails WHERE sent_by = ? AND sent_at > ?) AS sender`,
     )
-    .bind(email, since, teamId, since)
-    .first<{ address: number; team: number }>();
-  return (counts?.address ?? 0) < INVITE_EMAILS_PER_ADDRESS && (counts?.team ?? 0) < INVITE_EMAILS_PER_TEAM;
+    .bind(email, teamId, since, email, sender, since, teamId, since, sender, since)
+    .first<{ teamAddress: number; senderAddress: number; team: number; sender: number }>();
+  return (
+    (counts?.teamAddress ?? 0) < INVITE_EMAILS_PER_ADDRESS &&
+    (counts?.senderAddress ?? 0) < INVITE_EMAILS_PER_ADDRESS &&
+    (counts?.team ?? 0) < INVITE_EMAILS_PER_TEAM &&
+    (counts?.sender ?? 0) < INVITE_EMAILS_PER_SENDER
+  );
 };
 
 const tooManyEmails = (): Response =>
@@ -329,7 +340,7 @@ export const createTeam = async (ctx: Ctx): Promise<Response> => {
 };
 
 /** Sends (or sends again) an invite's email. False when email is not set up or it failed. */
-const sendInvite = async (ctx: Ctx, row: InviteRow): Promise<boolean> => {
+const sendInvite = async (ctx: Ctx, row: InviteRow, sentBy: string): Promise<boolean> => {
   if (!offered(ctx.env, "email") || row.by_email !== 1) return false;
   const team = await ctx.env.DB.prepare("SELECT name FROM teams WHERE id = ?").bind(row.team_id).first<{ name: string }>();
   const inviter = await ctx.env.DB.prepare("SELECT email FROM accounts WHERE id = ?").bind(row.invited_by).first<{ email: string | null }>();
@@ -351,7 +362,7 @@ const sendInvite = async (ctx: Ctx, row: InviteRow): Promise<boolean> => {
   }
   await ctx.env.DB.batch([
     ctx.env.DB.prepare("UPDATE team_invites SET sent_at = ?, sends = sends + 1 WHERE id = ?").bind(ctx.nowS, row.id),
-    ctx.env.DB.prepare("INSERT INTO team_invite_emails (team_id, email, sent_at) VALUES (?, ?, ?)").bind(row.team_id, row.email, ctx.nowS),
+    ctx.env.DB.prepare("INSERT INTO team_invite_emails (team_id, email, sent_by, sent_at) VALUES (?, ?, ?, ?)").bind(row.team_id, row.email, sentBy, ctx.nowS),
   ]);
   return true;
 };
@@ -382,7 +393,7 @@ const createInvite = async (ctx: Ctx, teamId: string): Promise<Response> => {
   const pending = await db.prepare("SELECT id FROM team_invites WHERE team_id = ? AND email = ? AND status = 'pending' AND by_email = 1").bind(teamId, email).first<{ id: string }>();
   if (pending === null && (await memberCount(db, teamId)) >= MEMBERS_PER_TEAM) return json(409, { error: "too_many_members" });
   // A new invite sends an email: refused before anything is written once the limits are reached.
-  if (pending === null && offered(ctx.env, "email") && !(await mayEmail(db, teamId, email, ctx.nowS))) return tooManyEmails();
+  if (pending === null && offered(ctx.env, "email") && !(await mayEmail(db, teamId, auth.sub, email, ctx.nowS))) return tooManyEmails();
   const id = pending?.id ?? `i-${randomToken(12)}`;
   if (pending === null) {
     await db
@@ -397,7 +408,7 @@ const createInvite = async (ctx: Ctx, teamId: string): Promise<Response> => {
     await db.prepare("UPDATE team_invites SET permissions = ?, projects_json = ?, invited_by = ? WHERE id = ?").bind(encodePermissions(permissions), JSON.stringify(projects), auth.sub, id).run();
   }
   const row = (await inviteById(db, id))!;
-  const sent = pending === null ? await sendInvite(ctx, row) : false;
+  const sent = pending === null ? await sendInvite(ctx, row, auth.sub) : false;
   return json(pending === null ? 201 : 200, { invite: sentView((await inviteById(db, id))!), sent });
 };
 
@@ -415,9 +426,9 @@ const inviteAction = async (ctx: Ctx, teamId: string, inviteId: string, resend: 
   }
   if (row.by_email !== 1) return badRequest("an invite by account id has no email to resend");
   if (row.sends >= INVITE_SENDS_MAX || (row.sent_at !== null && ctx.nowS - row.sent_at < RESEND_GAP_S)) return json(429, { error: "too_many_sends" });
-  if (!(await mayEmail(db, teamId, row.email, ctx.nowS))) return tooManyEmails();
+  if (!(await mayEmail(db, teamId, auth.sub, row.email, ctx.nowS))) return tooManyEmails();
   if (!offered(ctx.env, "email")) return json(503, { error: "email_not_set_up" });
-  const sent = await sendInvite(ctx, row);
+  const sent = await sendInvite(ctx, row, auth.sub);
   if (!sent) return json(502, { error: "email_not_sent" });
   return json(200, { invite: sentView((await inviteById(db, inviteId))!), sent });
 };

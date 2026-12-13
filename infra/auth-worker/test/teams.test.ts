@@ -290,9 +290,13 @@ describe("review round 2", () => {
     }
     expect((await t.invite(t.ada, { email: "victim@example.com", role: "viewer" })).status).toBe(429);
     expect(t.w.mail.filter((m) => m.to === "victim@example.com")).toHaveLength(INVITE_EMAILS_PER_ADDRESS);
-    // Another team does not get around it either: the limit is the address's.
+    // Another team of the same sender does not get around it: the limit is also the sender's.
     const other = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Other" })).json()) as { team: { teamId: string } }).team.teamId;
     expect((await t.api(t.ada, `/cloud/teams/${other}/invites`, "POST", { email: "victim@example.com", role: "viewer" })).status).toBe(429);
+    // A stranger's sends never block a real team: someone else's team still invites the address.
+    const zed = await t.signIn("g-zed", "zed@example.com");
+    const real = ((await (await t.api(zed, "/cloud/teams", "POST", { name: "Real team" })).json()) as { team: { teamId: string } }).team.teamId;
+    expect((await t.api(zed, `/cloud/teams/${real}/invites`, "POST", { email: "victim@example.com", role: "viewer" })).status).toBe(201);
     // A day later it is allowed again.
     t.w.advance(INVITE_EMAIL_WINDOW_S + 1);
     expect((await t.invite(t.ada, { email: "victim@example.com", role: "viewer" })).status).toBe(201);
