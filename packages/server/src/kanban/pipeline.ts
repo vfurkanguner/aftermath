@@ -292,6 +292,21 @@ export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): Revi
   return introduced.length === 0 ? null : { report: { ...last.report, findings: introduced }, sinceHead };
 };
 
+/**
+ * The verdict a review's `previous` checks number, among the card's earlier verdicts (newest
+ * first): the newest one that is not a reuse of the same verdict. A review skipped on unchanged
+ * content (`unchangedReviewWrite`) stores the reused verdict's report and thread verbatim, so a
+ * verdict on the same review thread, or with the same report, is that verdict again: the anchor
+ * lies before it. Null: none.
+ */
+export const anchorVerdictOf = (
+  shown: { readonly threadId: string | null; readonly report: ReviewReport },
+  earlier: ReadonlyArray<LastVerdict>,
+): LastVerdict | null => {
+  const same = JSON.stringify(shown.report);
+  return earlier.find((v) => !((shown.threadId !== null && v.threadId === shown.threadId) || JSON.stringify(v.report) === same)) ?? null;
+};
+
 /** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
 export const priorFindingsOf = (anchor: ReviewAnchor | null): ReadonlyArray<ReviewFinding> => anchor?.report.findings ?? [];
 
