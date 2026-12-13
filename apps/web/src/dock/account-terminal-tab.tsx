@@ -2,6 +2,7 @@ import { accountLabel, type DockPanelParams, decodeDockPanelParams } from "@afte
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useAccounts } from "@/data/accounts";
 import { useTerminalExited } from "@/terminal/terminal-client";
+import { StatusGlyph } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
 
 const TITLE_FALLBACK = "Account";
@@ -23,6 +24,7 @@ export function AccountTerminalTab({ api, params }: IDockviewPanelHeaderProps<Do
     <DockTab
       api={api}
       icon="key"
+      showIcon
       title={title}
       attrs={{
         "data-kind": "account-terminal",
@@ -31,10 +33,7 @@ export function AccountTerminalTab({ api, params }: IDockviewPanelHeaderProps<Do
       }}
       leading={
         exited ? (
-          <span
-            data-testid="dock-tab-exited"
-            className="size-1.5 shrink-0 rounded-full bg-text-muted opacity-60"
-          />
+          <StatusGlyph state="idle" data-testid="dock-tab-exited" label="The shell exited" />
         ) : null
       }
     />
