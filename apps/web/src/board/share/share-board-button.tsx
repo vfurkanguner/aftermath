@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useProject } from "@/data/store";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardDialog } from "./share-board-dialog";
 import type { Workspace } from "./share-plan";
@@ -13,9 +12,9 @@ import type { Workspace } from "./share-plan";
 
 const WORKSPACES: readonly Workspace[] = [{ kind: "personal" }];
 
-export function ShareBoardButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
-  const project = useProject(projectId);
+// `projectId` is kept for the sharing call that comes with the cloud board.
+export function ShareBoardButton({ signal }: { projectId: string; signal: OpenSignal }) {
   const [open, setOpen] = useState(false);
   useOpenSignal(signal, () => setOpen(true));
-  return <ShareBoardDialog open={open} onOpenChange={setOpen} boardName={project?.name ?? "Board"} workspaces={WORKSPACES} />;
+  return <ShareBoardDialog open={open} onOpenChange={setOpen} workspaces={WORKSPACES} />;
 }

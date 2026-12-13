@@ -77,7 +77,7 @@ describe("where the board lives", () => {
 
 describe("finishPlan", () => {
   it("trims a new organization's name and turns open-to-org off for Personal", () => {
-    const base = { invites: [], openToOrg: true, agentPickup: "own", mergeApprovers: "admins" } as const;
+    const base = { invites: [], openToOrg: true, agentPickup: "assigned", mergeApprovers: "owner" } as const;
     expect(finishPlan({ ...base, where: { kind: "new", name: " Initech " } })).toMatchObject({ where: { kind: "new", name: "Initech" }, openToOrg: true });
     expect(finishPlan({ ...base, where: { kind: "personal" } }).openToOrg).toBe(false);
   });

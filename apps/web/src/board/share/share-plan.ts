@@ -32,23 +32,15 @@ export const ROLE_COPY: Readonly<Record<InviteRole | "owner", { readonly label: 
   viewer: { label: "Viewer", meaning: "Reads the board, its cards and their results" },
 };
 
-export const AGENT_PICKUP = ["any", "own", "none"] as const;
+/** Which cards an agent may start on its own: those assigned to its owner, or any card in To do. */
+export const AGENT_PICKUP = ["assigned", "any"] as const;
 export type AgentPickup = (typeof AGENT_PICKUP)[number];
+export const AGENT_PICKUP_LABEL: Readonly<Record<AgentPickup, string>> = { assigned: "Only assigned", any: "Any in To do" };
 
-export const AGENT_PICKUP_COPY: Readonly<Record<AgentPickup, { readonly label: string; readonly meaning: string }>> = {
-  any: { label: "Any card in To do", meaning: "Each person's agents pull the next free card" },
-  own: { label: "Only their owner's cards", meaning: "An agent starts cards assigned to the person it works for" },
-  none: { label: "Nothing on their own", meaning: "Every card is started by hand" },
-};
-
-export const MERGE_APPROVERS = ["admins", "owner", "anyone"] as const;
+/** Who approves before a card is merged: the card's owner, or any member. */
+export const MERGE_APPROVERS = ["owner", "anyone"] as const;
 export type MergeApprovers = (typeof MERGE_APPROVERS)[number];
-
-export const MERGE_APPROVERS_COPY: Readonly<Record<MergeApprovers, { readonly label: string; readonly meaning: string }>> = {
-  admins: { label: "Owners and admins", meaning: "A card waits in Merge until an owner or admin approves it" },
-  owner: { label: "The card's owner", meaning: "Whoever owns the card approves its merge" },
-  anyone: { label: "Any member", meaning: "Anyone who can start agents may approve" },
-};
+export const MERGE_APPROVERS_LABEL: Readonly<Record<MergeApprovers, string>> = { owner: "Card owner", anyone: "Any member" };
 
 export interface ShareInvite {
   readonly email: string;
@@ -66,8 +58,18 @@ export interface SharePlan {
 }
 
 /** What moves to the cloud with the board, and what stays on each machine. */
-export const MOVES: readonly string[] = ["Cards, goals and their order", "Comments, reviews and test results", "The board's settings"];
-export const STAYS: readonly string[] = ["Chats and their history", "Worktrees and code", "Agent accounts and keys"];
+export const MOVES = [
+  { icon: "board", text: "Cards and goals" },
+  { icon: "accounts", text: "Who owns each card" },
+  { icon: "external", text: "Jira and Linear links" },
+  { icon: "history", text: "Card activity" },
+] as const;
+export const STAYS = [
+  { icon: "chat", text: "Chats" },
+  { icon: "worktree", text: "Worktrees and code" },
+  { icon: "key", text: "Your accounts and keys" },
+  { icon: "terminal", text: "Terminal sessions" },
+] as const;
 
 /** Same limit as the auth Worker's `validName`. */
 export const ORG_NAME_MAX = 100;
