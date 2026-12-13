@@ -42,11 +42,15 @@ const fakeHost = async (contentType: string): Promise<number> => {
   return (server.address() as AddressInfo).port;
 };
 
-/** The link as the copy uses it: held, online, signing (nothing to sign here), dialing the host. */
+/**
+ * The link as the copy uses it: held, online, signing (nothing to sign here), its verified sockets
+ * dialing the host. Its pooled agent never hands out a socket: the window's proxied sockets hold the
+ * small pool (or a pooled socket is one the host dropped), and the copy must not wait on it.
+ */
 const linkTo = (port: number): HostLink => {
-  class LocalAgent extends Agent {
+  class FullPool extends Agent {
     override createConnection() {
-      return connect(port, "127.0.0.1");
+      return undefined as never;
     }
   }
   return {
@@ -55,7 +59,8 @@ const linkTo = (port: number): HostLink => {
     acquire: () => () => undefined,
     settled: async () => "online",
     signedHeaders: () => ({}),
-    agent: new LocalAgent(),
+    verifiedSocket: async () => ({ socket: connect(port, "127.0.0.1"), route: { kind: "lan", address: "127.0.0.1", port } }),
+    agent: new FullPool(),
   } as unknown as HostLink;
 };
 

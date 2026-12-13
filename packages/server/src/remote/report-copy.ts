@@ -1,4 +1,5 @@
 import { createWriteStream, type WriteStream } from "node:fs";
+import type { Duplex } from "node:stream";
 import { type IncomingMessage, request as httpRequest } from "node:http";
 import {
   NotFound,
@@ -80,7 +81,22 @@ const fetchInto = (link: HostLink, target: string, file: string): Promise<boolea
       }
     };
     const deadline = setTimeout(() => finish(false), REMOTE_TEST_REPORT_COPY_TIMEOUT_MS);
-    const req = httpRequest({ method: "GET", path: target, headers: link.signedHeaders("GET", target), agent: link.agent, host: "remote" });
+    // Its own verified (Noise) connection, closed after this one answer: never the link's small
+    // keep-alive pool, where a copy waited behind the window's proxied sockets (or a pooled socket
+    // the host had dropped) and never got an answer.
+    const req = httpRequest({
+      method: "GET",
+      path: target,
+      headers: { ...link.signedHeaders("GET", target), connection: "close" },
+      host: "remote",
+      createConnection: ((_options: unknown, ready: (err: Error | null, socket?: Duplex) => void) => {
+        link.verifiedSocket().then(
+          ({ socket }) => ready(null, socket),
+          (e: unknown) => ready(e instanceof Error ? e : new Error(String(e))),
+        );
+        return undefined;
+      }) as never,
+    });
     req.once("error", () => finish(false));
     req.once("response", (res: IncomingMessage) => {
       const type = (res.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
