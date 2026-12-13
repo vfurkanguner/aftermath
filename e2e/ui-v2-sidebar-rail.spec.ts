@@ -122,10 +122,13 @@ test("rail-v2-bell", async () => {
     await bell.click();
     const pop = page.getByTestId("rail-needs-you-popover");
     await expect(pop).toBeVisible({ timeout: UI_MS });
-    // Upward: the popover ends above the bell.
+    // Beside the rail, bottom-aligned with the bell, so it grows upward from it.
     const popBox = (await pop.boundingBox())!;
     const bellBox = (await bell.boundingBox())!;
-    expect(popBox.y + popBox.height).toBeLessThanOrEqual(bellBox.y + 1);
+    const railBox = (await page.getByTestId("rail").boundingBox())!;
+    expect(popBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
+    expect(Math.abs(popBox.y + popBox.height - (bellBox.y + bellBox.height))).toBeLessThanOrEqual(8);
+    expect(popBox.y).toBeLessThan(bellBox.y);
     await screenshot(page, "rail-v2-bell", "popover");
     await pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`).click();
     await expect(pop).toBeHidden({ timeout: UI_MS });

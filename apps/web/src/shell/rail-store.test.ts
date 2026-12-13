@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { projectMonogram, railProjectOf, visibleProjects } from "./rail-store";
+import { projectMonograms, railProjectOf, visibleProjects } from "./rail-store";
 
 const p = (id: string) => ({ project: { id } });
 
@@ -19,12 +19,10 @@ describe("rail pick", () => {
   });
 });
 
-describe("projectMonogram", () => {
-  it("takes the first letters of two words, or two letters of one", () => {
-    expect(projectMonogram("aftermath-web")).toBe("AW");
-    expect(projectMonogram("posely backend")).toBe("PB");
-    expect(projectMonogram("posely")).toBe("PO");
-    expect(projectMonogram("x")).toBe("X");
-    expect(projectMonogram("--")).toBe("?");
+describe("projectMonograms", () => {
+  it("one lowercase letter each, a later word's letter when the first is taken", () => {
+    expect(projectMonograms(["aftermath", "posely-backend", "aftermath-web"])).toEqual(["a", "p", "w"]);
+    expect(projectMonograms(["Comet", "comet"])).toEqual(["c", "c"]);
+    expect(projectMonograms(["--"])).toEqual(["?"]);
   });
 });

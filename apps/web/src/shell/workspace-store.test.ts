@@ -25,9 +25,9 @@ const p = (id: string) => ({ project: { id } });
 afterEach(() => resetWorkspaceStateForTests());
 
 describe("workspaces", () => {
-  it("Personal is always there and first", () => {
+  it("Personal is always there, after the organizations", () => {
     expect(workspacesOf(EMPTY_WORKSPACE_STATE)).toEqual([PERSONAL_WORKSPACE]);
-    expect(workspacesOf(withAcme).map((w) => w.name)).toEqual(["Personal", "Acme"]);
+    expect(workspacesOf(withAcme).map((w) => w.name)).toEqual(["Acme", "Personal"]);
     expect(PERSONAL_WORKSPACE.organization).toBe(false);
   });
 
@@ -53,11 +53,10 @@ describe("workspaces", () => {
     const counts = boardCounts(withAcme, ["a", "b", "c"]);
     expect(counts.get("personal")).toBe(2);
     expect(counts.get("acme")).toBe(1);
-    expect(workspaceDetail(PERSONAL_WORKSPACE, 2)).toBe("2 local boards · only you");
-    expect(workspaceDetail(PERSONAL_WORKSPACE, 1)).toBe("1 local board · only you");
-    expect(workspaceDetail(acme, 0)).toBe("No shared boards yet");
-    expect(workspaceDetail(acme, 1)).toBe("1 shared board");
-    expect(workspaceDetail(acme, 3)).toBe("3 shared boards");
+    expect(workspaceDetail(PERSONAL_WORKSPACE, 2)).toBe("Only you · local boards");
+    expect(workspaceDetail(acme, 0)).toBe("1 member · no shared boards");
+    expect(workspaceDetail(acme, 1)).toBe("1 member · 1 shared board");
+    expect(workspaceDetail({ ...acme, members: 5 }, 2)).toBe("5 members · 2 shared boards");
   });
 
   it("Add project from an organization says the board is local", () => {
@@ -76,7 +75,8 @@ describe("parseWorkspaceState", () => {
   it("keeps valid organizations and drops bad rows, duplicates and dangling boards", () => {
     const raw = JSON.stringify({
       organizations: [
-        { id: "acme", name: " Acme " },
+        { id: "acme", name: " Acme ", members: 5 },
+        { id: "globex", name: "Globex", members: -1 },
         { id: "acme", name: "Dup" },
         { id: "personal", name: "Fake" },
         { id: "x", name: "" },
@@ -86,7 +86,10 @@ describe("parseWorkspaceState", () => {
       boards: { b: "acme", c: "gone", d: 3 },
     });
     expect(parseWorkspaceState(raw)).toEqual({
-      organizations: [{ id: "acme", name: "Acme", organization: true }],
+      organizations: [
+        { id: "acme", name: "Acme", organization: true, members: 5 },
+        { id: "globex", name: "Globex", organization: true },
+      ],
       current: "acme",
       boards: { b: "acme" },
     });

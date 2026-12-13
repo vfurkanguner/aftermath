@@ -2,11 +2,11 @@ import { useCallback, useSyncExternalStore } from "react";
 
 /*
  * Workspaces: Personal and organizations (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md,
- * Goal 5; artboard current-V2HomeWorkspaces). The rail's workspace tile shows the current
- * workspace and its menu switches between them.
+ * Goal 5; design docs/design/ui-v2/V2HomeWorkspaces.dc.html → Sidebar.dc.html). The rail's workspace
+ * tile shows the current workspace and its menu switches between them.
  *
- * - Personal is always there and always first. A local board (every project added on this Mac)
- *   lives in Personal: only you see it.
+ * - Personal is always there, listed after the organizations. A local board (every project added
+ *   on this Mac) lives in Personal: only you see it.
  * - An organization (Acme) holds the boards shared into it. Creating one ("Create an
  *   organization") and moving a board in ("Share board") are their own cards of the goal; they call
  *   `addOrganization` and `moveBoardToWorkspace` here.
@@ -21,6 +21,8 @@ export interface Workspace {
   readonly name: string;
   /** An organization's workspace (shared boards, members); Personal is not one. */
   readonly organization: boolean;
+  /** An organization's member count, you included (Settings › Organization keeps it). */
+  readonly members?: number;
 }
 
 export const PERSONAL_WORKSPACE: Workspace = { id: "personal", name: "Personal", organization: false };
@@ -38,8 +40,8 @@ export const EMPTY_WORKSPACE_STATE: WorkspaceState = { organizations: [], curren
 
 const STORAGE_KEY = "aftermath.workspaces";
 
-/** Every workspace: Personal first, then the organizations. */
-export const workspacesOf = (state: WorkspaceState): readonly Workspace[] => [PERSONAL_WORKSPACE, ...state.organizations];
+/** Every workspace, as the menu lists them (design: Sidebar.dc.html): the organizations, then Personal. */
+export const workspacesOf = (state: WorkspaceState): readonly Workspace[] => [...state.organizations, PERSONAL_WORKSPACE];
 
 /** The current workspace; an id that names no workspace is Personal. */
 export const currentWorkspaceOf = (state: WorkspaceState): Workspace =>
@@ -68,18 +70,23 @@ export const boardCounts = (state: WorkspaceState, projectIds: readonly string[]
   return counts;
 };
 
-/** The menu's second line for a workspace. */
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The menu's second line for a workspace (design copy): "Only you · local boards" for Personal,
+ * "5 members · 2 shared boards" for an organization.
+ */
 export const workspaceDetail = (workspace: Workspace, boards: number): string => {
-  if (!workspace.organization) return boards === 1 ? "1 local board · only you" : `${boards} local boards · only you`;
-  if (boards === 0) return "No shared boards yet";
-  return boards === 1 ? "1 shared board" : `${boards} shared boards`;
+  if (!workspace.organization) return "Only you · local boards";
+  const shared = boards === 0 ? "no shared boards" : plural(boards, "shared board", "shared boards");
+  return `${plural(Math.max(1, workspace.members ?? 1), "member", "members")} · ${shared}`;
 };
 
 /** Add project's tooltip: from an organization it says the new board is a local one, in Personal. */
 export const addProjectHint = (inOrganization: boolean): string =>
   inOrganization ? "Add project (a local board, in Personal)" : "Add project";
 
-const isRecord =(v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Reads a stored state; anything malformed is dropped rather than trusted. */
 export const parseWorkspaceState = (raw: string | null): WorkspaceState => {
@@ -98,7 +105,8 @@ export const parseWorkspaceState = (raw: string | null): WorkspaceState => {
       const name = o.name.trim();
       if (o.id === "" || o.id === PERSONAL_WORKSPACE.id || name === "") continue;
       if (organizations.some((x) => x.id === o.id)) continue;
-      organizations.push({ id: o.id, name, organization: true });
+      const members = typeof o.members === "number" && Number.isInteger(o.members) && o.members > 0 ? o.members : undefined;
+      organizations.push(members === undefined ? { id: o.id, name, organization: true } : { id: o.id, name, organization: true, members });
     }
   }
   const known = new Set(organizations.map((o) => o.id));

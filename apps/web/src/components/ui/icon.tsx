@@ -62,9 +62,9 @@ import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { BellIcon } from "@phosphor-icons/react/Bell";
-import { MagicWandIcon } from "@phosphor-icons/react/MagicWand";
+import { BuildingsIcon } from "@phosphor-icons/react/Buildings";
+import { CaretUpDownIcon } from "@phosphor-icons/react/CaretUpDown";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
-import { SquaresFourIcon } from "@phosphor-icons/react/SquaresFour";
 import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
 import { EraserIcon } from "@phosphor-icons/react/Eraser";
@@ -341,10 +341,12 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   model: CpuIcon,
   activity: PulseIcon,
   quota: GaugeIcon,
-  allProjects: SquaresFourIcon,
+  allProjects: TrayIcon,
   notifications: BellIcon,
-  skills: MagicWandIcon,
+  skills: LightningIcon,
   plugins: PuzzlePieceIcon,
+  switchWorkspace: CaretUpDownIcon,
+  organization: BuildingsIcon,
 };
 
 /**

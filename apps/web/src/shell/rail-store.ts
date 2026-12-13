@@ -61,12 +61,19 @@ export const visibleProjects = <P extends { readonly project: { readonly id: str
   return pick === null ? projects : projects.filter((p) => p.project.id === pick);
 };
 
-/** A project tile's mark: up to two letters of its name ("aftermath-web" → "AW", "posely" → "PO"). */
-export const projectMonogram = (name: string): string => {
-  const words = name
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length > 0);
-  if (words.length === 0) return "?";
-  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
-  return (words[0]![0]! + words[1]![0]!).toUpperCase();
+const wordsOf = (name: string): string[] => name.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 0);
+
+/**
+ * Each project tile's mark (design: `Sidebar.dc.html`): one lowercase letter, the first of its
+ * name. When an earlier tile already shows that letter, the first letter of a later word that is
+ * still free ("aftermath", "aftermath-web" → "a", "w"); else the first letter anyway.
+ */
+export const projectMonograms = (names: readonly string[]): string[] => {
+  const used = new Set<string>();
+  return names.map((name) => {
+    const letters = wordsOf(name).map((w) => w[0]!.toLowerCase());
+    const mark = letters.find((l) => !used.has(l)) ?? letters[0] ?? "?";
+    used.add(mark);
+    return mark;
+  });
 };
