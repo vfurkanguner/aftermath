@@ -52,7 +52,8 @@ export function BreakdownList({
           const body = (
             <>
               <div className="flex items-baseline gap-3 text-ui-base">
-                <span className="min-w-0 flex-1 truncate text-text">
+                {/* Its full text on hover: a narrow window truncates it (UI audit: truncated-no-name). */}
+                <span className="min-w-0 flex-1 truncate text-text" title={r.sub !== undefined ? `${r.label} ${r.sub}` : r.label}>
                   {r.label}
                   {r.sub !== undefined ? <span className="ml-2 text-text-muted">{r.sub}</span> : null}
                 </span>
