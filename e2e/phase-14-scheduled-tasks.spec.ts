@@ -112,9 +112,9 @@ type ThreadFlags = { unattended: number; scheduled_task_id: string | null; sandb
 const threadFlags = (dataDir: string, threadId: string): ThreadFlags | undefined =>
   query<ThreadFlags>(dataDir, "SELECT unattended, scheduled_task_id, sandbox FROM threads WHERE id = ?", threadId)[0];
 
-/** UI 1: the sidebar's one Scheduled entry (under Usage) opens the dock panel of every project's tasks. */
+/** UI 1: the one Scheduled entry, in the rail since Sidebar rail v2, opens the dock panel of every project's tasks. */
 const openScheduledPanel = async (page: Page) => {
-  await page.getByTestId("open-scheduled").click();
+  await page.getByTestId("rail").getByTestId("open-scheduled").click();
   await expect(page.getByTestId("scheduled-panel")).toBeVisible({ timeout: UI_MS });
 };
 

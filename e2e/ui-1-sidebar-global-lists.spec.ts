@@ -10,7 +10,7 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  * UI 1 (owner request 2026-12-08): Scheduled tasks and From terminal are one entry each in the
  * sidebar's global section, right under Usage, instead of a row under every project. Each opens a
  * dock panel that groups by project inside. On the real built app (scripted agent), two projects.
- *  - ui1-scheduled-global-entry: Scheduled and From terminal sit right after Usage, and no project
+ *  - ui1-scheduled-global-entry: From terminal sits in the panel, Scheduled in the rail, and no project
  *    group holds them any more; New task asks for the project; the panel shows one collapsible
  *    section per project holding only its tasks; the sidebar counts the tasks with a next run (not
  *    a by-hand task), and the count follows the enable switch.
@@ -94,15 +94,11 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Right under Search, in this order; Usage is the 5-hour bar in the footer (UI v2); nothing per project.
-  const global = page.locator('[data-testid="open-scheduled"], [data-testid="open-from-terminal"], [data-testid="open-usage"]');
-  await expect(global).toHaveCount(3);
-  expect(await global.evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")))).toEqual([
-    "open-scheduled",
-    "open-from-terminal",
-    "open-usage",
-  ]);
-  await expect(page.getByTestId("open-spotlight").locator("xpath=following-sibling::*[1]")).toHaveAttribute("data-testid", "open-scheduled");
+  // Scheduled is one entry in the rail (Sidebar rail v2), From terminal one in the panel, Usage the
+  // 5-hour bar in the panel's footer (UI v2); nothing per project.
+  await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(1);
   await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("project-group").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(page.getByTestId("scheduled-count")).toHaveCount(0);

@@ -15,20 +15,15 @@ import { ConfirmDialog } from "@/board/confirm-dialog";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
 import {
   activeProjectId,
-  addProjectAndOpen,
   closeThreadPanels,
   openBoard,
   openDraft,
   openThread,
   openFromTerminal,
-  openScheduled,
   useDockState,
 } from "@/dock/dock-store";
-import { formatShortcut } from "@/dock/shortcuts";
 import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
-import { openSpotlight } from "@/spotlight/spotlight-host";
-import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -86,16 +81,24 @@ import {
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
-import { useOutsideLists, useScheduledLists } from "./global-lists";
-import { outsideCount, scheduledCount } from "./global-list-words";
+import { useOutsideLists } from "./global-lists";
+import { outsideCount } from "./global-list-words";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
-import { openSettingsTab } from "@/settings/settings-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
+import { selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import {
+  PERSONAL_WORKSPACE,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+} from "./workspace-store";
+import { addLocalProject } from "./add-local-project";
 import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
 
 /**
@@ -457,7 +460,7 @@ function ThreadRow({
         ROW_FOCUS,
         // Room for the caret on the left and the count before the menu slot.
         parent !== undefined && "pr-14 pl-6",
-        active ? "bg-selection hover:bg-selection" : open && "bg-surface/50",
+        active ? "bg-selected-row hover:bg-transparent" : open && "bg-surface/50",
         menuOpen && !active && "bg-surface",
       )}
     >
@@ -692,7 +695,7 @@ function ChildRow({
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
-          active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
+          active ? "bg-selected-row text-text hover:bg-transparent" : open && "bg-surface/50",
           menuOpen && !active && "bg-surface text-text",
         )}
       >
@@ -1061,26 +1064,10 @@ function ActivitySummary({
  * RPCs are owner-only (decisions 2026-12-06).
  */
 function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
-  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
+  // Scheduled and Machines moved to the rail (Sidebar rail v2); From terminal stays here.
   const sessions = outsideCount(useOutsideLists(projectIds, true));
   return (
     <>
-      <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <RowMark name="scheduled" hue="teal" />
-        Scheduled
-        {scheduled > 0 ? (
-          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className={ROW_COUNT}>
-            {scheduled}
-          </span>
-        ) : null}
-      </Button>
-      {/* Cloud 2: every machine this Mac can use (Settings → Machines). This Mac's window only. */}
-      {isRemoteWindow() ? null : (
-        <Button data-testid="open-machines" onClick={() => openSettingsTab("machines")} variant="ghost" className={GLOBAL_ROW}>
-          <RowMark name="computer" hue="blue" />
-          Machines
-        </Button>
-      )}
       <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
         <RowMark name="fromTerminal" hue="amber" />
         From terminal
@@ -1102,7 +1089,7 @@ function AddProjectButton() {
       variant="ghost"
       size="icon"
       aria-label="Add project"
-      onClick={() => void addProjectAndOpen()}
+      onClick={() => addLocalProject()}
       className="no-drag size-6 text-text-muted"
     >
       <Icon name="add" />
@@ -1124,13 +1111,19 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
-  const projects = workspace?.projects ?? [];
+  const allProjects = workspace?.projects ?? [];
+  // The rail's pick (Sidebar rail v2): All, or one project's chats only.
+  const railProject = useRailProject();
+  // The current workspace's boards only (Workspaces: Personal and organizations).
+  const workspaces = useWorkspaceState();
+  const currentWorkspace = currentWorkspaceOf(workspaces);
+  const projects = visibleProjects(projectsInWorkspace(allProjects, workspaces, currentWorkspace.id), railProject);
   const collapsedProjects = useCollapsedProjects();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
-  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
+  const projectIds = useMemo(() => allProjects.map(({ project }) => project.id), [allProjects]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -1143,7 +1136,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
   const newChat = (worktree: boolean) => {
     const projectId = current?.project.id;
-    if (projectId === undefined) void addProjectAndOpen(true);
+    if (projectId === undefined) addLocalProject(true);
     else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
   };
   return (
@@ -1187,17 +1180,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         />
         {current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
       </div>
+      {/* Search, Scheduled, Machines and Settings live in the rail (rail.tsx, Sidebar rail v2). */}
       <div className="no-drag mt-3 flex flex-col gap-0.5 px-2">
-        <Button
-          data-testid="open-spotlight"
-          onClick={() => openSpotlight()}
-          variant="ghost"
-          className={GLOBAL_ROW}
-        >
-          <RowMark name="search" />
-          Search
-          <span className="ml-auto text-ui-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
-        </Button>
         {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
       </div>
 
@@ -1208,7 +1192,27 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             {error}
           </div>
         ) : null}
-        {projects.length === 0 ? (
+        {projects.length === 0 && currentWorkspace.organization ? (
+          <div
+            data-testid="projects-empty"
+            data-workspace-id={currentWorkspace.id}
+            className="no-drag mt-2 flex flex-col items-start gap-2"
+          >
+            <div className="text-sm text-text-muted">No shared boards in {currentWorkspace.name} yet</div>
+            {/* A local board lives in Personal; sharing one moves it here. */}
+            <Button
+              data-testid="projects-empty-personal"
+              variant="secondary"
+              onClick={() => {
+                selectWorkspace(PERSONAL_WORKSPACE.id);
+                selectRailProject(null);
+              }}
+              className="h-8 gap-2 px-3 text-ui-sm"
+            >
+              Go to Personal
+            </Button>
+          </div>
+        ) : projects.length === 0 ? (
           <div className="flex flex-col">
             <PanelSection title="Recent">
               <AddProjectButton />
@@ -1222,7 +1226,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               <Button
                 data-testid="projects-empty-add"
                 variant="secondary"
-                onClick={() => void addProjectAndOpen()}
+                onClick={() => addLocalProject()}
                 className="h-8 gap-2 px-3 text-[13px]"
               >
                 <Icon name="add" />

@@ -14,7 +14,7 @@
  * from the lazy toast host so the fallback host in toast-mount.tsx shares it.
  */
 const TOAST_STACK = "fixed z-50 flex flex-col items-stretch gap-2 overflow-y-auto overscroll-contain";
-const TOAST_IN_SIDEBAR = "bottom-16 left-2 max-h-[calc(100vh-6rem)] w-[calc(var(--sidebar-width)-1rem)]";
+const TOAST_IN_SIDEBAR = "bottom-16 left-[calc(var(--rail-width)+var(--spacing)*2)] max-h-[calc(100vh-6rem)] w-[calc(var(--sidebar-width)-1rem)]";
 const TOAST_IN_MAIN = "top-10 right-3 max-h-[calc(100vh-4rem)] w-[min(20rem,calc(100vw-1.5rem))]";
 
 /** The toast stack's place: the sidebar's column while it is open, else the main pane's top right. */

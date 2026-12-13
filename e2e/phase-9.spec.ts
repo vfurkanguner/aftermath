@@ -272,7 +272,7 @@ test("accounts-default-seeded", async () => {
   const launched = await launch(h);
   const { page } = launched;
   const all = await accounts(page);
-  // Beside Claude's default, the seeded default Codex account (0068); this test is about Claude's.
+  // Beside Claude's default, the seeded default Codex account (0069); this test is about Claude's.
   expect(all.map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
   const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
   expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);

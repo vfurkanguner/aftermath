@@ -103,6 +103,8 @@ import { ChatService, type TurnCaller, type TurnOrigin, WORKTREE_MISSING_MESSAGE
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
+import { withComments } from "./card-comments.js";
 import * as CardPrechecks from "../db/card-prechecks.js";
 import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -2671,7 +2673,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
                 );
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
-          const sentText = withMainNote(text, run.mainNote);
+          // 2026-12-13: the comments that mention this run's agent (the reviewer's, for a review)
+          // and were not sent to it yet come first; marked sent once the turn started.
+          const mentionTarget = run.kind === "review" ? "reviewer" : run.kind === "setup" ? null : "agent";
+          const mentioned =
+            mentionTarget === null ? [] : yield* CardComments.unsent(run.cardId, mentionTarget).pipe(withDb);
+          const sentText = withComments(withMainNote(text, run.mainNote), mentioned);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp =
             run.kind === "test" && run.test !== null && run.test.mcp !== null
@@ -2703,6 +2710,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return "requeue" as const;
             }
             return yield* Effect.fail(error._tag === "AttachmentRejected" ? ATTACHMENT_FAILURE : GENERIC_START_FAILURE);
+          }
+          if (mentionTarget !== null && mentioned.length > 0) {
+            yield* CardComments.markSent(mentioned.map((c) => c.id), mentionTarget, now()).pipe(
+              withDb,
+              Effect.catchCause(() => Effect.void),
+            );
           }
           // Registered at once, still under the lock: a fast turn's end (handled under the same
           // lock) always finds its run. From here the turn is live, so a DB failure below only

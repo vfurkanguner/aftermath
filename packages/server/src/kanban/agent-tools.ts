@@ -18,6 +18,8 @@ import {
   PROBLEM_KINDS,
   PROBLEM_MESSAGE_MAX,
   PROBLEM_TOOL_NAME,
+  COMMENT_TOOL_NAME,
+  CARD_COMMENT_MAX,
   BUG_PROOF_FIELD_MAX,
   BUG_TEST_TOOL_NAME,
   CARD_PRIORITIES,
@@ -51,6 +53,7 @@ import { createStartsRun, moveStartsRun, ownerChatMove } from "./pipeline.js";
 import { charCount, PROGRESS_NO_CARD, progressRefusal } from "./progress.js";
 import { randomUUID } from "node:crypto";
 import { problemReportWrite } from "./harness-write.js";
+import { addComment, commitSubjectOf } from "./card-comments.js";
 import {
   parseProblemInput,
   PROBLEM_REVIEW_NO_CARD,
@@ -1116,6 +1119,40 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * Comments on cards (2026-12-13): `board_comment`, the turn's card's agent (or its live review
+     * run's reviewer) comments on the card, may answer a comment and attach a commit.
+     */
+    const comment = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        const reviewer = engine.isReviewThread(turn.threadId);
+        const cardId = reviewer
+          ? engine.reviewCardOf(turn.threadId)
+          : (Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb))?.id ?? null);
+        if (cardId === null) return refused(PROGRESS_NO_CARD);
+        const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (card === null) return refused(PROGRESS_NO_CARD);
+        const body = typeof input.text === "string" ? input.text : "";
+        const replyTo = stringArg(input, "replyTo") ?? null;
+        const commit = stringArg(input, "commit") ?? null;
+        const commitSubject = yield* commitSubjectOf(cardId, card.projectId, commit).pipe(withDb);
+        const written = yield* engine.withProject(
+          card.projectId,
+          addComment({
+            cardId,
+            agent: card.agent,
+            author: { kind: "agent", agent: card.agent, role: reviewer ? "reviewer" : "agent" },
+            body,
+            parentId: replyTo,
+            commitSha: commit,
+            commitSubject,
+          }).pipe(withDb),
+        );
+        if ("refused" in written) return refused(written.refused);
+        yield* engine.changed(card.projectId);
+        return ok({ commented: true, id: written.id });
+      });
+
+    /**
      * Goals 3 `board_plan_goal`: the owner's own chat starts a goal's planning run (a read-only turn
      * in the goal's own chat, under this chat). It counts as one agent run: it takes one of the
      * turn's start slots. A card's run, a scheduled run or a grantee is refused.
@@ -1260,6 +1297,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         ],
         call: guarded(PROBLEM_TOOL_NAME, (input) => reportProblem(turn, input), true),
       };
+      const commentTool: TurnTool = {
+        name: COMMENT_TOOL_NAME,
+        description: `Comments on this card, where the owner and other agents read it: what you found, a question, or what a commit did. People and agents mention each other with @name (@agent: the card's agent, @reviewer: its reviewer); a mentioned agent gets the comment on its next run, except that the card's own agent's comments never reach its independent review. At most ${CARD_COMMENT_MAX} characters.`,
+        params: [
+          { name: "text", description: "The comment (markdown).", required: true },
+          { name: "replyTo", description: "The id of the comment this answers (the comment ids are in your prompt).", required: false },
+          { name: "commit", description: "A commit id (sha) this comment is about, to attach it.", required: false },
+        ],
+        call: guarded(COMMENT_TOOL_NAME, (input) => comment(turn, input), true),
+      };
       const progressTools: TurnTool[] = [
         {
           name: PROGRESS_TOOL_NAME,
@@ -1287,6 +1334,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
         problemTool,
+        commentTool,
         {
           name: TYPE_TOOL_NAME,
           description: `Sets this card's type: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Set it at the card's first run when it has none, from what the card asks; a type already set stays (only the owner changes it). A bug is done only with a regression test (${BUG_TEST_TOOL_NAME}); a chore may take the light review path.`,
@@ -1461,7 +1509,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
       ];
       // 2026-12-12: a review run reports problems too (its browser, its tools), and nothing else here.
-      if (has.problemOnly) return { name: AGENT_BOARD_SERVER_NAME, tools: [problemTool] };
+      if (has.problemOnly) return { name: AGENT_BOARD_SERVER_NAME, tools: [problemTool, commentTool] };
       // Goals 3: a goal's own chat plans: it reads the board and hands in its plan, nothing else
       // (no card is made, moved or edited from there: only the plan's approval makes them).
       if (has.planning) {
