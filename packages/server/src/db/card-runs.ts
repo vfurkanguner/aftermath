@@ -628,6 +628,32 @@ export const lastVerdict = (cardId: string, exceptRunId: string | null = null) =
   }).pipe(Effect.orDie);
 
 /**
+ * The card's verdicts (as `lastVerdict` reads one), newest first, other than `exceptRunId`, at
+ * most `limit`. The drawer walks them to find the verdict a re-review anchored on.
+ */
+export const verdicts = (cardId: string, exceptRunId: string, limit: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly threadId: string | null; readonly report: string; readonly fingerprint: string | null }>`
+      SELECT id, thread_id AS threadId, review_report AS report, reviewed_fingerprint AS fingerprint FROM card_runs
+      WHERE card_id = ${cardId} AND kind = 'review' AND state = 'completed' AND review_report IS NOT NULL
+        AND id <> ${exceptRunId}
+      ORDER BY seq DESC LIMIT ${limit}`;
+    const out: LastVerdict[] = [];
+    for (const row of rows) {
+      const report = decodeReview(row.report);
+      if (Option.isNone(report)) continue;
+      out.push({
+        runId: row.id,
+        threadId: row.threadId,
+        report: report.value,
+        fingerprint: row.fingerprint === null ? null : Option.getOrNull(decodeFingerprint(row.fingerprint)),
+      });
+    }
+    return out;
+  }).pipe(Effect.orDie);
+
+/**
  * The card's newest review run and its report, or none when the card never had a review. The
  * report is none while the review has not submitted one, or when it does not decode (written by a
  * newer build).

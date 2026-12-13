@@ -77,6 +77,8 @@ function SectionGroup({ className, ...props }: React.ComponentProps<"div">) {
  */
 function CollapsibleSection({
   title,
+  leading,
+  count,
   description,
   actions,
   open,
@@ -87,6 +89,10 @@ function CollapsibleSection({
   ...props
 }: Omit<React.ComponentProps<"section">, "title"> & {
   readonly title: string;
+  /** Before the title, inside the toggle (a project's letter tile). */
+  readonly leading?: React.ReactNode;
+  /** After the title, inside the toggle: how many rows it holds. */
+  readonly count?: number;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
   readonly open: boolean;
@@ -110,14 +116,23 @@ function CollapsibleSection({
             aria-expanded={open}
             aria-controls={bodyId}
             onClick={() => onOpenChange(!open)}
-            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className={cn(
+              "flex max-w-full min-w-0 items-center rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+              leading === undefined && count === undefined ? "gap-1.5" : "gap-2",
+            )}
           >
             <Icon
               name="chevronRight"
               size="sm"
               className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")}
             />
+            {leading}
             <span className="truncate">{title}</span>
+            {count === undefined ? null : (
+              <span data-slot="section-count" className="font-mono text-ui-xs font-normal text-text-muted tabular-nums">
+                {count}
+              </span>
+            )}
           </button>
         }
         description={description}
