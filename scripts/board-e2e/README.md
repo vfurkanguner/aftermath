@@ -128,6 +128,7 @@ Playwright has no way to let the running tests finish while starting no new ones
 
 - Dependencies: a fresh worktree gets `pnpm install --frozen-lockfile --prefer-offline` automatically. Then `npx vp run -r build` must work; it includes the Swift device helper, so Xcode is required.
 - For phase 13's test-run specs: WebKit in `e2e/fixtures/e2e-web/.browsers`. The adapter copies it from the main checkout once, before any spec runs, or installs it with a 10-minute limit. If neither works, the run ends at once with an `ERROR board-e2e:` line. Before this, each test waited on an install of its own.
+- For phase 14's sign-in specs (and every spec that uses the capture browser): Playwright's headless Chromium shell in `e2e/.browsers`. That folder is git-ignored, so a card worktree never has it. The adapter copies it from the main checkout before it selects tests. If neither has it, those specs are skipped ("needs the capture browser in e2e/.browsers"). Install it once in the main checkout with `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers pnpm exec playwright install chromium-headless-shell`.
 - The Electron binary the dev specs launch (`apps/desktop`'s `electron`). Electron 45 downloads it on first use, so a fresh worktree's parallel lanes all tried at once and most failed. The adapter copies it from the main checkout's same version once, before any spec runs (offline: a card's sandbox may block the download), or runs Electron's own `install.js` with a 10-minute limit. If neither works, the run ends at once with an `ERROR board-e2e:` line.
 
 ## e2e/artifacts
