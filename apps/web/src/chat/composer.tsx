@@ -133,6 +133,7 @@ const ADD_ACCOUNT_VALUE = "__add-account__";
 /** The thread's account is gone (removed): the picker says so until another is chosen. */
 const REMOVED_ACCOUNT_VALUE = "__removed-account__";
 const REMOVED_ACCOUNT_LABEL = "Removed account";
+const CREDENTIAL_WARNING = "Not this account's login";
 const ACCOUNT_BUSY_HINT = "Stop the running turn to switch accounts";
 
 /**
@@ -174,7 +175,11 @@ function AccountPicker({
       <SelectTrigger
         data-testid="account-picker"
         aria-label="Account"
-        title={disabled && disabledHint !== undefined ? disabledHint : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}`}
+        title={
+          disabled && disabledHint !== undefined
+            ? disabledHint
+            : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
+        }
         size="sm"
         className={cn(CONTROL_CLASS, MARK_CONTROL_CLASS, removed && current === undefined && "text-warn")}
       >
@@ -183,6 +188,10 @@ function AccountPicker({
         ) : (
           <AccountAvatar name={label} seed={current.id} />
         )}
+        {/* Moved here from the chat header's account chip (UI v2): its init reported another login. */}
+        {current?.credentialWarning === true ? (
+          <span data-testid="account-chip-warning" role="img" aria-label={CREDENTIAL_WARNING} className="size-1.5 shrink-0 rounded-full bg-warn" />
+        ) : null}
         {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
         <SelectValue className="sr-only">{label}</SelectValue>
       </SelectTrigger>

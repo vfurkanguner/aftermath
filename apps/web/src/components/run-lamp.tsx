@@ -108,6 +108,84 @@ export function RunIcon({
   );
 }
 
+/**
+ * UI v2's status glyphs (`.st` in docs/design/ui-v2/ui.css): one 12 px monochrome set where the
+ * shape carries the meaning. Running is a ring spinner in the signal colour (it turns only when
+ * motion is allowed); needs-you a filled dot inside a faint ring, failed a ringed cross, both in
+ * the text colour; idle a small hollow ring, muted (a terminal whose shell exited).
+ */
+export type StatusGlyphState = "running" | "needs-you" | "failed" | "idle";
+
+const GLYPH_TONE: Readonly<Record<StatusGlyphState, string>> = {
+  running: "text-status-running motion-safe:animate-spin",
+  "needs-you": "text-text",
+  failed: "text-text",
+  idle: "text-text-muted",
+};
+
+const GLYPH_LABEL: Readonly<Record<StatusGlyphState, string>> = {
+  running: "Running",
+  "needs-you": "Needs you",
+  failed: "Failed",
+  idle: "Idle",
+};
+
+const glyphPaths = (state: StatusGlyphState) => {
+  switch (state) {
+    case "running":
+      return (
+        <>
+          <circle cx="7" cy="7" r="5.25" strokeWidth="1.5" strokeOpacity=".25" />
+          <path d="M7 1.75a5.25 5.25 0 0 1 4.55 7.88" strokeWidth="1.5" />
+        </>
+      );
+    case "needs-you":
+      return (
+        <>
+          <circle cx="7" cy="7" r="5.5" strokeWidth="1" strokeOpacity=".35" />
+          <circle cx="7" cy="7" r="3" fill="currentColor" stroke="none" />
+        </>
+      );
+    case "failed":
+      return (
+        <>
+          <circle cx="7" cy="7" r="5.25" strokeWidth="1.5" />
+          <path d="M5.25 5.25l3.5 3.5M8.75 5.25l-3.5 3.5" strokeWidth="1.4" />
+        </>
+      );
+    case "idle":
+      return <circle cx="7" cy="7" r="3.25" strokeWidth="1.25" />;
+  }
+};
+
+export function StatusGlyph({
+  state,
+  label,
+  className,
+  ...rest
+}: {
+  state: StatusGlyphState;
+  /** Overrides the state's default name. */
+  label?: string;
+} & Omit<ComponentProps<"span">, "children">) {
+  const name = label ?? GLYPH_LABEL[state];
+  return (
+    <span
+      role="img"
+      aria-label={name}
+      title={name}
+      data-run-lamp={state === "idle" ? undefined : state}
+      data-status-glyph={state}
+      className={cn("inline-flex size-3 shrink-0", GLYPH_TONE[state], className)}
+      {...rest}
+    >
+      <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" className="size-full" aria-hidden="true">
+        {glyphPaths(state)}
+      </svg>
+    </span>
+  );
+}
+
 const THREAD_LAMP:Readonly<Record<ThreadStatus, RunLampState>> = {
   idle: "idle",
   running: "running",

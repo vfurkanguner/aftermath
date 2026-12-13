@@ -23,6 +23,7 @@ import { buildScmHandlers, cleanDraft, type ScmEngine, type ScmOptions } from ".
 
 const dirs: string[] = [];
 afterEach(() => {
+  delete process.env.AFTERMATH_TEST_GH_BIN;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -308,4 +309,30 @@ test("part 2: history pages join their lanes; a card target logs its own branch"
       expect(detail.files.map((x) => x.path)).toEqual(["a.txt"]);
     }),
   );
+});
+
+test("UI v2 Pull requests: every git project's pull requests, newest first; a card's branch is an agent's", async () => {
+  const listed = await run("review", (f, h) =>
+    Effect.gen(function* () {
+      // A project folder that is not a git checkout has no pull requests and no hint.
+      const plain = join(f.dir, "plain");
+      mkdirSync(plain);
+      yield* Projects.insertOrGet({ name: "plain", path: plain });
+      const prs = [
+        { number: 1, title: "Old", headRefName: "me/old", updatedAt: "2026-12-01T00:00:00Z", state: "OPEN" },
+        { number: 2, title: "Card", headRefName: "aftermath/t", updatedAt: "2026-12-13T00:00:00Z", state: "OPEN" },
+      ];
+      const bin = join(f.dir, "gh");
+      writeFileSync(bin, `#!/bin/sh\necho "$@" > ${join(f.dir, "gh-args")}\necho '${JSON.stringify(prs)}'\n`, { mode: 0o755 });
+      process.env.AFTERMATH_TEST_GH_BIN = bin;
+      const result = yield* h.ScmPrList({ state: "open" });
+      expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("pr list --author @me --state open");
+      return result;
+    }),
+  );
+  expect(listed.unavailable).toEqual([]);
+  expect(listed.items.map((p) => [p.number, p.projectName, p.byAgent])).toEqual([
+    [2, "p", true],
+    [1, "p", false],
+  ]);
 });
