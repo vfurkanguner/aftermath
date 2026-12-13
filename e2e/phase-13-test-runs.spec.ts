@@ -471,8 +471,11 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await e.page.getByTestId("drawer-close").click();
   await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
   const affectedLines = await slotLines("affected one");
-  // The drawer shows the affected card's activity (its own lines), with no whole-suite line.
-  await expect(e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").first()).toBeVisible({ timeout: UI_MS });
+  // The drawer holds the affected card's own activity (its "Tests: …" line; the timeline may fold
+  // older lines out of view, so attached, not visible), with no whole-suite line.
+  await expect(
+    e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / }).first(),
+  ).toBeAttached({ timeout: UI_MS });
   await expect(affectedLines).toHaveCount(0);
   await e.page.getByTestId("drawer-close").click();
   await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
