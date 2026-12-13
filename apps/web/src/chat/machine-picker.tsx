@@ -19,6 +19,8 @@ import { fill, isLiveMove, refusalOf, useMoves } from "./thread-move";
  */
 
 const COPY = MOVE_COPY.picker;
+/** How long a refusal stays beside the picker. */
+const NOTE_MS = 8000;
 
 /** Every machine this Mac knows (never a connection: a cloud host is not woken). */
 function useMachines(enabled: boolean): ReadonlyArray<Machine> {
@@ -101,8 +103,20 @@ export function MachinePicker({ threadId, running, triggerClassName }: { threadI
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const machines = useMachines(!remote);
+  // Only while the menu is open: the stream keeps every paired machine's link up and polls, so an
+  // idle composer must never hold it (the list arrives at once when the menu opens).
+  const machines = useMachines(open && !remote);
   const moves = useMoves();
+  // A refusal says why the last pick failed; it goes when the menu opens again or after a while.
+  useEffect(() => {
+    if (note === null) return;
+    const timer = setTimeout(() => setNote(null), NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [note]);
+  const onOpenChange = (next: boolean) => {
+    if (next) setNote(null);
+    setOpen(next);
+  };
   const moving = moves.some((m) => (m.direction === "out" ? m.threadId === threadId : m.sourceThreadId === threadId) && isLiveMove(m));
 
   const start = (run: () => Promise<{ ok: boolean; error?: unknown }>) => {
@@ -183,7 +197,7 @@ export function MachinePicker({ threadId, running, triggerClassName }: { threadI
 
   return (
     <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
