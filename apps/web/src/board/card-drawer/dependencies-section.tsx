@@ -128,12 +128,15 @@ export function DependenciesSection({ projectId, cardId, dependsOn, onChange }: 
   const count = shown.length === 0 ? COPY.none : `${shown.length} card${shown.length === 1 ? "" : "s"}`;
   return (
     <DetailRow
-      icon="dependency"
       label={COPY.heading}
-      hint={<span data-testid="drawer-meta-depends">{count}</span>}
+      hint={shown.length > 0 ? <span data-testid="drawer-meta-depends">{count}</span> : undefined}
       data-testid="drawer-depends-on"
     >
-      {shown.length === 0 ? <span className="text-text-muted">{COPY.noneHint}</span> : null}
+      {shown.length === 0 ? (
+        <span data-testid="drawer-meta-depends" title={COPY.noneHint} className="text-text-muted">
+          {count}
+        </span>
+      ) : null}
       {shown.map((id) => (
         <DependencyChip key={id} projectId={projectId} id={id} onRemove={(d) => toggle(d, false)} />
       ))}

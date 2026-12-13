@@ -3,7 +3,6 @@ import { PathScopeContext } from "@/markdown/local-lookups";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Meter } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
-import { StatusBadge } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
 import { useAgents } from "@/data/store";
@@ -70,6 +69,16 @@ const mergeStatusTone = (merge: CardMerge): StatusTone => {
   if (tone === "danger") return "danger";
   if (tone === "warn") return "warning";
   return merge.state === "merged" ? "success" : LAMP_TONE[MERGE_LAMP[merge.state]];
+};
+
+/** Up to this many automatic rounds, the meter is one short bar per round (UI v2); more, one bar. */
+const ROUND_SEGMENTS_MAX = 10;
+
+/** The merge state as words, coloured only when it says something went right or wrong. */
+const MERGE_TEXT: Readonly<Partial<Record<StatusTone, string>>> = {
+  success: "text-status-success",
+  danger: "text-status-danger",
+  warning: "text-status-warning",
 };
 
 /** A tab's count chip by tone: failed tests are danger; a review's findings warn only with changes. */
@@ -223,7 +232,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
-          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
             <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}
@@ -250,10 +259,10 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             />
 
             {shown !== undefined ? (
-              <DrawerSection icon="card" title={COPY.details} data-testid="drawer-details">
+              <DrawerSection title={COPY.details} data-testid="drawer-details">
                 <DetailList data-testid="drawer-meta">
                   <AgentRows card={live ?? shown} agents={agents} accounts={accounts} onChange={(p) => void d.update(p)} />
-                  <DetailRow icon="branch" label={COPY.branch}>
+                  <DetailRow label={COPY.branch}>
                     <BranchValue card={live ?? shown} worktree={worktree} projectId={projectId} />
                   </DetailRow>
                   {live !== undefined ? (
@@ -264,33 +273,32 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                       onChange={(dependsOn) => d.update({ dependsOn })}
                     />
                   ) : null}
-                  <DetailRow icon="refresh" label={COPY.rounds}>
-                    <span data-testid="drawer-meta-rounds" className="shrink-0 tabular-nums">{`${rounds.used}/${rounds.max}`}</span>
+                  <DetailRow label={COPY.rounds}>
                     <Meter
                       value={Math.min(rounds.used, rounds.max)}
                       max={Math.max(rounds.max, 1)}
+                      segments={rounds.max <= ROUND_SEGMENTS_MAX ? rounds.max : undefined}
                       tone={rounds.max > 0 && rounds.used >= rounds.max ? "warning" : "info"}
                       aria-label="Automatic rounds used"
                       valueText={`${rounds.used} of ${rounds.max}`}
-                      className="max-w-32 flex-1"
+                      className={rounds.max <= ROUND_SEGMENTS_MAX ? undefined : "max-w-32 flex-1"}
                     />
+                    <span data-testid="drawer-meta-rounds" className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">{`${rounds.used}/${rounds.max}`}</span>
                   </DetailRow>
                   {live !== undefined ? <PriorityRow card={live} /> : null}
                   {live !== undefined ? <TypeRow card={live} /> : null}
                   {live !== undefined ? <BugTestRow card={live} /> : null}
                   {live !== undefined ? <RiskRow cardId={cardId} risk={live.risk ?? null} /> : null}
                   {cardMerge !== null && live !== undefined ? (
-                    <DetailRow icon="merge" label={COPY.merge}>
-                      <StatusBadge
-                        dot
-                        tone={mergeStatusTone(cardMerge)}
+                    <DetailRow label={COPY.merge}>
+                      <span
+                        data-testid="drawer-meta-merge"
+                        data-tone={mergeStatusTone(cardMerge)}
                         title={cardMerge.reason ?? mergeBadgeText(cardMerge, live.column)}
-                        className="h-6 max-w-full px-2.5 text-ui-sm"
+                        className={cn("min-w-0 truncate", MERGE_TEXT[mergeStatusTone(cardMerge)] ?? "text-text-muted")}
                       >
-                        <span data-testid="drawer-meta-merge" className="min-w-0 truncate">
-                          {mergeBadgeText(cardMerge, live.column)}
-                        </span>
-                      </StatusBadge>
+                        {mergeBadgeText(cardMerge, live.column)}
+                      </span>
                     </DetailRow>
                   ) : null}
                 </DetailList>
