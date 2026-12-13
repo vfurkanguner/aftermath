@@ -239,11 +239,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
-<<<<<<< HEAD
           <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
-=======
-          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
->>>>>>> 0fae0f074834b9f77398e08351ac46c125c40ba6
             <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}

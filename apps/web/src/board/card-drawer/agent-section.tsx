@@ -39,7 +39,6 @@ const MACHINE = MACHINES_COPY.kinds["this-mac"];
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
 const MODE_ICON: Readonly<Partial<Record<PermissionMode, IconName>>> = { auto: "auto", ask: "ask" };
 
-
 function Picker({
   title,
   testId,
@@ -75,10 +74,6 @@ function Picker({
 }
 
 /**
-<<<<<<< HEAD
- * The card's agent, owner, model, account, machine and permission mode, as detail rows (UI v2
- * Overview order): agent, model and account are fixed once its chat has started (the rows say so).
-=======
  * Who works the card, on the header's status line: the agent's logo over its owner's avatar, then
  * "Claude for Furkan · Opus 5.5" (the account is the owner the agent runs for).
  */
@@ -111,9 +106,8 @@ export function AgentOwner({
 }
 
 /**
- * The card's agent and model, account and permission mode, as detail rows: fixed once its chat
- * has started (the rows say so).
->>>>>>> 0fae0f074834b9f77398e08351ac46c125c40ba6
+ * The card's agent, owner, model, account, machine and permission mode, as detail rows (UI v2
+ * Overview order): agent, model and account are fixed once its chat has started (the rows say so).
  */
 export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) {
   const locked = card.threadId !== null;
