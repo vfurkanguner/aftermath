@@ -2,9 +2,9 @@
 //   [--no-main-check] [--no-retry] [--nightly [--quarantine-state <file>]]
 //
 // Quarantine (owner 2026-12-09, scripts/board-e2e/quarantine.mjs): the known-flaky tests listed in
-// e2e/quarantine.json are skipped by a card's run (listed in the report as "quarantined (not
-// run)"). `--nightly` runs the whole suite, the quarantined tests too: their results are reported
-// apart and never fail the night; one that passed 5 nightly runs in a row leaves the list (the
+// e2e/quarantine.json, plus the board's automatic list (`E2E_QUARANTINE_AUTO`, 2026-12-13), run in
+// every run but are reported apart: they never fail a card or the night. `--nightly` runs the whole
+// suite; one that passed 5 nightly runs in a row leaves the list (the
 // file is rewritten; the counts live in `--quarantine-state`, by default in the repo's git dir).
 //
 // Flaky-test policy (owner 2026-12-09, scripts/board-e2e/retry.mjs): when a run fails, its failed

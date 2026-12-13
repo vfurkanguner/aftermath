@@ -3,6 +3,7 @@ import { readFileSync, rmSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  E2E_QUARANTINE_AUTO_ENV,
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
   SANDBOX_ENV_KEYS,
@@ -1056,10 +1057,13 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       }, PLAN_POLL_MS);
     };
     const asked = suiteInstructions(spec.testInstructions ?? []);
+    const quarantineAuto = spec.extraEnv?.[E2E_QUARANTINE_AUTO_ENV];
     const appEnv: Record<string, string> = {
       ...shareEnv,
       ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
       ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
+      // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.
+      ...(quarantineAuto === undefined ? {} : { [E2E_QUARANTINE_AUTO_ENV]: quarantineAuto }),
     };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
