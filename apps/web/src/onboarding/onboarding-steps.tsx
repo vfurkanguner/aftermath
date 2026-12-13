@@ -10,7 +10,6 @@ import {
 import { Effect, Stream } from "effect";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
-import { AccountAvatar } from "@/components/agent-mark";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
