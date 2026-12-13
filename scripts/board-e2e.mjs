@@ -105,6 +105,7 @@ import {
   testBlocksOf,
   testCount,
   unrunnableReason,
+  wholeSuiteSlotReasons,
 } from "./board-e2e/select.mjs";
 import {
   applyQuarantine,
@@ -512,6 +513,7 @@ for (const s of selection.run) {
 }
 if (selection.whole.length > 0)
   console.log(`  whole suite: ${selection.whole.join("; ")}`);
+for (const n of selection.narrowed ?? []) console.log(`  narrowed: ${n}`);
 for (const s of selection.skipped) console.log(`  skip  ${s.name}  (${s.reason})`);
 for (const s of selection.dropped) console.log(`  cap   ${s.name}  (${s.why.join("; ")})`);
 if (selection.generic.length > 0)
@@ -556,6 +558,8 @@ const go = await awaitSlot(
   process.env,
   {
     wholeSuite: wholeSuite || overShare(selection),
+    // Why it takes the whole-suite slot, naming the changed files (the card's activity says it).
+    reasons: wholeSuiteSlotReasons(selection),
     // Repeats count as tests: the board's budget grows with them, never past the whole suite's
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
     tests: testCount(selection) * repeatEach,
