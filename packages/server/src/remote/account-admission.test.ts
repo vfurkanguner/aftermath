@@ -75,6 +75,8 @@ const admitOnce = async (opts: {
   team?: TeamMember[];
   /** The roster as admission reads it, call by call (overrides `team`). */
   rosterCalls?: (TeamMember[] | undefined)[];
+  /** The host has a team roster (it then decides for the host's own account too). */
+  rosterOn?: boolean;
 }) => {
   const worker = await startWorker();
   const notified: string[] = [];
@@ -100,6 +102,7 @@ const admitOnce = async (opts: {
             : opts.team === undefined
               ? undefined
               : (accountId) => opts.team!.find((m) => m.accountId === accountId),
+        rosterActive: opts.rosterOn === undefined ? undefined : () => opts.rosterOn!,
       });
       for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
       const admitted = yield* admission.admit(noisePub, Buffer.from(JSON.stringify(payload)));
@@ -279,4 +282,25 @@ test("a member the roster dropped between reading the request and registering is
   expect(admitted).toBeUndefined();
   expect(rows.devices).toEqual([]);
   expect(grants).toEqual([]);
+});
+
+// Review round 2: on a host with a team roster, the roster decides for the host's own account too.
+
+test("with a roster, the host's own account demoted to Viewer is admitted as a person with its grant only", async () => {
+  const team: TeamMember[] = [
+    { accountId: "acct-ben", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null },
+    { accountId: SUB, permissions: ["project.read"], projects: ["web"] },
+  ];
+  const { admitted, rows, grants } = await admitOnce({ token: (issuer) => jwt(claims(issuer)), team, rosterOn: true });
+  expect(JSON.parse(admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(rows.devices).toEqual([expect.objectContaining({ accountKind: "person", sub: SUB })]);
+  expect(grants).toEqual([{ projectId: "web", permissions: "project.read" }]);
+});
+
+test("with a roster, the host's own account removed from the team is refused", async () => {
+  const team: TeamMember[] = [{ accountId: "acct-ben", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null }];
+  const { admitted, rows } = await admitOnce({ token: (issuer) => jwt(claims(issuer)), team, rosterOn: true });
+  expect(admitted).toBeUndefined();
+  expect(rows.devices).toEqual([]);
+  expect(rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
 });

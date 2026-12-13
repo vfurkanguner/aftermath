@@ -66,3 +66,13 @@ CREATE TABLE team_grants (
   PRIMARY KEY (team_id, account_id, host_id, project_id)
 );
 CREATE INDEX team_grants_host ON team_grants(host_id);
+
+-- Every invite email sent (new invite or resend), kept when the invite is withdrawn: invite emails
+-- are limited per address and per team over a day, however invites come and go.
+CREATE TABLE team_invite_emails (
+  team_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  sent_at INTEGER NOT NULL
+);
+CREATE INDEX team_invite_emails_address ON team_invite_emails(email, sent_at);
+CREATE INDEX team_invite_emails_team ON team_invite_emails(team_id, sent_at);

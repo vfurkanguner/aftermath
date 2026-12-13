@@ -135,6 +135,13 @@ export interface AdmissionDeps {
    * `accountId` (the token's `sub`), or undefined (not a member: refused as another account).
    */
   readonly team?: ((accountId: string) => TeamMember | undefined) | undefined;
+  /**
+   * Cloud 4: the host has a team roster from its control plane. Then the roster decides for every
+   * account, the one that claimed or signed in to the host included: an account the roster does
+   * not hold is refused, and the claimant is admitted with the roster's permissions, not as owner
+   * for good.
+   */
+  readonly rosterActive?: (() => boolean) | undefined;
   /** Tests: the token check (the Worker's JWKS otherwise). */
   readonly verify?: ((token: string, discoveryUrl: string, clientId: string, nonce?: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
 }
@@ -196,9 +203,10 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
             ? yield* sql<{ id: string }>`SELECT id FROM remote_accounts
                 WHERE google_sub = ${account.sub} AND kind = 'owner' AND team_member = 0 AND revoked_at IS NULL LIMIT 1`
             : yield* sql<{ id: string }>`SELECT id FROM remote_accounts
-                WHERE google_sub = ${account.sub} AND team_member = 1 AND revoked_at IS NULL LIMIT 1`;
+                WHERE google_sub = ${account.sub} AND revoked_at IS NULL ORDER BY team_member DESC LIMIT 1`;
         if (member !== undefined && live[0] !== undefined) {
-          yield* sql`UPDATE remote_accounts SET kind = ${kind} WHERE id = ${live[0].id}`;
+          // From now on the roster decides this account (the host's claimant's own row included).
+          yield* sql`UPDATE remote_accounts SET kind = ${kind}, team_member = 1 WHERE id = ${live[0].id}`;
           if (kind === "owner") yield* sql`DELETE FROM remote_grants WHERE account_id = ${live[0].id}`;
         }
         let accountId = live[0]?.id;
@@ -273,11 +281,14 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
         if (!(yield* deps.server!.redeem(request.claim!, claimant))) return yield* deny("bad-claim", request.deviceName);
         account = claimant;
       }
-      // Cloud 4: another account is admitted only as a member of the team this host belongs to.
-      const member = verified.value.sub === account.sub ? undefined : deps.team?.(verified.value.sub);
-      if (verified.value.sub !== account.sub && member === undefined) return yield* deny("other-account", request.deviceName);
+      // Cloud 4: another account is admitted only as a member of the team this host belongs to; once
+      // the host has a roster, the host's own account is admitted only as the roster says too.
+      const rosterOn = deps.rosterActive?.() === true;
+      const isHostAccount = verified.value.sub === account.sub;
+      const member = rosterOn || !isHostAccount ? deps.team?.(verified.value.sub) : undefined;
+      if ((rosterOn || !isHostAccount) && member === undefined) return yield* deny("other-account", request.deviceName);
       const who =
-        member === undefined
+        isHostAccount
           ? account
           : { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Team member", email: verified.value.email ?? "" };
       const registered = yield* register(noisePub, request, who, hostId, member);

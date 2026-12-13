@@ -47,6 +47,30 @@ export const PROJECTS_PER_GRANT = 100;
 /** An invite email is sent at most this many times, and not again within `RESEND_GAP_S`. */
 export const INVITE_SENDS_MAX = 5;
 export const RESEND_GAP_S = 60;
+/**
+ * Invite emails, however they come about (new invites, resends, invites withdrawn and made again):
+ * at most this many to one address, and from one team, per `INVITE_EMAIL_WINDOW_S`. Every email
+ * sent is counted in `team_invite_emails`, which a withdrawal does not touch.
+ */
+export const INVITE_EMAILS_PER_ADDRESS = 5;
+export const INVITE_EMAILS_PER_TEAM = 50;
+export const INVITE_EMAIL_WINDOW_S = 24 * 60 * 60;
+
+/** True when one more invite email to `email` from `teamId` stays within the limits. */
+const mayEmail = async (db: D1Database, teamId: string, email: string, nowS: number): Promise<boolean> => {
+  const since = nowS - INVITE_EMAIL_WINDOW_S;
+  const counts = await db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM team_invite_emails WHERE email = ? AND sent_at > ?) AS address,
+              (SELECT COUNT(*) FROM team_invite_emails WHERE team_id = ? AND sent_at > ?) AS team`,
+    )
+    .bind(email, since, teamId, since)
+    .first<{ address: number; team: number }>();
+  return (counts?.address ?? 0) < INVITE_EMAILS_PER_ADDRESS && (counts?.team ?? 0) < INVITE_EMAILS_PER_TEAM;
+};
+
+const tooManyEmails = (): Response =>
+  json(429, { error: "too_many_invite_emails", error_description: "Too many invite emails were sent to this address or from this team today. Try again tomorrow." });
 
 interface ProjectRef {
   hostId: string;
@@ -325,7 +349,10 @@ const sendInvite = async (ctx: Ctx, row: InviteRow): Promise<boolean> => {
   } catch {
     return false;
   }
-  await ctx.env.DB.prepare("UPDATE team_invites SET sent_at = ?, sends = sends + 1 WHERE id = ?").bind(ctx.nowS, row.id).run();
+  await ctx.env.DB.batch([
+    ctx.env.DB.prepare("UPDATE team_invites SET sent_at = ?, sends = sends + 1 WHERE id = ?").bind(ctx.nowS, row.id),
+    ctx.env.DB.prepare("INSERT INTO team_invite_emails (team_id, email, sent_at) VALUES (?, ?, ?)").bind(row.team_id, row.email, ctx.nowS),
+  ]);
   return true;
 };
 
@@ -354,6 +381,8 @@ const createInvite = async (ctx: Ctx, teamId: string): Promise<Response> => {
   if (member !== null) return json(409, { error: "already_member" });
   const pending = await db.prepare("SELECT id FROM team_invites WHERE team_id = ? AND email = ? AND status = 'pending' AND by_email = 1").bind(teamId, email).first<{ id: string }>();
   if (pending === null && (await memberCount(db, teamId)) >= MEMBERS_PER_TEAM) return json(409, { error: "too_many_members" });
+  // A new invite sends an email: refused before anything is written once the limits are reached.
+  if (pending === null && offered(ctx.env, "email") && !(await mayEmail(db, teamId, email, ctx.nowS))) return tooManyEmails();
   const id = pending?.id ?? `i-${randomToken(12)}`;
   if (pending === null) {
     await db
@@ -386,6 +415,7 @@ const inviteAction = async (ctx: Ctx, teamId: string, inviteId: string, resend: 
   }
   if (row.by_email !== 1) return badRequest("an invite by account id has no email to resend");
   if (row.sends >= INVITE_SENDS_MAX || (row.sent_at !== null && ctx.nowS - row.sent_at < RESEND_GAP_S)) return json(429, { error: "too_many_sends" });
+  if (!(await mayEmail(db, teamId, row.email, ctx.nowS))) return tooManyEmails();
   if (!offered(ctx.env, "email")) return json(503, { error: "email_not_set_up" });
   const sent = await sendInvite(ctx, row);
   if (!sent) return json(502, { error: "email_not_sent" });

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vite-plus/test";
-import { RESEND_GAP_S, INVITE_SENDS_MAX } from "../src/cloud/teams.js";
+import { INVITE_EMAILS_PER_ADDRESS, INVITE_EMAIL_WINDOW_S, RESEND_GAP_S, INVITE_SENDS_MAX } from "../src/cloud/teams.js";
 import { fakeCloud } from "./fake-cloud.js";
 import { claims, setup } from "./harness.js";
 
@@ -276,5 +276,25 @@ describe("review round 1", () => {
     expect(((await res.json()) as { error: string }).error).toBe("already_member");
     expect((await t.beat()).members.find((m) => m.accountId === ann.id)!.role).toBe("owner");
     expect(((await (await t.api(ann, "/cloud/teams")).json()) as Teams).invites).toEqual([]);
+  });
+});
+
+describe("review round 2", () => {
+  it("making and withdrawing invites again and again does not send more invite emails than the daily limit", async () => {
+    const t = await world();
+    for (let n = 0; n < INVITE_EMAILS_PER_ADDRESS; n++) {
+      const res = await t.invite(t.ada, { email: "victim@example.com", role: "viewer" });
+      expect(res.status).toBe(201);
+      const { invite } = (await res.json()) as { invite: Sent };
+      expect((await t.api(t.ada, `/cloud/teams/${t.team}/invites/${invite.inviteId}`, "DELETE")).status).toBe(204);
+    }
+    expect((await t.invite(t.ada, { email: "victim@example.com", role: "viewer" })).status).toBe(429);
+    expect(t.w.mail.filter((m) => m.to === "victim@example.com")).toHaveLength(INVITE_EMAILS_PER_ADDRESS);
+    // Another team does not get around it either: the limit is the address's.
+    const other = ((await (await t.api(t.ada, "/cloud/teams", "POST", { name: "Other" })).json()) as { team: { teamId: string } }).team.teamId;
+    expect((await t.api(t.ada, `/cloud/teams/${other}/invites`, "POST", { email: "victim@example.com", role: "viewer" })).status).toBe(429);
+    // A day later it is allowed again.
+    t.w.advance(INVITE_EMAIL_WINDOW_S + 1);
+    expect((await t.invite(t.ada, { email: "victim@example.com", role: "viewer" })).status).toBe(201);
   });
 });

@@ -13,8 +13,9 @@ import type { RemoteAccessRegistryShape } from "../remote/registry.js";
  *
  * - `TeamRoster`: the last roster the control plane sent (undefined before the first answer and on a
  *   host that is not a team's);
- * - `syncRoster`: brings the access table in line with a roster after each answer (only accounts
- *   admitted as team members, `team_member = 1`; the host owner's own devices are never touched): a member's grants
+ * - `syncRoster`: brings the access table in line with a roster after each answer (accounts admitted
+ *   as team members, and owner accounts admitted by their Aftermath account, the host's claimant
+ *   included; devices paired without an account are never touched): a member's grants
  *   follow its projects and permissions; an account whose member left the team is revoked (its
  *   devices and streams end); a member who became or stopped being an owner changes kind (its
  *   streams end, so its apps reconnect and read their new access).
@@ -76,7 +77,11 @@ export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const accounts = yield* sql<{ id: string; kind: "owner" | "person"; sub: string | null }>`
-      SELECT id, kind, google_sub AS sub FROM remote_accounts WHERE team_member = 1 AND revoked_at IS NULL`;
+      SELECT id, kind, google_sub AS sub FROM remote_accounts
+      WHERE revoked_at IS NULL AND (team_member = 1 OR (kind = 'owner' AND google_sub IS NOT NULL))`;
+    // Owner accounts admitted by their Aftermath account (the one that claimed or signed in to this
+    // managed host) are the roster's to decide too: a team can demote or remove its host's creator.
+    // On a managed host every owner account with a sub was admitted that way (it has no LAN pairing).
     const revoked: string[] = [];
     const regranted: string[] = [];
     const rekinded: string[] = [];
@@ -91,6 +96,7 @@ export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
         continue;
       }
       const kind = member.projects === null ? "owner" : "person";
+      yield* sql`UPDATE remote_accounts SET team_member = 1 WHERE id = ${account.id} AND team_member = 0`;
       if (kind !== account.kind) {
         yield* sql`UPDATE remote_accounts SET kind = ${kind} WHERE id = ${account.id}`;
         if (kind === "owner") yield* sql`DELETE FROM remote_grants WHERE account_id = ${account.id}`;

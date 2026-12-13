@@ -167,3 +167,26 @@ test("a member with no permission does not stop the roster: it is left out (revo
   );
   expect(revoked.sort()).toEqual(["r-bob", "r-cy"]);
 });
+
+test("the host's claimant (an owner account by its Aftermath account) follows the roster: demoted, then removed", async () => {
+  const revoked: string[] = [];
+  const ended: string[] = [];
+  await run(
+    Effect.gen(function* () {
+      yield* seed;
+      const registry = yield* RemoteAccessRegistry;
+      const ben: TeamMember = { accountId: "acct-ben", permissions: expandRole("owner"), projects: null };
+      const deps = { registry, revoke: (id: string) => Effect.sync(() => void revoked.push(id)), endSessions: (id: string) => Effect.sync(() => void ended.push(id)) };
+      // Ada (r-owner, the host's claimant) is lowered to a Viewer of web.
+      const roster: TeamMember[] = [ben, { accountId: "acct-ada", permissions: ["project.read"], projects: ["web"] }, { accountId: "acct-bob", permissions: ["project.read"], projects: [] }, { accountId: "acct-cy", permissions: ["project.read"], projects: [] }];
+      yield* syncRoster(roster, deps);
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* sql<{ kind: string; team: number }>`SELECT kind, team_member AS team FROM remote_accounts WHERE id = 'r-owner'`).toEqual([{ kind: "person", team: 1 }]);
+      expect(yield* grantPermissionsOf("r-owner", "web")).toEqual(["project.read"]);
+      expect(ended).toEqual(["r-owner"]);
+      // Then removed from the team.
+      yield* syncRoster([ben, roster[2]!, roster[3]!], deps);
+    }),
+  );
+  expect(revoked).toEqual(["r-owner"]);
+});

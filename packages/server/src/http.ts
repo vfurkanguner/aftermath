@@ -786,6 +786,7 @@ export const startServer = (
         direct: opts.direct,
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
+        rosterActive: () => teamRoster.current() !== undefined,
         announceDirect: (host) => {
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
@@ -953,9 +954,11 @@ export const startServer = (
           const members = rosterOf(answer);
           if (members === undefined) return;
           const remoteService = Context.get(remote, RemoteService);
-          // The access table first, then the roster admission reads: a member who left is revoked
-          // before admission stops knowing them, and one whose kind changed is re-kinded before
-          // admission looks for it under its new kind.
+          // The roster admission reads first, then the access table: from this moment an admission
+          // registers exactly what the new roster says (it re-reads the roster inside its own
+          // transaction and sets the account's kind from it), so a sync running meanwhile and an
+          // admission never disagree, and a demoted member's new device is never an owner.
+          teamRoster.set(members);
           Effect.runFork(
             withDb(
               syncRoster(members, {
@@ -963,10 +966,7 @@ export const startServer = (
                 revoke: (accountId) => remoteService.revokeAccount(accountId),
                 endSessions: (accountId) => remoteService.endAccountSessions(accountId),
               }),
-            ).pipe(
-              Effect.ignore,
-              Effect.ensuring(Effect.sync(() => teamRoster.set(members))),
-            ),
+            ).pipe(Effect.ignore),
           );
         },
       });

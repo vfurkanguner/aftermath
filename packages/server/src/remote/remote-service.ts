@@ -173,6 +173,8 @@ export interface RemoteServiceConfig {
   readonly serverClaim?: ServerClaim | undefined;
   /** Cloud 4: a team's cloud host admits the team's members (the control plane's roster). */
   readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
+  /** Cloud 4: the host has a team roster (it then decides for every account, the host's own too). */
+  readonly rosterActive?: (() => boolean) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
   readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
@@ -469,6 +471,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         // Cloud 2: Macs over the direct endpoint, told this host's key, name and kind.
         server: config.serverClaim,
         team: config.teamMember,
+        rosterActive: config.rosterActive,
         hostFacts:
           config.direct === undefined
             ? undefined
