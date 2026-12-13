@@ -345,6 +345,7 @@ import {
   type SuiteOutcome,
   type SuitePlan,
   type SuiteSpec,
+  suiteStopOf,
   wholeSuitePlanLine,
 } from "./test-run.js";
 import {
@@ -585,6 +586,8 @@ export interface KanbanEngineOptions {
    * watchdog then ticks at a quarter of it.
    */
   readonly watchdogIdleMs?: number | undefined;
+  /** E2E only (`ServerConfig.testSuiteIdleMs`): replaces the suite runner's silence limit (harness 2026-12-13). */
+  readonly suiteIdleMs?: number | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -1832,7 +1835,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
     const watchdogLimits = () => {
       const l = limitsMs(watchdog);
-      return opts.watchdogIdleMs === undefined ? l : { ...l, idleMs: opts.watchdogIdleMs };
+      return {
+        ...l,
+        ...(opts.watchdogIdleMs === undefined ? {} : { idleMs: opts.watchdogIdleMs }),
+        ...(opts.suiteIdleMs === undefined ? {} : { suiteIdleMs: opts.suiteIdleMs }),
+      };
     };
 
     const runs = new Map<string, LiveRun>();
@@ -3181,8 +3188,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * the order the plans asked; the history is read at its go (review of 2026-12-10: read first,
      * two runs joined in the order their reads finished).
      */
-    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
-      grantSuiteSlot(run, plan, baseMs, () =>
+    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number, queued: () => void = () => undefined): Promise<SuiteGrant> =>
+      grantSuiteSlot(run, plan, baseMs, queued, () =>
         Effect.runPromise(
           CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
             withDb,
@@ -3197,6 +3204,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       run: SuiteHolder,
       plan: SuitePlan,
       baseMs: number,
+      /** Harness 2026-12-13: told when the run waits for the whole-suite slot (its limit stops until the go). */
+      queued: () => void,
       readHistory: () => Promise<ReadonlyArray<SuiteRunSample>>,
     ): Promise<SuiteGrant> =>
       new Promise<SuiteGrant>((resolve, reject) => {
@@ -3242,6 +3251,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;
         if (!alive || !plan.wholeSuite || wholeSuite.request(run)) return go();
         run.wholeWait = go;
+        queued();
         activeTests.release(run);
         Effect.runFork(log(`suite run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
       });
@@ -3312,10 +3322,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
+              // Harness 2026-12-13: a runner silent (no output, no child process) this long is hung.
+              idleMs: watchdogLimits().suiteIdleMs,
               ...(policy === null
                 ? {
                     workers: run.workers,
-                    plan: (plan: SuitePlan) => {
+                    plan: (plan: SuitePlan, queued: () => void) => {
                       // 2026-12-13: the card says why its run takes the whole-suite slot (which
                       // changed file), so a long wait for it is never a mystery.
                       const line = wholeSuitePlanLine(plan);
@@ -3327,7 +3339,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                             Effect.catchCause(() => Effect.void),
                           ),
                         );
-                      return requestSuiteSlot(run, plan, setup.timeoutMs);
+                      return requestSuiteSlot(run, plan, setup.timeoutMs, queued);
                     },
                   }
                 : {}),
@@ -3605,6 +3617,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : null;
               const gateStop = gate !== null && gate.kind !== "clean" ? gate : null;
               const depsFailure = suiteHarnessFailure(outcome);
+              // Harness 2026-12-13: the board stopped the runner (time limit, or hung).
+              const stop = suiteStopOf(outcome);
+              const stopMessage = outcome.kind === "incomplete" || outcome.kind === "error" ? outcome.message : "";
               const to =
                 card === null ? null : suiteSettleColumn({ outcome: outcome.kind, gateStop: gateStop !== null, productFinding });
               // Harness 2026-12-13: each failure red on main is named, with main's sha, whatever
@@ -3711,14 +3726,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       limit: autoRounds,
                     };
                   }
-                } else if (outcome.kind === "incomplete") {
-                  // Stopped near its time limit: the harness's (its attention and streak, a
-                  // "Harness: …" card after repeats), never a round. The card stays in Test.
+                } else if (stop === "hung") {
+                  // Harness 2026-12-13: the runner hung and was stopped with every process it
+                  // started (a partial report kept): the harness's, never a round. The card stays
+                  // in Test and is tested once more by itself; a second hang in a row stops it with
+                  // its "Harness: …" card (`HARNESS_REPEAT_LIMIT`), for the owner.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "hung",
+                    detail: stopMessage,
+                    retried: !retry,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+                  if (!out.stopped && !retry) {
+                    yield* logRun(run.id, "hung:retest");
+                    decided.step = { kind: "retest" };
+                  }
+                } else if (outcome.kind === "incomplete" || stop === "time-budget") {
+                  // Stopped near (or at) its time limit: the harness's (its attention and streak,
+                  // a "Harness: …" card after repeats), never a round. The card stays in Test.
                   const out = yield* harnessFailureWrite(card, {
                     origin: "harness",
                     where: SUITE_HARNESS_WHERE,
                     reason: "time-budget",
-                    detail: outcome.message,
+                    detail: stopMessage,
                     retried: false,
                   });
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
@@ -6479,7 +6511,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           sandbox: null,
           extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
           workers: holder.workers,
-          plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, p.baseMs),
+          idleMs: watchdogLimits().suiteIdleMs,
+          plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
         });
       }).pipe(
         Effect.ensuring(
