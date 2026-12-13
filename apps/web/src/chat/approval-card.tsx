@@ -9,6 +9,7 @@ import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
 import { toolSummary } from "./tool-summary";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { RunLamp } from "@/components/run-lamp";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -119,57 +120,58 @@ export function ApprovalCard({
   // A Claude Code worktree's ask also offers every worktree of its repo (`<repo>/.claude/worktrees`).
   const worktrees = folder === null ? null : part.worktreesFolder;
   return (
+    // UI v2 (ApprovalTray.dc.html): who asks for what, the call itself on its own line, then the
+    // answers right-aligned under it, the default (Approve) last.
     <div
       data-testid="approval-card"
       data-pinned={pinned ? "" : undefined}
-      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 text-sm"
+      className="flex shrink-0 flex-col gap-2.5 py-3 pr-3 pl-4 text-ui-base"
     >
-      <div className="flex min-w-[14rem] flex-1 items-start gap-2.5">
-        <Icon name={tool} aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div data-testid="approval-title" data-tool={part.toolName} className="text-[12px] leading-5 text-text-muted">
-            {agentLabel} wants to run <span className="text-text">{part.toolName}</span>
-          </div>
-          <div
-            data-testid="approval-summary"
-            title={summary}
-            className="line-clamp-2 break-all font-mono text-[12px] leading-5 text-text"
-          >
-            {summary}
-          </div>
-          {reason === null ? null : (
-            <div data-testid="approval-reason" className="break-all text-[12px] leading-5 text-warn">
-              {reason}
-            </div>
-          )}
-          {folder === null ? null : (
-            <div data-testid="approval-folder" className="break-all text-[12px] leading-5 text-text-muted">
-              {folderLine(folder)}
-              {worktrees === null ? null : (
-                <span data-testid="approval-worktrees" className="block">
-                  {worktreesLine(worktrees)}
-                </span>
-              )}
-            </div>
-          )}
+      <div className="flex min-h-5 items-center gap-2">
+        <RunLamp state="needs-you" aria-hidden="true" className="mx-1" />
+        <div data-testid="approval-title" data-tool={part.toolName} className="min-w-0 flex-1 text-text-muted">
+          {agentLabel} wants to run <span className="font-medium text-text">{part.toolName}</span>
         </div>
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        <Button data-testid="approval-deny" size="sm" variant="ghost" className="text-text-muted" onClick={() => decide("deny")}>
-          <Icon name="close" size="auto" aria-hidden="true" />
-          Deny
-        </Button>
+      <code className="flex min-w-0 items-center gap-2 rounded-lg bg-bg px-2.5 py-2 font-mono text-ui-sm text-text ring-1 ring-border ring-inset">
+        {/* The call's kind before its text: a shell prompt for a command, the tool's icon otherwise. */}
+        {part.toolName === "Bash" ? (
+          <span aria-hidden="true" className="text-text-muted">
+            $
+          </span>
+        ) : (
+          <Icon name={tool} size="sm" aria-hidden="true" className="text-text-muted" />
+        )}
+        <span data-testid="approval-summary" title={summary} className="min-w-0 truncate">
+          {summary}
+        </span>
+      </code>
+      {reason === null ? null : (
+        <div data-testid="approval-reason" className="break-all text-ui-sm text-warn">
+          {reason}
+        </div>
+      )}
+      {folder === null ? null : (
+        <div data-testid="approval-folder" className="break-all text-ui-sm text-text-muted">
+          {folderLine(folder)}
+          {worktrees === null ? null : (
+            <span data-testid="approval-worktrees" className="block">
+              {worktreesLine(worktrees)}
+            </span>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
         {folder === null ? null : (
           <Button
             data-testid="approval-allow-folder"
             size="sm"
             variant="ghost"
-            className="text-text-muted"
+            className={cn(ANSWER, "font-normal text-text-muted")}
             title={folder}
             aria-label="Always allow this folder"
             onClick={() => decide("approve-folder")}
           >
-            <Icon name="approveFolder" size="auto" aria-hidden="true" />
             Allow folder
           </Button>
         )}
@@ -178,12 +180,11 @@ export function ApprovalCard({
             data-testid="approval-allow-worktrees"
             size="sm"
             variant="ghost"
-            className="text-text-muted"
+            className={cn(ANSWER, "font-normal text-text-muted")}
             title={worktrees}
             aria-label="Always allow all worktrees of this repo"
             onClick={() => decide("approve-worktrees")}
           >
-            <Icon name="approveFolder" size="auto" aria-hidden="true" />
             All worktrees
           </Button>
         )}
@@ -192,22 +193,33 @@ export function ApprovalCard({
             data-testid="approval-approve-always"
             size="sm"
             variant="ghost"
-            className="text-text-muted"
+            className={cn(ANSWER, "font-normal text-text-muted")}
             title="Always allow this tool in this thread"
             onClick={() => decide("approve-always")}
           >
-            <Icon name="trusted" size="auto" aria-hidden="true" />
-            Always
+            Always allow
           </Button>
         ) : null}
-        <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
-          <Icon name="check" size="auto" aria-hidden="true" />
+        <Button
+          data-testid="approval-deny"
+          size="sm"
+          variant="ghost"
+          className={cn(ANSWER, "font-normal text-text ring-1 ring-border ring-inset")}
+          onClick={() => decide("deny")}
+        >
+          Deny
+        </Button>
+        <Button data-testid="approval-approve" size="sm" variant="primary" className={ANSWER} onClick={() => decide("approve")}>
+          <Icon name="check" size="sm" aria-hidden="true" />
           Approve
         </Button>
       </div>
     </div>
   );
 }
+
+/** The tray's answer buttons: 28 px, a step below `sm`, as in the design. */
+const ANSWER = "h-7 px-3 text-ui-sm has-[>svg]:px-3";
 
 /**
  * An answered (or cancelled) request in its turn: one muted line, the answer's mark first. The
