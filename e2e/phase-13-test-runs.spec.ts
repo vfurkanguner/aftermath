@@ -548,11 +548,18 @@ test("test-run-turn-before-new-todo-card", async () => {
   expect(auto.ok).toBe(true);
   await sleep(2_000);
   expect(await runsOf(e, fresh.id)).toEqual([]);
+  await waitColumn(e.page, "new todo card", "todo");
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 2 of 2");
   // A slot frees (the owner stops one agent): the test turn takes it, not the To do card.
   await rpcMove(e.page, one.id, "backlog", 0, true);
   const testStartedAt = async () =>
     (await detailOf(e, tester.id)).runs.find((r) => r.kind === "test" && r.startedAt !== null)?.startedAt ?? null;
   await expect.poll(testStartedAt, { timeout: TEST_RUN_MS, ...POLL }).not.toBeNull();
+  // The test turn holds the freed slot: the To do card has no run yet.
+  const freshAtTestStart = await detailOf(e, fresh.id);
+  if (freshAtTestStart.runs.length > 0) {
+    expect(Date.parse(freshAtTestStart.runs[0]!.requestedAt)).toBeGreaterThanOrEqual(Date.parse((await testStartedAt())!));
+  }
   await screenshot(e.page, "test-run-turn-before-new-todo-card", "test-turn-first");
   await waitColumn(e.page, "e2e-pass turn first", "done", TEST_RUN_MS);
   expect(await runsOf(e, tester.id)).toEqual(["test:completed"]);
