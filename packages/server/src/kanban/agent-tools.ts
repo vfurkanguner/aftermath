@@ -1299,7 +1299,7 @@ export const agentToolsLayer = Layer.effectDiscard(
       };
       const commentTool: TurnTool = {
         name: COMMENT_TOOL_NAME,
-        description: `Comments on this card, where the owner and other agents read it: what you found, a question, or what a commit did. People and agents mention each other with @name (@agent: the card's agent, @reviewer: its reviewer); a mentioned agent gets the comment on its next run. At most ${CARD_COMMENT_MAX} characters.`,
+        description: `Comments on this card, where the owner and other agents read it: what you found, a question, or what a commit did. People and agents mention each other with @name (@agent: the card's agent, @reviewer: its reviewer); a mentioned agent gets the comment on its next run, except that the card's own agent's comments never reach its independent review. At most ${CARD_COMMENT_MAX} characters.`,
         params: [
           { name: "text", description: "The comment (markdown).", required: true },
           { name: "replyTo", description: "The id of the comment this answers (the comment ids are in your prompt).", required: false },

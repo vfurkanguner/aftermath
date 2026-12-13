@@ -21,7 +21,7 @@ const comments: CardComment[] = [
 ];
 
 const render = (list: CardComment[]) =>
-  renderToStaticMarkup(<CommentsSection post={() => Promise.resolve({ error: "" })} agent="claude" comments={list} ownerName="Furkan" onDetail={() => {}} />);
+  renderToStaticMarkup(<CommentsSection post={() => Promise.resolve({ error: "" })} agent="claude" comments={list} ownerName="Furkan" viewerName="Furkan" onDetail={() => {}} />);
 
 test("empty: the empty state and the composer pinned under it", () => {
   const html = render([]);

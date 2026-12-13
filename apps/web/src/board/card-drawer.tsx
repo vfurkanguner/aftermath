@@ -43,6 +43,7 @@ import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
 import type { CardComment, CardMerge } from "@aftermath/contracts";
 import { useSignIn } from "@/settings/sign-in-section";
+import { isRemoteWindow } from "@/remote/remote-config";
 import { CommentsSection } from "./card-drawer/comments-section";
 import { canMerge, MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 
@@ -65,6 +66,7 @@ const COPY = {
   noActivityHint: "Runs and what agents do to the card show here.",
   tabs: "Card sections",
   you: "You",
+  owner: "Owner",
 } as const;
 
 const NO_COMMENTS: ReadonlyArray<CardComment> = [];
@@ -154,7 +156,11 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const cardMerge = live?.merge ?? null;
   const comments = detail?.comments ?? NO_COMMENTS;
   const postComment = useCallback((body: string, parentId: string | null) => addCardComment(cardId, body, parentId), [cardId]);
-  const ownerName = signIn.state.name ?? signIn.state.email ?? COPY.you;
+  // The owner's name is this Mac's sign-in (host only): a remote window never learns the host
+  // owner's, so it labels the owner's comments "Owner" and its own composer "You".
+  const remote = isRemoteWindow();
+  const ownerName = remote ? COPY.owner : (signIn.state.name ?? signIn.state.email ?? COPY.you);
+  const viewerName = remote ? COPY.you : ownerName;
   // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
   const cardThreadId = live?.threadId ?? null;
   const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
@@ -316,7 +322,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
 
           <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="min-h-full data-[state=inactive]:hidden">
             {live !== undefined ? (
-              <CommentsSection post={postComment} agent={live.agent} comments={comments} ownerName={ownerName} onDetail={d.takeDetail} />
+              <CommentsSection post={postComment} agent={live.agent} comments={comments} ownerName={ownerName} viewerName={viewerName} onDetail={d.takeDetail} />
             ) : null}
           </TabsContent>
 

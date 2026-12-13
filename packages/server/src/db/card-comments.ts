@@ -122,7 +122,15 @@ export const list = (cardId: string) =>
 
 export type MentionTarget = "agent" | "reviewer";
 
-/** The comments that mention `target` and were not sent to it yet, oldest first. */
+/**
+ * Whether a comment may reach `target`'s prompt. The review is independent: the card's own
+ * agent's comments never reach a review run (as its progress note never does), even when they
+ * mention @reviewer. People's comments and the reviewer's own do.
+ */
+export const reachesTarget = (c: CardComment, target: MentionTarget): boolean =>
+  !(target === "reviewer" && c.author.kind === "agent" && c.author.role === "agent");
+
+/** The comments that mention `target`, may reach it (`reachesTarget`) and were not sent to it yet, oldest first. */
 export const unsent = (cardId: string, target: MentionTarget) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -133,7 +141,7 @@ export const unsent = (cardId: string, target: MentionTarget) =>
             AND mentions LIKE ${pattern} ORDER BY created_at ASC, rowid ASC`
         : yield* sql<Row>`SELECT * FROM card_comments WHERE card_id = ${cardId} AND reviewer_sent_at IS NULL
             AND mentions LIKE ${pattern} ORDER BY created_at ASC, rowid ASC`;
-    return rows.map(toComment).filter((c) => c.mentions.includes(target));
+    return rows.map(toComment).filter((c) => c.mentions.includes(target) && reachesTarget(c, target));
   }).pipe(Effect.orDie);
 
 /** Marks the comments sent to `target` (a run that got them started): each run gets them once. */
