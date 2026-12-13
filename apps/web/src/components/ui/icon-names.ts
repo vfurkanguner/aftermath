@@ -188,7 +188,6 @@ export const ICON_NAMES = [
   "notifications",
   "skills",
   "plugins",
-  "organization",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

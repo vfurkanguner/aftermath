@@ -65,7 +65,6 @@ import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { BellIcon } from "@phosphor-icons/react/Bell";
-import { BuildingsIcon } from "@phosphor-icons/react/Buildings";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
@@ -350,7 +349,6 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   notifications: BellIcon,
   skills: LightningIcon,
   plugins: PuzzlePieceIcon,
-  organization: BuildingsIcon,
 };
 
 /**
