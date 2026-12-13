@@ -90,6 +90,7 @@ import { FolderLockIcon } from "@phosphor-icons/react/FolderLock";
 import { FolderOpenIcon } from "@phosphor-icons/react/FolderOpen";
 import { FolderPlusIcon } from "@phosphor-icons/react/FolderPlus";
 import { GaugeIcon } from "@phosphor-icons/react/Gauge";
+import { GithubLogoIcon } from "@phosphor-icons/react/GithubLogo";
 import { GearIcon } from "@phosphor-icons/react/Gear";
 import { GitBranchIcon } from "@phosphor-icons/react/GitBranch";
 import { GitCommitIcon } from "@phosphor-icons/react/GitCommit";
@@ -349,6 +350,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   model: CpuIcon,
   activity: PulseIcon,
   quota: GaugeIcon,
+  github: GithubLogoIcon,
   allProjects: TrayIcon,
   notifications: BellIcon,
   skills: LightningIcon,
