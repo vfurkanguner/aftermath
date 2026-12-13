@@ -1393,6 +1393,12 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
+/** `GetBoardSettings` (across every project), or null when it could not be read. */
+export const getBoardSettings = async (): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings({}));
+  return r.ok ? r.value : null;
+};
+
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
