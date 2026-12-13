@@ -531,8 +531,10 @@ test("main-batch-bisects-to-the-merge", async () => {
   await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["done"]);
   expect(suiteRuns()).toEqual([expect.objectContaining({ head: shaA, nightly: "1", red: false })]);
 
-  // Three cards merge into main; the second one breaks the badge.
+  // Three cards merge; the second one breaks the badge. Made on a side branch and moved onto main
+  // in one step, so the idle board sees the whole batch at once (not a batch per merge).
   const main = git("rev-parse", "--abbrev-ref", "HEAD");
+  git("checkout", "-q", "-b", "integration");
   const merges: string[] = [];
   for (const [i, body] of [
     [1, "export const one = 1;\n"],
@@ -543,11 +545,13 @@ test("main-batch-bisects-to-the-merge", async () => {
     writeFileSync(join(repo, i === 2 ? "src/badge.ts" : `src/c${i}.ts`), body);
     git("add", ".");
     git("commit", "-q", "-m", `card ${i}`);
-    git("checkout", "-q", main);
+    git("checkout", "-q", "integration");
     git("merge", "-q", "--no-ff", `card-${i}`, "-m", `Merge aftermath/card-${i}: Card ${i}`);
     merges.push(git("rev-parse", "HEAD"));
   }
   const [m1, m2, m3] = merges as [string, string, string];
+  git("checkout", "-q", main);
+  git("merge", "-q", "--ff-only", "integration");
 
   // No test run is queued: the batch runs at once, once, at main's head; it is red and bisected.
   await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "done"]);
