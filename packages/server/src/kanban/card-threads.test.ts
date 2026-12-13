@@ -103,8 +103,20 @@ const withSync = <A>(
       },
       scope: scope as Scope.Scope,
     });
-    // Cleanups are forked: give them a few turns of the scheduler.
-    const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+    // Cleanups are forked: wait until the fakes have stopped changing (a fixed 20 ms was too short
+    // under a loaded full-suite run, where a fork had not yet interrupted or swept).
+    const snapshot = () => `${fakes.interrupted.join()}|${[...fakes.swept].sort().join()}|${fakes.workspaceChanges}|${[...fakes.busy].join()}`;
+    const settle = Effect.promise(async () => {
+      const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+      let last = snapshot();
+      let quiet = 0;
+      for (let i = 0; i < 100 && quiet < 5; i++) {
+        await tick();
+        const now = snapshot();
+        quiet = now === last ? quiet + 1 : 0;
+        last = now;
+      }
+    });
     return yield* body(sync, fakes, settle, withProject);
   });
   return Effect.runPromise(program.pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie));
