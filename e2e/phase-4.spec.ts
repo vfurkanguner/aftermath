@@ -222,6 +222,8 @@ async function echoThread(page: Page, text: string): Promise<{ threadId: string;
 }
 
 async function closeTab(page: Page, threadId: string): Promise<void> {
+  // UI v2: an inactive tab shows its close mark only while hovered.
+  await tabOf(page, threadId).hover();
   await tabOf(page, threadId).getByTestId("dock-tab-close").click();
 }
 
@@ -380,10 +382,18 @@ test("dock-empty-shell", async () => {
       const el = document.querySelector(sel);
       return el === null ? null : getComputedStyle(el).backgroundColor;
     };
-    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container") };
+    // UI v2 (DockTabs.dc.html): the strip sits on the shell chrome, as the browser computes the token.
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--shell-chrome)";
+    document.body.append(probe);
+    const chrome = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
   });
   expect(colours.groupView).toBe(PALETTE.bg);
-  expect(colours.tabStrip).toBe(PALETTE.sidebar);
+  expect(colours.tabStrip).toBe(colours.chrome);
+  // Darker than the page on the default (dark) theme.
+  expect(colours.tabStrip).not.toBe(PALETTE.bg);
   await screenshot(page, "dock-empty-shell", "draft-open");
   evidence("dock-empty-shell", {
     groupsWhenEmpty: 0,
@@ -1083,11 +1093,11 @@ test("shortcut-split-right-and-down", async () => {
   await expect(page.getByTestId("chat-panel")).toHaveCount(4);
   for (const p of await page.getByTestId("chat-panel").all()) await expect(p).toBeVisible();
   expect(await groupCount(page)).toBe(4);
-  // Every top bar stays one thin line, even at a quarter width.
+  // Every top bar stays one line (UI v2: 48 px, Chat.dc.html), even at a quarter width.
   const headerHeights = await page
     .getByTestId("chat-header")
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
-  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(36);
+  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(48);
   await screenshot(page, "shortcut-split-right-and-down");
   evidence("shortcut-split-right-and-down", {
     a: boxA,
@@ -1332,6 +1342,7 @@ test("layout-survives-restart", async () => {
   await panelById(page, topRight).getByTestId("composer-input").click();
   await rowOf(page, b).click();
   await expect(tabOf(page, b)).toHaveAttribute("data-active", "true");
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).getByTestId("dock-tab-close").click();
   await tabOf(page, a).click();
   await page.getByTestId("new-chat").click();
@@ -1469,6 +1480,7 @@ test("layout-restore-prunes-and-flags", async () => {
     "echo c",
   );
   await completedIn(panelOf(page, c));
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).getByTestId("dock-tab-close").click();
   await expect(page.getByTestId("dock-group")).toHaveCount(3);
   const groupsBefore = await groupCount(page);

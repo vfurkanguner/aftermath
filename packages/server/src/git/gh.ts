@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { join } from "node:path";
-import type { ScmPr, ScmPrCheck } from "@aftermath/contracts";
+import type { ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { childPathDirs } from "../login-path.js";
 import { killGroup } from "./remote.js";
@@ -163,7 +163,63 @@ export const parseChecks = (text: string): ScmPrCheck[] => {
   return j.map((c: Record<string, unknown>) => ({ name: str(c.name), bucket: str(c.bucket) || str(c.state).toLowerCase(), link: str(c.link), workflow: str(c.workflow) }));
 };
 
-export const PR_VIEW_FIELDS = "number,url,state,title,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefOid,baseRefName";
+export const PR_LIST_FIELDS =
+  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,statusCheckRollup";
+
+const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+
+const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+/**
+ * A PR's `statusCheckRollup` in one word: a check run carries `status` and `conclusion`, a commit
+ * status a `state`. Any failure wins over a running check, which wins over a pass.
+ */
+export const rollupOf = (v: unknown): { readonly checks: "none" | "passing" | "failing" | "pending"; readonly failing: number } => {
+  if (!Array.isArray(v) || v.length === 0) return { checks: "none", failing: 0 };
+  let failing = 0;
+  let pending = 0;
+  for (const raw of v as Array<Record<string, unknown>>) {
+    const outcome = str(raw.conclusion) || str(raw.state);
+    const done = raw.status === undefined || str(raw.status) === "COMPLETED";
+    if (FAILED.has(outcome)) failing += 1;
+    else if (!done || !PASSED.has(outcome)) pending += 1;
+  }
+  return failing > 0 ? { checks: "failing", failing } : pending > 0 ? { checks: "pending", failing: 0 } : { checks: "passing", failing: 0 };
+};
+
+/** `gh pr list --json PR_LIST_FIELDS` (pure); `agentBranches`: the project's card branches. */
+export const parsePrList = (
+  text: string,
+  project: { readonly id: string; readonly name: string },
+  agentBranches: ReadonlySet<string>,
+): ScmPrListItem[] => {
+  const j = JSON.parse(text) as unknown;
+  if (!Array.isArray(j)) return [];
+  return (j as Array<Record<string, unknown>>).map((p) => {
+    const head = str(p.headRefName);
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      number: count(p.number),
+      url: str(p.url),
+      title: str(p.title),
+      head,
+      base: str(p.baseRefName),
+      prState: str(p.state),
+      isDraft: p.isDraft === true,
+      reviewDecision: str(p.reviewDecision),
+      mergeable: str(p.mergeable),
+      ...rollupOf(p.statusCheckRollup),
+      additions: count(p.additions),
+      deletions: count(p.deletions),
+      updatedAt: str(p.updatedAt),
+      byAgent: agentBranches.has(head),
+    };
+  });
+};
+
+export const PR_VIEW_FIELDS ="number,url,state,title,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefOid,baseRefName";
 export const PR_CHECK_FIELDS = "name,state,bucket,link,workflow";
 /** `gh pr checks` exits 8 while checks are pending; its JSON is still complete. */
 export const CHECKS_PENDING_EXIT = 8;
