@@ -119,6 +119,7 @@ export const cleanOnboardingPrefs = (prefs: OnboardingPrefs): OnboardingPrefs =>
   status: prefs.status,
   step: prefs.step,
   finished: ONBOARDING_STEPS.filter((step) => prefs.finished.includes(step)),
+  ...(prefs.workspace === undefined ? {} : { workspace: prefs.workspace }),
 });
 
 /**
