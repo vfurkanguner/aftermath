@@ -59,6 +59,15 @@ const REVIEW = {
     { finding: 2, status: "not-fixed", note: "still rounds per line" },
   ],
 };
+/** The verdict before REVIEW: what REVIEW's `previous` checks number (1: fixed, 2: not fixed). */
+const ANCHOR = {
+  verdict: "changes",
+  summary: "Two earlier findings.",
+  findings: [
+    { severity: "major", file: "src/cart/totals.ts", line: 12, text: "ANCHOR-ONE the total drifts on refresh" },
+    { severity: "blocker", file: "src/cart/totals.ts", line: 40, text: "ANCHOR-TWO rounding happens per line" },
+  ],
+};
 const MESSAGE_LINES = 40;
 const MESSAGE = Array.from({ length: MESSAGE_LINES }, (_, i) => `line ${i + 1}: ${"x".repeat(i % 4 === 0 ? 160 : 24)}`).join("\n");
 const REPORT = {
@@ -105,11 +114,17 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
     set.run("in_progress", "tests-failed", "Tests failed", 0, failed.id);
     const now = Date.now();
     const at = new Date(now - 60_000).toISOString();
-    db.prepare(
+    // The verdict REVIEW's `previous` checks (seq 1), REVIEW itself (seq 2), then a review skipped on
+    // unchanged content that stored REVIEW verbatim, `previous` included (seq 3): the drawer must
+    // name the checks with seq 1's findings, not with REVIEW's own.
+    const review = db.prepare(
       `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
          content_rev, requested_at, started_at, ended_at, review_report)
-       VALUES (?, ?, 1, 'review', 'completed', 'in_progress', 'a0', 'stuck review card', '', 0, ?, ?, ?, ?)`,
-    ).run("ui5-review-1", stuck.id, at, at, at, JSON.stringify(REVIEW));
+       VALUES (?, ?, ?, 'review', 'completed', 'in_progress', 'a0', 'stuck review card', '', 0, ?, ?, ?, ?)`,
+    );
+    review.run("ui5-review-0", stuck.id, 1, at, at, at, JSON.stringify(ANCHOR));
+    review.run("ui5-review-1", stuck.id, 2, at, at, at, JSON.stringify(REVIEW));
+    review.run("ui5-review-reused", stuck.id, 3, at, at, at, JSON.stringify(REVIEW));
     db.prepare(
       `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot,
          content_rev, requested_at, started_at, ended_at, test_report)
@@ -156,14 +171,26 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expectNoSidewaysOverflow(drawer, findings, "long findings");
   const fontPx = await findings.nth(0).getByTestId("drawer-review-finding-text").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
   expect(fontPx, "finding text at the 13 px base").toBeGreaterThanOrEqual(13);
-  // The previous round, as this review checked it: its tally, then each check (no earlier verdict
-  // is stored here, so each is named by its number).
+  // The previous round, as this review checked it: its tally, then each check named by the
+  // anchor's finding (past the reused copy of this verdict), the fixed one struck through.
+  await expect(drawer.getByTestId("drawer-review-previous")).toBeVisible();
   await expect(drawer.getByTestId("drawer-review-previous-tally")).toHaveText("1 fixed · 1 not fixed");
   const checks = drawer.getByTestId("drawer-review-previous-check");
   await expect(checks).toHaveCount(2);
   await expect(checks.first()).toBeVisible();
-  await expect(checks.first().getByTestId("drawer-review-previous-text")).toContainText("Finding 1");
+  await expect(checks.nth(0)).toHaveAttribute("data-status", "fixed");
+  const fixedText = checks.nth(0).getByTestId("drawer-review-previous-text");
+  await expect(fixedText).toContainText("ANCHOR-ONE the total drifts on refresh");
+  await expect(fixedText).toHaveCSS("text-decoration-line", "line-through");
+  await expect(checks.nth(0).getByTestId("drawer-review-severity")).toHaveText("Major");
+  await expect(checks.nth(0)).toContainText("src/cart/totals.ts:12");
+  await expect(checks.nth(1)).toHaveAttribute("data-status", "not-fixed");
+  const openText = checks.nth(1).getByTestId("drawer-review-previous-text");
+  await expect(openText).toContainText("ANCHOR-TWO rounding happens per line");
+  await expect(openText).not.toHaveCSS("text-decoration-line", "line-through");
+  await expect(checks.nth(1).getByTestId("drawer-review-previous-status")).toHaveText("not fixed (still open)");
   await expect(checks.nth(1)).toContainText("still rounds per line");
+  await expect(drawer.getByTestId("drawer-review-previous")).not.toContainText("Finding 1");
   // Automatic rounds: the pipeline's switch, once the setting is read, with the design's hint.
   const auto = drawer.getByTestId("drawer-review-auto");
   const autoSwitch = auto.getByRole("switch", { name: "Automatic rounds" });

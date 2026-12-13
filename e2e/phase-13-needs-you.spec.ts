@@ -143,6 +143,8 @@ test("needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", 
   await expect(findings.nth(1).getByTestId("drawer-review-finding-loc")).toHaveText("src/new.ts:3");
   await expect(findings.nth(1)).toBeVisible();
   await expect(drawer.getByTestId("drawer-review-rounds")).toHaveText("Round 3 of 3");
+  // UI v2: the round is said on the verdict's line, under "Changes requested".
+  await expect(drawer.getByTestId("drawer-review-verdict").getByTestId("drawer-review-sub")).toContainText("Round 3 of 3");
   await expect(drawer.getByTestId("drawer-review-previous-check")).toHaveCount(2);
   await screenshot(e.page, "needs-you-strip-lists-stuck-cards-with-their-action-rounds-and-findings", "drawer");
   await drawer.getByTestId("drawer-close").click();

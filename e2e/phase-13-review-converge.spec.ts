@@ -265,7 +265,12 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   await expect(checks.nth(0).getByTestId("drawer-review-previous-text")).toHaveCSS("text-decoration-line", "line-through");
   await expect(checks.nth(1)).toHaveAttribute("data-status", "not-fixed");
   await expect(checks.nth(1).getByTestId("drawer-review-previous-text")).toContainText("ANCHOR-MINOR: the name is vague");
+  await expect(checks.nth(1).getByTestId("drawer-review-previous-text")).not.toHaveCSS("text-decoration-line", "line-through");
   await expect(checks.nth(1).getByTestId("drawer-review-previous-status")).toHaveText("not fixed (still open)");
+  // Between this review and its anchor sits the skipped review that reused the anchor's verdict;
+  // the checks still name the anchor's findings, never "Finding N".
+  await expect(after.getByTestId("drawer-review-previous-tally")).toHaveText("1 fixed · 1 not fixed");
+  await expect(after.getByTestId("drawer-review-previous")).not.toContainText("Finding 1");
   await screenshot(e.page, "converge-carried-anchored-unchanged-skip", "approved-follow-up");
   evidence("converge-carried-anchored-unchanged-skip", {
     cardId: c.id,
