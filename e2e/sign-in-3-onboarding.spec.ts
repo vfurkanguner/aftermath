@@ -116,6 +116,19 @@ test("onboarding-first-launch", async () => {
   await expect(page.getByTestId("onboarding-skip")).toHaveCount(0);
   await expect(page.getByTestId("onboarding-progress")).toHaveText("");
   await expect(page.getByTestId("onboarding-stepper")).toContainText("Every step can be skipped");
+  // The frame (design: a 1000 × 640 card, a 232 px step list on its left), shrunk only to fit a
+  // smaller window; the list sits at the card's left edge, the step's body beside it.
+  const box = await dialog(page).boundingBox();
+  const list = await page.getByTestId("onboarding-stepper").boundingBox();
+  const view = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  expect(box, "the frame is laid out").not.toBeNull();
+  expect(list, "the step list is laid out").not.toBeNull();
+  expect(Math.abs(box!.width - Math.min(1000, view.w * 0.94)), `frame width ${box!.width} in ${view.w}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(box!.height - Math.min(640, view.h * 0.9)), `frame height ${box!.height} in ${view.h}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(list!.width - 232), `list width ${list!.width}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(list!.x - box!.x)).toBeLessThanOrEqual(1);
+  const body = await page.getByTestId("onboarding-body").boundingBox();
+  expect(body!.x).toBeGreaterThanOrEqual(list!.x + list!.width - 1);
   await shot(page, "first-launch-welcome");
   await storedOnboarding(page, (o) => o.status === "open");
 
@@ -408,6 +421,8 @@ test("onboarding-every-theme", async () => {
       // The current step's label (Welcome has none current: the first row's), and the progress.
       (step === "welcome" ? frame.locator('[data-slot="stepper-step"]').first() : frame.locator('[aria-current="step"]')).locator("span").last(),
       ...(step === "welcome" ? [] : [page.getByTestId("onboarding-progress")]),
+      // The list's foot note, muted on the card's surface.
+      page.getByTestId("onboarding-stepper").getByText("Every step can be skipped"),
       // A step's first row (the workspace step's first choice card, by its title); the projects
       // step on a fresh home has none, only its "none found" note.
       frame.locator('[data-slot="list-item"], [data-slot="choice-title"], [data-testid="onboarding-project-none"]').first(),
