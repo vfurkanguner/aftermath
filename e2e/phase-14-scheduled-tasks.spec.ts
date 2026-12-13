@@ -30,6 +30,10 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  *    E2E command (a fake suite) at main's head in a clean worktree with E2E_NIGHTLY=1, no agent
  *    turn. Red opens one "main is red" To do card waiting in Needs you; red again updates it; green
  *    records main; a night with main unchanged since green is skipped.
+ *  - main-batch-bisects-to-the-merge (2026-12-13): after merges into main, with no test run queued,
+ *    the whole suite runs on main once for the batch; red, it is bisected with probe runs at merge
+ *    commits (the failing spec, against each merge's first parent) and the "main is red" card names
+ *    the merge that broke it. Nothing is reverted.
  */
 
 const { screenshot, record, writeReport } = p14;
@@ -442,6 +446,14 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(after).toHaveLength(1);
   expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
   expect(after[0]!.description).toContain(shaB);
+  // 2026-12-13: the main batch's tick runs beside the nightly. Main moved by a plain commit (no
+  // merge), so it started no batch run (the nights above are the only runs), and each night's
+  // whole-suite run closed the batch at its sha. No green yet: no merge is blamed.
+  expect(runsOf(dataDir, task.id).filter((r) => r.status !== "missed")).toHaveLength(2);
+  expect(
+    query<{ value: string }>(dataDir, "SELECT value FROM settings WHERE key = ?", `scheduled.mainBatch.${projectId}`)[0]?.value.split(" ")[0],
+  ).toBe(shaB);
+  expect(after[0]!.description).not.toContain("Bisected:");
 
   // Night 3: green. Main's sha is recorded; no new card.
   writeFileSync(join(state, "mode"), "green");
@@ -461,4 +473,127 @@ test("scheduled-nightly-e2e-on-main", async () => {
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Skipped", { timeout: UI_MS });
   await expect(row.getByTestId("scheduled-row-status")).toHaveAttribute("title", "Skipped: main has not changed since its last green run");
   await screenshot(page, t, "skipped");
+});
+
+/**
+ * 2026-12-13 (main batch): a fake e2e CLI whose result is a property of the commit it runs at:
+ * red when `src/badge.ts` there says "broken". It notes each run: HEAD, E2E_NIGHTLY (the whole
+ * suite), E2E_BASE and E2E_TEST_INSTRUCTIONS (a bisection probe at a merge commit).
+ */
+const BATCH_SUITE = `
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const state = process.env.FAKE_STATE;
+const out = process.argv[process.argv.indexOf("--output") + 1];
+const head = execFileSync("git", ["rev-parse", "HEAD"]).toString().trim();
+const red = fs.existsSync("src/badge.ts") && fs.readFileSync("src/badge.ts", "utf8").includes("broken");
+fs.appendFileSync(path.join(state, "runs.jsonl"), JSON.stringify({
+  head, nightly: process.env.E2E_NIGHTLY ?? null, base: process.env.E2E_BASE ?? null,
+  instructions: process.env.E2E_TEST_INSTRUCTIONS ?? null, red,
+}) + "\\n");
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 1,
+    results: [{ titlePath: ["e2e/badges.spec.ts", "badge shows"], status: red ? "failed" : "passed",
+      ...(red ? { attempts: [{ error: { message: "Error: expected the badge to show" } }] } : {}) }],
+    summary: { selected: 1, passed: red ? 0 : 1, failed: red ? 1 : 0 } },
+}));
+process.exit(red ? 1 : 0);
+`;
+
+// How it could fail: merges never start a whole-suite run on main (or start one per merge); a red
+// batch is not bisected, or bisected without the failing spec, or names the wrong merge (the head,
+// or the first of the batch); a probe runs the whole suite or at main's head instead of the merge
+// commit; anything is reverted on main.
+test("main-batch-bisects-to-the-merge", async () => {
+  test.setTimeout(180_000);
+  const t = "main-batch-bisects-to-the-merge";
+  const { page, dataDir, repo } = await setup();
+  const state = mkdtempSync(join(tmpdir(), "aftermath-batch-"));
+  dirs.push(state);
+  const script = join(state, "suite.cjs");
+  writeFileSync(script, BATCH_SUITE);
+  writeFileSync(join(state, "runs.jsonl"), "");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).toString().trim();
+  const projectId = query<{ id: string }>(dataDir, "SELECT id FROM projects WHERE path = ?", repo)[0]?.id as string;
+  expect(projectId).toBeTruthy();
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const setting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    setting.run(`board.e2eCommand.${projectId}`, `FAKE_STATE='${state}' '${process.execPath}' '${script}'`);
+    setting.run(`board.suiteUnsandboxed.${projectId}`, "1");
+  } finally {
+    db.close();
+  }
+  // The project's nightly task: the vehicle of main's batches.
+  await openScheduledPanel(page);
+  await page.getByTestId("scheduled-new-nightly").first().click();
+  const task = await saveTask(page, dataDir, "Nightly e2e on main");
+  const runs = () => runsOf(dataDir, task.id);
+  type SuiteRun = { head: string; nightly: string | null; base: string | null; instructions: string | null; red: boolean };
+  const suiteRuns = () =>
+    readFileSync(join(state, "runs.jsonl"), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as SuiteRun);
+
+  // Main is green at A (Run now): the batch starts there.
+  const shaA = git("rev-parse", "HEAD");
+  const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
+  await row.getByTestId("scheduled-run-now").click();
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["done"]);
+  expect(suiteRuns()).toEqual([expect.objectContaining({ head: shaA, nightly: "1", red: false })]);
+
+  // Three cards merge; the second one breaks the badge. Made on a side branch and moved onto main
+  // in one step, so the idle board sees the whole batch at once (not a batch per merge).
+  const main = git("rev-parse", "--abbrev-ref", "HEAD");
+  git("checkout", "-q", "-b", "integration");
+  const merges: string[] = [];
+  for (const [i, body] of [
+    [1, "export const one = 1;\n"],
+    [2, "export const badge = 'broken';\n"],
+    [3, "export const three = 3;\n"],
+  ] as const) {
+    git("checkout", "-q", "-b", `card-${i}`);
+    writeFileSync(join(repo, i === 2 ? "src/badge.ts" : `src/c${i}.ts`), body);
+    git("add", ".");
+    git("commit", "-q", "-m", `card ${i}`);
+    git("checkout", "-q", "integration");
+    git("merge", "-q", "--no-ff", `card-${i}`, "-m", `Merge aftermath/card-${i}: Card ${i}`);
+    merges.push(git("rev-parse", "HEAD"));
+  }
+  const [m1, m2, m3] = merges as [string, string, string];
+  git("checkout", "-q", main);
+  git("merge", "-q", "--ff-only", "integration");
+
+  // No test run is queued: the batch runs at once, once, at main's head; it is red and bisected.
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "done"]);
+  const [batch] = runs();
+  expect(batch!.trigger).toBe("schedule");
+  const after = suiteRuns().slice(1);
+  expect(after[0]).toMatchObject({ head: m3, nightly: "1", red: true });
+  // Probes at merge commits, never the whole suite: the newest merge first (the failure must show
+  // up in a probe there, else no merge is blamed), then oldest first: M1 green, M2 red.
+  const instructions = JSON.stringify({ specs: ["e2e/badges.spec.ts"], repeatEach: 1 });
+  expect(after.slice(1)).toEqual([
+    { head: m3, nightly: null, base: m2, instructions, red: true },
+    { head: m1, nightly: null, base: shaA, instructions, red: false },
+    { head: m2, nightly: null, base: m1, instructions, red: true },
+  ]);
+  const card = query<{ id: string; title: string; description: string }>(
+    dataDir,
+    "SELECT id, title, description FROM cards WHERE id = ?",
+    batch!.card_id as string,
+  )[0];
+  expect(card?.title).toBe("main is red: e2e/badges.spec.ts");
+  expect(card?.description).toContain(`Bisected: the merge that broke main is ${m2.slice(0, 10)} Merge aftermath/card-2: Card 2. Nothing was reverted.`);
+  // Nothing reverted: main is still at M3.
+  expect(git("rev-parse", "HEAD")).toBe(m3);
+  // The owner sees the red batch on the task's row.
+  await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
+  await screenshot(page, t, "bisected");
 });

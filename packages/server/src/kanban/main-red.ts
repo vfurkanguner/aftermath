@@ -15,6 +15,7 @@ import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import { rankAt } from "./ranks.js";
 import { HARNESS_CARD_FIELDS } from "./card-fields.js";
+import { type BisectResult, culpritCardLine, culpritLine } from "../scheduled/main-batch.js";
 
 /*
  * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
@@ -53,6 +54,12 @@ export interface MainRedInput {
   readonly permissionMode: PermissionMode;
   readonly accountId: string;
   readonly createdByTask: { readonly label: string; readonly runId: string };
+  /**
+   * 2026-12-13 (main batch): the bisection's answer. `found`: the merge that broke main (its card,
+   * if a board card merged it, is named and linked); `unknown`: why it could not tell. Absent: not
+   * bisected (the merges since the last green run stay the likely culprits).
+   */
+  readonly bisect?: BisectResult;
 }
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
@@ -81,12 +88,18 @@ export const mainRedNote = (count: number, sha: string): string =>
 const firstLine = (message: string): string => clip((message.split("\n").find((l) => l.trim() !== "") ?? "").trim(), MESSAGE_MAX);
 
 /** The card's description: what to do, where it ran, the failures, the report, the merges since the last green run. */
-export const mainRedDescription = (p: Pick<MainRedInput, "sha" | "branch" | "lastGreen" | "merges" | "failures" | "failuresOmitted" | "reportPath" | "at">): string => {
+export const mainRedDescription = (
+  p: Pick<MainRedInput, "sha" | "branch" | "lastGreen" | "merges" | "failures" | "failuresOmitted" | "reportPath" | "at" | "bisect">,
+  culpritCard: { readonly id: string; readonly title: string } | null = null,
+): string => {
   const count = p.failures.length + p.failuresOmitted;
   const head = [
     `The nightly run of the whole e2e suite failed on ${p.branch} at ${p.sha} (${p.at.slice(0, 16).replace("T", " ")} UTC): ${count} failing ${count === 1 ? "test" : "tests"}.`,
     "Card runs and merge checks run only the tests a change affects, so these failures are on main itself. Fix main so the whole suite passes again. Never skip a test, add retries, or raise a timeout to hide a failure.",
     p.reportPath === null ? "Report: the suite wrote no HTML report." : `Report: file://${encodeURI(p.reportPath)}`,
+    ...(p.bisect === undefined
+      ? []
+      : [p.bisect.kind === "found" ? culpritLine(p.bisect.merge, culpritCard) : `Bisection: the merge that broke main is not known (${p.bisect.reason}).`]),
   ].join("\n\n");
   const failures = [
     "",
@@ -156,7 +169,14 @@ export const mainRedWrite = (p: MainRedInput) =>
  */
 const recordNightlyRed = (p: MainRedInput, out: { readonly id: string; readonly opened: boolean } | null) =>
   Effect.gen(function* () {
-    const culprits = p.lastGreen === null ? [] : culpritsOf(p.merges.map((m) => m.sha), yield* Outcomes.mergedCards(p.projectId));
+    const merged = yield* Outcomes.mergedCards(p.projectId);
+    // A bisected batch names its one culprit; else every merge since main was last green.
+    const culprits =
+      p.bisect?.kind === "found"
+        ? culpritsOf([p.bisect.merge.sha], merged)
+        : p.lastGreen === null
+          ? []
+          : culpritsOf(p.merges.map((m) => m.sha), merged);
     const card = out === null ? null : Option.getOrNull(yield* Cards.get(out.id));
     yield* Outcomes.recordMainRed({
       projectId: p.projectId,
@@ -174,7 +194,11 @@ const mainRedCardWrite = (p: MainRedInput) =>
   Effect.gen(function* () {
     const count = p.failures.length + p.failuresOmitted;
     const title = mainRedTitle(p.failures);
-    const description = mainRedDescription(p);
+    const found = p.bisect?.kind === "found" ? p.bisect.merge.sha : null;
+    const culpritCard = found === null ? null : (culpritsOf([found], yield* Outcomes.mergedCards(p.projectId))[0] ?? null);
+    const description = mainRedDescription(p, culpritCard === null ? null : { id: culpritCard.cardId, title: culpritCard.title });
+    // The culprit's card hears of it (a line in its activity): the link back from the merge.
+    if (found !== null && culpritCard !== null) yield* CardActivity.add(culpritCard.cardId, culpritCardLine(found));
     const open = yield* openMainRedCards(p.projectId);
     const existing = open.find(waiting) ?? open[0];
     if (existing !== undefined) {

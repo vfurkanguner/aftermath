@@ -889,9 +889,11 @@ export function selectSpecs({
   nightly = false,
 }) {
   const known = new Map(specs.map((s) => [s.name, s]));
-  const whole = nightly
-    ? ["the nightly run: every runnable test, the quarantined ones too"]
-    : wholeSuiteReasons(changed);
+  // 2026-12-13 (owner): a card's run never runs the whole suite. A change to a global input (the
+  // harness, the boot path) runs its affected tests like any other; the whole suite runs on main,
+  // once per batch of merges (the board's main batch), and the report says so (`deferred`).
+  const whole = nightly ? ["the nightly run: every runnable test, the quarantined ones too"] : [];
+  const deferred = nightly ? [] : wholeSuiteReasons(changed);
   const parsed = new Map();
   const blocksOf = (name) => {
     if (!parsed.has(name)) parsed.set(name, testBlocksOf(known.get(name)?.source ?? ""));
@@ -1159,12 +1161,19 @@ export function selectSpecs({
     }))
     .filter((t) => t.tests > 0)
     .sort((a, b) => b.tests - a.tests || a.path.localeCompare(b.path));
-  return { run, skipped, dropped, smoke, generic, ignored, max, whole, suite, narrowed, triggers };
+  return { run, skipped, dropped, smoke, generic, ignored, max, whole, deferred, suite, narrowed, triggers };
 
   function countOf(name, tests) {
     return tests === null ? blocksOf(name).blocks.length : tests.length;
   }
 }
+
+/**
+ * The note of a card run whose change touches a global input: its affected tests ran, and the
+ * whole suite is left to main's next batch (2026-12-13, owner: never the whole suite on a card).
+ */
+export const deferredNote = (reasons) =>
+  `Not the whole suite on this card (${reasons.join("; ")}): the whole suite runs on main in the next batch after the merge.`;
 
 /** How many tests the selection runs (a whole spec counts its `test(…)` calls). */
 export const testCount = (selection) => selection.run.reduce((n, r) => n + r.count, 0);
@@ -1249,6 +1258,7 @@ export function selectionNotes(selection) {
         : "No test maps to this change; ran the smoke set.",
     );
   }
+  if ((selection.deferred ?? []).length > 0) notes.push(deferredNote(selection.deferred));
   for (const r of selection.run) {
     if (r.tests === null) notes.push(`Ran ${r.name} whole (${r.count} tests): ${r.why.join("; ")}.`);
     else

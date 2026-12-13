@@ -121,8 +121,11 @@ test("an import rewritten to name one more binding is still an addition; any oth
     specs: SPECS,
     captureBrowserInstalled: true,
   });
-  assert.deepEqual(wholeSuiteSlotReasons(s), s.whole);
-  assert.match(wholeSuiteSlotReasons(s)[0], /^packages\/server\/src\/http\.ts changed: /);
+  // 2026-12-13 (main batch): a card's run never takes the whole suite; the reason is kept as
+  // deferred to main's next batch, and the run asks for no whole-suite slot.
+  assert.deepEqual(s.whole, []);
+  assert.match(s.deferred[0], /^packages\/server\/src\/http\.ts changed: /);
+  assert.deepEqual(wholeSuiteSlotReasons(s), []);
   assert.equal(wholeSuiteReasons([change("e2e/run.mjs", "", HTTP_PATCH)]).length, 1, "the harness: always whole");
 });
 
