@@ -1,6 +1,13 @@
 {
   "steps": [
     {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/anchor.ts" },
+      "output": "Wrote src/anchor.ts",
+      "apply": [{ "op": "write", "path": "src/anchor.ts", "text": "export const anchor = 1;\n" }]
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
