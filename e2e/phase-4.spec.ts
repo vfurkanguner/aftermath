@@ -382,10 +382,18 @@ test("dock-empty-shell", async () => {
       const el = document.querySelector(sel);
       return el === null ? null : getComputedStyle(el).backgroundColor;
     };
-    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container") };
+    // UI v2 (DockTabs.dc.html): the strip sits on the shell chrome, as the browser computes the token.
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--shell-chrome)";
+    document.body.append(probe);
+    const chrome = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
   });
   expect(colours.groupView).toBe(PALETTE.bg);
-  expect(colours.tabStrip).toBe(PALETTE.sidebar);
+  expect(colours.tabStrip).toBe(colours.chrome);
+  // Darker than the page on the default (dark) theme.
+  expect(colours.tabStrip).not.toBe(PALETTE.bg);
   await screenshot(page, "dock-empty-shell", "draft-open");
   evidence("dock-empty-shell", {
     groupsWhenEmpty: 0,
