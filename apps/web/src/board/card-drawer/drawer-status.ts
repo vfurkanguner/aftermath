@@ -9,7 +9,7 @@ import { BADGE_LAMP, badgeText } from "../badge-view";
  * it offers first. Pure: the drawer's parts only draw these.
  */
 
-/** The drawer's four tabs. */
+/** The drawer's five tabs (UI v2: Overview · Comments · Review · Tests · Activity). */
 export const DRAWER_TABS = ["overview", "comments", "review", "tests", "activity"] as const;
 export type DrawerTab = (typeof DRAWER_TABS)[number];
 export const DRAWER_TAB_LABEL: Readonly<Record<DrawerTab, string>> = {
@@ -55,18 +55,28 @@ export const elapsedText = (ms: number): string => {
 export const liveRunStart = (runs: ReadonlyArray<CardRunSummary>): string | null =>
   runs.find((r) => r.state === "running")?.startedAt ?? null;
 
+/** A failed run's state in the header: "1 of 7 specs failed" (flaky and skipped tests are not counted). */
+export const specsFailedText = (report: Pick<NonNullable<CardDetail["testReport"]>, "passed" | "failed">): string =>
+  `${report.failed} of ${report.passed + report.failed} ${report.passed + report.failed === 1 ? "spec" : "specs"} failed`;
+
+/**
+ * The header's status line. `report`: the card's test report, so a card whose tests failed says
+ * how many ("1 of 7 specs failed") instead of the badge's words.
+ */
 export const drawerStatus = (
   card: Pick<BoardCard, "column" | "badge" | "queuePosition" | "liveKind">,
   runs: ReadonlyArray<CardRunSummary>,
   rounds: { readonly used: number; readonly max: number },
   now: number,
+  report: CardDetail["testReport"] | null = null,
 ): DrawerStatus => {
   const column = BOARD_COLUMN_LABELS[card.column];
   if (card.badge === null) {
     return { column, state: IDLE, tone: card.column === "done" ? "success" : "neutral", lamp: "idle", extra: null };
   }
   const lamp = BADGE_LAMP[card.badge];
-  const state = badgeText({
+  const failedText = card.badge === "tests-failed" && report !== null && report.failed > 0 ? specsFailedText(report) : null;
+  const state = failedText ?? badgeText({
     badge: card.badge,
     queuePosition: card.queuePosition,
     liveKind: card.liveKind,
