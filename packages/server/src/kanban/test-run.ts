@@ -141,6 +141,11 @@ export interface SuiteSpec {
    * limit, with `stop: "hung"`. Never counted while the suite waits in the whole-suite queue.
    */
   readonly idleMs?: number;
+  /**
+   * Review of 2026-12-13: the longest the suite may wait in the whole-suite queue
+   * (`SUITE_QUEUE_MAX_MS_DEFAULT` when absent); past it the run is a time-budget stop.
+   */
+  readonly queueMaxMs?: number;
   /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
   readonly workers?: number;
   /**
@@ -333,6 +338,11 @@ export const suiteStopOf = (outcome: SuiteOutcome): SuiteStop | null =>
 
 /** Harness 2026-12-13: a suite runner silent this long, with no child process, is hung (`board.watchdog`'s default). */
 export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
+/**
+ * The longest a suite waits for the whole-suite slot: two runs at the suite ceiling (the holder's
+ * and one ahead in the queue). Past it the go is taken as never coming.
+ */
+export const SUITE_QUEUE_MAX_MS_DEFAULT = 240 * 60_000;
 /** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
 const IDLE_POLL_MS = 5_000;
 
@@ -748,6 +758,9 @@ const MS_PER_SECOND = 1_000;
 const durationCopy = (ms: number) =>
   ms % MS_PER_MINUTE === 0 ? `${ms / MS_PER_MINUTE} min` : `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
 export const timedOutCopy = (ms: number) => `The test run timed out after ${durationCopy(ms)}.`;
+/** A suite whose whole-suite slot never came (`SuiteSpec.queueMaxMs`). */
+export const queueTimedOutCopy = (ms: number) =>
+  `The test run waited ${durationCopy(ms)} for the whole-suite slot and was stopped.`;
 /** Harness 2026-12-13: a suite runner stopped as hung (`SuiteSpec.idleMs`). */
 export const hungCopy = (ms: number) =>
   `The test runner was hung: no output and no test process for ${durationCopy(ms)}. It was stopped with every process it started.`;
@@ -1196,6 +1209,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
             if (settled) return;
             clearTimeout(timer);
             slotWait = true;
+            // Review of 2026-12-13: the wait itself is bounded too, so a go that never comes (a
+            // slot never released) still ends the run as a time-budget stop.
+            const queueMaxMs = spec.queueMaxMs ?? SUITE_QUEUE_MAX_MS_DEFAULT;
+            timer = setTimeout(() => stopRun("time-budget", queueTimedOutCopy(queueMaxMs)), queueMaxMs);
           };
           void answer(plan, queued).then(
             async (grant) => {

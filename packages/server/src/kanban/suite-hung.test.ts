@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vite-plus/test";
 import { livePids, SuiteRuns } from "../test-support/fake-suite.js";
-import { hungCopy, runSuite, type SuiteGrant, type SuitePlan, suiteStopOf, timedOutCopy } from "./test-run.js";
+import { hungCopy, queueTimedOutCopy, runSuite, type SuiteGrant, type SuitePlan, suiteStopOf, timedOutCopy } from "./test-run.js";
 
 /*
  * Harness 2026-12-13 (the Codex card's test run sat 2h38m: its `board-e2e.mjs` at 0% CPU with no
@@ -160,6 +160,29 @@ const t = setInterval(() => {
   expect(asked).toMatchObject({ wholeSuite: true });
   expect(outcome.kind).toBe("passed");
   if (outcome.kind === "passed") expect(outcome.report).toMatchObject({ slot: "whole-suite", workers: 2 });
+}, 30_000);
+
+test("a whole-suite queue wait whose go never comes is bounded: a time-budget stop, every process gone", async () => {
+  const root = runs.root("suite-hung-");
+  const spec = fakeRunner(
+    root,
+    `fs.writeFileSync(process.env.E2E_PLAN_FILE, JSON.stringify({ wholeSuite: true, tests: 9, suiteTests: 9 }));
+setInterval(() => {}, 1_000);`,
+  );
+  const outcome = await runs.run(
+    runSuite({
+      ...spec,
+      timeoutMs: 60_000,
+      idleMs: 60_000,
+      queueMaxMs: 2_000,
+      plan: (_, queued) => {
+        queued();
+        return new Promise<SuiteGrant>(() => {});
+      },
+    }),
+  );
+  expect(outcome).toMatchObject({ kind: "error", stop: "time-budget", message: queueTimedOutCopy(2_000) });
+  expect(livePids(runs.pidsDir)).toEqual([]);
 }, 30_000);
 
 test("a run past its time limit is a time-budget stop, its partial report kept", async () => {
