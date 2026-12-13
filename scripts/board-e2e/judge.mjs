@@ -5,7 +5,7 @@
 //    is this change's.
 // The steps that run the suite are passed in (board-e2e.mjs runs the real ones; the tests, fakes).
 import { MAIN_CHECK_MIN_MS, tooLateFor } from "./main-check.mjs";
-import { annotateFailures, failedTests, mainCheckNote, markPreExisting } from "./report.mjs";
+import { annotateFailures, failedTests, mainCheckNote, mainCheckResults, markPreExisting } from "./report.mjs";
 import { markRetried, retryBudget } from "./retry.mjs";
 
 export const EXIT_PASSED = 0;
@@ -74,8 +74,9 @@ export async function judgeFailures(doc, { retry, mainCheck, base, sha, remainin
       doc = { ...doc, notes: [`Not checked against ${base}: ${atMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
       doc = annotateFailures(doc, `not checked against ${base}: ${atMain.error}`);
     } else {
+      const checked = mainCheckResults(doc, atMain.onMain, atMain.sha);
       const marked = markPreExisting(doc, atMain.onMain, atMain.sha);
-      doc = marked.doc;
+      doc = { ...marked.doc, run: { ...marked.doc.run, mainCheck: checked } };
       const short = atMain.sha.slice(0, 10);
       log(`checked against ${base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
       if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, base, short), ...(doc.notes ?? [])] };
