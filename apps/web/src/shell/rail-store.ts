@@ -35,7 +35,15 @@ export const selectRailProject = (projectId: string | null): void => {
   for (const l of listeners) l();
 };
 
-/** The picked project id as stored, read outside React (a reveal event). */
+/**
+ * A chat in `projectId` was opened or revealed: when the rail has another project picked, the
+ * pick moves to that project, so the panel shows the chat (All stays All).
+ */
+export const revealRailProject = (projectId: string): void => {
+  if (selected !== null && selected !== projectId) selectRailProject(projectId);
+};
+
+/** The picked project id as stored, outside React. */
 export const getRailProject = (): string | null => selected;
 
 /** The picked project id as stored (it may name a project that is gone: see `railProjectOf`). */

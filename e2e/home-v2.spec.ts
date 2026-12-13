@@ -53,6 +53,15 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(home.getByTestId("empty-thread-action")).toHaveCount(0);
   await expect(home.getByTestId("home-recent")).toHaveCount(0);
   await expect(home.getByTestId("composer-send")).toBeDisabled();
+  // The design's copy (docs/design/ui-v2/HomeV2.dc.html): title, its line, the composer's placeholder.
+  await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
+  await expect(home.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
+  await expect(home.getByTestId("home-composer-input")).toHaveAttribute("placeholder", "Message Claude");
+  // Pinned near the top, not centred: the tile sits within the top third of Home.
+  const homeBox = (await home.boundingBox())!;
+  const tileBox = (await home.getByTestId("empty-thread-illustration").boundingBox())!;
+  expect(tileBox.width).toBe(84);
+  expect(tileBox.y - homeBox.y).toBeLessThan(homeBox.height / 3);
   await screenshot(page, "home-v2-composer-and-pick-up", "empty");
 
   // Enter in Home's composer starts a chat in the project with those words.
@@ -69,6 +78,9 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(home).toBeVisible({ timeout: UI_MS });
   const card = home.locator(`[data-testid="home-recent-card"][data-thread-id="${threadId}"]`);
   await expect(card).toBeVisible({ timeout: UI_MS });
+  // The card's activity line: an idle chat reads "Idle".
+  await expect(card).toContainText("Idle");
+  await expect(home.getByTestId("home-see-all")).toBeVisible();
   await screenshot(page, "home-v2-composer-and-pick-up", "pick-up");
   await card.click();
   await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });

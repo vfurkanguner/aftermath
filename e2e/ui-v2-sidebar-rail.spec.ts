@@ -6,8 +6,8 @@
 //    Settings. Hovering the workspace tile opens its menu with "Create an organization" and
 //    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
 //    every project back.
-//  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward and its row opens the
-//    chat.
+//  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
+//    and, when another project was picked in the rail, moves the pick to the chat's project.
 //  - rail-v2-themes: the rail in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
@@ -124,13 +124,20 @@ test("rail-v2-layout", async () => {
 
 test("rail-v2-bell", async () => {
   test.setTimeout(150_000);
-  const { page, waitingId } = await setup(true);
+  const { page, seed, waitingId } = await setup(true);
   try {
     const bell = page.getByTestId("rail-needs-you");
     await expect(bell).toHaveAttribute("data-count", "1", { timeout: UI_MS });
     await expect(bell.getByTestId("rail-needs-you-count")).toHaveText("1");
     // Open another place first, so opening the waiting chat is visible.
     await page.getByTestId("open-usage").click();
+    // Pick another project in the rail: the waiting chat (in comet) is not in the panel now.
+    const comet = seed.projectIds.comet!;
+    const other = Object.values(seed.projectIds).find((id) => id !== comet)!;
+    const tile = (id: string) => page.locator(`[data-testid="rail-project"][data-project-id="${id}"]`);
+    await tile(other).click();
+    await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", other, { timeout: UI_MS });
+    await expect(row(page, waitingId!)).toHaveCount(0);
     await bell.click();
     const pop = page.getByTestId("rail-needs-you-popover");
     await expect(pop).toBeVisible({ timeout: UI_MS });
@@ -147,6 +154,9 @@ test("rail-v2-bell", async () => {
     await expect(waitingRow).toContainText("Waiting for approval");
     await waitingRow.click();
     await expect(pop).toBeHidden({ timeout: UI_MS });
+    // Opening it moves the rail's pick to its project, so its row shows, current.
+    await expect(tile(comet)).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+    await expect(tile(other)).toHaveAttribute("aria-pressed", "false");
     await expect(row(page, waitingId!)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
     evidence("rail-v2-bell", { needsYou: 1 });
   } finally {

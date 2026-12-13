@@ -246,6 +246,9 @@ test("converge-carried-anchored-unchanged-skip", async () => {
   expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
   expect(lines).toContain(REVIEW_APPROVED_LINE);
   expect(lines).toContain("Review approved with 1 minor/nit finding → follow-up card");
+  // 2026-12-13 (flaky on main): the card's change is never light (tests alone would be), else its
+  // approve records the minor on the card and opens no follow-up card.
+  expect(lines.filter((l) => l.startsWith("Risk: light") || l.startsWith("Recorded, light change"))).toEqual([]);
   // The anchored review's own prompt listed the previous findings to check first.
   const reviewThread = d.review!.threadId!;
   const reviewPrompt = prompts(e, reviewThread).at(-1) ?? "";
