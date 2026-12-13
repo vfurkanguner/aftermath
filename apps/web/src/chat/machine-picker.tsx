@@ -96,9 +96,22 @@ function Row({
 
 /**
  * The picker in the composer's footer, on a root chat. `triggerClassName`: the composer's control
- * look, so it sits with the account and model pickers.
+ * look, so it sits with the account and model pickers. `labelClassName`: hides the name and the
+ * chevron in a narrow panel, leaving an icon-only trigger (its name stays in aria-label and title).
+ * It is the one control in the row that shrinks: in a tight row it gives up width first, so the
+ * permission toggle and send never get clipped.
  */
-export function MachinePicker({ threadId, running, triggerClassName }: { threadId: string; running: boolean; triggerClassName?: string }) {
+export function MachinePicker({
+  threadId,
+  running,
+  triggerClassName,
+  labelClassName,
+}: {
+  threadId: string;
+  running: boolean;
+  triggerClassName?: string;
+  labelClassName?: string;
+}) {
   const remote = isRemoteWindow();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -207,11 +220,11 @@ export function MachinePicker({ threadId, running, triggerClassName }: { threadI
             aria-label={fill(COPY.label, { name: here })}
             title={disabledHint ?? fill(COPY.label, { name: here })}
             disabled={running || busy || moving}
-            className={cn(triggerClassName, "min-w-0 shrink gap-1.5")}
+            className={cn(triggerClassName, "min-w-0 shrink gap-1.5 overflow-hidden")}
           >
             <Icon name={hereIcon} size="sm" className="text-text-muted" aria-hidden="true" />
-            <span className="truncate">{here}</span>
-            <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
+            <span className={cn("min-w-0 truncate", labelClassName)}>{here}</span>
+            <Icon name="chevronDown" size="sm" className={cn("text-text-muted", labelClassName)} aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" aria-label={COPY.menu} className="w-72 rounded-xl p-1.5">

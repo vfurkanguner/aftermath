@@ -328,7 +328,7 @@ const FIXED_MODEL_PREFIX = "Model: ";
 const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 /** A control drawn as its mark alone (the agent's logo, the account's avatar): round, no chevron. */
 const MARK_CONTROL_CLASS = "w-8 shrink-0 justify-center rounded-full px-0 [&>svg:last-child]:hidden";
-/** Dropped in a narrow panel (the mode icons, the machine picker): the controls that matter keep their room. */
+/** Dropped in a narrow panel (the mode icons, the machine picker's name): the controls that matter keep their room. */
 const NARROW_HIDDEN = "@max-[440px]/panel:hidden";
 const PLACEHOLDER = "Message Claude";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
@@ -1327,8 +1327,8 @@ export function Composer({
               ) : null}
               {target.kind === "thread" && target.movable === true ? (
                 // Where the chat runs; picking another machine moves it there (UI v2). A narrow panel
-                // drops it, so the permission toggle keeps its room (the header shows a live move).
-                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={cn(CONTROL_CLASS, NARROW_HIDDEN)} />
+                // shows it as its icon alone, so the permission toggle keeps its room.
+                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CONTROL_CLASS} labelClassName={NARROW_HIDDEN} />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (
                 <WorktreeToggle
