@@ -161,9 +161,16 @@
 
 /* The card itself: a hairline in its hue and a soft lift above the layers under it. */
 .board-parent-face {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 35%, transparent),
-    0 6px 18px rgb(0 0 0 / 0.18);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+}
+/* The hairline is drawn over the content, so the tinted head never paints over it. */
+.board-parent-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 35%, transparent);
+  pointer-events: none;
 }
 /* The head: the goal's tint fading into the card (the title sits on the full tint). */
 .board-parent-head {
