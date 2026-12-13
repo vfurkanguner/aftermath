@@ -214,21 +214,23 @@ test("test-run-timeout-kills-tree", async () => {
   await expect(e.page.getByTestId("board-running")).toHaveText("Running 0 of 3", { timeout: UI_MS });
   await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "running");
   await screenshot(e.page, "test-run-timeout-kills-tree", "suite-running");
-  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "test-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
+  // Harness 2026-12-13: a run past its time limit is a time-budget stop (the harness's, no round).
+  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "harness-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
   const d = await detailOf(e, c.id);
   expect(d.card.column).toBe("test");
   expect(d.lastError ?? "").toMatch(/timed out/i);
+  expect(d.lastError ?? "").toContain("ran out of its time budget");
   expect(d.runs.map((r) => `${r.kind}:${r.state}`)).toEqual(["test:failed"]);
   // The whole tree is gone: the e2e CLI, its worker and the dev server; the port is free.
   const pids = [...running.e2e, ...running.server];
   await allGone(port, pids);
-  await screenshot(e.page, "test-run-timeout-kills-tree", "test-error");
+  await screenshot(e.page, "test-run-timeout-kills-tree", "harness-error");
   evidence("test-run-timeout-kills-tree", {
     timeoutMs: SUITE_TIMEOUT_MS,
     processesSeen: pids.length,
     processesAlive: pids.filter(alive).length,
     portFree: !(await listening(port)),
-    badge: "test-error",
+    badge: "harness-error",
   });
 });
 
