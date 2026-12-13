@@ -28,10 +28,10 @@ import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
 import { failingSpecs, type MainRedInput } from "../kanban/main-red.js";
-import { batchDue, type BisectResult, bisectMerges, type ProbeResult } from "./main-batch.js";
+import { batchDue, type BisectResult, bisectMerges, type ProbeResult, probeResultOf } from "./main-batch.js";
 import { seedBoardReportTasks } from "./board-report-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
-import type { MainE2eDeps, MainSuiteResult } from "./main-e2e.js";
+import { MERGES_MAX, type MainE2eDeps, type MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
 import { dateIn, renderPrompt, timeIn } from "./template.js";
 
@@ -382,13 +382,14 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             const probe = (merge: { readonly sha: string }) =>
               deps.mainE2e
                 .probe({ projectId: task.projectId, runId: `${run.id}-bisect-${++probes}`, sha: merge.sha, specs })
-                .pipe(Effect.map((r): ProbeResult => (r.kind === "passed" ? "green" : r.kind === "failed" ? "red" : "error")));
+                .pipe(Effect.map((r): ProbeResult => probeResultOf(r, specs)));
             const bisect: BisectResult =
               green === null
                 ? { kind: "unknown", reason: "no green whole-suite run on main is recorded yet", probes: 0 }
                 : specs.length === 0
                   ? { kind: "unknown", reason: "the failures name no spec", probes: 0 }
-                  : yield* bisectMerges([...merges].reverse(), probe);
+                  : // A cut list (more than MERGES_MAX merges since green): its oldest is not known green.
+                    yield* bisectMerges([...merges.slice(0, MERGES_MAX)].reverse(), probe, { truncated: merges.length > MERGES_MAX });
             const card = yield* deps.board
               .reportMainRed({
                 projectId: task.projectId,

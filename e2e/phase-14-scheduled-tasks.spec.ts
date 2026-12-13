@@ -559,9 +559,11 @@ test("main-batch-bisects-to-the-merge", async () => {
   expect(batch!.trigger).toBe("schedule");
   const after = suiteRuns().slice(1);
   expect(after[0]).toMatchObject({ head: m3, nightly: "1", red: true });
-  // Probes at merge commits (oldest first): M1 green, then M2 red. Never the whole suite, never M3.
+  // Probes at merge commits, never the whole suite: the newest merge first (the failure must show
+  // up in a probe there, else no merge is blamed), then oldest first: M1 green, M2 red.
   const instructions = JSON.stringify({ specs: ["e2e/badges.spec.ts"], repeatEach: 1 });
   expect(after.slice(1)).toEqual([
+    { head: m3, nightly: null, base: m2, instructions, red: true },
     { head: m1, nightly: null, base: shaA, instructions, red: false },
     { head: m2, nightly: null, base: m1, instructions, red: true },
   ]);

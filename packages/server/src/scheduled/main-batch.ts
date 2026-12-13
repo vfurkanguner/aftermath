@@ -51,20 +51,36 @@ export type BisectResult =
   | { readonly kind: "unknown"; readonly reason: string; readonly probes: number };
 
 /**
- * The merge that broke main among `merges` (oldest first): the batch's start is green, the last
- * merge (main's head) is red. Binary search with `probe` on merge commits: at most ⌈log2 n⌉ probes,
- * none for a batch of one merge. A probe that errors stops the search (never guesses).
+ * The merge that broke main among `merges` (oldest first): the batch's start is green. The newest
+ * merge is probed first: the batch's failure must show up there in a probe run too, else the
+ * bisection could only blame the newest merge for a flake, a test the probe does not run, or a
+ * commit after it (review 2026-12-13), so it reports `unknown`. Then a binary search with `probe`
+ * on merge commits: at most 1 + ⌈log2 n⌉ probes. A probe that errors stops the search (never
+ * guesses). `truncated`: the list is not every merge since the green start (git's cap), so its
+ * oldest merge's parent is not known green: `unknown`, no probe.
  */
 export const bisectMerges = <E, R>(
   merges: ReadonlyArray<MainRedMerge>,
   probe: (merge: MainRedMerge) => Effect.Effect<ProbeResult, E, R>,
+  options: { readonly truncated?: boolean } = {},
 ): Effect.Effect<BisectResult, E, R> =>
   Effect.gen(function* () {
     if (merges.length === 0) return { kind: "unknown", reason: "no merge since the last whole-suite run", probes: 0 } as const;
+    if (options.truncated === true)
+      return { kind: "unknown", reason: `more than ${merges.length} merges since main was last green`, probes: 0 } as const;
     // lo: the last index known green (-1: the batch's start); hi: the first index known red.
     let lo = -1;
     let hi = merges.length - 1;
-    let probes = 0;
+    const newest = merges[hi]!;
+    let probes = 1;
+    const confirmed = yield* probe(newest);
+    if (confirmed === "error") return { kind: "unknown", reason: `the run at ${newest.sha.slice(0, 10)} could not finish`, probes } as const;
+    if (confirmed === "green")
+      return {
+        kind: "unknown",
+        reason: `the failing tests pass at the newest merge ${newest.sha.slice(0, 10)} in a probe run (a flaky test, or a commit after it)`,
+        probes,
+      } as const;
     while (hi - lo > 1) {
       const mid = Math.floor((lo + hi) / 2);
       const merge = merges[mid]!;
@@ -76,6 +92,28 @@ export const bisectMerges = <E, R>(
     }
     return { kind: "found", merge: merges[hi]!, probes } as const;
   });
+
+/**
+ * A probe run's answer for the batch's failure: red only when one of the batch's failing specs
+ * failed in it. A failure elsewhere (the merge's own affected tests) is not this failure: green,
+ * unless failures were left out of the list (then it cannot tell: error).
+ */
+export const probeResultOf = (
+  result:
+    | { readonly kind: "passed" }
+    | { readonly kind: "failed"; readonly failures: ReadonlyArray<{ readonly name: string }>; readonly failuresOmitted: number }
+    | { readonly kind: "error" },
+  specs: ReadonlyArray<string>,
+): ProbeResult => {
+  if (result.kind === "passed") return "green";
+  if (result.kind === "error") return "error";
+  const wanted = new Set(specs.map(specKey));
+  if (result.failures.some((f) => wanted.has(specKey((f.name.split(" › ")[0] ?? f.name).trim())))) return "red";
+  return result.failuresOmitted > 0 ? "error" : "green";
+};
+
+/** A spec's name without its `e2e/` folder (reports name it either way). */
+const specKey = (spec: string): string => spec.replace(/^\.\//, "").replace(/^e2e\//, "");
 
 /** The bisection's line in the "main is red" card (exact copy). */
 export const culpritLine = (merge: MainRedMerge, card: { readonly id: string; readonly title: string } | null): string =>

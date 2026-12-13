@@ -31,7 +31,10 @@ export type MainSuiteResult =
 export interface MainE2eDeps {
   /** Main's head (`main`, else `master`); fails with why it cannot be read. */
   readonly head: (projectId: string) => Effect.Effect<{ readonly sha: string; readonly branch: string }, string>;
-  /** The first-parent merges into main in `from..to`, newest first (empty when `from` is not under `to`). */
+  /**
+   * The first-parent merges into main in `from..to`, newest first (empty when `from` is not under
+   * `to`), at most `MERGES_MAX + 1`: a list longer than `MERGES_MAX` is cut (there are more).
+   */
   readonly merges: (projectId: string, from: string, to: string) => Effect.Effect<ReadonlyArray<MainRedMerge>>;
   /** The whole suite at `sha`, in a fresh detached worktree, on the board's slots. */
   readonly runSuite: (p: {
@@ -58,7 +61,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 120_000;
 const MAIN_BRANCHES = ["main", "master"] as const;
-const MERGES_MAX = 200;
+/** The most merges `merges` lists; it asks git for one more, so a longer list says it was cut. */
+export const MERGES_MAX = 200;
 
 /** A suite's outcome as a nightly result: an incomplete run is the harness's, never main's. */
 export const mainSuiteResultOf = (outcome: SuiteOutcome): MainSuiteResult => {
@@ -131,7 +135,7 @@ export const makeMainE2e = (p: {
       if (!under.ok) return [];
       const out = yield* git.run(
         git.realRoot,
-        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX}`, "--format=%H%x09%s", `${from}..${to}`],
+        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX + 1}`, "--format=%H%x09%s", `${from}..${to}`],
         { readOnly: true },
       );
       return out

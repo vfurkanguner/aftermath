@@ -142,7 +142,10 @@ const rig = Effect.gen(function* () {
       probe: (p) =>
         Effect.sync((): MainSuiteResult => {
           main.probes.push({ sha: p.sha, specs: p.specs });
-          return main.red.has(p.sha) ? { kind: "failed", failures: [], failuresOmitted: 0, reportPath: null } : { kind: "passed" };
+          // Red: the asked specs fail there (a probe is red only for the batch's own failing specs).
+          return main.red.has(p.sha)
+            ? { kind: "failed", failures: p.specs.map((s) => ({ name: `${s} › fails`, message: "boom" })), failuresOmitted: 0, reportPath: null }
+            : { kind: "passed" };
         }),
     },
     // Metrics 2: the real report on the test DB (nothing stuck), delivered into `delivered`.
@@ -554,8 +557,9 @@ test("the nightly e2e on main: green records main, red opens one card and update
       // Asked by the batch check (2026-12-13) and by the red night's settle: always A..B.
       expect(r.main.mergeAsks.length).toBeGreaterThan(0);
       expect(r.main.mergeAsks.every((a) => a.from === A && a.to === B)).toBe(true);
-      // One merge since A: it is the culprit, no probe needed.
-      expect(r.main.probes).toEqual([]);
+      // One merge since A: probed to confirm the failure there. It passes there in this fake (a
+      // flake, or a commit after it), so no merge is blamed (review 2026-12-13).
+      expect(r.main.probes.map((p) => p.sha)).toEqual(["d".repeat(40)]);
       const [card] = yield* redCards();
       expect(card).toMatchObject({
         column: "todo",
@@ -567,6 +571,8 @@ test("the nightly e2e on main: green records main, red opens one card and update
       expect(card!.description).toContain("e2e/badges.spec.ts › board › badge shows · Error: expect(locator).toBeVisible()");
       expect(card!.description).toContain("file:///data/test-reports/main-nightly-x/report.html");
       expect(card!.description).toContain(`- ${"d".repeat(10)} Merge aftermath/badges: Badges`);
+      expect(card!.description).toContain("Bisection: the merge that broke main is not known (the failing tests pass at the newest merge");
+      expect(card!.description).not.toContain("Bisected:");
       expect(card!.lastError).toContain(B.slice(0, 10));
       expect(n3).toMatchObject({ status: "failed", cardId: card!.id });
       expect(yield* Store.mainGreen(r.project.id)).toBe(A);
@@ -696,8 +702,9 @@ test("main batch: due after merges (interval or idle), bisected when red, the cu
       expect(run?.trigger).toBe("schedule");
       expect(r.main.suites).toEqual([{ sha: HEAD, runId: run!.id }]);
       expect((yield* Store.mainBatch(r.project.id))?.sha).toBe(HEAD);
-      // Bisected oldest first with the failing spec: M1 green, M2 red → M2 (2 probes, never M3).
+      // The newest merge confirmed red first, then bisected with the failing spec: M1 green, M2 red → M2.
       expect(r.main.probes).toEqual([
+        { sha: M3, specs: ["badges.spec.ts"] },
         { sha: M1, specs: ["badges.spec.ts"] },
         { sha: M2, specs: ["badges.spec.ts"] },
       ]);
