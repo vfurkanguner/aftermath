@@ -134,6 +134,47 @@ export const HostDirectory = Schema.Struct({
 });
 export type HostDirectory = typeof HostDirectory.Type;
 
+/** The most repositories `FindRepos` answers with (the most recently changed first). */
+export const FOUND_REPOS_MAX = 60;
+
+/** A git repository found on the host's disk (onboarding's Projects step). */
+export const FoundRepo = Schema.Struct({
+  name: Schema.String,
+  /** Absolute and real: what `AddProject` takes. */
+  path: Schema.String,
+  /** `origin`'s URL as `host/owner/repo` (see `normalizeGitRemote`); null without one. */
+  remote: Schema.NullOr(Schema.String),
+  /** When its `.git` last changed (epoch ms): the list's order. */
+  changedAt: Schema.Number,
+});
+export type FoundRepo = typeof FoundRepo.Type;
+
+/**
+ * A git remote URL as `host/owner/repo` (lower case, no scheme, user, port or `.git`), so the
+ * SSH and HTTPS forms of one repository read the same: `git@github.com:Acme/api.git` and
+ * `https://github.com/acme/api` are both `github.com/acme/api`. Null when it is not one.
+ */
+export const normalizeGitRemote = (url: string): string | null => {
+  const t = url.trim();
+  if (t === "") return null;
+  // scp-like `user@host:path` (no scheme)
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(t);
+  let host: string;
+  let path: string;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(t) && scp !== null) {
+    host = scp[1]!;
+    path = scp[2]!;
+  } else {
+    const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(t);
+    if (m === null) return null;
+    host = m[1]!;
+    path = m[2]!;
+  }
+  const clean = path.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+  if (clean === "" || !clean.includes("/")) return null;
+  return `${host}/${clean}`.toLowerCase();
+};
+
 export const GrantChange = Schema.Struct({
   granted: Schema.Array(Schema.String),
   removed: Schema.Array(Schema.String),
@@ -155,6 +196,16 @@ export const AccessRpcs = RpcGroup.make(
     payload: { path: Schema.optionalKey(Schema.String) },
     success: HostDirectory,
     error: NotFound,
+  }),
+  /**
+   * Onboarding's Projects step: git repositories on the host's disk, the most recently changed
+   * first (at most `FOUND_REPOS_MAX`). Looks in the home's usual code folders and in `near`
+   * (absolute folders whose children are looked at too: the added projects' parents). Never
+   * descends into a repository, a hidden folder or `node_modules`; bounded in depth and time.
+   */
+  Rpc.make("FindRepos", {
+    payload: { near: Schema.optionalKey(Schema.Array(Schema.String)) },
+    success: Schema.Array(FoundRepo),
   }),
   /**
    * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
@@ -428,6 +479,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
+  FindRepos: OWNER_REMOTE,
   // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
   GetEnvironment: OWNER_REMOTE,
   SetEnvironment: OWNER_REMOTE,
