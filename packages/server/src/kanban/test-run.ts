@@ -3,6 +3,7 @@ import { readFileSync, rmSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  E2E_QUARANTINE_AUTO_ENV,
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
   SANDBOX_ENV_KEYS,
@@ -10,6 +11,9 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  QUARANTINE_KEPT_MAX,
+  QUARANTINE_STATUSES,
+  type QuarantinedTest,
   TEST_REPEAT_MAX,
   TEST_RESULTS_KEPT_MAX,
   TEST_SKIPS_KEPT_MAX,
@@ -812,6 +816,8 @@ const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
   /** The branch's commit the suite ran at (scripts/board-e2e's flaky retry writes it). */
   commit: Schema.optionalKey(Schema.String),
+  /** The run's quarantine list (scripts/board-e2e `markQuarantined`): read leniently (`reportQuarantine`). */
+  quarantine: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
@@ -977,6 +983,35 @@ export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArra
   return { flaky, omitted: all.length - flaky.length };
 };
 
+const QUARANTINE_REASON_MAX = 300;
+const isQuarantineStatus = (v: unknown): v is QuarantinedTest["status"] =>
+  typeof v === "string" && (QUARANTINE_STATUSES as readonly string[]).includes(v);
+
+/**
+ * Automatic quarantine (owner 2026-12-13): the run's quarantine list, each with its reason and how it
+ * did here, at most `QUARANTINE_KEPT_MAX`. An entry it cannot read is left out (the list is shown,
+ * never judged by).
+ */
+export const reportQuarantine = (doc: ReportDocument): ReadonlyArray<QuarantinedTest> => {
+  const out: QuarantinedTest[] = [];
+  for (const raw of doc.quarantine ?? []) {
+    if (out.length >= QUARANTINE_KEPT_MAX) break;
+    if (typeof raw !== "object" || raw === null) continue;
+    const q = raw as Record<string, unknown>;
+    if (typeof q.name !== "string" || typeof q.reason !== "string" || !isQuarantineStatus(q.status)) continue;
+    const runIds = Array.isArray(q.runIds) ? q.runIds.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
+    out.push({
+      name: clip(q.name, NAME_MAX),
+      reason: clip(q.reason, QUARANTINE_REASON_MAX),
+      ...(typeof q.since === "string" && q.since !== "" ? { since: clip(q.since, 40) } : {}),
+      ...(q.source === "auto" || q.source === "file" ? { source: q.source } : {}),
+      ...(runIds.length > 0 ? { runIds } : {}),
+      status: q.status,
+    });
+  }
+  return out;
+};
+
 /** Every flaky test of the report, uncapped (the flaky ledger records each; the kept report lists `reportFlaky`'s). */
 export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> =>
   doc.run.results
@@ -1056,8 +1091,10 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   const preExisting = reportPreExisting(doc);
   const skips = reportSkips(doc);
   const flaky = reportFlaky(doc);
+  const quarantine = reportQuarantine(doc);
   const listed = reportResults(doc);
   return {
+    ...(quarantine.length > 0 ? { quarantine } : {}),
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
@@ -1238,10 +1275,13 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       }, PLAN_POLL_MS);
     };
     const asked = suiteInstructions(spec.testInstructions ?? []);
+    const quarantineAuto = spec.extraEnv?.[E2E_QUARANTINE_AUTO_ENV];
     const appEnv: Record<string, string> = {
       ...shareEnv,
       ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
       ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
+      // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.
+      ...(quarantineAuto === undefined ? {} : { [E2E_QUARANTINE_AUTO_ENV]: quarantineAuto }),
     };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
@@ -1269,7 +1309,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
-        if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
+        // A run whose every selected test is quarantined (a "Flaky: …" fix card's own run, say) ran
+        // tests all the same: reported apart, never counted, but not "no tests" (review 2026-12-13).
+        const quarantinedRan = reportQuarantine(doc.value).some((q) => q.status !== "not-run");
+        if (!failing && doc.value.run.summary.selected === 0 && !quarantinedRan) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
         const passedAll = reportPassedAll(doc.value);

@@ -47,6 +47,9 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -362,6 +365,7 @@ export interface BoardServiceShape {
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
+    readonly quarantineReleaseAfter?: number;
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
@@ -1735,10 +1739,20 @@ export const boardServiceLayer = (
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
+        // Checked with the others, before anything is written (review 2026-12-13: no half-applied update).
+        const release = p.quarantineReleaseAfter;
+        if (
+          release !== undefined &&
+          (!Number.isInteger(release) || release < QUARANTINE_RELEASE_AFTER_MIN || release > QUARANTINE_RELEASE_AFTER_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
         for (const [prefix, value] of fields) {
           if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        if (release !== undefined)
+          yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, p.projectId), String(release)).pipe(withDb);
         if (p.suiteUnsandboxed !== undefined) {
           yield* Settings.set(
             projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),
