@@ -4,11 +4,11 @@
 // Claude's no-turn usage check (five_hour 30 % used, seven_day 38 %, seven_day_opus 85 %, extra
 // usage $12.50 of $50.00).
 //  - plan-left-no-data-then-check: before any turn the account's card says why it is empty and
-//    offers "Check now"; the check fills it: weekly large (62 % left, success), Opus under it (15 %
-//    left, danger), the 5-hour window last (70 % left), extra usage this month; the sidebar's
-//    5-hour bar reads "30% used". Meter values are the share LEFT.
-//  - plan-left-every-theme: the cards in all themes; each meter's fill is its status token's
-//    colour, and the "% left" text reads on the card (4.5:1).
+//    offers "Check now"; the check fills it (Usage v2: the share USED): the 5-hour window first
+//    (30 % used), weekly (38 % used, success), Opus under it (85 % used, danger), extra usage this
+//    month; the sidebar's 5-hour bar reads "30% used".
+//  - plan-left-every-theme: the cards in all themes; each meter's fill is the text colour, or its
+//    status token's when warning or danger, and the "% used" text reads on the card (4.5:1).
 //  - plan-chip-follows-selected-account (owner request 2026-12-11): the sidebar's account and
 //    5-hour bar show the account picked last in the composer, never another's: a new account
 //    without data reads "—", its Check now fills it (its own numbers, set by the scripted agent's
@@ -81,18 +81,18 @@ test("plan-left-no-data-then-check", async () => {
   const card = await openUsageAndCheck(page);
   const weekly = row(card, "seven_day");
   await expect(weekly).toContainText("Weekly");
-  await expect(weekly).toContainText("62% left");
+  await expect(weekly).toContainText("38% used");
   await expect(weekly).toHaveAttribute("data-tone", "success");
-  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "62");
+  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "38");
   await expect(weekly).toContainText(/resets [A-Z][a-z]{2} \d{2}:\d{2}/);
-  await expect(row(card, "seven_day_opus")).toContainText("15% left");
+  await expect(row(card, "seven_day_opus")).toContainText("85% used");
   await expect(row(card, "seven_day_opus")).toHaveAttribute("data-tone", "danger");
   const five = row(card, "five_hour");
-  await expect(five).toContainText("70% left");
+  await expect(five).toContainText("30% used");
   await expect(five).toContainText(/resets in 2 h (9|10) m/);
-  // Weekly first, Opus under it, the 5-hour window last.
+  // Usage v2: the 5-hour window first, then weekly, Opus under it.
   const order = await card.locator('[data-testid="usage-rate-limit"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-window")));
-  expect(order).toEqual(["seven_day", "seven_day_opus", "five_hour"]);
+  expect(order).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
   await expect(card.getByTestId("usage-extra")).toContainText("$12.50 of $50.00 spent this month");
   // The sidebar's 5-hour bar: 30 % of the window used.
   await expect(fiveHourOf(page)).toHaveText("30% used");
@@ -132,13 +132,15 @@ test("plan-left-every-theme", async () => {
       const surface = rgb(getComputedStyle(root).backgroundColor);
       const fills = [...root.querySelectorAll<HTMLElement>('[role="meter"]')].map((m) => {
         const probe = document.createElement("div");
-        probe.className = `bg-status-${m.dataset.tone}`;
+        // Usage v2: the line is the text colour; warning and danger take their status token.
+        const tone = m.dataset.tone;
+        probe.className = tone === "warning" || tone === "danger" ? `bg-status-${tone}` : "bg-text";
         document.body.append(probe);
         const want = getComputedStyle(probe).backgroundColor;
         probe.remove();
         return { tone: m.dataset.tone, matches: getComputedStyle(m.firstElementChild as HTMLElement).backgroundColor === want };
       });
-      // The label and the "% left" amount (the muted reset line is the theme's own muted text).
+      // The label and the "% used" amount (the muted reset line is the theme's own muted text).
       const texts = [...root.querySelectorAll<HTMLElement>('[data-testid="usage-rate-limit"] > div:first-child > span')].map((s) =>
         ratio(rgb(getComputedStyle(s).color), surface),
       );

@@ -71,6 +71,8 @@ export const DockPanelParams = Schema.Union([
    */
   Schema.Struct({ kind: Schema.Literal("scheduled"), pinned }),
   Schema.Struct({ kind: Schema.Literal("from-terminal"), pinned }),
+  /** UI v2: the singleton Pull requests panel (id `"prs"`), every project's. An older build prunes it. */
+  Schema.Struct({ kind: Schema.Literal("prs"), pinned }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
   Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String, pinned }),
   /** A project's Source Control panel (git panel): panel id `scm:${projectId}`. An older build prunes it. */

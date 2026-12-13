@@ -13,8 +13,8 @@ import { hasScm } from "./project-git-words";
 
 /*
  * UI 2 (2026-12-08): the project's right-click (and Shift+F10) menu: its board, a new chat and
- * its Source Control. UI v2 puts it on the sidebar panel's project header; Source Control also
- * opens from the footer's Pull requests.
+ * its Source Control. UI v2 puts it on the sidebar panel's project header, whose git line opens
+ * Source Control too.
  */
 
 /** The project header's right-click (and Shift+F10) menu: Board, New chat, Source Control. */

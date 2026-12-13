@@ -210,9 +210,9 @@ test("tab-menu-keyboard", async () => {
   await page.keyboard.press("ContextMenu");
   await expect(menu(page)).toBeVisible();
   await page.keyboard.press("Escape");
-  // The "…" on hover.
-  await tabOfThread(page, b).hover();
-  await tabOfThread(page, b).getByTestId("dock-tab-more").click();
+  // UI v2: no per-tab "…"; a right click opens the same menu.
+  await expect(tabOfThread(page, b).getByTestId("dock-tab-more")).toHaveCount(0);
+  await tabOfThread(page, b).click({ button: "right" });
   await expect(menu(page)).toBeVisible();
   await expect(host).toHaveAttribute("aria-haspopup", "menu");
   await page.keyboard.press("Escape");
