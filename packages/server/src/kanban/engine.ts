@@ -310,6 +310,7 @@ import {
   type SuiteOutcome,
   type SuitePlan,
   type SuiteSpec,
+  wholeSuitePlanLine,
 } from "./test-run.js";
 import {
   appKeyOf,
@@ -3094,7 +3095,25 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
-              ...(policy === null ? { workers: run.workers, plan: (plan: SuitePlan) => requestSuiteSlot(run, plan, setup.timeoutMs) } : {}),
+              ...(policy === null
+                ? {
+                    workers: run.workers,
+                    plan: (plan: SuitePlan) => {
+                      // 2026-12-13: the card says why its run takes the whole-suite slot (which
+                      // changed file), so a long wait for it is never a mystery.
+                      const line = wholeSuitePlanLine(plan);
+                      if (line !== null)
+                        Effect.runFork(
+                          CardActivity.add(run.cardId, line).pipe(
+                            withDb,
+                            Effect.andThen(changed(run.projectId)),
+                            Effect.catchCause(() => Effect.void),
+                          ),
+                        );
+                      return requestSuiteSlot(run, plan, setup.timeoutMs);
+                    },
+                  }
+                : {}),
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
