@@ -187,7 +187,6 @@ export const ICON_NAMES = [
   "notifications",
   "skills",
   "plugins",
-  "switchWorkspace",
   "organization",
 ] as const;
 

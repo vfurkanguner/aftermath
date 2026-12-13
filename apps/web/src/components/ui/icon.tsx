@@ -348,7 +348,6 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   notifications: BellIcon,
   skills: LightningIcon,
   plugins: PuzzlePieceIcon,
-  switchWorkspace: CaretUpDownIcon,
   organization: BuildingsIcon,
 };
 

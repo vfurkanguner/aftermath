@@ -193,7 +193,7 @@ function WorkspaceTile({
             data-testid="rail-workspace-caret"
             className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-sm bg-sidebar text-text-muted ring-1 ring-border"
           >
-            <Icon name="switchWorkspace" size="auto" className="size-2.5" />
+            <Icon name="chevronUpDown" size="auto" className="size-2.5" />
           </span>
         </button>
       </DropdownMenuTrigger>
