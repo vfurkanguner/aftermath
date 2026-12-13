@@ -1,35 +1,49 @@
-import { BOARD_COLUMN_LABELS, type BoardCard, isArchived, needsYouOf } from "@aftermath/contracts";
+import { accountLabel, BOARD_COLUMN_LABELS, type BoardCard, isArchived, needsYouOf } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
-import { RunLamp } from "@/components/run-lamp";
+import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
+import { HUE_SOLID, HUE_TEXT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
-import { Meter } from "@/components/ui/progress";
-import { StatusBadge } from "@/components/ui/status";
+import { StatusBadge, type StatusTone } from "@/components/ui/status";
+import { useAccounts } from "@/data/accounts";
 import { archiveGoal, useBoardAutoRounds, useBoardCard, useGoalChildIds } from "@/data/board";
+import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
-import { BADGE_LAMP, badgeText } from "./badge-view";
 import { requestNewCard, unfilterFor } from "./board-ui-store";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { COLUMN_ICON, DrawerHeader } from "./card-drawer/drawer-header";
 import { DrawerSection } from "./card-drawer/drawer-section";
 import { DRAWER_COPY, type useCardDrawer } from "./card-drawer/use-card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
-import { GoalPlanSection } from "./goal-plan-section";
-import { goalProgressOf, goalProgressText, goalProgressValueText, goalStatusView } from "./goal-view";
+import { GoalAutoApproveRow, GoalPlanSection } from "./goal-plan-section";
+import { COLUMN_HUE, goalChildState, goalHeaderBadge, goalHue, goalProgressOf, goalProgressText } from "./goal-view";
+import { GoalProgressBar } from "./parent-card";
 
 /*
  * Goals 2 (2026-12-11): the card drawer of a goal (`kind: "goal"`). A goal holds no code, so it
  * has no runs, review or tests: its title, its brief (the description), its progress and derived
  * status, its cards (each with its column and state; the ones that need the owner stand out; a
  * click opens the card), "Add card to this goal", and the plan (Goals 3: `GoalPlanSection`).
+ *
+ * UI v2 (`docs/design/ui-v2/GoalDrawer.dc.html`): 620 px like the card drawer; the header is tinted
+ * in the goal's hue (`goalHue`, as its parent card and its cards' chips) with the goal's icon and
+ * "Goal", the project and board, the title, then how many cards need the owner (else the goal's
+ * status), its progress in one segment per card and "2/6 done". The cards are one list, each row
+ * with its column's icon in that column's hue, its title over its column, its state at the end in
+ * the state's tone and its owner's avatar. "Approve goal plans automatically" closes the drawer.
  */
 
 const COPY = {
   label: "Goal details",
-  progress: "Progress",
+  goal: "Goal",
+  /** After the progress's "2/6". */
+  done: "done",
+  /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
+  board: "Local board",
+  owner: (agent: string, owner: string | null) => (owner !== null ? `${agent} for ${owner}` : agent),
   cards: "Cards",
   noCards: "No cards yet",
   noCardsHint: "Add the cards that make this goal: each runs on its own, in its column.",
@@ -46,6 +60,17 @@ const COPY = {
   findings: (n: number) => `Follow-ups · ${n} finding${n === 1 ? "" : "s"} · runs last`,
 } as const;
 
+/** A state's words in its tone, at a card row's end (quiet when the tone says nothing). */
+const STATE_TEXT: Readonly<Record<StatusTone, string>> = {
+  warning: "text-status-warning",
+  danger: "text-status-danger",
+  running: "text-status-running",
+  success: "text-status-success",
+  info: "text-status-info",
+  waiting: "text-text-muted",
+  neutral: "text-text-muted",
+};
+
 const ChildRow = memo(function ChildRow({
   projectId,
   cardId,
@@ -57,14 +82,18 @@ const ChildRow = memo(function ChildRow({
 }) {
   const card = useBoardCard(projectId, cardId);
   const autoRounds = useBoardAutoRounds(projectId);
+  const accounts = useAccounts();
   if (card === undefined) return null;
   const needs = needsYouOf(card, autoRounds);
   const archived = isArchived(card);
-  const lamp = card.badge !== null ? BADGE_LAMP[card.badge] : "idle";
-  const state =
-    needs !== null ? needs.reason : card.badge !== null ? badgeText({ badge: card.badge, queuePosition: card.queuePosition, liveKind: card.liveKind, testing: card.column === "test" }) : null;
+  const state = goalChildState(card, needs?.reason ?? null);
+  const columnLabel = archived ? "Archived" : BOARD_COLUMN_LABELS[card.column];
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  const owner = account !== undefined ? accountLabel(account) : null;
+  const agentName = card.agent === "claude" ? "Claude" : card.agent;
+  const ownerText = COPY.owner(agentName, owner);
   return (
-    <li>
+    <li className="border-t border-border first:border-t-0">
       <button
         type="button"
         data-testid="goal-child"
@@ -72,33 +101,50 @@ const ChildRow = memo(function ChildRow({
         data-column={card.column}
         data-needs-you={needs !== null ? "true" : undefined}
         onClick={() => onOpen(cardId)}
-        className={cn(
-          "flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-ui-sm outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50",
-          needs !== null && "border-status-warning-border bg-status-warning-bg",
-        )}
+        className="flex min-h-12 w-full min-w-0 items-center gap-2.5 px-3.5 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
-        <span className="flex h-5 shrink-0 items-center">
-          <RunLamp state={needs !== null ? "needs-you" : lamp} aria-hidden="true" />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span data-testid="goal-child-title" className="min-w-0 truncate text-text">
+        {needs !== null ? (
+          <Icon name="warning" size="sm" weight="fill" data-testid="goal-child-icon" className="shrink-0 text-status-warning" aria-hidden="true" />
+        ) : (
+          <Icon
+            name={archived ? "archive" : COLUMN_ICON[card.column]}
+            size="sm"
+            data-testid="goal-child-icon"
+            data-hue={COLUMN_HUE[card.column]}
+            className={cn("shrink-0", archived ? "text-text-muted" : HUE_TEXT[COLUMN_HUE[card.column]])}
+            aria-hidden="true"
+          />
+        )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span data-testid="goal-child-title" className={cn("min-w-0 truncate text-ui-base", card.column === "done" ? "text-text-muted" : "text-text")}>
             {card.title}
           </span>
-          {card.kind === "follow-up" ? (
-            <span data-testid="goal-child-findings" className="flex min-w-0 items-center gap-1 truncate text-ui-xs text-text-muted">
-              <Icon name="review" size="sm" aria-hidden="true" />
-              {COPY.findings(card.findingCount ?? 0)}
+          <span className="flex min-w-0 items-center gap-1 text-ui-sm text-text-muted">
+            <span data-testid="goal-child-column" className="shrink-0">
+              {columnLabel}
             </span>
-          ) : null}
-          {state !== null ? (
-            <span data-testid="goal-child-state" className={cn("min-w-0 truncate text-ui-xs", needs !== null ? "text-status-warning" : "text-text-muted")}>
-              {state}
-            </span>
-          ) : null}
+            {card.kind === "follow-up" ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span data-testid="goal-child-findings" className="min-w-0 truncate">
+                  {COPY.findings(card.findingCount ?? 0)}
+                </span>
+              </>
+            ) : null}
+          </span>
         </span>
-        <span data-testid="goal-child-column" className="flex shrink-0 items-center gap-1 text-ui-xs text-text-muted">
-          <Icon name={archived ? "archive" : COLUMN_ICON[card.column]} size="sm" aria-hidden="true" />
-          {archived ? "Archived" : BOARD_COLUMN_LABELS[card.column]}
+        {state !== null ? (
+          <span data-testid="goal-child-state" data-tone={state.tone} className={cn("max-w-48 shrink-0 truncate text-ui-sm", STATE_TEXT[state.tone])}>
+            {state.text}
+          </span>
+        ) : null}
+        {/* Its owner: the person the agent works for (their avatar), else the agent's own mark. */}
+        <span data-testid="goal-child-owner" role="img" aria-label={ownerText} title={ownerText} className="flex shrink-0 items-center">
+          {owner !== null ? (
+            <AccountAvatar name={owner} seed={card.accountId} className="size-5 text-[9px]" />
+          ) : (
+            <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5 [&_svg]:size-3" />
+          )}
         </span>
       </button>
     </li>
@@ -124,8 +170,10 @@ export function GoalDrawer({
     [d, actions],
   );
   const children = useGoalChildIds(projectId, goal.id);
+  const project = useProject(projectId);
   const progress = goalProgressOf(goal);
-  const status = goalStatusView(goal);
+  const badge = goalHeaderBadge(goal);
+  const hue = goalHue(goal.id);
   const [askArchive, setAskArchive] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const openCount = progress.total - progress.done;
@@ -157,13 +205,24 @@ export function GoalDrawer({
       data-testid="card-drawer"
       data-card-id={goal.id}
       data-kind="goal"
+      data-hue={hue}
       role="dialog"
       aria-modal="false"
       aria-label={COPY.label}
       onKeyDown={d.onKeyDown}
-      className="absolute inset-y-0 right-0 z-20 flex w-120 max-w-full flex-col border-l border-border bg-surface shadow-lg"
+      className="goal-drawer absolute inset-y-0 right-0 z-20 flex w-155 max-w-full flex-col border-l border-border bg-surface shadow-lg"
     >
       <DrawerHeader
+        className="goal-drawer-head gap-3.5 pb-5"
+        goal={
+          <span data-testid="goal-drawer-kind" className="flex shrink-0 items-center gap-2">
+            <span className={cn("inline-flex size-8 items-center justify-center rounded-[9px] text-surface", HUE_SOLID[hue])}>
+              <Icon name="goal" weight="fill" aria-hidden="true" />
+            </span>
+            <span className={cn("text-ui-sm font-medium", HUE_TEXT[hue])}>{COPY.goal}</span>
+          </span>
+        }
+        place={project !== undefined ? `${project.name} · ${COPY.board}` : null}
         title={d.title}
         titleRef={d.refs.titleRef}
         onTitleChange={d.editTitle}
@@ -203,22 +262,15 @@ export function GoalDrawer({
         status={null}
         primary={null}
       >
-        <div data-testid="goal-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1.5">
-          <StatusBadge dot tone={status.tone} data-testid="goal-status-badge" className="h-6 px-2.5 text-ui-sm">
-            {status.label}
+        <div data-testid="goal-status" data-tone={badge.tone} className="flex min-h-6 items-center gap-3">
+          <StatusBadge tone={badge.tone} data-testid="goal-status-badge" className="h-6 shrink-0 px-2 text-ui-sm">
+            {badge.tone === "warning" ? <Icon name="warning" size="auto" weight="fill" className="size-3" aria-hidden="true" /> : null}
+            {badge.label}
           </StatusBadge>
-          <span className="flex min-w-0 flex-1 items-center gap-2">
-            <Meter
-              value={progress.done}
-              max={Math.max(progress.total, 1)}
-              tone={progress.total > 0 && progress.done === progress.total ? "success" : "info"}
-              aria-label={COPY.progress}
-              valueText={goalProgressValueText(progress)}
-              className="max-w-40 flex-1"
-            />
-            <span data-testid="goal-progress" className="shrink-0 text-ui-sm text-text-muted tabular-nums">
-              {goalProgressText(progress)}
-            </span>
+          <GoalProgressBar title={goal.title} done={progress.done} total={progress.total} segmentClassName="h-1.25" />
+          <span className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">
+            <span data-testid="goal-progress">{goalProgressText(progress)}</span>
+            {` ${COPY.done}`}
           </span>
         </div>
         {d.actionError !== null ? (
@@ -228,7 +280,7 @@ export function GoalDrawer({
         ) : null}
       </DrawerHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pt-5 pb-7">
         <DescriptionSection
           cardId={goal.id}
           description={d.description}
@@ -241,20 +293,9 @@ export function GoalDrawer({
           editedNote={null}
         />
 
-        <DrawerSection
-          icon="tasks"
-          title={COPY.cards}
-          hint={children.length > 0 ? `${children.length}` : undefined}
-          data-testid="goal-children"
-          action={
-            <Button type="button" variant="secondary" size="xs" data-testid="goal-add-card" onClick={addCard}>
-              <Icon name="add" aria-hidden="true" />
-              {COPY.addCard}
-            </Button>
-          }
-        >
+        <DrawerSection title={COPY.cards} hint={children.length > 0 ? `${children.length}` : undefined} data-testid="goal-children">
           {children.length > 0 ? (
-            <ul className="flex flex-col gap-1">
+            <ul data-testid="goal-children-list" className="overflow-hidden rounded-xl border border-border bg-surface">
               {children.map((id) => (
                 <ChildRow key={id} projectId={projectId} cardId={id} onOpen={onOpenCard} />
               ))}
@@ -262,9 +303,22 @@ export function GoalDrawer({
           ) : (
             <EmptyState icon="tasks" title={COPY.noCards} description={COPY.noCardsHint} data-testid="goal-children-empty" />
           )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="goal-add-card"
+            onClick={addCard}
+            className="self-start px-2 font-normal text-text-muted"
+          >
+            <Icon name="add" size="sm" aria-hidden="true" />
+            {COPY.addCard}
+          </Button>
         </DrawerSection>
 
         <GoalPlanSection projectId={projectId} goal={goal} />
+
+        <GoalAutoApproveRow projectId={projectId} />
       </div>
 
       <ConfirmDialog

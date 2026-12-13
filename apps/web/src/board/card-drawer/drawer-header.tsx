@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
+import { cn } from "@/lib/utils";
 import type { DrawerStatus } from "./drawer-status";
 
 /** Each column's mark: the same one wherever a column is named in the board. */
@@ -39,6 +40,8 @@ export interface DrawerHeaderProps {
   readonly agent?: ReactNode;
   /** Under the status line: the last error, the last action's notes. */
   readonly children?: ReactNode;
+  /** The header's own classes (the goal drawer tints it in the goal's hue). */
+  readonly className?: string;
 }
 
 const OPEN_THREAD = "Open thread";
@@ -65,9 +68,10 @@ export function DrawerHeader({
   place = null,
   agent = null,
   children,
+  className,
 }: DrawerHeaderProps) {
   return (
-    <header className="flex shrink-0 flex-col gap-3 pt-4 pr-4 pb-3 pl-6">
+    <header className={cn("flex shrink-0 flex-col gap-3 pt-4 pr-4 pb-3 pl-6", className)}>
       <div className="flex min-h-7 items-center gap-2">
         {goal}
         {place !== null ? (
