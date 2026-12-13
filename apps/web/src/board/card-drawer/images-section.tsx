@@ -18,7 +18,7 @@ export interface ImagesSectionProps {
   readonly onRemove: (attachmentId: string) => void;
 }
 
-const TILE = "size-20 shrink-0 rounded-md border";
+const TILE = "h-19 w-30 shrink-0 rounded-lg border";
 
 export interface ThumbnailProps {
   readonly image: AttachmentRef;
@@ -71,7 +71,6 @@ export function ImagesSection({
 }: ImagesSectionProps) {
   return (
     <DrawerSection
-      icon="image"
       title="Images"
       hint={images.length > 0 ? `${images.length} of ${CARD_IMAGES_MAX}` : undefined}
       data-testid="drawer-images"

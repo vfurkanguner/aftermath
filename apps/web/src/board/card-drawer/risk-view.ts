@@ -7,6 +7,8 @@ export const RISK_COPY = {
   label: "Risk",
   notRead: "Read when its review starts",
   raise: "Raise the card's risk level",
+  raiseButton: "Raise",
+  raisedByYou: "Raised by you",
   policy: (level: RiskLevel | null) => (level === null ? "Policy's level" : `Policy's level (${RISK_LEVEL_LABELS[level]})`),
   raisedTo: (level: RiskLevel) => `Raise to ${RISK_LEVEL_LABELS[level]}`,
   path: {

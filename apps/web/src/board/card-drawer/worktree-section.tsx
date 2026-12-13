@@ -23,6 +23,7 @@ const COPY = {
     "Removing the worktree did not finish, so it may be half-deleted. No agent runs there until you retry the removal or recreate it.",
   closeTerminals: "Close terminals",
   noBranch: "Made on the first run",
+  behind: (n: number) => `${n} ${n === 1 ? "commit" : "commits"} behind`,
 } as const;
 
 const basename = (path: string): string =>
@@ -107,15 +108,22 @@ export function WorktreeSection({ card, worktree, projectId, onDetail }: Worktre
     </div>
   );
   return (
-    <DrawerSection icon="worktree" title="Worktree" data-testid="drawer-worktree" data-state={worktree.state}>
+    <DrawerSection title="Worktree" data-testid="drawer-worktree" data-state={worktree.state}>
       <DetailList>
-        <DetailRow icon="folder" label="Folder">
+        <DetailRow label="Folder">
           <span data-testid="drawer-worktree-folder" title={worktree.path} className="min-w-0 truncate font-mono text-ui-sm">
             {basename(worktree.path)}
           </span>
         </DetailRow>
-        <DetailRow icon="commit" label="Base">
-          <span data-testid="drawer-base" className="min-w-0 break-words">{`Based on ${worktree.baseRef ?? sha} @${sha}`}</span>
+        <DetailRow label="Base">
+          <span data-testid="drawer-base" title={`${worktree.baseRef ?? sha} @${sha}`} className="min-w-0 truncate font-mono text-ui-sm">
+            {worktree.baseRef ?? sha}
+          </span>
+          {card.baseBehind !== null ? (
+            <span data-testid="drawer-base-behind" className="text-ui-sm text-text-muted">
+              {COPY.behind(card.baseBehind)}
+            </span>
+          ) : null}
         </DetailRow>
       </DetailList>
       {worktree.baseDirty ? (
