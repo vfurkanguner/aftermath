@@ -57,7 +57,7 @@ import {
   STAND_IN_KEY_FILE,
   UI_MS,
 } from "./helpers/phase14";
-import { addProjectRpc, openSettings } from "./helpers/phase9";
+import { addProjectRpc, closeSettings, openSettings } from "./helpers/phase9";
 import { send } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
@@ -2131,7 +2131,9 @@ test("thread-move-push", async () => {
   const wt = worktreeOf(r.a.dataDir, arrived)!;
   expect(readFileSync(join(wt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
   await expect.poll(() => threadRow(r.b.dataDir, chat.threadId)?.moveState, { timeout: MOVE_MS }).toBe("moved");
-  // B shows the link with "Open on A" (A is paired here).
+  // B shows the link with "Open on A" (A is paired here). `connect` left B's Settings open (its
+  // Connect button is there); its overlay would take the click.
+  await closeSettings(r.b.page);
   await r.b.page.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
   await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
