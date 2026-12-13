@@ -145,3 +145,55 @@
 [data-testid="card-drawer"] {
   animation: am-drawer-in var(--motion-base) var(--motion-easing);
 }
+
+/*
+ * UI v2 (`docs/design/ui-v2/ParentCard.dc.html`): a goal's parent card, in its goal's hue, drawn
+ * as a stack of cards. `--goal-fg` / `--goal-bg` are the goal's hue tokens (`data-hue`).
+ */
+.board-parent-card[data-hue="blue"] { --goal-fg: var(--hue-blue-fg); --goal-bg: var(--hue-blue-bg); }
+.board-parent-card[data-hue="teal"] { --goal-fg: var(--hue-teal-fg); --goal-bg: var(--hue-teal-bg); }
+.board-parent-card[data-hue="green"] { --goal-fg: var(--hue-green-fg); --goal-bg: var(--hue-green-bg); }
+.board-parent-card[data-hue="amber"] { --goal-fg: var(--hue-amber-fg); --goal-bg: var(--hue-amber-bg); }
+.board-parent-card[data-hue="orange"] { --goal-fg: var(--hue-orange-fg); --goal-bg: var(--hue-orange-bg); }
+.board-parent-card[data-hue="red"] { --goal-fg: var(--hue-red-fg); --goal-bg: var(--hue-red-bg); }
+.board-parent-card[data-hue="pink"] { --goal-fg: var(--hue-pink-fg); --goal-bg: var(--hue-pink-bg); }
+.board-parent-card[data-hue="violet"] { --goal-fg: var(--hue-violet-fg); --goal-bg: var(--hue-violet-bg); }
+
+/* The card itself: a hairline in its hue and a soft lift above the layers under it. */
+.board-parent-face {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 35%, transparent),
+    0 6px 18px rgb(0 0 0 / 0.18);
+}
+/* The head: the goal's tint fading into the card (the title sits on the full tint). */
+.board-parent-head {
+  background-color: var(--goal-bg);
+  background-image: linear-gradient(180deg, transparent, color-mix(in srgb, var(--goal-bg) 35%, var(--surface)));
+}
+/* Progress: done segments in the hue, the rest a faint trace of it. */
+.board-parent-seg {
+  background: color-mix(in srgb, var(--goal-fg) 18%, transparent);
+}
+.board-parent-seg[data-done="true"] {
+  background: var(--goal-fg);
+}
+/* Two cards' edges peeking out under it, each a little narrower and fainter. */
+.board-parent-layer {
+  position: relative;
+  height: 10px;
+  margin-top: -4px;
+  border-radius: 0 0 10px 10px;
+  pointer-events: none;
+}
+.board-parent-layer-1 {
+  z-index: 1;
+  margin-inline: 6px;
+  background: color-mix(in srgb, var(--goal-fg) 14%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 22%, transparent);
+}
+.board-parent-layer-2 {
+  z-index: 0;
+  margin-inline: 12px;
+  background: color-mix(in srgb, var(--goal-fg) 9%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 16%, transparent);
+}
