@@ -38,12 +38,13 @@ const specNameOf = (path) => path.replace(/^\.\//, "").replace(/^e2e\//, "");
  * The selection with the requested specs added (each runs whole), the notes saying what was added
  * or not and why, and the repeat count. `instructions` null: the selection as it was.
  */
-export function applyInstructions(selection, instructions, { specs, captureBrowserInstalled, suiteTests = null }) {
+export function applyInstructions(selection, instructions, { specs, captureBrowserInstalled, suiteTests = null, uncapped = false }) {
   if (instructions === null) return { selection, notes: [], repeatEach: 1 };
   const known = new Map(specs.map((s) => [s.name, s]));
   const run = selection.run.map((r) => ({ ...r, why: [...r.why] }));
   const notes = [];
-  const cap = selection.whole.length > 0 ? Number.POSITIVE_INFINITY : selection.max;
+  // `uncapped` (2026-12-13): a main batch's bisection probe runs every failing spec it was given.
+  const cap = uncapped || selection.whole.length > 0 ? Number.POSITIVE_INFINITY : selection.max;
   for (const path of instructions.specs) {
     const name = specNameOf(path);
     const spec = known.get(name);

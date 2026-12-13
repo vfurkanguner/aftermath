@@ -58,6 +58,8 @@ export const BOARD_REPORT_TASK_PROMPT =
   "Builds this project's daily report from the board's numbers: what merged and reverted since the last report, what is stuck and the one action that unblocks it, rate-limit pauses and the time they cost, and $ spent. Shown in the Metrics panel, sent as one notification and to your iPhone. No agent turn runs for it.";
 /** Told to the nightly's suite (`1`): run the whole suite, whatever changed (scripts/board-e2e: `--nightly`). */
 export const E2E_NIGHTLY_ENV = "E2E_NIGHTLY";
+/** 2026-12-13: told to a main batch's bisection probe: the merge's first parent, the base its affected tests are selected against. */
+export const E2E_BASE_ENV = "E2E_BASE";
 
 export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
 export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];

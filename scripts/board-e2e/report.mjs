@@ -2,8 +2,8 @@
 // e2e's `report-1` document Aftermath reads (packages/server/src/kanban/test-run.ts,
 // `ReportDocument`):
 //
-//   { schemaVersion, run: { durationMs, results: [{ titlePath, file, selected?, status,
-//     attempts: [{ error?: { message }, artifacts?: [{ kind, path }] }] }],
+//   { schemaVersion, run: { durationMs, results: [{ titlePath, file, selected?, status, durationMs?,
+//     attempts:[{ error?: { message }, artifacts?: [{ kind, path }] }] }],
 //     summary: { selected, passed, failed, flaky } } }
 //
 // Statuses the board counts as failing: `failed`, `timed-out`. A screenshot artifact's `path` is
@@ -135,10 +135,13 @@ export function toReportDocument(
               attempt.artifacts = [{ kind: "screenshot", path: to }];
             }
           }
+          // The deciding attempt's own time (the card's Tests tab shows it per test); none for a skip.
+          const took = Number(last?.duration);
           results.push({
             titlePath: [...titles, spec.title],
             file: spec.file ?? fileSuite.file ?? fileSuite.title,
             status,
+            ...(status !== "skipped" && Number.isFinite(took) && took >= 0 ? { durationMs: Math.round(took) } : {}),
             attempts: [attempt],
           });
           if (status === "skipped") continue;
