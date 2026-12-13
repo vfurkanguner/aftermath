@@ -105,6 +105,7 @@ import {
   testBlocksOf,
   testCount,
   unrunnableReason,
+  wholeSuiteSlotReasons,
 } from "./board-e2e/select.mjs";
 import {
   applyQuarantine,
@@ -116,6 +117,7 @@ import {
   quarantineNote,
 } from "./board-e2e/quarantine.mjs";
 import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
+import { readRerun, rerunNote, rerunSelection } from "./board-e2e/rerun.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import {
   budgetSkippedLanes,
@@ -251,6 +253,18 @@ function changedFiles(base) {
     return { path, source, patch };
   });
   return { mergeBase, changed };
+}
+
+/** The files main's commits changed between two of its commits (`from`..`to`), as `changedFiles` lists them. */
+function changedBetween(from, to) {
+  const paths = (git(["diff", "--name-only", from, to]) ?? "").split("\n").map((p) => p.trim()).filter((p) => p !== "");
+  return [...new Set(paths)].map((path) => {
+    if (!isRelevantPath(path)) return { path, source: null, patch: null };
+    const abs = join(root, path);
+    const source = statSync(abs, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(abs, "utf8") : null;
+    const patch = git(["diff", "-U0", from, to, "--", path]) || null;
+    return { path, source, patch };
+  });
 }
 
 const specFiles = () =>
@@ -441,7 +455,17 @@ const parallelRuns = process.env[PARALLEL_RUNS_ENV];
 
 const opts = parseArgs(process.argv.slice(2));
 // The nightly runs everything: what changed does not matter.
-const { mergeBase, changed } = opts.nightly ? { mergeBase: null, changed: [] } : changedFiles(opts.base);
+const cardChange = opts.nightly ? { mergeBase: null, changed: [] } : changedFiles(opts.base);
+const { mergeBase } = cardChange;
+// Harness 2026-12-13 (scripts/board-e2e/rerun.mjs): a catch-up after main moved re-runs only the
+// failed tests, plus what main's new commits (since the merge base they failed on) select.
+const rerun = opts.nightly ? null : readRerun(process.env);
+const changed =
+  rerun === null
+    ? cardChange.changed
+    : rerun.sinceSha === null || mergeBase === null || rerun.sinceSha === mergeBase
+      ? []
+      : changedBetween(rerun.sinceSha, mergeBase);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
 // A card worktree has no e2e/.browsers (git-ignored): copied from the main checkout, else the
@@ -453,17 +477,23 @@ const suiteTests = specs
   .reduce((n, s) => n + testBlocksOf(s.source).blocks.length, 0);
 // The approving review's extra specs and repeat count (scripts/board-e2e/instructions.mjs), the
 // repeat kept within the owner's time budget.
+const selected = selectSpecs({
+  changed,
+  specs,
+  helpers: helperFiles(),
+  // Only read when a shared UI component changed: its screens are found through the web app.
+  sources: changed.some((c) => isUiComponentPath(c.path)) ? webSources() : [],
+  captureBrowserInstalled,
+  max: opts.max,
+  nightly: opts.nightly,
+});
 const asked = applyInstructions(
-  selectSpecs({
-    changed,
-    specs,
-    helpers: helperFiles(),
-    // Only read when a shared UI component changed: its screens are found through the web app.
-    sources: changed.some((c) => isUiComponentPath(c.path)) ? webSources() : [],
-    captureBrowserInstalled,
-    max: opts.max,
-    nightly: opts.nightly,
-  }),
+  rerun === null
+    ? selected
+    : rerunSelection(selected, rerun.tests, {
+        known: new Set(specs.map((s) => s.name)),
+        countOf: (name, tests) => (tests === null ? testBlocksOf(specSources.get(name) ?? "").blocks.length : tests.length),
+      }),
   readInstructions(process.env),
   { specs, captureBrowserInstalled, suiteTests },
 );
@@ -482,6 +512,7 @@ const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
 const qNote = quarantineNote(selection.quarantined);
 if (qNote !== null) notes.push(qNote);
+if (rerun !== null) notes.unshift(rerunNote(rerun.tests.length, rerun.sinceSha));
 if (mergeBase === null && !opts.nightly) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
 // Flaky-test policy: a failure is retried once on this branch, unless the run repeats its tests
 // on request ("run X 5×"): that run is the flakiness check itself, so a failed repeat counts.
@@ -492,7 +523,7 @@ if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
     `Ran on ${sharedWorkers} worker(s) (of ${LONE_RUN_WORKERS}): ${parallelRuns} board test runs were running when it started.`,
   );
-const packagingBecause = packagingTriggers(changed.map((c) => c.path));
+const packagingBecause = packagingTriggers(cardChange.changed.map((c) => c.path));
 if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
 
@@ -512,6 +543,7 @@ for (const s of selection.run) {
 }
 if (selection.whole.length > 0)
   console.log(`  whole suite: ${selection.whole.join("; ")}`);
+for (const n of selection.narrowed ?? []) console.log(`  narrowed: ${n}`);
 for (const s of selection.skipped) console.log(`  skip  ${s.name}  (${s.reason})`);
 for (const s of selection.dropped) console.log(`  cap   ${s.name}  (${s.why.join("; ")})`);
 if (selection.generic.length > 0)
@@ -556,6 +588,8 @@ const go = await awaitSlot(
   process.env,
   {
     wholeSuite: wholeSuite || overShare(selection),
+    // Why it takes the whole-suite slot, naming the changed files (the card's activity says it).
+    reasons: wholeSuiteSlotReasons(selection),
     // Repeats count as tests: the board's budget grows with them, never past the whole suite's
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
     tests: testCount(selection) * repeatEach,
