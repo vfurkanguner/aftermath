@@ -239,6 +239,7 @@ import {
   parseAutoRounds,
   pipelineStart,
   PRODUCT_CHANGED_LINE,
+  productChangedReviewStarts,
   PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
@@ -597,6 +598,11 @@ export type FixSource =
  */
 type PipelineStep =
   | { readonly kind: "test" }
+  /**
+   * Harness 2026-12-13: a suite settle sent the card (with unreviewed product code) back to Code
+   * Review: its review run is requested, as after an implement run (no round by itself).
+   */
+  | { readonly kind: "review" }
   /** 2026-12-12: a suite that failed on an old main: the card, still in Test, is tested again (no round). */
   | { readonly kind: "retest" }
   /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
@@ -3384,11 +3390,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* logRun(run.id, `gate:${gateLogKind(gateStop)}`);
               } else if (card !== null && to === "review") {
                 // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
-                // all): to Code Review with the finding (Retry review starts the review), whatever
-                // the suite said. No fix run starts.
+                // all): to Code Review with the finding, whatever the suite said. No fix run starts.
+                // Harness 2026-12-13: with the pipeline on, its review run is requested now (the
+                // step, once the run is forgotten), so the card goes on by itself; the review's
+                // start clears the attention, so the finding is kept in the activity too. Else the
+                // card waits with `review-error` (Retry review starts the review).
                 yield* placeCard(card, "review", 0);
                 yield* Cards.setAttention(card.id, "review-error", productFinding);
                 yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
+                if (productChangedReviewStarts({ autoPipeline, cardThreadId: card.threadId, retry })) {
+                  yield* CardActivity.add(card.id, productFinding!);
+                  decided.step = { kind: "review" };
+                }
                 yield* logRun(run.id, "needs-review");
               } else if (card !== null) {
                 const commitRefusal = doneCommit === null ? COMMIT_BEFORE_DONE_COPY : doneCommit.refusal;
@@ -4952,6 +4965,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (card.column !== "test") return;
               yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
               yield* logRun(ended.id, "pipeline:retest");
+              return;
+            }
+            if (step.kind === "review") {
+              // Harness 2026-12-13: the review of the product code a suite settle found
+              // unreviewed, behind the same undo window as any pipeline review. None starts
+              // (the pipeline turned off meanwhile): the card keeps `review-error` and the finding.
+              if (card.column !== "review") return;
+              const review = yield* requestReview(card, {
+                window: true,
+                caller: ended.caller,
+                starterAccountId: ended.starterAccountId,
+                inherited,
+              });
+              yield* logRun(ended.id, review === null ? "pipeline:review:none" : "pipeline:review");
               return;
             }
             if (step.kind === "test") {
