@@ -126,6 +126,7 @@ import {
   stopAtOf,
 } from "./board-e2e/budget.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
+import { prepareCaptureBrowser } from "./board-e2e/capture-browser.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
 
@@ -443,7 +444,9 @@ const opts = parseArgs(process.argv.slice(2));
 const { mergeBase, changed } = opts.nightly ? { mergeBase: null, changed: [] } : changedFiles(opts.base);
 const specs = specFiles();
 const specSources = new Map(specs.map((s) => [s.name, s.source]));
-const captureBrowserInstalled = existsSync(join(E2E_DIR, ".browsers"));
+// A card worktree has no e2e/.browsers (git-ignored): copied from the main checkout, else the
+// phase 14 sign-in specs are skipped.
+const captureBrowserInstalled = prepareCaptureBrowser({ root });
 /** Every test the dev build can run here: the plan's suite size, and the repeat's budget. */
 const suiteTests = specs
   .filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null)
