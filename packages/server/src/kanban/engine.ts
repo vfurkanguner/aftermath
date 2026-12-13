@@ -103,7 +103,7 @@ import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as CardComments from "../db/card-comments.js";
-import { withComments } from "./card-comments.js";
+import { mentionTargetFor, withComments } from "./card-comments.js";
 import * as CardPrechecks from "../db/card-prechecks.js";
 import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -2732,7 +2732,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
           // 2026-12-13: the comments that mention this run's agent (the reviewer's, for a review)
           // and were not sent to it yet come first; marked sent once the turn started.
-          const mentionTarget = run.kind === "review" ? "reviewer" : run.kind === "setup" ? null : "agent";
+          const mentionTarget = mentionTargetFor(run.kind);
           const mentioned =
             mentionTarget === null ? [] : yield* CardComments.unsent(run.cardId, mentionTarget).pipe(withDb);
           const sentText = withComments(withMainNote(text, run.mainNote), mentioned);
