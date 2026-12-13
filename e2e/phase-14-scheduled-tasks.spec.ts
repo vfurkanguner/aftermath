@@ -576,5 +576,7 @@ test("main-batch-bisects-to-the-merge", async () => {
   expect(card?.description).toContain(`Bisected: the merge that broke main is ${m2.slice(0, 10)} Merge aftermath/card-2: Card 2. Nothing was reverted.`);
   // Nothing reverted: main is still at M3.
   expect(git("rev-parse", "HEAD")).toBe(m3);
+  // The owner sees the red batch on the task's row.
+  await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
   await screenshot(page, t, "bisected");
 });
