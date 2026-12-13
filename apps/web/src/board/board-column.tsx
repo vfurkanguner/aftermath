@@ -21,7 +21,7 @@ import {
   useFollowUpIds,
   useGoalIds,
 } from "@/data/board";
-import { goalsInColumn, parentMatches } from "./goal-view";
+import { goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
 import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
@@ -139,9 +139,9 @@ export const BoardColumn = memo(function BoardColumn({
     parents.some((id) => {
       const g = card(id);
       if (g === undefined) return false;
-      // The subtasks' titles count only while a text filter is typed (the parent card's own rule).
-      const childTitles =
-        query.trim() === "" ? [] : BOARD_COLUMNS.flatMap((c) => lists[c].filter((k) => card(k)?.parentId === id).map((k) => card(k)?.title ?? ""));
+      // The subtasks' titles count only while a text filter is typed, and only the subtasks the
+      // parent card lists (no archived card), so the column and the card agree.
+      const childTitles = query.trim() === "" ? [] : subtaskTitles(id, lists, card);
       return parentMatches(id, g.title, childTitles, query, goal);
     }),
   );

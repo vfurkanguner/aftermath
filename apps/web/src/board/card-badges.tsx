@@ -331,7 +331,7 @@ function CardMeta({
   const dependencyCount = card.dependsOn.length;
   const priority = priorityOf(card);
   const rounds = card.rounds ?? 0;
-  const agentTitle = [AGENT_LABEL[card.agent] ?? card.agent, card.model, card.branch].filter((x) => x !== null && x !== "").join(" · ");
+  const agentTitle = [agentLabel(card.agent), card.model, card.branch].filter((x) => x !== null && x !== "").join(" · ");
   return (
     <div data-testid="card-meta" className="flex min-w-0 shrink-0 items-center gap-2">
       {showsPriority(priority, card.agedPriority) ? (
@@ -422,3 +422,5 @@ function CardMeta({
 }
 
 const AGENT_LABEL: Readonly<Record<string, string>> = { claude: "Claude" };
+/** The agent that works a card, by name ("Claude"; an unknown agent by its id). */
+export const agentLabel = (agent: string): string => AGENT_LABEL[agent] ?? agent;
