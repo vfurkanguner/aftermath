@@ -402,6 +402,10 @@ test("drawer-tests-quarantined", async () => {
   await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
   await expect(tests).not.toContainText("the drag lands");
   await expect(tests.getByTestId("drawer-test-flaky-row")).toHaveCount(0);
+  // The quarantined tests are in no row: the one test that ran is the only row, and nothing reads as a skip.
+  await expect(tests.getByTestId("drawer-test-row")).toHaveCount(1);
+  await expect(tests.getByTestId("drawer-test-skipped-row")).toHaveCount(0);
+  await expect(tests.getByTestId("drawer-tests-bar").locator("[data-status]")).toHaveCount(1);
   // The adapter's HTML report keeps both, apart: the board keeps it as written (the drawer's report).
   expect(report.reportPath?.endsWith("report.html")).toBe(true);
   const html = readFileSync(report.reportPath!, "utf8");
