@@ -994,8 +994,21 @@ test("accounts-rpc-limits", async () => {
   // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
   // Claude's seeded default counts; the seeded Codex default (`codex-default`, added by an
   // update) does not, so an owner keeps every place they had: ACCOUNTS_MAX counted, plus it.
-  for (let i = 2; i < ACCOUNTS_MAX; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  for (let i = 2; i < ACCOUNTS_MAX - 1; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  // ACCOUNTS_MAX listed, one of them `codex-default`: Settings still offers Add, with no limit note.
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
+  let settings = await openSettings(page, "accounts");
+  await expect(settings.getByTestId("account-row-codex-default")).toBeVisible();
+  await expect(settings.getByTestId("account-add")).toBeVisible();
+  await expect(settings.getByTestId("account-limit")).toHaveCount(0);
+  await closeSettings(page);
+  await createAccount(page, `A${ACCOUNTS_MAX - 1}`, { shareSetup: false });
   expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 1);
+  // Now full: the limit note names ACCOUNTS_MAX and Add is gone.
+  settings = await openSettings(page, "accounts");
+  await expect(settings.getByTestId("account-limit")).toContainText(`(${ACCOUNTS_MAX})`);
+  await expect(settings.getByTestId("account-add")).toHaveCount(0);
+  await closeSettings(page);
   await expectRefused("ninth-account", "CreateAccount", { kind: "claude", name: "A9", shareSetup: false }, "limit");
   await rpcValue(page, "RemoveAccount", { accountId: first.id });
   await expectRefused("thread-removed-account", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: first.id }, "removed");
