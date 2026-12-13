@@ -337,6 +337,30 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmPrStatus: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prStatus(r.repo)), dbBoundary("ScmPrStatus")),
 
+        ScmPrList: ({ state }) =>
+          Effect.gen(function* () {
+            const projects = yield* Projects.list().pipe(withSql);
+            const results = yield* Effect.forEach(
+              projects,
+              (project) =>
+                Effect.gen(function* () {
+                  const r = yield* resolve(project.id, { kind: "project" }).pipe(Effect.option);
+                  // A project that is not a git checkout has no pull requests to list.
+                  if (Option.isNone(r) || r.value.kind !== "ok") return null;
+                  const worktrees = yield* Worktrees.listByProject(project.id).pipe(withSql);
+                  const branches = new Set(worktrees.map((w) => w.branch));
+                  const listed = yield* Pr.prList(r.value.repo, project, state, branches);
+                  return { project, listed };
+                }),
+              { concurrency: 4 },
+            );
+            const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
+            const unavailable = results.flatMap((x) =>
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+            );
+            return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
+          }).pipe(dbBoundary("ScmPrList")),
+
         ScmPrDraft: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prDraft(r.repo)), dbBoundary("ScmPrDraft")),
 
