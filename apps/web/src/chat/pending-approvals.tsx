@@ -3,7 +3,6 @@ import { useEffect, useMemo } from "react";
 import type { PartView } from "@/data/thread-view";
 import { useThreadSnapshot } from "@/data/use-thread";
 import { setPendingApprovals } from "@/voice/voice-targets";
-import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -44,26 +43,21 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
   // Questions and plans are a conversation, not a warning.
   const onlyQuestions = pending.every((p) => p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL);
   return (
-    // A tray docked on the composer: inset from its edges, rounded on top only, open at the bottom
-    // so the composer's own top border is the seam. Warm-tinted so it never reads as a second input.
+    // A tray docked on the composer (UI v2, ApprovalTray.dc.html): inset from its edges, rounded on
+    // top only, open at the bottom so the composer's own top border is the seam. The sidebar's
+    // quiet fill, not a warning tint: the needs-you lamp on each request says it waits for you.
     <section
       data-testid="pending-approvals"
       aria-label="Pending approvals"
       data-kind={onlyQuestions ? "questions" : "approvals"}
-      // Questions are a conversation, not a warning: a neutral sheet. Permission requests keep the warm tint.
-      className={cn(
-        "mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-2xl border border-b-0",
-        onlyQuestions
-          ? "border-border bg-surface shadow-sheet"
-          : "border-warn/20 bg-status-warning-wash",
-      )}
+      className="mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-border bg-sidebar"
     >
       {pending.length > 1 ? (
-        <div data-testid="pending-approvals-count" className="shrink-0 px-4 pt-2.5 text-[11px] text-text-muted">
+        <div data-testid="pending-approvals-count" className="shrink-0 px-4 pt-2.5 text-ui-xs text-text-muted">
           {pending.length} requests waiting
         </div>
       ) : null}
-      <div className={cn("flex min-h-0 flex-col divide-y overflow-y-auto", onlyQuestions ? "divide-border" : "divide-warn/10")}>
+      <div className="flex min-h-0 flex-col divide-y divide-border overflow-y-auto">
         {pending.map((part) => (
           <ApprovalCard key={part.requestId} threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />
         ))}

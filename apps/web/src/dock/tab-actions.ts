@@ -212,6 +212,7 @@ const reopenable = (panel: IDockviewPanel, place: { groupId: string; index: numb
     case "scheduled":
     case "from-terminal":
     case "docs":
+    case "prs":
       // Singletons whose panel id is their kind (`openSingleton`).
       return { component: p.kind, params: { kind: p.kind, ...pin }, id: p.kind, ...at };
     default:

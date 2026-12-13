@@ -2340,9 +2340,9 @@ test("usage-per-account", async () => {
   const breakdown = page.getByTestId("usage-by-account");
   await expect(breakdown).toContainText("A");
   await expect(breakdown).toContainText("B");
-  // UI 3: a "Plan left" card per account, the share LEFT: 87 % used is 13 % left, 21 % used 79 %.
-  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("13% left");
-  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");
+  // A plan limits card per account, the share USED (Usage v2).
+  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("87% used");
+  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
   // The sidebar chip shows the SELECTED account (the default, which ran no turn here): "—", never

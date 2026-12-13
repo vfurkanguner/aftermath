@@ -140,6 +140,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     params.kind === "scheduled" ||
     params.kind === "from-terminal" ||
     params.kind === "docs" ||
+    params.kind === "prs" ||
     params.kind === "board" ||
     params.kind === "scm" ||
     params.kind === "settings" ||

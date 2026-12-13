@@ -18,3 +18,8 @@ const DOCS_ATTRS = { "data-kind": "docs" } as const;
 export function DocsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
   return <DockTab api={api} title="Docs" attrs={DOCS_ATTRS} icon="docs" showIcon />;
 }
+
+const PULL_REQUESTS_ATTRS = { "data-kind": "prs" } as const;
+export function PullRequestsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
+  return <DockTab api={api} title="Pull requests" attrs={PULL_REQUESTS_ATTRS} icon="pullRequest" showIcon />;
+}

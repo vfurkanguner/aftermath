@@ -19,7 +19,7 @@ import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectGit } from "@/data/project-git";
 import { usePlanLimits } from "@/data/usage";
-import { openBoard, openDocs, openScm, openThread, openUsage } from "@/dock/dock-store";
+import { openBoard, openDocs, openPullRequests, openThread, openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -474,18 +474,19 @@ function FooterIcon({
 }
 
 /**
- * Pull requests (the project's Source Control, where its branches and PRs live) and Docs, at the
- * account row's right end. Docs opens the Docs panel: every project's pages (docs/docs-panel.tsx).
+ * Pull requests (UI v2: every project's, in their own panel) and Docs, at the account row's right
+ * end. Pull requests is the host owner's (its RPC is owner-only, like Scheduled). Docs opens the
+ * Docs panel: every project's pages (docs/docs-panel.tsx).
  */
-export function FooterIcons({ project }: { readonly project: Project | undefined }) {
+export function FooterIcons({ owner }: { readonly owner: boolean }) {
   return (
     <>
       <FooterIcon
         testId="sidebar-pull-requests"
-        label="Pull requests"
+        label={owner ? "Pull requests" : "Pull requests (the host's owner only)"}
         icon="pullRequest"
-        disabled={project === undefined}
-        onClick={() => project !== undefined && openScm(project.id)}
+        disabled={!owner}
+        onClick={openPullRequests}
       />
       <FooterIcon testId="sidebar-docs" label="Docs" icon="docs" onClick={openDocs} />
     </>

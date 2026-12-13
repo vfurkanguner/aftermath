@@ -111,6 +111,8 @@ const tabName = (p: DockPanelParams | null): string => {
       return "From terminal";
     case "docs":
       return "Docs";
+    case "prs":
+      return "Pull requests";
     case "account-terminal":
       return "Account";
     default:
