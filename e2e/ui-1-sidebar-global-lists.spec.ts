@@ -10,7 +10,7 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  * UI 1 (owner request 2026-12-08): Scheduled tasks and From terminal are one entry each in the
  * sidebar's global section, right under Usage, instead of a row under every project. Each opens a
  * dock panel that groups by project inside. On the real built app (scripted agent), two projects.
- *  - ui1-scheduled-global-entry: From terminal sits right after Usage, Scheduled in the rail, and no project
+ *  - ui1-scheduled-global-entry: From terminal sits in the panel, Scheduled in the rail, and no project
  *    group holds them any more; New task asks for the project; the panel shows one collapsible
  *    section per project holding only its tasks; the sidebar counts the tasks with a next run (not
  *    a by-hand task), and the count follows the enable switch.
@@ -94,11 +94,12 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // From terminal right under Usage in the panel; Scheduled is one entry in the rail (Sidebar rail
-  // v2); nothing per project.
-  await expect(page.getByTestId("open-usage").locator("xpath=following-sibling::*[1]")).toHaveAttribute("data-testid", "open-from-terminal");
+  // Scheduled is one entry in the rail (Sidebar rail v2), From terminal one in the panel, Usage the
+  // 5-hour bar in the panel's footer (UI v2); nothing per project.
   await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("project-group").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(page.getByTestId("scheduled-count")).toHaveCount(0);
 

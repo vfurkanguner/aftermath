@@ -21,7 +21,6 @@ import {
   openDraft,
   openThread,
   openFromTerminal,
-  openUsage,
   useDockState,
 } from "@/dock/dock-store";
 import { peekProjectHead } from "@/data/project-head";
@@ -56,7 +55,18 @@ import {
   nextNeedsYou,
   shortAgo,
 } from "./sidebar-details";
-import { UsagePlanChip } from "@/usage/plan-chip";
+import {
+  AccountButton,
+  type BoardMember,
+  BoardButton,
+  FooterIcons,
+  NEW_CHAT_MENU_TRIGGER,
+  NewChatButton,
+  PanelSection,
+  ProjectHeader,
+  RunningList,
+  UsageBar,
+} from "./sidebar-panel";
 import {
   buildSidebarTree,
   childDeletable,
@@ -140,12 +150,6 @@ function KeepAwakeMark() {
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
-const STATUS_DOT: Record<AppInfoState["status"], string> = {
-  connected: "bg-ok",
-  connecting: "bg-text-muted",
-  disconnected: "bg-danger",
-};
-
 /** Collapsed projects in the sidebar's list, kept across restarts (every project starts open). */
 const COLLAPSED_KEY = "aftermath.sidebar.collapsedProjects";
 const readCollapsed = (): ReadonlySet<string> => {
@@ -186,12 +190,6 @@ const useCollapsedProjects = (): ReadonlySet<string> =>
     }, []),
     () => collapsed,
   );
-
-function statusText({ status, info }: AppInfoState): string {
-  if (status === "connected" && info) return `Connected · v${info.version}`;
-  if (status === "connecting") return "Connecting…";
-  return "Disconnected";
-}
 
 const DELETE_REFUSED: Record<"busy" | "card", string> = {
   busy: "A turn is running in this chat. Stop it first, then delete the chat.",
@@ -976,7 +974,7 @@ function ThreadListScroller({ children }: { children: ReactNode }) {
   );
 }
 
-/** The global section's rows (Search, New chat, Usage, Scheduled, From terminal): one look. */
+/** The global section's rows (Search, Scheduled, Machines, From terminal): one look. */
 const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-1 text-ui-base text-text";
 /** A row's count on its right, in the same small muted figures everywhere. */
 const ROW_COUNT = "ml-auto text-ui-xs text-text-muted tabular-nums";
@@ -1076,6 +1074,28 @@ function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<
   );
 }
 
+/** + beside "Recent": add a project (the same action as the empty state's button). */
+function AddProjectButton() {
+  return (
+    <Button
+      data-testid="add-project"
+      variant="ghost"
+      size="icon"
+      aria-label="Add project"
+      onClick={() => void addProjectAndOpen()}
+      className="no-drag size-6 text-text-muted"
+    >
+      <Icon name="add" />
+    </Button>
+  );
+}
+
+/**
+ * The project's shared-board people: only an organization workspace shares a board, and this
+ * build has none yet (Goal 5), so every board is local and the header shows no avatars.
+ */
+const NO_MEMBERS: ReadonlyArray<BoardMember> = [];
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
@@ -1101,8 +1121,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     pruneExpandedChoices(new Set(workspace.projects.flatMap(({ threads }) => threads.map((thread) => thread.id))));
   }, [workspace]);
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
+  // UI v2: the panel is about the active project (the dock's), else the first one.
+  const activeId = activeProjectId();
+  const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
   const newChat = (worktree: boolean) => {
-    const projectId = activeProjectId() ?? projects[0]?.project.id;
+    const projectId = current?.project.id;
     if (projectId === undefined) void addProjectAndOpen(true);
     else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
   };
@@ -1118,102 +1141,80 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
       <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
-      <div className="no-drag flex flex-col gap-1 px-2 pt-1">
-        {/* Search, Scheduled, Machines and Settings live in the rail (rail.tsx, Sidebar rail v2). */}
-        <div className="flex items-center">
-          <Button
-            data-testid="new-chat"
-            onClick={() => newChat(false)}
-            variant="ghost"
-            className={cn(GLOBAL_ROW, "flex-1")}
-          >
-            <RowMark name="compose" />
-            New chat
-          </Button>
-          {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                data-testid="new-chat-menu"
-                variant="ghost"
-                size="icon"
-                aria-label="New chat options"
-                className="size-8 shrink-0 rounded-md text-text-muted"
-              >
-                <Icon name="chevronDown" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
-                <Icon name="compose" size="auto" />
-                New chat
-              </DropdownMenuItem>
-              <NewChatWorktreeItem
-                projectId={activeProjectId() ?? projects[0]?.project.id}
-                onSelect={() => newChat(true)}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-usage"
-              onClick={openUsage}
-              variant="ghost"
-              className={GLOBAL_ROW}
-            >
-              <RowMark name="usage" hue="violet" />
-              Usage
-              <UsagePlanChip />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">Usage ⌘U</TooltipContent>
-        </Tooltip>
+      {/* UI v2: the project, New chat and its board on top. */}
+      <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-2">
+        <ProjectHeader
+          project={current?.project}
+          members={NO_MEMBERS}
+          wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
+        />
+        <NewChatButton
+          onClick={() => newChat(false)}
+          menu={
+            // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <button type="button" data-testid="new-chat-menu" aria-label="New chat options" className={NEW_CHAT_MENU_TRIGGER}>
+                  <Icon name="chevronDown" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
+                  <Icon name="compose" size="auto" />
+                  New chat
+                </DropdownMenuItem>
+                <NewChatWorktreeItem projectId={current?.project.id} onSelect={() => newChat(true)} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          }
+        />
+        {current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
+      </div>
+      {/* Search, Scheduled, Machines and Settings live in the rail (rail.tsx, Sidebar rail v2). */}
+      <div className="no-drag mt-3 flex flex-col gap-0.5 px-2">
         {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
       </div>
 
       {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
-      <div className="mt-4 flex min-h-0 flex-1 flex-col px-2">
-        <div className="flex h-8 items-center gap-2 pl-2">
-          <div className="text-ui-xs font-semibold text-text-muted">Projects</div>
-          <div className="ml-auto" />
-          <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
-          <Button
-            data-testid="add-project"
-            variant="ghost"
-            size="icon"
-            aria-label="Add project"
-            onClick={() => void addProjectAndOpen()}
-            className="no-drag size-6 text-text-muted"
-          >
-            <Icon name="add" />
-          </Button>
-        </div>
+      <div className="mt-2 flex min-h-0 flex-1 flex-col px-2">
         {error ? (
           <div data-testid="sidebar-error" className="mt-2 text-xs text-danger">
             {error}
           </div>
         ) : null}
         {projects.length === 0 ? (
-          <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
-            <div className="flex items-center gap-2 text-sm text-text-muted">
-              <Icon name="folder" />
-              No projects yet
+          <div className="flex flex-col">
+            <PanelSection title="Recent">
+              <AddProjectButton />
+            </PanelSection>
+            <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2 text-sm text-text-muted">
+                <Icon name="folder" />
+                No projects yet
+              </div>
+              {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+              <Button
+                data-testid="projects-empty-add"
+                variant="secondary"
+                onClick={() => void addProjectAndOpen()}
+                className="h-8 gap-2 px-3 text-[13px]"
+              >
+                <Icon name="add" />
+                Add a project
+              </Button>
             </div>
-            {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
-            <Button
-              data-testid="projects-empty-add"
-              variant="secondary"
-              onClick={() => void addProjectAndOpen()}
-              className="h-8 gap-2 px-3 text-[13px]"
-            >
-              <Icon name="add" />
-              Add a project
-            </Button>
           </div>
         ) : (
           <ThreadListScroller>
+            <RunningList
+              projects={projects}
+              activeThreadId={dock.activeThreadId}
+              time={(iso) => <RowTime iso={iso} className="pt-px" />}
+            />
+            <PanelSection title="Recent" testId="sidebar-recent">
+              <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
+              <AddProjectButton />
+            </PanelSection>
             {projects.map(({ project, threads }) => {
               const open = !collapsedProjects.has(project.id);
               const listId = `project-threads-${project.id}`;
@@ -1345,26 +1346,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         )}
       </div>
 
-      <div className="no-drag flex items-center gap-1 border-t border-border p-3">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              data-testid="server-status"
-              className="flex min-w-0 flex-1 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface"
-            >
-              <span className={cn("size-2 rounded-full", STATUS_DOT[app.status])} />
-              {statusText(app)}
-            </div>
-          </TooltipTrigger>
-          {info ? (
-            <TooltipContent side="top" align="start">
-              <span data-testid="server-status-details">
-                {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
-              </span>
-            </TooltipContent>
-          ) : null}
-        </Tooltip>
-        <KeepAwakeMark />
+      {/* UI v2: the 5-hour bar, then the account with Pull requests and Docs beside it. */}
+      <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-3 border-t border-border p-3">
+        <UsageBar />
+        <div className="flex items-center gap-0.5">
+          <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
+          <span className="flex-1" />
+          <FooterIcons project={current?.project} />
+          <KeepAwakeMark />
+        </div>
       </div>
       </div>
     </aside>
