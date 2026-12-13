@@ -2018,6 +2018,11 @@ test("thread-move-pull", async () => {
   const chat = await movableChat(r.a, r.alpha.id, "Move me");
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // What the window logs from here on: on a failure below, it goes into the error.
+  const remoteErrors: string[] = [];
+  remote.on("console", (m) => {
+    if (m.type() === "error" || m.type() === "warning") remoteErrors.push(m.text().slice(0, 300));
+  });
   // A's thread, in A's window on B: Move → Continue on this Mac.
   await remote.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
   await remote.getByTestId("thread-move-menu").click();
@@ -2040,7 +2045,25 @@ test("thread-move-pull", async () => {
   const source = threadRow(r.a.dataDir, chat.threadId)!;
   expect(source.moveState).toBe("moved");
   expect(source.session).toBeNull();
-  await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  try {
+    await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  } catch (e) {
+    // Diagnostics: is it A's own workspace, B's link or the window's stream that never saw the move?
+    const chip = await remote.getByTestId("connection-chip").getAttribute("data-state").catch(() => null);
+    const aView = await streamValues(r.a.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => {
+        const w = v.at(-1) as { projects: { threads?: { id: string; move?: { state: string } }[] }[] };
+        return w.projects.flatMap((p) => p.threads ?? []).find((x) => x.id === chat.threadId)?.move?.state ?? "no move";
+      })
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    const bLink = await streamValues(r.b.page, "WatchRemoteLink", { hostId: r.host.hostId }, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => (v.at(-1) as LinkView).state)
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    throw new Error(
+      `thread-move-banner never showed "moved" in A's window on B. Window chip: ${chip}; A's own view of the thread: ${aView}; B's link to A: ${bLink}; window console: ${JSON.stringify(remoteErrors.slice(-8))}`,
+      { cause: e },
+    );
+  }
   const bName = JSON.parse(source.movedTo!).name as string;
   await expect(remote.getByTestId("thread-move-banner")).toContainText(COPY_MOVED_TO(bName));
   await expect(remote.getByTestId("composer-input")).toHaveCount(0);
