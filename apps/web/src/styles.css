@@ -221,6 +221,13 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
+  --brand-jira: #2684ff;
+  --brand-linear: #5e6ad2;
+  /* UI v2: the sidebar's New chat, Vercel blue in every theme, white text (4.6:1). */
+  --new-chat: #0070f3;
+  --new-chat-hover: #0761d1;
+  --new-chat-fg: #ffffff;
   /* Account avatars: calm fills, readable under white initials in both schemes. */
   --avatar-1: #3f9d5b;
   --avatar-2: #3b82c4;
@@ -583,6 +590,11 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-brand-jira: var(--brand-jira);
+  --color-brand-linear: var(--brand-linear);
+  --color-new-chat: var(--new-chat);
+  --color-new-chat-hover: var(--new-chat-hover);
+  --color-new-chat-fg: var(--new-chat-fg);
   --color-avatar-fg: var(--avatar-fg);
   --color-knob: var(--knob);
   --color-terminal-bg: var(--terminal-bg);
