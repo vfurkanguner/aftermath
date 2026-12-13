@@ -91,6 +91,10 @@ test("an extra spec never passes --max, unless the whole suite runs", () => {
   assert.ok(capped.notes.some((n) => n.includes("--max")));
   const whole = applyInstructions({ ...full, whole: ["harness"] }, { specs: ["e2e/phase-13-other.spec.ts"], repeatEach: 1 }, opts);
   assert.equal(whole.selection.run.length, 2);
+  // A main batch's bisection probe (2026-12-13): every failing spec it was given runs, past --max.
+  const probe = applyInstructions(full, { specs: ["e2e/phase-13-other.spec.ts"], repeatEach: 1 }, { ...opts, uncapped: true });
+  assert.equal(probe.selection.run.length, 2);
+  assert.ok(!probe.notes.some((n) => n.includes("--max")));
 });
 
 test("REPEAT_MAX is contracts' TEST_REPEAT_MAX (the owner's budget is one number)", () => {
