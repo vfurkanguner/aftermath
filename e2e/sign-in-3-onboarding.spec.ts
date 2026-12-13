@@ -253,12 +253,17 @@ test("onboarding-sign-in-fake-worker", async () => {
   await page.getByTestId("sign-in-email").click();
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "check", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-check-email")).toHaveText("ada@example.com");
+  await expect(page.getByTestId("sign-in-check-waiting")).toHaveText("Waiting for the link", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-resend")).toBeDisabled();
   await expect(page.getByTestId("sign-in-resend")).toHaveText(/^Resend in \d:\d\d$/);
   await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(beforeEmail);
   await shot(page, "sign-in-check-email");
   await page.getByTestId("sign-in-other-email").click();
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
+  // Back on start: the link's attempt is cancelled (nothing waits), the address is kept to edit.
+  await expect(page.getByTestId("sign-in-email-input")).toHaveValue("ada@example.com");
+  await expect(page.getByTestId("onboarding-sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-google")).toBeEnabled();
 
   const before = (await capturedUrls(a)).length;
   await page.getByTestId("sign-in-google").click();
