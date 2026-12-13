@@ -289,7 +289,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
         showCloseButton={false}
         className="flex h-160 max-h-[90dvh] w-250 max-w-[94vw] flex-row gap-0 overflow-hidden rounded-2xl border-border bg-surface p-0 sm:max-w-[94vw]"
       >
-        <nav data-testid="onboarding-stepper" aria-label="Setup steps" className="flex w-58 shrink-0 flex-col gap-0.5 border-r border-border bg-text/2 px-3 py-6 max-sm:hidden">
+        <nav data-testid="onboarding-stepper" aria-label="Setup steps" className="flex w-58 shrink-0 flex-col gap-0.5 border-r border-border px-3 py-6 max-sm:hidden">
           <div className="flex items-center gap-2.5 px-2 pb-5">
             <span aria-hidden="true" className="flex size-7 items-center justify-center rounded-md bg-surface-2 text-text ring-1 ring-border">
               <AftermathMark className="w-4" />
