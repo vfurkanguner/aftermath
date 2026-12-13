@@ -284,13 +284,13 @@ export const timeToStartOf = (
   return span(from, start);
 };
 
-/** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
 /** Harness 2026-12-13: a started test run's time queued, request → start (`{}` when not known). */
 const queuedOf = (r: Pick<MetricsRun, "requestedAt" | "startedAt">): { queuedMs?: number } => {
   const q = span(ms(r.requestedAt), ms(r.startedAt));
   return q === null ? {} : { queuedMs: q };
 };
 
+/** How long a rate-limit requeue waited: from its request to its start (else its end, else now). */
 export const pauseMs = (r: Pick<MetricsRun, "requestedAt" | "startedAt" | "endedAt">, now: number): number =>
   span(ms(r.requestedAt), ms(r.startedAt) ?? ms(r.endedAt) ?? now) ?? 0;
 
