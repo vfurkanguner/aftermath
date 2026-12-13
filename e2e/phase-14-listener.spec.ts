@@ -37,7 +37,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, type MacNames, macNameGuard, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { advertGuardPidsFor, browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, type MacNames, macNameGuard, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -825,11 +825,11 @@ test("remote-advert-retries-exhausted", async () => {
   const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
   writeStub("exit 1");
-  // One guard for the advert. Right after the first advert, a re-advert may still be releasing the
-  // old guard (the server waits up to 2 s for it), so this waits for one to remain; two that both
-  // stay still fail it.
-  await expect.poll(() => guardPidsFor(type.env).length, { timeout: UI_MS, message: "one advert guard for this host's type" }).toBe(1);
-  const guards = guardPidsFor(type.env);
+  // The advert's one guard (`dns-sd -R`). A signed-in host also browses its own type under a guard of
+  // the same kind (bonjour.ts `-B`), which this must not count or kill: killing the browse leaves the
+  // advert up and the host never reaches advert-retrying.
+  await expect.poll(() => advertGuardPidsFor(type.env).length, { timeout: UI_MS, message: "one advert guard for this host's type" }).toBe(1);
+  const guards = advertGuardPidsFor(type.env);
   expect(guards.length).toBe(1);
   process.kill(guards[0]!, "SIGKILL");
   await remoteHost(inst.page, (h) => h.problem === "advert-retrying");

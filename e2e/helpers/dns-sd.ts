@@ -235,3 +235,18 @@ export function guardPidsFor(type: string): number[] {
   }
   return pids;
 }
+
+/**
+ * The guards of `type`'s advert only (`dns-sd -R`). The server runs its browse (`-B`) and lookup
+ * (`-L`) of the same type under the same guard (packages/server/src/remote/bonjour.ts), so
+ * `guardPidsFor` also counts a signed-in host's own discovery browse.
+ */
+export function advertGuardPidsFor(type: string): number[] {
+  const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
+  const commands = new Map<number, string>();
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m !== null) commands.set(Number(m[1]), m[2]!);
+  }
+  return guardPidsFor(type).filter((pid) => / -R /.test(commands.get(pid) ?? ""));
+}
