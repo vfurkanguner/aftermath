@@ -4,13 +4,17 @@
 // The unit is a test (`test("…", …)` block), not a spec file:
 // - a changed spec (`e2e/<name>.spec.ts`) runs the tests whose lines changed; a change outside
 //   every test (imports, helpers, hooks), or a spec with no diff (new, untracked), runs it whole;
-// - a changed e2e helper (`e2e/helpers/<x>.ts`) runs the specs that import it, whole;
+// - a changed e2e helper (`e2e/helpers/<x>.ts`) runs the tests that use what changed in it
+//   (`changedNamesOf`), through the helpers that wrap it (`helperUsers`); a hook using it runs the
+//   spec whole. Unknown what changed (no diff, a changed top-level call): its importers, whole;
 // - a changed e2e fixture runs the tests that name its file;
 // - a changed shared UI component (`apps/web/src/components/ui/**`) runs the tests of the screens
-//   that render it: every file of the web app that imports it (or a ui component wrapping it)
-//   renders `<Name …>` somewhere, and the test ids on those elements select the tests that name
-//   them (`renderSites`); plus the UI audit spec (`AUDIT_SPEC`), whole. A changed design token
-//   (a `--name:` line of the web app's CSS) runs the UI audit;
+//   that render what changed in it: every file of the web app that imports it (or a ui component
+//   wrapping it) renders `<Name …>` somewhere, and the test ids on those elements select the tests
+//   that name them (`renderSites`); plus the UI audit spec (`AUDIT_SPEC`), whole. Entries added to
+//   a literal table (a new icon name and glyph), imports and comments change no component: then
+//   only the UI audit. A changed design token (a `--name:` line of the web app's CSS) runs the UI
+//   audit;
 // - a changed source file (apps/*, packages/*) runs the tests that name one of its test ids
 //   (`data-testid="…"`, `testId="…"`), exported names (components, copy constants) or, on its
 //   changed lines, copy strings. For CSS only the changed lines count: a stylesheet names every
@@ -32,8 +36,11 @@
 // The whole suite runs only for a stated reason (`wholeSuiteReasons`): a true global input, which
 // every test runs through: the e2e runner (`e2e/run.mjs`), the Playwright config, the global setup
 // and teardown, or the app's boot path (the desktop main process and preload, the server's entry
-// and boot). Then every runnable spec runs whole, with no cap, and the reasons are the report's
-// first note. Specs the dev build cannot run stay skipped. A helper, however many specs import it,
+// and boot) when lines of it are removed or rewritten; a boot file changed by additions only (a new
+// route, a new IPC handler) is not, and the report says so (`narrowed`). Then every runnable spec
+// runs whole, with no cap, and the reasons are the report's first note; the board shows them on
+// the card (`wholeSuiteSlotReasons`, also for a selection over `OVER_SHARE`, naming the changed
+// files that bring the most tests in, `triggers`). Specs the dev build cannot run stay skipped. A helper, however many specs import it,
 // runs its importers (owner 2026-12-09: affected tests only; the whole suite is the nightly's).
 // A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
 
@@ -83,19 +90,284 @@ const BOOT_FILES = new Map([
 /**
  * Why the change needs the whole suite (empty: it does not). Each reason names the file and what
  * it is; the caller puts them in the report.
+ *
+ * A boot file changed by additions only (`isAdditiveChange`: a new handler layer, a new IPC
+ * handler, its import; no line of the boot path removed or rewritten) is no reason (2026-12-13:
+ * a UI card registering its one new route queued 70 min behind other whole-suite runs): the
+ * existing boot path runs as before, and every test the change selects boots through it, so a boot
+ * that breaks still fails the run. Those files are listed by `additiveBootNotes`.
  */
 export function wholeSuiteReasons(changed) {
   const reasons = [];
-  for (const { path } of changed) {
+  for (const { path, patch, source } of changed) {
     const harness = HARNESS_FILES.get(path);
     if (harness !== undefined) {
       reasons.push(`${path} changed: ${harness}, a global input of every test`);
       continue;
     }
     const boot = BOOT_FILES.get(path);
-    if (boot !== undefined) reasons.push(`${path} changed: ${boot}, the app's boot path`);
+    if (boot !== undefined && !isAdditiveChange(patch, source))
+      reasons.push(
+        `${path} changed: ${boot}, the app's boot path (more than a new import, registration or new function)`,
+      );
   }
   return reasons;
+}
+
+/** The report's notes on the boot files changed by registrations only (not a whole-suite reason). */
+export function additiveBootNotes(changed) {
+  const notes = [];
+  for (const { path, patch, source } of changed) {
+    const boot = BOOT_FILES.get(path);
+    if (boot !== undefined && isAdditiveChange(patch, source))
+      notes.push(
+        `${path} (${boot}) changed by additions only (new imports, registrations or new functions; no line of the boot path removed or rewritten): not a whole-suite reason; every selected test boots through it`,
+      );
+  }
+  return notes;
+}
+
+const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|\/\*|\*)/;
+/** A whole import statement on one line (`import { a, b } from "x";`, `import "x";`). */
+const IMPORT_LINE = /^\s*import\b.*["'][^"']+["'];?\s*$/;
+/**
+ * A removed line that held no code: blank, a `//` comment, or a block comment closed on the same
+ * line with nothing after it (review of 2026-12-13: ` * scale` or `/* x *\/ doThing();` may be code).
+ */
+const NO_CODE_LINE = /^\s*(?:$|\/\/.*$|\/\*(?:(?!\*\/).)*\*\/\s*$)/;
+/**
+ * The registrations a boot file may gain without a whole-suite run (review of 2026-12-13: any other
+ * added statement, such as a global middleware or an early return, may change the boot of every
+ * screen): a handler layer in the server's list (`xHandlersLayer.pipe(…),`, `makeXHandlers().pipe(…),`),
+ * an IPC install call in the desktop main process (`installXIpc(win);`), a preload bridge entry
+ * that only forwards to the main process (`name: (…) => ipcRenderer.invoke(…),`).
+ */
+const REGISTRATION_LINES = [
+  /^\s*(?:[a-z][\w$]*HandlersLayer|make[A-Z][\w$]*Handlers\(\))(?:\.pipe\(.*\))?,\s*$/,
+  /^\s*install[A-Z][\w$]*Ipc\(\s*[\w$]*\s*\);\s*$/,
+  /^\s*[A-Za-z_$][\w$]*\s*:\s*\([^)]*\)(?:\s*:\s*[^=]+?)?\s*=>\s*ipcRenderer\.(?:invoke|send)\([^;]*\),?\s*$/,
+];
+/** A new top-level declaration that runs nothing when the module loads: a function, or a literal constant. */
+const INERT_DECLARATION = [
+  /^(?:export\s+)?(?:async\s+)?function\b/,
+  /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*(?:\s*:[^=]+)?\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>/,
+  /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*=\s*(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false);\s*$/,
+];
+
+/**
+ * Whether a boot file's diff only adds what cannot change its existing boot path: every removed
+ * line holds no code or is a one-line import (an import rewritten to name one more binding), and
+ * every added line is blank, a comment, part of an import, a registration (`REGISTRATION_LINES`), or
+ * part of a wholly new function or literal constant (`INERT_DECLARATION`, reached only through a
+ * registration). `source`: the file now, to place the added lines (null: only the line kinds count).
+ * Unknown (no diff: a new or deleted file) is not additive.
+ */
+export function isAdditiveChange(patch, source = null) {
+  if (patch === null || patch === undefined) return false;
+  const hunks = hunksOf(patch);
+  if (!hunks.some((h) => h.added.length > 0 || h.removed.length > 0)) return false;
+  if (!hunks.every((h) => h.removed.every((l) => NO_CODE_LINE.test(l) || IMPORT_LINE.test(l)))) return false;
+  const statements = typeof source === "string" && source !== "" ? topStatementsOf(source) : [];
+  const addedAt = new Set();
+  for (const h of hunks) for (let i = 0; i < h.added.length; i++) addedAt.add(h.start + i);
+  const at = (line) => statements.find((s) => line >= s.first && line <= s.last) ?? null;
+  /** A top-level statement every line of which this diff added, and that runs nothing on load. */
+  const newInert = (s) => {
+    if (s.kind !== "declaration" || !INERT_DECLARATION.some((re) => re.test(s.text.split("\n")[0]))) return false;
+    for (let n = s.first; n <= s.last; n++) if (!addedAt.has(n)) return false;
+    return true;
+  };
+  return hunks.every((h) =>
+    h.added.every((l, i) => {
+      if (BLANK_OR_COMMENT.test(l) || IMPORT_LINE.test(l) || REGISTRATION_LINES.some((re) => re.test(l))) return true;
+      const s = at(h.start + i);
+      return s !== null && (s.kind === "import" || newInert(s));
+    }),
+  );
+}
+
+// ---------------------------------------------------------------- what a module's diff changes
+
+/** A top-level declaration: `export default function X`, `const X =`, `class X`, `type X`, … */
+const TOP_DECLARATION =
+  /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)|(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)|(?:type|interface|enum)\s+([A-Za-z_$][\w$]*))/;
+/** A top-level `const` holding a literal table (`const X: T = {` / `= [`): data, not code. */
+const TABLE_START = /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*\b[^=]*=\s*[[{]\s*$/;
+/** One entry of a literal table: `key: Value,`, `"key": a.b,` or `"value",`. */
+const TABLE_ENTRY = /^\s*(?:(?:[A-Za-z_$][\w$]*|"[^"]*"|'[^']*')\s*:\s*[A-Za-z_$][\w$.]*|"[^"]*"|'[^']*')\s*,?\s*$/;
+
+/**
+ * The top-level statements of a module: `{ name, exported, first, last, text }` (lines 1-based,
+ * inclusive); `name` null for one that declares nothing (an import, a call), `kind` "import" for an
+ * import, `table` when it is a `const` holding a literal table.
+ */
+export function topStatementsOf(source) {
+  const lines = source.split("\n");
+  const out = [];
+  let current = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const starts = /^\S/.test(line) && !/^[)}\];]/.test(line) && !BLANK_OR_COMMENT.test(line);
+    if (starts) {
+      const d = TOP_DECLARATION.exec(line);
+      current = {
+        name: d === null ? null : (d[1] ?? d[2] ?? d[3] ?? d[4]),
+        exported: /^export\b/.test(line),
+        kind: /^import\b/.test(line) ? "import" : d === null ? "statement" : "declaration",
+        table: TABLE_START.test(line),
+        first: i + 1,
+        last: i + 1,
+        text: "",
+      };
+      out.push(current);
+    }
+    if (current !== null) {
+      current.text += `${line}\n`;
+      if (!BLANK_OR_COMMENT.test(line)) current.last = i + 1;
+    }
+  }
+  return out;
+}
+
+/** The hunks of a unified diff: `{ start, count, added: string[], removed: string[] }` (new side). */
+function hunksOf(patch) {
+  const hunks = [];
+  let current = null;
+  for (const line of patch.split("\n")) {
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (m !== null) {
+      current = { start: Number(m[1]), count: m[2] === undefined ? 1 : Number(m[2]), added: [], removed: [] };
+      hunks.push(current);
+    } else if (current !== null && line.startsWith("+") && !line.startsWith("+++")) current.added.push(line.slice(1));
+    else if (current !== null && line.startsWith("-") && !line.startsWith("---")) current.removed.push(line.slice(1));
+  }
+  return hunks;
+}
+
+/**
+ * The names a module's diff changes: the top-level declarations whose lines it touches, and every
+ * declaration of the module using one of those (followed to a fixpoint: a component calling a
+ * changed function is changed), and the names declared on removed lines (an export renamed or
+ * deleted: its callers still name it). Not changed: added imports, comments, and entries added to a
+ * literal table (a new icon name, a new glyph): what used the module before never looks them up,
+ * and what does is in the change itself. Null: unknown, treat every name as changed (no diff, a
+ * deleted file, or a changed statement that declares nothing, such as a top-level call).
+ */
+export function changedNamesOf(source, patch) {
+  if (source === null || source === undefined || patch === null || patch === undefined) return null;
+  const statements = topStatementsOf(source);
+  const at = (line) => statements.find((s) => line >= s.first && line <= s.last) ?? null;
+  const changed = new Set();
+  for (const h of hunksOf(patch)) {
+    // Review of 2026-12-13: a declaration on a removed line (an export renamed or deleted) is
+    // changed too, under its old name, so the callers that still use it are selected.
+    for (const l of h.removed) {
+      const d = TOP_DECLARATION.exec(l);
+      if (d !== null) changed.add(d[1] ?? d[2] ?? d[3] ?? d[4]);
+      for (const m of l.matchAll(/\bexport\s*\{([^}]*)\}/g))
+        for (const part of m[1].split(","))
+          for (const n of part.trim().split(/\s+as\s+/)) if (/^[A-Za-z_$][\w$]*$/.test(n)) changed.add(n);
+    }
+    const lines = h.count === 0 ? [Math.max(1, h.start)] : Array.from({ length: h.count }, (_, i) => h.start + i);
+    const owners = lines.map(at);
+    // Only added: imports, comments, or entries of a literal table it does not otherwise touch.
+    const inert =
+      h.removed.length === 0 &&
+      h.added.every(
+        (l, i) =>
+          BLANK_OR_COMMENT.test(l) ||
+          IMPORT_LINE.test(l) ||
+          (TABLE_ENTRY.test(l) && owners[i] !== null && owners[i].table && lines[i] !== owners[i].first),
+      );
+    if (inert) continue;
+    for (let i = 0; i < lines.length; i++) {
+      const s = owners[i];
+      // Between statements (a blank or comment line), or an import: changes no code.
+      if (s === null || s.kind === "import") {
+        const text = h.count === 0 ? (h.removed.find((l) => !BLANK_OR_COMMENT.test(l)) ?? "") : h.added[i] ?? "";
+        if (BLANK_OR_COMMENT.test(text) || IMPORT_LINE.test(text) || s?.kind === "import") continue;
+        // Whole top-level declarations deleted: their names (added above) are what changed.
+        if (h.count === 0 && removedWholeDeclarations(h.removed)) continue;
+        return null;
+      }
+      if (s.name === null) return null;
+      changed.add(s.name);
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const s of statements) {
+      if (s.name === null || changed.has(s.name)) continue;
+      if ([...changed].some((n) => wordOf(n).test(s.text))) {
+        changed.add(s.name);
+        grew = true;
+      }
+    }
+  }
+  return [...changed];
+}
+
+/**
+ * Whether removed lines are whole top-level declarations (and blanks, comments, imports): each
+ * statement starts at column 0 with a declaration or an `export { … }` list, and any other line is
+ * indented (its body) or closes it.
+ */
+function removedWholeDeclarations(removed) {
+  const code = removed.filter((l) => !BLANK_OR_COMMENT.test(l));
+  if (code.length === 0 || !/^\S/.test(code[0])) return false;
+  return code.every(
+    (l) => !/^\S/.test(l) || /^[)}\];]/.test(l) || TOP_DECLARATION.test(l) || IMPORT_LINE.test(l) || /^export\s*\{/.test(l),
+  );
+}
+
+/** The top-level declarations of a module that use one of `seeds`, followed to a fixpoint. */
+export function declarationsUsing(source, seeds) {
+  const statements = topStatementsOf(source);
+  const names = new Set(seeds);
+  const out = new Set();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const s of statements) {
+      if (s.name === null || names.has(s.name)) continue;
+      if ([...names].some((n) => wordOf(n).test(s.text))) {
+        names.add(s.name);
+        out.add(s.name);
+        grew = true;
+      }
+    }
+  }
+  return [...out];
+}
+
+const HELPER_EXT = /\.(ts|mts|mjs|js|cjs)$/;
+
+/**
+ * The e2e helper modules whose names changed: the changed helper (`module`, its path under
+ * `e2e/helpers/` without extension) with `changedNames`, and every helper that imports one of them
+ * (`./module`) and uses a changed name, with its declarations that do. Module → names.
+ */
+export function helperUsers(module, changedNames, helpers) {
+  const affected = new Map([[module, new Set(changedNames)]]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const h of helpers) {
+      const own = h.name.replace(HELPER_EXT, "");
+      for (const [m, names] of [...affected]) {
+        if (m === own || names.size === 0) continue;
+        const base = m.slice(m.lastIndexOf("/") + 1);
+        if (!new RegExp(`["']\\./${escapeRegExp(base)}(?:\\.[cm]?[jt]s)?["']`).test(h.source)) continue;
+        const using = declarationsUsing(h.source, [...names]).filter((n) => !names.has(n));
+        const set = affected.get(own) ?? new Set();
+        const before = set.size;
+        for (const n of using) set.add(n);
+        if (set.size > before) {
+          affected.set(own, set);
+          grew = true;
+        }
+      }
+    }
+  }
+  return affected;
 }
 
 // ---------------------------------------------------------------- shared UI components
@@ -152,8 +424,10 @@ function openingTagAt(source, at) {
  * `<Name …>` element (`name` one of its exports) in a file that imports it. A ui component that
  * wraps it (another file of `components/ui/` importing it) counts as it: its render sites too.
  * `sources`: the web app's files (`apps/web/src/**`); `path`/`source`: the changed component.
+ * `changedNames` (`changedNamesOf`): only these of its names changed, so only their render sites
+ * count, and only a ui component using one of them wraps it; null: every name.
  */
-export function renderSites(path, source, sources) {
+export function renderSites(path, source, sources, changedNames = null) {
   const byPath = new Map(sources.map((s) => [s.path, s.source]));
   if (source !== null) byPath.set(path, source);
   const paths = new Set(byPath.keys());
@@ -166,13 +440,21 @@ export function renderSites(path, source, sources) {
     }
     importsOf.set(p, set);
   }
+  /** The names of a component (in the set) that count: the changed component's changed ones only. */
+  const namesOf = (p) => {
+    const all = componentNamesOf(byPath.get(p) ?? "");
+    return p === path && changedNames !== null ? all.filter((n) => changedNames.includes(n)) : all;
+  };
+  /** Whether `src` uses one of the names of `p` that count (any, when all count). */
+  const usesNamesOf = (p, src) =>
+    p !== path || changedNames === null || changedNames.some((n) => wordOf(n).test(src));
   // The component and the ui components wrapping it, however deep.
   const components = new Set([path]);
   for (let grew = true; grew; ) {
     grew = false;
     for (const [p, imports] of importsOf) {
       if (components.has(p) || !p.startsWith(UI_DIR)) continue;
-      if ([...imports].some((i) => components.has(i))) {
+      if ([...imports].some((i) => components.has(i) && usesNamesOf(i, byPath.get(p) ?? ""))) {
         components.add(p);
         grew = true;
       }
@@ -183,7 +465,7 @@ export function renderSites(path, source, sources) {
   for (const [p, src] of byPath) {
     const used = [...importsOf.get(p)].filter((i) => components.has(i));
     if (used.length === 0) continue;
-    const names = new Set(used.flatMap((i) => componentNamesOf(byPath.get(i) ?? "")));
+    const names = new Set(used.flatMap((i) => namesOf(i)));
     for (const name of names) {
       for (const m of src.matchAll(new RegExp(`<${escapeRegExp(name)}(?![\\w$.-])`, "g"))) {
         for (const id of matchAll(TEST_ID, openingTagAt(src, m.index))) {
@@ -630,6 +912,16 @@ export function selectSpecs({
   const addReason = (list, reason) => {
     if (!list.includes(reason)) list.push(reason);
   };
+  /** The changed file being mapped, and what each changed file selected (spec → titles; null: whole). */
+  let currentPath = null;
+  const byFile = new Map();
+  const record = (name, titles) => {
+    if (currentPath === null) return;
+    const specsOf = byFile.get(currentPath) ?? new Map();
+    byFile.set(currentPath, specsOf);
+    if (titles === null || specsOf.get(name) === null) specsOf.set(name, null);
+    else specsOf.set(name, new Set([...(specsOf.get(name) ?? []), ...titles]));
+  };
   /** The whole spec runs. */
   const hitWhole = (name, score, reason, pinned = false) => {
     const h = entry(name);
@@ -637,6 +929,7 @@ export function selectSpecs({
     h.whole = true;
     h.pinned ||= pinned;
     addReason(h.reasons, reason);
+    record(name, null);
   };
   /** These tests of the spec run. */
   const hitTests = (name, score, titles, reason, pinned = false) => {
@@ -649,9 +942,12 @@ export function selectSpecs({
       addReason(why, reason);
       h.tests.set(t, why);
     }
+    record(name, titles);
   };
   const ignored = [];
   const generic = [];
+  /** What the selection narrowed and why (a boot file changed by additions only, …): the report's notes. */
+  const narrowed = nightly ? [] : additiveBootNotes(changed);
 
   /** Generic: named by more than `GENERIC_SPECS` specs, or by a shared helper. */
   const genericReason = (token, named) => {
@@ -691,6 +987,7 @@ export function selectSpecs({
   };
 
   for (const file of changed) {
+    currentPath = file.path;
     if (file.path === QUARANTINE_FILE) {
       // The tests it puts on or takes off the list (one put on is then listed as quarantined).
       for (const e of quarantineChanges(file.patch, file.source)) {
@@ -749,15 +1046,47 @@ export function selectSpecs({
     }
     const helper = HELPER_FILE.exec(file.path);
     if (helper !== null) {
-      const re = new RegExp(`helpers/${escapeRegExp(helper[1])}["'.]`);
-      for (const s of specs) if (re.test(s.source)) hitWhole(s.name, 100, `imports helpers/${helper[1]}`, true);
+      const importsHelper = (n) => new RegExp(`helpers/${escapeRegExp(n)}["'.]`);
+      const changedNames = changedNamesOf(file.source, file.patch);
+      if (changedNames === null) {
+        // Unknown what changed (a new or deleted helper, a changed top-level statement): its importers, whole.
+        for (const s of specs) if (importsHelper(helper[1]).test(s.source)) hitWhole(s.name, 100, `imports helpers/${helper[1]}`, true);
+        continue;
+      }
+      // Narrowed (2026-12-13: one card's edits to five helpers ran 80 % of the suite): the tests
+      // that use what changed, through the helpers that wrap it.
+      let selected = false;
+      for (const [module, names] of helperUsers(helper[1], changedNames, helpers)) {
+        const listed = [...names].slice(0, 4).join(", ") + (names.size > 4 ? ", …" : "");
+        const reason = `uses ${listed} (helpers/${helper[1]} changed${module === helper[1] ? "" : `, through helpers/${module}`})`;
+        for (const s of specs) {
+          if (!importsHelper(module).test(s.source)) continue;
+          const { titles, whole } = testsUsing(blocksOf(s.name), [...names]);
+          if (!whole && titles.size === 0) continue;
+          selected = true;
+          if (whole || blocksOf(s.name).serial)
+            hitWhole(s.name, 100, blocksOf(s.name).serial && !whole ? `${reason} (serial spec)` : reason, true);
+          else hitTests(s.name, 100, titles, reason, true);
+        }
+      }
+      if (!selected)
+        narrowed.push(
+          `${file.path} changed, but no test uses what changed in it (${changedNames.length === 0 ? "only additions, imports or comments" : changedNames.slice(0, 4).join(", ")}): its importers are not re-run`,
+        );
       continue;
     }
     if (isUiComponentPath(file.path)) {
-      // The screens that render it (by the test ids on its elements there), and the UI audit.
+      // The screens that render what changed in it (by the test ids on its elements there), and
+      // the UI audit.
       const short = file.path.slice(WEB_SRC.length);
-      for (const site of renderSites(file.path, file.source, sources))
+      const changedNames = changedNamesOf(file.source, file.patch);
+      const sites = renderSites(file.path, file.source, sources, changedNames);
+      for (const site of sites)
         selectByToken(site.id, 50, `renders <${site.name}> (${short} changed) in ${site.file.slice(WEB_SRC.length)} as`, true);
+      if (changedNames !== null && sites.length === 0)
+        narrowed.push(
+          `${file.path} changed, but no component it renders did (${changedNames.length === 0 ? "only new table entries, imports or comments" : `changed: ${changedNames.slice(0, 4).join(", ")}`}): the screens using it are not re-run; the UI audit runs`,
+        );
       hitAudit(`the UI audit: shared UI component ${short} changed`);
     }
     if (WEB_CSS.test(file.path)) {
@@ -778,6 +1107,7 @@ export function selectSpecs({
     for (const token of tokensOf(file.path, file.source, file.patch)) selectByToken(token, 1, "names");
   }
 
+  currentPath = null;
   // The whole suite: every spec runs whole (those the change maps to first), never capped.
   if (whole.length > 0) {
     for (const s of specs) if (!hits.has(s.name)) hitWhole(s.name, 0, "whole suite");
@@ -819,7 +1149,19 @@ export function selectSpecs({
           count: countOf(name, null),
         });
   }
-  return { run, skipped, dropped, smoke, generic, ignored, max, whole, deferred, suite };
+  // What each changed file brings into the run (its own selection, in specs that run), most first:
+  // what the report names when a run is over `OVER_SHARE` of the suite.
+  const running = new Set(run.map((r) => r.name));
+  const triggers = [...byFile.entries()]
+    .map(([path, specsOf]) => ({
+      path,
+      tests: [...specsOf.entries()]
+        .filter(([name]) => running.has(name))
+        .reduce((n, [name, titles]) => n + (titles === null ? blocksOf(name).blocks.length : titles.size), 0),
+    }))
+    .filter((t) => t.tests > 0)
+    .sort((a, b) => b.tests - a.tests || a.path.localeCompare(b.path));
+  return { run, skipped, dropped, smoke, generic, ignored, max, whole, deferred, suite, narrowed, triggers };
 
   function countOf(name, tests) {
     return tests === null ? blocksOf(name).blocks.length : tests.length;
@@ -865,6 +1207,29 @@ export const overShare = (selection) =>
 const percent = (share) => `${Math.round(share * 100)} %`;
 /** How many generic names the notes list before "and N more". */
 const GENERIC_LISTED = 20;
+/** How many changed files an over-share note names. */
+const TRIGGERS_LISTED = 5;
+
+/** The changed files that bring the most tests in: `a (N tests), b (M tests)`. */
+const heaviest = (selection) =>
+  (selection.triggers ?? [])
+    .slice(0, TRIGGERS_LISTED)
+    .map((t) => `${t.path} (${t.tests} tests)`)
+    .join(", ");
+
+/**
+ * Why this run takes the whole-suite slot, one line per reason, each naming the changed file that
+ * triggered it (empty: it does not). The board shows them on the card (`board-plan.json`).
+ */
+export function wholeSuiteSlotReasons(selection) {
+  if ((selection.whole ?? []).length > 0) return [...selection.whole];
+  if (!overShare(selection)) return [];
+  const share = suiteShare(selection) ?? 0;
+  const top = heaviest(selection);
+  return [
+    `the affected tests are ${percent(share)} of the suite (over ${percent(OVER_SHARE)})${top === "" ? "" : `, mostly from ${top}`}`,
+  ];
+}
 
 /** Human notes for the report: what runs and why (selected vs the suite), what was not run, and why. */
 export function selectionNotes(selection) {
@@ -878,11 +1243,14 @@ export function selectionNotes(selection) {
     notes.push(
       `Ran only the tests this change affects${ofSuite}, in ${selection.run.length} spec(s); specs picked by name only: at most ${selection.max}.`,
     );
-    if (overShare(selection))
+    if (overShare(selection)) {
+      const top = heaviest(selection);
       notes.push(
-        `This selection is over ${percent(OVER_SHARE)} of the suite (${percent(share)}): it runs as selected, and takes the whole-suite slot.`,
+        `This selection is over ${percent(OVER_SHARE)} of the suite (${percent(share)}): it runs as selected, and takes the whole-suite slot${top === "" ? "" : `. Most of it comes from: ${top}`}.`,
       );
+    }
   }
+  for (const n of selection.narrowed ?? []) notes.push(`Narrowed: ${n}.`);
   if (selection.smoke) {
     notes.push(
       selection.skipped.length > 0

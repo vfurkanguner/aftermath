@@ -456,6 +456,30 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await waitColumn(e.page, "whole two", "done", TEST_RUN_MS);
   expect(await runsOf(e, w2.id)).toEqual(["test:completed"]);
 
+  // 2026-12-13: the card says why its run took the whole-suite slot, naming the changed file the
+  // suite's plan gave; an affected-tests run says nothing of the kind.
+  const slotLines = async (title: string) => {
+    await card(e.page, title).getByTestId("board-card-handle").click();
+    return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /takes the whole-suite slot/ });
+  };
+  const wholeLines = await slotLines("whole two");
+  await expect(wholeLines.first()).toHaveText(
+    "Test (e2e): takes the whole-suite slot: e2e/run.mjs changed: the e2e runner (whole-two), a global input of every test",
+    { timeout: UI_MS },
+  );
+  await screenshot(e.page, "test-run-whole-suite-one-at-a-time", "whole-suite-reason");
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
+  const affectedLines = await slotLines("affected one");
+  // The drawer holds the affected card's own activity (its "Tests: …" line; the timeline may fold
+  // older lines out of view, so attached, not visible), with no whole-suite line.
+  await expect(
+    e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / }).first(),
+  ).toBeAttached({ timeout: UI_MS });
+  await expect(affectedLines).toHaveCount(0);
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
+
   // The reports record the slot, the workers and the queue wait.
   const [r1, r2, ra] = [(await detailOf(e, w1.id)).testReport!, (await detailOf(e, w2.id)).testReport!, (await detailOf(e, a1.id)).testReport!];
   expect(r1).toMatchObject({ slot: "whole-suite", failed: 0 });
