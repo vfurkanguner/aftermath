@@ -508,6 +508,25 @@ export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
 export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget"] as const;
 export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
+/** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
+export const TEST_RESULT_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
+export type TestResultStatus = (typeof TEST_RESULT_STATUSES)[number];
+/**
+ * One test of a run, for the card's Tests tab (specs per file): its spec file (empty when the
+ * suite did not say), its title (`describe › test`), its outcome, and how long it took when said.
+ * `preExisting`: a failure that fails at main's head too. Text only, like every name.
+ */
+export const TestResult = Schema.Struct({
+  file: Schema.String,
+  title: Schema.String,
+  status: Schema.Literals(TEST_RESULT_STATUSES),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+  preExisting: Schema.optionalKey(Schema.Boolean),
+});
+export type TestResult = typeof TestResult.Type;
+/** Tests a kept report lists one by one (the rest are counted in `resultsOmitted`). */
+export const TEST_RESULTS_KEPT_MAX = 500;
+
 export const TestReport = Schema.Struct({
   passed: NonNegativeInt,
   failed: NonNegativeInt,
@@ -563,6 +582,13 @@ export const TestReport = Schema.Struct({
    * a harness failure, never the card's (no automatic round spent).
    */
   incomplete: Schema.optionalKey(Schema.Literals(TEST_RUN_INCOMPLETE_REASONS)),
+  /**
+   * Every test the run selected, in the suite's order (at most `TEST_RESULTS_KEPT_MAX`; the rest
+   * are counted in `resultsOmitted`). Absent in reports kept before it existed: the Tests tab then
+   * lists only the failing, flaky and skipped tests it knows of.
+   */
+  results: Schema.optionalKey(Schema.Array(TestResult)),
+  resultsOmitted: Schema.optionalKey(NonNegativeInt),
 });
 export type TestReport = typeof TestReport.Type;
 
