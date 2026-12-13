@@ -10,6 +10,9 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  QUARANTINE_KEPT_MAX,
+  QUARANTINE_STATUSES,
+  type QuarantinedTest,
   TEST_REPEAT_MAX,
   TEST_SKIPS_KEPT_MAX,
   type TestInstruction,
@@ -697,6 +700,8 @@ const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
   /** The branch's commit the suite ran at (scripts/board-e2e's flaky retry writes it). */
   commit: Schema.optionalKey(Schema.String),
+  /** The run's quarantine list (scripts/board-e2e `markQuarantined`): read leniently (`reportQuarantine`). */
+  quarantine: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
@@ -820,6 +825,35 @@ export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArra
   return { flaky, omitted: all.length - flaky.length };
 };
 
+const QUARANTINE_REASON_MAX = 300;
+const isQuarantineStatus = (v: unknown): v is QuarantinedTest["status"] =>
+  typeof v === "string" && (QUARANTINE_STATUSES as readonly string[]).includes(v);
+
+/**
+ * Automatic quarantine (owner 2026-12-13): the run's quarantine list, each with its reason and how it
+ * did here, at most `QUARANTINE_KEPT_MAX`. An entry it cannot read is left out (the list is shown,
+ * never judged by).
+ */
+export const reportQuarantine = (doc: ReportDocument): ReadonlyArray<QuarantinedTest> => {
+  const out: QuarantinedTest[] = [];
+  for (const raw of doc.quarantine ?? []) {
+    if (out.length >= QUARANTINE_KEPT_MAX) break;
+    if (typeof raw !== "object" || raw === null) continue;
+    const q = raw as Record<string, unknown>;
+    if (typeof q.name !== "string" || typeof q.reason !== "string" || !isQuarantineStatus(q.status)) continue;
+    const runIds = Array.isArray(q.runIds) ? q.runIds.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
+    out.push({
+      name: clip(q.name, NAME_MAX),
+      reason: clip(q.reason, QUARANTINE_REASON_MAX),
+      ...(typeof q.since === "string" && q.since !== "" ? { since: clip(q.since, 40) } : {}),
+      ...(q.source === "auto" || q.source === "file" ? { source: q.source } : {}),
+      ...(runIds.length > 0 ? { runIds } : {}),
+      status: q.status,
+    });
+  }
+  return out;
+};
+
 /** Every flaky test of the report, uncapped (the flaky ledger records each; the kept report lists `reportFlaky`'s). */
 export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> =>
   doc.run.results
@@ -886,7 +920,9 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   const preExisting = reportPreExisting(doc);
   const skips = reportSkips(doc);
   const flaky = reportFlaky(doc);
+  const quarantine = reportQuarantine(doc);
   return {
+    ...(quarantine.length > 0 ? { quarantine } : {}),
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),

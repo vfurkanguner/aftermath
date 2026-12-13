@@ -1001,6 +1001,7 @@ export const startServer = (
           createCard: (p) => boardService.create(p),
           batchFollowUps: (p) => board.batchFollowUps(p),
           reportMainRed: (p) => board.reportMainRed(p),
+          reportMainQuarantine: (p) => board.reportMainQuarantine(p),
         },
         // 2026-12-10: the nightly on main (`main-e2e`): main's head in a clean worktree, on the board's slots.
         mainE2e: makeMainE2e({ db, runMainSuite: (p) => board.runMainSuite(p) }),
