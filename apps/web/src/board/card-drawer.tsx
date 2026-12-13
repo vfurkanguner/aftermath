@@ -363,8 +363,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             ) : null}
           </TabsContent>
 
-          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
-            {detail !== null ? <RunsSection runs={detail.runs} /> : null}
+          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
+            {detail !== null ? <RunsSection runs={detail.runs} agentName={agents.find((a) => a.id === live?.agent)?.label ?? null} /> : null}
             {detail !== null ? <ActivitySection activity={activity} /> : null}
             {detail !== null && detail.runs.length === 0 && activity.length === 0 ? (
               <EmptyState icon="history" title={COPY.noActivity} description={COPY.noActivityHint} />
