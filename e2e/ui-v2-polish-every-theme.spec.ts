@@ -1,0 +1,159 @@
+// UI v2 polish works in every theme (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1),
+// on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
+//  - ui-v2-polish-every-theme: in each of the ten themes the lit primary button is white on a dark
+//    scheme and near-black on a light one, its words read (4.5:1); the selected row draws the
+//    gradient; the content surface (`<main>`) has its top light; running is the violet status.
+//  - ui-v2-no-undefined-token: in each theme every custom property the app's stylesheets read with
+//    no fallback resolves on the root (the `--fail` case), apart from the ones set at run time.
+//
+// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
+import { expect, test, type Page } from "@playwright/test";
+import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./helpers/design-system";
+import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+
+const { evidence, record, writeReport, screenshot } = p10;
+const tr = newTracker();
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+const launchGallery = async (): Promise<Page> => {
+  const { page } = await launchTracked(tr, homeOf(tr));
+  await openGallery(page);
+  return page;
+};
+
+const contrast = (a: readonly number[], b: readonly number[]): number => {
+  const lum = (c: readonly number[]) => {
+    const [r, g, b2] = c.map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b2!;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+};
+
+/** What the polish draws in the current theme, read from the rendered elements. */
+const polish = (page: Page) =>
+  page.evaluate(() => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    ctx.canvas.width = 1;
+    ctx.canvas.height = 1;
+    const rgb = (color: string): [number, number, number] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r!, g!, b!];
+    };
+    // A token's colour as the browser computes it (resolves var() and color-mix).
+    const token = (name: string): [number, number, number] => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const c = getComputedStyle(probe).color;
+      probe.remove();
+      return rgb(c);
+    };
+    const button = getComputedStyle(document.querySelector('[data-testid="ds-primary-lit"]')!);
+    const row = document.querySelector('[data-testid="ds-list"] [data-selected]');
+    const running = document.querySelector('[data-testid="ds-status-running"]')!;
+    return {
+      litBg: rgb(button.backgroundColor),
+      litFg: rgb(button.color),
+      selectedRow: row === null ? null : getComputedStyle(row).backgroundImage,
+      mainLight: getComputedStyle(document.querySelector("main")!).backgroundImage,
+      mainEdge: getComputedStyle(document.querySelector("main")!).boxShadow,
+      running: rgb(getComputedStyle(running).color),
+      violet: token("--hue-violet-fg"),
+    };
+  });
+
+test("ui-v2-polish-every-theme", async () => {
+  const page = await launchGallery();
+  const gallery = page.getByTestId("design-gallery");
+  const lit = gallery.getByTestId("ds-primary-lit");
+  await expect(lit).toHaveText("Ship");
+  const perTheme: Record<string, { lit: string; words: number }> = {};
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    await expect(lit, theme.id).toBeVisible();
+    const p = await polish(page);
+    if (theme.scheme === "dark") expect(p.litBg, `${theme.id}: the lit primary is white`).toEqual([255, 255, 255]);
+    else expect(Math.max(...p.litBg), `${theme.id}: the lit primary is near-black`).toBeLessThan(40);
+    expect(contrast(p.litFg, p.litBg), `${theme.id}: the primary's words read`).toBeGreaterThanOrEqual(4.5);
+    expect(p.selectedRow, `${theme.id}: the selected row draws the gradient`).toContain("linear-gradient");
+    expect(p.mainLight, `${theme.id}: the content surface has its top light`).toContain("linear-gradient");
+    expect(p.mainEdge, `${theme.id}: the content surface's lit top edge`).toContain("inset");
+    expect(p.running, `${theme.id}: running is the violet status`).toEqual(p.violet);
+    perTheme[theme.id] = { lit: p.litBg.join(","), words: Math.round(contrast(p.litFg, p.litBg) * 10) / 10 };
+    await screenshot(page, "ui-v2-polish-every-theme", theme.id);
+  }
+  evidence("ui-v2-polish-every-theme", { perTheme });
+  await closeGallery(page);
+});
+
+/*
+ * Properties set outside the theme, at run time: Radix's positioning, Tailwind's internals, Shiki,
+ * dockview, Streamdown, and the app's own inline ones (`--spread`, `--side-dock-inset`).
+ */
+const RUNTIME = String.raw`^--(?:radix-|tw-|tw$|shiki-|dv-|sdm-|streamdown-|spread$|side-dock-inset$)`;
+
+test("ui-v2-no-undefined-token", async () => {
+  const page = await launchGallery();
+  const missing: Record<string, string[]> = {};
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    const gone = await page.evaluate((runtime) => {
+      const skip = new RegExp(runtime);
+      const declared = new Set<string>();
+      const refs = new Set<string>();
+      const walk = (rules: CSSRuleList) => {
+        for (const rule of [...rules]) {
+          if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) walk((rule as CSSGroupingRule).cssRules);
+          const style = (rule as CSSStyleRule).style as CSSStyleDeclaration | undefined;
+          if (!style) continue;
+          // A theme's tokens live on `:root` (and `:root[data-theme=…]`): those count only through
+          // the root's computed style, so a token one theme alone sets is caught in the others.
+          const onRoot = ((rule as CSSStyleRule).selectorText ?? "").trim().startsWith(":root");
+          for (let i = 0; i < style.length; i++) {
+            const prop = style[i]!;
+            if (prop.startsWith("--") && !onRoot) declared.add(prop);
+            const value = style.getPropertyValue(prop);
+            for (const m of value.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) refs.add(m[1]!);
+          }
+        }
+      };
+      for (const sheet of [...document.styleSheets]) {
+        try {
+          walk(sheet.cssRules);
+        } catch {
+          // A cross-origin sheet cannot be read; the app's own are same-origin.
+        }
+      }
+      const root = getComputedStyle(document.documentElement);
+      // A token a stylesheet reads but no theme sets: `--fail` once was one.
+      return [...refs].filter((name) => !skip.test(name) && root.getPropertyValue(name).trim() === "" && !declared.has(name));
+    }, RUNTIME);
+    if (gone.length > 0) missing[theme.id] = gone;
+    // The polish's own tokens are set in every theme.
+    const set = await page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      return ["--danger", "--selected-row", "--content-top-light", "--content-top-edge", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
+        (name) => root.getPropertyValue(name).trim() === "",
+      );
+    });
+    expect(set, `${theme.id}: polish tokens set`).toEqual([]);
+  }
+  evidence("ui-v2-no-undefined-token", { missing });
+  expect(missing).toEqual({});
+  await closeGallery(page);
+});
