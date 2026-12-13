@@ -1085,11 +1085,11 @@ test("shortcut-split-right-and-down", async () => {
   await expect(page.getByTestId("chat-panel")).toHaveCount(4);
   for (const p of await page.getByTestId("chat-panel").all()) await expect(p).toBeVisible();
   expect(await groupCount(page)).toBe(4);
-  // Every top bar stays one thin line, even at a quarter width.
+  // Every top bar stays one line (UI v2: 48 px, Chat.dc.html), even at a quarter width.
   const headerHeights = await page
     .getByTestId("chat-header")
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
-  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(36);
+  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(48);
   await screenshot(page, "shortcut-split-right-and-down");
   evidence("shortcut-split-right-and-down", {
     a: boxA,
