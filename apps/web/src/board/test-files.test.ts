@@ -90,3 +90,20 @@ test("passed of total counts flaky tests as passed and skips not at all", () => 
   ]);
   expect(barParts({ ...base, passed: 2 })).toEqual([{ status: "passed", count: 2 }]);
 });
+
+test("a name over the server's cap still finds its row: the key is the clipped join", () => {
+  const title = "x".repeat(600);
+  const key = testKey("a.spec.ts", title);
+  expect(key).toHaveLength(500);
+  expect(key.endsWith("…")).toBe(true);
+  const report: TestReport = {
+    ...base,
+    failed: 1,
+    failures: [{ name: key, message: "boom" }],
+    results: [{ file: "a.spec.ts", title: title.slice(0, 499) + "…", status: "failed" }],
+  };
+  // The server clips the title alone too; the row's key clips the join again, to the failure's name.
+  const { files, unplaced } = specFiles(report);
+  expect(files[0]!.rows[0]!.failure?.message).toBe("boom");
+  expect(unplaced).toEqual([]);
+});

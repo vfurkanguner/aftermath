@@ -364,7 +364,7 @@ test("drawer-tests-flaky", async () => {
   await expect(flaky).toHaveCount(1);
   await expect(flaky).toContainText("the drag lands");
   await expect(flaky).toContainText("rpc GetCard: no Exit within 5000 ms");
-  await expect(tests.getByTestId("drawer-test-skip")).toHaveCount(0);
+  await expect(tests.getByTestId("drawer-test-skipped-row")).toHaveCount(0);
   const badge = e.page.locator('[data-testid="board-column"][data-column="test"]').getByTestId("board-column-flaky");
   await expect(badge).toHaveText("1 flaky", { timeout: UI_MS });
   await expect(badge).toHaveAttribute("title", "1 test passed only on retry in the last 7 days");

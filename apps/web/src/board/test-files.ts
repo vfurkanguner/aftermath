@@ -32,8 +32,17 @@ export interface SpecFiles {
   readonly unplaced: ReadonlyArray<{ readonly failure: TestFailure; readonly preExisting: boolean }>;
 }
 
-/** The name a failure carries for a test (`file › title`), as the server writes it. */
-export const testKey = (file: string, title: string): string => [file, title].filter((p) => p !== "").join(NAME_SEPARATOR);
+/** The server's cap on a test's name (packages/server test-run.ts `NAME_MAX`), clipped with `…`. */
+const NAME_MAX = 500;
+
+/**
+ * The name a failure carries for a test (`file › title`), as the server writes it: the whole
+ * join clipped to `NAME_MAX`, so a long name still finds its row.
+ */
+export const testKey = (file: string, title: string): string => {
+  const name = [file, title].filter((p) => p !== "").join(NAME_SEPARATOR);
+  return name.length <= NAME_MAX ? name : `${name.slice(0, NAME_MAX - 1)}…`;
+};
 
 /** First of a list by name, each used once (two tests may share a name). */
 const takeBy = <T extends { readonly name: string }>(items: ReadonlyArray<T>) => {

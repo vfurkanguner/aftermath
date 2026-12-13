@@ -175,7 +175,8 @@ const ROW_VIEW: Readonly<Record<TestResultStatus | "preExisting", { readonly ico
   failed: { icon: "failed", text: "text-status-danger", testId: "drawer-test-failure" },
   preExisting: { icon: "warning", text: "text-status-warning", testId: "drawer-test-preexisting" },
   flaky: { icon: "refresh", text: "text-status-warning", testId: "drawer-test-flaky-row" },
-  skipped: { icon: "skipped", text: "text-text-muted", testId: "drawer-test-skip" },
+  // Not `drawer-test-skip`: that is a sandbox skip of the merge check (`drawer-sandbox-skips`).
+  skipped: { icon: "skipped", text: "text-text-muted", testId: "drawer-test-skipped-row" },
 };
 
 /** One test of a spec file: its mark, title and time; under it what it says when it did not simply pass. */
