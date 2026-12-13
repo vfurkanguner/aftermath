@@ -31,8 +31,12 @@ export interface DrawerHeaderProps {
   readonly status: DrawerStatus | null;
   /** The one action for the card's state, at the status line's end. */
   readonly primary: ReactNode;
-  /** UI 12: a child card's link to its goal, on the status line. */
+  /** UI 12: a child card's link to its goal, first on the top row. */
   readonly goal?: ReactNode;
+  /** Where the card lives, after the goal chip: the project's name and the board's kind. */
+  readonly place?: string | null;
+  /** Who works the card (agent and owner), on the status line. */
+  readonly agent?: ReactNode;
   /** Under the status line: the last error, the last action's notes. */
   readonly children?: ReactNode;
 }
@@ -41,8 +45,9 @@ const OPEN_THREAD = "Open thread";
 const CLOSE = "Close card";
 
 /**
- * The drawer's fixed top: the editable title with the chat, `…` and close buttons; one status line
- * (`To do · Idle`, `Test · Running · 12 m`) with the one action for that state; then what went
+ * The drawer's fixed top (UI v2): a row with the goal chip, the project and board, then Open
+ * thread, `…` and Close; the editable title; one status line (the column, the state as a chip,
+ * `1 of 7 specs failed`, who works the card) with the one action for that state; then what went
  * wrong, when something did.
  */
 export function DrawerHeader({
@@ -57,32 +62,32 @@ export function DrawerHeader({
   status,
   primary,
   goal = null,
+  place = null,
+  agent = null,
   children,
 }: DrawerHeaderProps) {
   return (
-    <header className="flex shrink-0 flex-col gap-3 px-4 pt-3 pb-3">
-      <div className="flex items-start gap-1">
-        <input
-          ref={titleRef}
-          data-testid="drawer-title"
-          aria-label="Title"
-          value={title}
-          maxLength={CARD_TITLE_MAX}
-          onChange={(e) => onTitleChange(e.target.value)}
-          onBlur={onTitleBlur}
-          className="-mx-1.5 mr-1 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-ui-title font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-        />
+    <header className="flex shrink-0 flex-col gap-3 pt-4 pr-4 pb-3 pl-6">
+      <div className="flex min-h-7 items-center gap-2">
+        {goal}
+        {place !== null ? (
+          <span data-testid="drawer-place" className="min-w-0 truncate font-mono text-ui-sm text-text-muted">
+            {place}
+          </span>
+        ) : null}
+        <span className="flex-1" />
         {onOpenThread !== null ? (
           <Button
             type="button"
-            size="icon-sm"
-            variant="ghost"
+            size="sm"
+            variant="outline"
             data-testid="drawer-open-thread"
-            aria-label={OPEN_THREAD}
             title={OPEN_THREAD}
             onClick={onOpenThread}
+            className="shrink-0"
           >
-            <Icon name="chat" aria-hidden="true" />
+            <Icon name="chat" size="sm" aria-hidden="true" />
+            {OPEN_THREAD}
           </Button>
         ) : null}
         {menu}
@@ -90,19 +95,29 @@ export function DrawerHeader({
           <Icon name="close" aria-hidden="true" />
         </Button>
       </div>
+      <input
+        ref={titleRef}
+        data-testid="drawer-title"
+        aria-label="Title"
+        value={title}
+        maxLength={CARD_TITLE_MAX}
+        onChange={(e) => onTitleChange(e.target.value)}
+        onBlur={onTitleBlur}
+        className="-mx-1.5 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-ui-title font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+      />
       {status !== null && column !== null ? (
-        <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1.5">
-          <StatusBadge tone="neutral" className="h-6 px-2.5 text-ui-sm [&_svg]:size-icon-sm">
-            <Icon name={COLUMN_ICON[column]} size="sm" aria-hidden="true" />
+        <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <span className="inline-flex items-center gap-1.5 text-ui-base text-text">
+            <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" aria-hidden="true" />
             <span data-testid="drawer-meta-column" data-state={column}>
               {status.column}
             </span>
-          </StatusBadge>
+          </span>
           <StatusBadge
             tone={status.tone}
             dot
             title={status.state}
-            className="h-6 max-w-full min-w-0 px-2.5 text-ui-sm"
+            className="h-6 max-w-full min-w-0 px-2 text-ui-sm"
           >
             <span data-testid="drawer-meta-status" className="min-w-0 truncate">
               {status.state}
@@ -113,7 +128,7 @@ export function DrawerHeader({
               </span>
             ) : null}
           </StatusBadge>
-          {goal}
+          {agent}
           {primary !== null ? <div className="ml-auto">{primary}</div> : null}
         </div>
       ) : null}

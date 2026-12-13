@@ -10,6 +10,7 @@ import {
   testsCount,
   RUN_STATE_LABEL,
   secondaryActions,
+  specsFailedText,
   type DrawerActionSet,
 } from "./drawer-status";
 
@@ -52,6 +53,15 @@ describe("drawer-status: the header's one status line", () => {
 
   test("a failed run is danger", () => {
     expect(drawerStatus(card({ column: "in_progress", badge: "tests-failed" }), [], rounds, NOW).tone).toBe("danger");
+  });
+
+  test("failed tests say how many of the specs failed", () => {
+    const report = { passed: 6, failed: 1, durationMs: 1, failures: [] };
+    const s = drawerStatus(card({ column: "test", badge: "tests-failed" }), [], rounds, NOW, report);
+    expect(s).toMatchObject({ state: "1 of 7 specs failed", tone: "danger" });
+    expect(specsFailedText({ passed: 0, failed: 1 })).toBe("1 of 1 spec failed");
+    // Without a report the badge's own words stay.
+    expect(drawerStatus(card({ column: "test", badge: "tests-failed" }), [], rounds, NOW).state).not.toMatch(/of/);
   });
 
   test("elapsed time reads in minutes, then hours", () => {
