@@ -1,12 +1,11 @@
 import { type Account, type ExtraUsage, type RateLimitStatus, accountLabel } from "@aftermath/contracts";
 import { useState } from "react";
+import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
-import { Meter } from "@/components/ui/progress";
-import { Section } from "@/components/ui/section";
-import { StatusBadge } from "@/components/ui/status";
+import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { checkPlanUsage, useMinuteNow } from "@/data/usage";
 import { cn } from "@/lib/utils";
@@ -22,10 +21,10 @@ import {
 import { selectedClaudeAccount } from "./selected-account";
 
 /*
- * UI 3: "Plan left", one card per Claude account: the weekly window large, the per-model weekly
- * windows and the 5-hour window under it, each as the share LEFT with its reset in words, then
- * extra usage this month (only when reported). Data: the last turn's rate-limit events, or a
- * "Check now" (the agent's no-turn usage check).
+ * Usage v2: "Plan limits", one card per Claude account (avatar, name, plan, "Check now"): the
+ * 5-hour window, the weekly window, then the per-model weekly windows, each as the share USED
+ * ("42% used") on a thin line with its reset in words, then extra usage this month. Data: the
+ * last turn's rate-limit events, or a "Check now" (the agent's no-turn usage check).
  */
 
 const REMOVED_ACCOUNT = "Removed account";
@@ -63,9 +62,42 @@ const ago = (iso: string, now: number): string => {
 export const planName = (plan: string | null | undefined): string | null =>
   plan === null || plan === undefined || plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
 
-/** A share left, as words and a meter. `hero`: the weekly window, larger. */
-function WindowRow({ view, now, hero = false }: { view: PlanWindowView; now: number; hero?: boolean }) {
-  const amount = view.left === null ? STATUS_WORD[view.status] : `${view.left}% left`;
+/**
+ * UI v2: a share USED on a 4 px line in the text colour (the design's neutral bar); a window that
+ * is running out (warning, danger) takes its status token instead, so low reads at a glance.
+ */
+const USED_FILL: Readonly<Record<StatusTone, string>> = {
+  info: "bg-text",
+  success: "bg-text",
+  neutral: "bg-text",
+  running: "bg-text",
+  waiting: "bg-text",
+  warning: "bg-status-warning",
+  danger: "bg-status-danger",
+};
+
+/** The used-share line: `role="meter"`, its value the share used, its fill the tone's (`USED_FILL`). */
+function UsedMeter({ used, tone, label }: { used: number; tone: StatusTone; label: string }) {
+  return (
+    <div
+      role="meter"
+      aria-label={label}
+      aria-valuenow={used}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuetext={`${used}% used`}
+      data-tone={tone}
+      className="h-1 w-full overflow-hidden rounded-full bg-border"
+    >
+      <div className={cn("h-full rounded-full", USED_FILL[tone])} style={{ width: `${used}%` }} />
+    </div>
+  );
+}
+
+/** "5-hour limit", "42% used", the line, then when it resets (and how fresh the number is). */
+function WindowRow({ view, now }: { view: PlanWindowView; now: number }) {
+  const used = view.left === null ? null : 100 - view.left;
+  const amount = used === null ? STATUS_WORD[view.status] : `${used}% used`;
   return (
     <div
       data-testid="usage-rate-limit"
@@ -73,24 +105,20 @@ function WindowRow({ view, now, hero = false }: { view: PlanWindowView; now: num
       data-status={view.status}
       data-tone={view.tone}
       data-left={view.left ?? ""}
-      className="flex flex-col gap-1.5"
+      className="flex flex-col gap-2"
     >
-      <div className="flex items-baseline justify-between gap-3">
-        <span className={cn("text-text", hero ? "text-ui-md font-medium" : "text-ui-base")}>{view.label}</span>
-        <span className={cn("tabular-nums text-text", hero ? "text-ui-title font-semibold" : "text-ui-base")}>{amount}</span>
+      <div className="flex items-baseline gap-2">
+        <span className="flex-1 text-ui-base text-text">{`${view.label} limit`}</span>
+        <span className="font-mono text-ui-sm text-text tabular-nums">{amount}</span>
       </div>
-      {view.left === null ? (
-        <div aria-hidden className="h-1.5 w-full rounded-full bg-surface-2" />
+      {used === null ? (
+        <div aria-hidden className="h-1 w-full rounded-full bg-border" />
       ) : (
-        <Meter
-          value={view.left}
-          tone={view.tone}
-          aria-label={`${view.label} left`}
-          valueText={`${view.left}% left`}
-        />
+        <UsedMeter used={used} tone={view.tone} label={`${view.label} limit`} />
       )}
-      <div className="flex justify-between gap-3 text-ui-xs text-text-muted">
-        <span>{view.reset ?? ""}</span>
+      <div className="flex justify-between gap-3 text-ui-sm text-text-muted">
+        {/* The words start lower case (the sidebar tooltip's); a line of its own starts upper case. */}
+        <span className="first-letter:uppercase">{view.reset ?? ""}</span>
         <span>{`as of ${ago(view.observedAt, now)}`}</span>
       </div>
     </div>
@@ -100,12 +128,12 @@ function WindowRow({ view, now, hero = false }: { view: PlanWindowView; now: num
 function ExtraUsageLine({ extra, overage }: { extra: ExtraUsage | null; overage: PlanWindowView | null }) {
   const left = extraLeft(extra);
   return (
-    <div data-testid="usage-extra" data-reported={extra !== null || overage !== null} className="flex flex-col gap-1.5 border-t border-border pt-3">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="text-ui-base text-text">Extra usage this month</span>
-        {left === null ? null : <span className="text-ui-base tabular-nums text-text">{`${left}% left`}</span>}
+    <div data-testid="usage-extra" data-reported={extra !== null || overage !== null} className="flex flex-col gap-2 border-t border-border pt-4">
+      <div className="flex items-baseline gap-2">
+        <span className="flex-1 text-ui-base text-text">Extra usage this month</span>
+        {left === null ? null : <span className="font-mono text-ui-sm text-text tabular-nums">{`${100 - left}% used`}</span>}
       </div>
-      {left === null ? null : <Meter value={left} tone={leftTone(left)} aria-label="Extra usage left" valueText={`${left}% left`} />}
+      {left === null ? null : <UsedMeter used={100 - left} tone={leftTone(left)} label="Extra usage" />}
       <span className="text-ui-sm text-text-muted">{extraText(extra, overage)}</span>
     </div>
   );
@@ -160,57 +188,62 @@ function AccountCard({
     });
   };
   const data = hasPlanData(view);
+  // The design's order: the 5-hour window first, then weekly, then weekly per model.
+  const five = view.others.find((w) => w.window === "five_hour");
+  const rows = [
+    ...(five === undefined ? [] : [five]),
+    ...(view.weekly === null ? [] : [view.weekly]),
+    ...view.others.filter((w) => w.window !== "five_hour"),
+  ];
   return (
-    <Card data-testid={`rate-limits-account-${view.accountId}`} data-has-data={data} data-current={current} className="min-w-0">
-      <CardHeader>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <CardTitle className="truncate">{name}</CardTitle>
-            {current ? (
-              <StatusBadge data-testid="usage-current-badge" tone="info">
-                Current
-              </StatusBadge>
-            ) : null}
-          </div>
-          <CardDescription>{plan === null ? "Claude" : `Claude ${plan}`}</CardDescription>
-        </div>
-        {canCheck && data ? (
-          <CardAction>
-            <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet />
-          </CardAction>
+    <Card
+      data-testid={`rate-limits-account-${view.accountId}`}
+      data-has-data={data}
+      data-current={current}
+      aria-label={`Plan limits: ${name}`}
+      role="region"
+      className="min-w-0 gap-4.5 p-5"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <AccountAvatar name={name} seed={view.accountId} className="size-5.5" />
+        <h3 className="min-w-0 truncate text-ui-base font-medium text-text">{name}</h3>
+        <span className="shrink-0 text-ui-sm text-text-muted">{plan ?? "Claude"}</span>
+        {current ? (
+          <StatusBadge data-testid="usage-current-badge" tone="info">
+            Current
+          </StatusBadge>
         ) : null}
-      </CardHeader>
-      <CardBody>
-        {!data ? (
-          <EmptyState
-            data-testid="usage-plan-empty"
-            icon="quota"
-            title={NO_DATA_TITLE}
-            description={apiKey ? NOT_A_PLAN : NO_DATA_REASON}
-            action={canCheck ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet={false} /> : undefined}
-            className="py-6"
-          />
-        ) : (
-          <>
-            {view.weekly === null ? null : <WindowRow view={view.weekly} now={now} hero />}
-            {view.others.map((w) => (
-              <WindowRow key={w.window} view={w} now={now} />
-            ))}
-            <ExtraUsageLine extra={view.extra} overage={view.overage} />
-          </>
-        )}
-        {check.kind === "note" ? (
-          <p role={check.failed ? "alert" : undefined} className={cn("text-ui-sm", check.failed ? "text-status-danger" : "text-text-muted")}>
-            {check.text}
-          </p>
-        ) : null}
-      </CardBody>
+        <span className="flex-1" />
+        {canCheck && data ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet /> : null}
+      </div>
+      {!data ? (
+        <EmptyState
+          data-testid="usage-plan-empty"
+          icon="quota"
+          title={NO_DATA_TITLE}
+          description={apiKey ? NOT_A_PLAN : NO_DATA_REASON}
+          action={canCheck ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet={false} /> : undefined}
+          className="py-4"
+        />
+      ) : (
+        <>
+          {rows.map((w) => (
+            <WindowRow key={w.window} view={w} now={now} />
+          ))}
+          <ExtraUsageLine extra={view.extra} overage={view.overage} />
+        </>
+      )}
+      {check.kind === "note" ? (
+        <p role={check.failed ? "alert" : undefined} className={cn("text-ui-sm", check.failed ? "text-status-danger" : "text-text-muted")}>
+          {check.text}
+        </p>
+      ) : null}
     </Card>
   );
 }
 
 /**
- * The "Plan left" section: a card per live Claude account (only `accountId`'s when the panel is
+ * The plan limits column: a card per live Claude account (only `accountId`'s when the panel is
  * filtered), then any removed account that still has windows. Relative times re-render once a
  * minute while the panel is visible.
  */
@@ -240,25 +273,23 @@ export function PlanLeft({
     now,
   );
   return (
-    <Section data-testid="usage-rate-limits" title="Plan left" grouped={false}>
+    <div data-testid="usage-rate-limits" className="flex flex-col gap-4">
       {views.length === 0 ? (
-        <Card>
-          <EmptyState data-testid="usage-plan-empty" icon="quota" title={NO_DATA_TITLE} description={NO_DATA_REASON} />
+        <Card role="region" aria-label="Plan limits" className="p-5">
+          <EmptyState data-testid="usage-plan-empty" icon="quota" title={NO_DATA_TITLE} description={NO_DATA_REASON} className="py-4" />
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-4 @2xl/usage:grid-cols-2">
-          {views.map((v) => (
-            <AccountCard
-              key={v.accountId}
-              view={v}
-              account={live.find((a) => a.id === v.accountId)}
-              fallbackName={accountNames.get(v.accountId)}
-              now={now}
-              current={v.accountId === selectedId}
-            />
-          ))}
-        </div>
+        views.map((v) => (
+          <AccountCard
+            key={v.accountId}
+            view={v}
+            account={live.find((a) => a.id === v.accountId)}
+            fallbackName={accountNames.get(v.accountId)}
+            now={now}
+            current={v.accountId === selectedId}
+          />
+        ))
       )}
-    </Section>
+    </div>
   );
 }

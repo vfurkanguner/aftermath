@@ -7,7 +7,8 @@
 // - every step is still a grey icon, or two different verdicts (approved, failed) share a colour;
 // - a failure folds into a burst and hides, or a burst drops lines from the page (find, e2e);
 // - the colour is the only signal: no words for a screen reader, no "Owner"/"Automatic";
-// - a tile's icon is too faint on its tint in some theme (UI 8: icons 3:1 on their tile);
+// - a tile's icon is too faint on its tint in some theme (UI 8: icons 3:1 on their tile), or a
+//   timeline dot on the drawer (UI v2 Activity draws the drawer's steps as dots, newest first);
 // - a running mark pulses under Reduce Motion;
 // - a long line pushes the drawer sideways, or cannot be read in full.
 import { DatabaseSync } from "node:sqlite";
@@ -73,10 +74,14 @@ const contrast = (a: Rgb, b: Rgb): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-/** Each step mark under `root`: its tone, its icon's colour and its tile's, as RGB (resolves color-mix). */
-const marks = (page: Page, root: string) =>
-  page.evaluate(async (sel) => {
-    for (const el of document.querySelectorAll(`${sel} [data-slot="step-mark"]`)) void getComputedStyle(el).color;
+/**
+ * Each step mark under `root`: its tone, its icon's colour and its tile's, as RGB (resolves
+ * color-mix). With `slot: "step-dot"` (the drawer's timeline, UI v2), the dot's colour and the
+ * drawer's surface it sits on.
+ */
+const marks = (page: Page, root: string, slot: "step-mark" | "step-dot" = "step-mark") =>
+  page.evaluate(async ([sel, kind]) => {
+    for (const el of document.querySelectorAll(`${sel} [data-slot="${kind}"]`)) void getComputedStyle(el).color;
     await Promise.all(
       document
         .getAnimations()
@@ -92,13 +97,14 @@ const marks = (page: Page, root: string) =>
       ctx.fillRect(0, 0, 1, 1);
       return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
     };
-    return [...document.querySelectorAll<HTMLElement>(`${sel} [data-slot="step-mark"]`)]
+    return [...document.querySelectorAll<HTMLElement>(`${sel} [data-slot="${kind}"]`)]
       .filter((el) => el.getClientRects().length > 0)
       .map((el) => {
         const cs = getComputedStyle(el);
-        return { tone: el.dataset.tone ?? "", fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
+        const under = kind === "step-dot" ? getComputedStyle(el.closest<HTMLElement>('[data-testid="card-drawer"]') ?? document.body) : cs;
+        return { tone: el.dataset.tone ?? "", fg: rgb(cs.color), bg: rgb(under.backgroundColor) };
       });
-  }, root);
+  }, [root, slot] as const);
 
 test("activity-timeline-in-color", async () => {
   test.setTimeout(180_000);
@@ -117,8 +123,9 @@ test("activity-timeline-in-color", async () => {
   await drawerTab(e.page, "activity");
   const activity = drawer.getByTestId("drawer-activity");
 
-  // Every line is in the page, word for word, the folded ones included.
-  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(LINES.map(([, text]) => text.replace(/\s+/g, " ")), { timeout: UI_MS });
+  // Every line is in the page, word for word, the folded ones included; newest first (UI v2).
+  const newest = [...LINES].reverse();
+  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(newest.map(([, text]) => text.replace(/\s+/g, " ")), { timeout: UI_MS });
 
   // The three moves in a row fold into one step; failures and warnings stand on their own.
   const burst = activity.getByTestId("drawer-activity-burst");
@@ -131,7 +138,7 @@ test("activity-timeline-in-color", async () => {
 
   // Each visible step has its tone (the burst's lines are the "moved" neutral ones).
   const tones = await activity.getByTestId("drawer-activity-step").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.tone));
-  expect(tones).toEqual(LINES.map(([, , tone]) => tone));
+  expect(tones).toEqual(newest.map(([, , tone]) => tone));
 
   // Never colour alone: the tone in words for a screen reader, who in words for the owner's and the steward's lines.
   const owner = activity.getByTestId("drawer-activity-step").filter({ hasText: "Moved to Review by the owner" });
@@ -143,7 +150,7 @@ test("activity-timeline-in-color", async () => {
   await expect(failed.locator(".sr-only")).toHaveText("Failed:");
 
   // Different verdicts, different colours: approved green, failed red, changes amber.
-  const colourOf = (tone: string) => activity.locator(`[data-slot="step-mark"][data-tone="${tone}"]`).first().evaluate((el) => getComputedStyle(el).color);
+  const colourOf = (tone: string) => activity.locator(`[data-slot="step-dot"][data-tone="${tone}"]`).first().evaluate((el) => getComputedStyle(el).color);
   const seen = new Set([await colourOf("success"), await colourOf("danger"), await colourOf("warning"), await colourOf("running"), await colourOf("accent"), await colourOf("neutral")]);
   expect(seen.size, "six tones, six colours").toBe(6);
 
@@ -162,21 +169,21 @@ test("activity-timeline-in-color", async () => {
   // Unfolded, the burst shows its three lines on the rail.
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(burst.getByTestId("drawer-activity-line")).toHaveText(["Moved to Review by Claude", "Moved to Test by Claude", "Moved to Merge by Claude"]);
+  await expect(burst.getByTestId("drawer-activity-line")).toHaveText(["Moved to Merge by Claude", "Moved to Test by Claude", "Moved to Review by Claude"]);
   await expect(burst.getByTestId("drawer-activity-line").first()).toBeVisible();
 
-  // Every theme: each mark's icon reads on its tile (UI 8: 3:1), and a screenshot for the audit.
+  // Every theme: each step's dot reads on the drawer (UI 8: 3:1 for a graphic), and a screenshot for the audit.
   const minimum: Record<string, number> = {};
   for (const theme of DS_THEMES) {
     await applyTheme(e.page, theme);
-    const read = await marks(e.page, '[data-testid="drawer-activity"]');
-    expect(read.length, `${theme.id} marks`).toBeGreaterThanOrEqual(LINES.length);
-    for (const m of read.filter((x) => x.tone !== "neutral")) expect(contrast(m.fg, m.bg), `${theme.id} ${m.tone} icon`).toBeGreaterThanOrEqual(3);
+    const read = await marks(e.page, '[data-testid="drawer-activity"]', "step-dot");
+    expect(read.length, `${theme.id} dots`).toBeGreaterThanOrEqual(LINES.length);
+    for (const m of read.filter((x) => x.tone !== "neutral")) expect(contrast(m.fg, m.bg), `${theme.id} ${m.tone} dot`).toBeGreaterThanOrEqual(3);
     minimum[theme.id] = Math.min(...read.filter((x) => x.tone !== "neutral").map((m) => contrast(m.fg, m.bg)));
     await activity.evaluate((el) => el.scrollIntoView({ block: "start" }));
     await screenshot(e.page, "activity-timeline-in-color", theme.id);
   }
-  evidence("activity-timeline-in-color", { tones, minIconContrast: minimum });
+  evidence("activity-timeline-in-color", { tones, minDotContrast: minimum });
 });
 
 test("step-marks-every-theme-and-reduce-motion", async () => {

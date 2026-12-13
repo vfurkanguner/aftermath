@@ -1242,7 +1242,7 @@ const LINE_TURN_NO_SPECS = "Tests: writing e2e tests first (the change has none)
 const LINE_SUITE_ONLY = "Tests: the suite only (no test-writing turn)";
 const LINE_HAS_SPECS = "Tests: the suite only (the change already has e2e tests)";
 
-/** The card's "Tests: …" activity lines in its drawer, oldest first. */
+/** The card's "Tests: …" activity lines in its drawer, newest first (UI v2 Activity). */
 const testPathLines = async (e: P13Env, title: string) => {
   await card(e.page, title).getByTestId("board-card-handle").click();
   return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / });
@@ -1308,7 +1308,7 @@ test("test-run-auto-skips-turn-when-change-has-specs", async () => {
   await waitColumn(e.page, title, "done", TEST_RUN_MS);
   // No second prompt: the turn was skipped.
   expect(prompts(e, first.card.threadId!)).toHaveLength(1);
-  await expect(await testPathLines(e, title)).toHaveText([LINE_TURN_NO_SPECS, LINE_HAS_SPECS], { timeout: UI_MS });
+  await expect(await testPathLines(e, title)).toHaveText([LINE_HAS_SPECS, LINE_TURN_NO_SPECS], { timeout: UI_MS });
   await screenshot(e.page, "test-run-auto-skips-turn-when-change-has-specs", "drawer");
   evidence("test-run-auto-skips-turn-when-change-has-specs", {
     first: "turn then suite",

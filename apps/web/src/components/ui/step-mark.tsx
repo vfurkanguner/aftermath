@@ -96,4 +96,31 @@ function StepMark({
   );
 }
 
-export { StepMark };
+const DOT_TONE: Readonly<Record<StepTone, string>> = {
+  neutral: "text-text-muted",
+  running: HUE_TEXT.violet,
+  success: HUE_TEXT.green,
+  warning: HUE_TEXT.amber,
+  danger: HUE_TEXT.red,
+  info: HUE_TEXT.blue,
+  accent: HUE_TEXT.pink,
+};
+
+/**
+ * A step as a dot on a timeline's rail (UI v2 `CardDrawer` Activity): 10 px in its tone's colour
+ * with a soft halo of the same. The same tones as `StepMark`; the line beside it says the same in
+ * words. Its `color` is the tone's, so a test can read it like a mark's icon.
+ */
+function StepDot({ tone, className, ...props }: Omit<React.ComponentProps<"span">, "children"> & { readonly tone: StepTone }) {
+  return (
+    <span
+      data-slot="step-dot"
+      data-tone={tone}
+      aria-hidden="true"
+      className={cn("inline-block size-2.5 shrink-0 rounded-full bg-current ring-3 ring-current/22", DOT_TONE[tone], className)}
+      {...props}
+    />
+  );
+}
+
+export { StepDot, StepMark };

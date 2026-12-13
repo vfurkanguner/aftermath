@@ -2137,6 +2137,12 @@ test("worktree-chat-create", async () => {
   const slug = chatSlug(title);
   await expect(panel.getByTestId("chat-worktree-badge")).toBeVisible({ timeout: UI_MS });
   await expect(panel.getByTestId("chat-branch")).toHaveText(`${BRANCH_PREFIX}${slug}`, { timeout: UI_MS });
+  // UI v2: one outlined branch control in the header (branch, then "worktree"); it is the worktree menu's trigger.
+  const branchControl = panel.getByTestId("chat-header").getByTestId("chat-worktree-menu");
+  await expect(branchControl).toHaveAttribute("data-testid", "chat-worktree-menu");
+  await expect(branchControl.getByTestId("chat-branch")).toHaveText(`${BRANCH_PREFIX}${slug}`);
+  await expect(branchControl.getByTestId("chat-worktree-badge")).toHaveText("worktree");
+  await expect(branchControl).toHaveAccessibleName(`Branch ${BRANCH_PREFIX}${slug}, in a worktree. Worktree options`);
   const folder = join(root, WORKTREES_DIR, slug);
   expect(existsSync(folder), "the worktree folder").toBe(true);
   const listed = worktrees(e.repo).find((w) => realpathSync(w.path) === realpathSync(folder));
@@ -2346,6 +2352,8 @@ test("worktree-chat-remove-dirty", async () => {
   const row = worktreeOfThread(e.dataDir, id)!;
   expect(existsSync(join(row.path, "wt-note.txt")), "the uncommitted file").toBe(true);
   // Remove → confirm (branch kept) → git refuses the dirty tree → the dirty dialog → force. No silent loss.
+  // The menu opens from the header's branch control (UI v2), which carries the branch name.
+  await expect(panel.getByTestId("chat-worktree-menu").getByTestId("chat-branch")).toHaveText(row.branch, { timeout: UI_MS });
   await panel.getByTestId("chat-worktree-menu").click();
   await e.page.getByTestId("chat-worktree-remove").click();
   await expect(e.page.getByTestId("chat-remove-confirm-dialog")).toBeVisible({ timeout: UI_MS });
