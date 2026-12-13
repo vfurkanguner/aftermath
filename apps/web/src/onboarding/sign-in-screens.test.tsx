@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
-import { checkState, emailOffered, emailToSend, startCopy, webProviders } from "./sign-in-model";
+import { checkState, emailOffered, emailToSend, inviteLine, resendLabel, type SignInInvite, startCopy, webProviders } from "./sign-in-model";
 import { SignInPanel, type SignInPanelProps } from "./sign-in-screens";
 
 const noop = () => undefined;
@@ -15,8 +15,8 @@ const props = (over: Partial<SignInPanelProps> = {}): SignInPanelProps => ({
   failed: null,
   draft: "",
   draftInvalid: false,
+  resendIn: 0,
   onProvider: noop,
-  onEmail: noop,
   onDraft: noop,
   onSend: noop,
   onBack: noop,
@@ -25,6 +25,7 @@ const props = (over: Partial<SignInPanelProps> = {}): SignInPanelProps => ({
   ...over,
 });
 const html = (over: Partial<SignInPanelProps> = {}) => renderToStaticMarkup(<SignInPanel {...props(over)} />);
+const INVITE: SignInInvite = { team: "Acme", inviter: "Ayşe", email: "kerem@acme.dev", domain: "acme.dev", detail: "2 shared boards · 5 members", members: ["Ayşe", "Mert", "Kerem", "Lale"] };
 
 describe("sign-in model", () => {
   it("offers every way in until the Worker's discovery says which", () => {
@@ -49,31 +50,38 @@ describe("sign-in model", () => {
     expect(checkState("refused")).toBe("refused");
   });
 
-  it("an invite names who asked, what for, and the invited address", () => {
-    expect(startCopy(null).title).toBe("Sign in to Aftermath");
-    const invite = startCopy({ team: "Studio", inviter: "Grace", email: "ada@example.com" });
-    expect(invite.title).toBe("Join Studio");
-    expect(invite.description).toBe("Grace invited you to Studio on Aftermath as ada@example.com. Sign in with that address to accept.");
-    expect(startCopy({ team: "Studio", inviter: null, email: null }).description).toBe("You're invited to Studio on Aftermath. Sign in to accept.");
+  it("counts the resend down in m:ss, then offers it", () => {
+    expect(resendLabel(42)).toBe("Resend in 0:42");
+    expect(resendLabel(60)).toBe("Resend in 1:00");
+    expect(resendLabel(0.2)).toBe("Resend in 0:01");
+    expect(resendLabel(0)).toBe("Resend link");
+  });
+
+  it("an invite asks to sign in to join, with the invited address or the domain", () => {
+    expect(startCopy(null).title).toBe("Welcome to Aftermath");
+    expect(startCopy(INVITE)).toEqual({ title: "Sign in to join", description: "Use the address the invite went to, kerem@acme.dev, or any @acme.dev address" });
+    expect(startCopy({ ...INVITE, domain: null }).description).toBe("Use the address the invite went to, kerem@acme.dev");
+    expect(startCopy({ ...INVITE, email: null }).description).toBe("Use any @acme.dev address");
+    expect(inviteLine(INVITE)).toBe("Ayşe invited you to Acme");
+    expect(inviteLine({ ...INVITE, inviter: null })).toBe("You're invited to Acme");
   });
 });
 
 describe("SignInPanel", () => {
-  it("start: Apple, Google, then email, in sentence case, with the real logos", () => {
-    const out = html();
+  it("start: the mark, Apple, Google, or, the address and Continue with email, then the skip note", () => {
+    const out = html({ onSkip: noop });
     expect(out).toContain('data-screen="start"');
-    expect(out.indexOf("Continue with Apple")).toBeLessThan(out.indexOf("Continue with Google"));
-    expect(out.indexOf("Continue with Google")).toBeLessThan(out.indexOf("Continue with email"));
+    expect(out).toContain("Welcome to Aftermath");
+    const order = ["Continue with Apple", "Continue with Google", ">or<", 'data-testid="sign-in-email-input"', "Continue with email", "Skip for now", "work without an account"];
+    for (let i = 1; i < order.length; i++) expect(out.indexOf(order[i - 1]!), order[i]).toBeLessThan(out.indexOf(order[i]!));
     // Google's G in its brand colours (tokens), never a letter tile.
     expect(out).toContain("fill-brand-google-blue");
-    expect(out).toContain("Sign in to Aftermath");
   });
 
-  it("start in a frame that titles it (onboarding) drops its own head; an invite keeps it", () => {
-    expect(html({ startHead: false })).not.toContain("Sign in to Aftermath");
-    const invited = html({ startHead: false, invite: { team: "Studio", inviter: "Grace", email: "ada@example.com" } });
-    expect(invited).toContain('data-invite="true"');
-    expect(invited).toContain("Join Studio");
+  it("start inside a frame with its own Skip (onboarding) keeps only the note", () => {
+    const out = html();
+    expect(out).not.toContain('data-testid="sign-in-skip"');
+    expect(out).toContain('data-testid="sign-in-skip-note"');
   });
 
   it("start shows only the ways the Worker offers", () => {
@@ -90,33 +98,41 @@ describe("SignInPanel", () => {
     expect(out).toMatch(/data-testid="sign-in-apple"[^>]*disabled/);
   });
 
-  it("start after an attempt that did not finish says so", () => {
+  it("start says when an attempt did not finish, and when an address is not one", () => {
     expect(html({ attempt: "expired" })).toContain("Sign-in didn&#x27;t finish");
-  });
-
-  it("email: the address field, Send link, and a way back", () => {
-    const out = html({ screen: { kind: "email" }, draft: "ada@", draftInvalid: true });
-    expect(out).toContain('data-screen="email"');
-    expect(out).toContain('type="email"');
+    const out = html({ draft: "ada@", draftInvalid: true });
     expect(out).toContain('value="ada@"');
-    expect(out).toContain("Enter an email address");
-    expect(out).toContain("Send link");
-    expect(out).toContain("Use another way");
+    expect(out).toContain('data-testid="sign-in-email-invalid"');
   });
 
-  it("check your email: the address, waiting, Send again, a different email", () => {
-    const out = html({ screen: { kind: "check", email: "ada@example.com" }, attempt: "pending", started: "email" });
+  it("invite: the invite on top, sign in to join, the invited address, Not you?", () => {
+    const out = html({ invite: INVITE, draft: "kerem@acme.dev", onSkip: noop });
+    expect(out).toContain('data-invite="true"');
+    expect(out).toContain("Ayşe invited you to Acme");
+    expect(out).toContain("2 shared boards · 5 members");
+    expect(out).toContain("Sign in to join");
+    expect(out).toContain('value="kerem@acme.dev"');
+    expect(out).toContain('data-testid="sign-in-other-account"');
+    expect(out).not.toContain("Welcome to Aftermath");
+    expect(out.indexOf('data-testid="sign-in-invite"')).toBeLessThan(out.indexOf("Sign in to join"));
+  });
+
+  it("check your email: the address, waiting, Open Mail, the resend countdown, a different email", () => {
+    const out = html({ screen: { kind: "check", email: "ada@example.com" }, attempt: "pending", started: "email", resendIn: 42, onOpenMail: noop });
     expect(out).toContain('data-screen="check"');
     expect(out).toContain("Check your email");
     expect(out).toContain("ada@example.com");
     expect(out).toContain('data-testid="sign-in-check-waiting"');
-    expect(out).toContain("Send again");
+    expect(out).toContain("Open Mail");
+    expect(out).toMatch(/data-testid="sign-in-resend"[^>]*disabled[^>]*>Resend in 0:42/);
     expect(out).toContain("Use a different email");
   });
 
-  it("check your email after the link expired asks for a new one", () => {
+  it("check your email without a mail app, after the link expired: no Open Mail, resend open", () => {
     const out = html({ screen: { kind: "check", email: "ada@example.com" }, attempt: "expired" });
+    expect(out).not.toContain("Open Mail");
     expect(out).toContain('data-testid="sign-in-check-expired"');
+    expect(out).toMatch(/data-testid="sign-in-resend"(?![^>]*disabled)[^>]*>Resend link/);
   });
 
   it("signed in: who, whatever screen it was on", () => {

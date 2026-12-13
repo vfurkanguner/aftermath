@@ -104,6 +104,9 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2: a full-screen moment's headline (sign-in). */
+  --font-size-ui-display: 26px;
+  --line-height-ui-display: 32px;
 
   /*
    * The categorical palette (UI 8): eight hues for things that are told apart by colour, not
@@ -520,6 +523,8 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-display: var(--font-size-ui-display);
+  --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
   --color-status-info-bg: var(--status-info-bg);
   --color-status-info-border: var(--status-info-border);

@@ -2,24 +2,38 @@ import type { AccountProvider, AuthAttemptState, AuthState, SignInOptions } from
 import { type ReactNode, useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { SectionGroup } from "@/components/ui/section";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
+import { AftermathMark } from "@/chat/aftermath-mark";
 import { call } from "@/data/connection";
+import { cn } from "@/lib/utils";
 import { startAuth, useSignIn } from "@/settings/sign-in-section";
-import { checkState, emailOffered, emailToSend, type SignInInvite, type SignInScreen, startCopy, webProviders } from "./sign-in-model";
+import {
+  checkState,
+  emailOffered,
+  emailToSend,
+  inviteLine,
+  RESEND_COOLDOWN_S,
+  resendLabel,
+  type SignInInvite,
+  type SignInScreen,
+  SKIP_NOTE,
+  startCopy,
+  webProviders,
+} from "./sign-in-model";
 
 /*
- * The sign-in screens (UI v2 Goal 6; spec 2026-12-11, sign-in stays optional): start (Continue with
- * Apple, Continue with Google, Continue with email), the address for an email link, and "Check
- * your email"; an invite greets the person with who invited them and keeps the invited address.
- * The way picked goes to the auth Worker as its `provider` hint, so the browser opens straight on
- * Apple or Google, or the Worker sends the link at once. "Skip for now" is the frame's (onboarding's
- * footer); nothing here is required.
+ * The sign-in screens (UI v2 Goal 6: docs/design/ui-v2/SignIn.dc.html, states start, email and
+ * invite; spec 2026-12-11, sign-in stays optional). Start: Continue with Apple, Continue with Google,
+ * or an address and Continue with email, then "Skip for now". Email: "Check your email" for that
+ * address, Open Mail, Resend (after a cooldown), Use a different email. Invite: the invite on top,
+ * "Sign in to join", the invited address filled in, "Not you?". The way picked goes to the auth
+ * Worker as its `provider` hint, so the browser opens straight on Apple or Google, or the Worker
+ * sends the link at once.
  */
 
 const PROVIDER_LABEL: Readonly<Record<Exclude<AccountProvider, "email">, string>> = {
@@ -27,24 +41,34 @@ const PROVIDER_LABEL: Readonly<Record<Exclude<AccountProvider, "email">, string>
   google: "Continue with Google",
 };
 const COPY_EMAIL = "Continue with email";
+const COPY_EMAIL_LABEL = "Email address";
+const COPY_EMAIL_PLACEHOLDER = "you@company.com";
+const COPY_EMAIL_INVALID = "Enter an email address, like you@company.com";
 const COPY_OR = "or";
-const COPY_WAITING = "Finish signing in in your browser…";
+const COPY_SKIP = "Skip for now";
+const COPY_WAITING = "Finish signing in in your browser";
 const COPY_CANCEL = "Cancel";
-const COPY_DIDNT_FINISH = "Sign-in didn't finish. Try again, or skip it for now.";
-const COPY_REFUSED = "Only this Mac's owner can sign in here.";
-const COPY_EMAIL_TITLE = "Sign in with email";
-const COPY_EMAIL_DESCRIPTION = "We'll email you a link. Open it on this Mac to sign in; no password needed.";
-const COPY_EMAIL_LABEL = "Email";
-const COPY_EMAIL_PLACEHOLDER = "you@example.com";
-const COPY_EMAIL_INVALID = "Enter an email address, like you@example.com.";
-const COPY_SEND_LINK = "Send link";
-const COPY_OTHER_WAY = "Use another way";
+const COPY_DIDNT_FINISH = "Sign-in didn't finish. Try again, or skip it for now";
+const COPY_REFUSED = "Only this Mac's owner can sign in here";
 const COPY_CHECK_TITLE = "Check your email";
-const COPY_CHECK_NOTE = "Open the link on this Mac to finish. It works once, for 10 minutes. Not there? Look in spam.";
-const COPY_CHECK_EXPIRED = "The link expired before it was used. Send a new one.";
-const COPY_RESEND = "Send again";
+// The link returns to this Mac's own sign-in address, so it has to be opened here.
+const COPY_CHECK_NOTE = "Open it on this Mac, this window continues by itself";
+const COPY_CHECK_WAITING = "Waiting for the link";
+const COPY_CHECK_EXPIRED = "The link expired before it was used. Send a new one";
+const COPY_OPEN_MAIL = "Open Mail";
 const COPY_OTHER_EMAIL = "Use a different email";
+const COPY_NOT_YOU = "Not you?";
+const COPY_OTHER_ACCOUNT = "Sign in with another account";
 const COPY_SIGNED_IN = "Signed in";
+
+/** The tall buttons of the sign-in column (42 px in the design). */
+const TALL = "h-10.5 w-full gap-2.5 rounded-lg text-ui-md";
+/** Solid: the text colour as the fill (Continue with Apple, Open Mail). */
+const SOLID = "bg-text text-bg shadow-none hover:bg-text/90";
+/** Raised: a surface with a hairline (Continue with Google). */
+const RAISED = "bg-surface text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface-2";
+/** Line: a hairline only (Continue with email, Resend). */
+const LINE = "bg-transparent text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface";
 
 /** The Google "G" in its own four colours (brand tokens, the same on every theme). */
 export function GoogleLogo({ className }: { readonly className?: string }) {
@@ -58,39 +82,68 @@ export function GoogleLogo({ className }: { readonly className?: string }) {
   );
 }
 
-/** A way in's mark: the Apple logo (monochrome, as Apple asks), Google's G, or the email glyph. */
-function ProviderMark({ provider }: { readonly provider: AccountProvider }) {
-  if (provider === "google") return <GoogleLogo className="size-4" />;
-  return <Icon name={provider === "apple" ? "apple" : "mail"} size="sm" weight={provider === "apple" ? "fill" : "regular"} />;
-}
-
-/** A screen's head: its title and one line under it. */
+/** A screen's head: its headline and one line under it. */
 function ScreenHead({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1">
-      <h3 data-testid="sign-in-screen-title" className="text-ui-lg font-semibold text-text">
+    <div className="flex flex-col gap-2">
+      <h2 data-testid="sign-in-screen-title" className="text-ui-display font-semibold text-text">
         {title}
-      </h3>
-      <p className="text-ui-base text-text-muted">{children}</p>
+      </h2>
+      <p className="text-ui-md text-text-muted">{children}</p>
     </div>
   );
 }
 
-/** A line under the actions: muted while waiting, danger when something did not work. */
-function Note({ tone, children, ...props }: { readonly tone: "muted" | "danger"; readonly children: ReactNode; readonly "data-testid"?: string }) {
+/** The app's own mark on a raised tile (the start screen's head). */
+function MarkTile() {
   return (
-    <p {...props} className={tone === "danger" ? "text-ui-sm text-status-danger" : "flex items-center gap-2 text-ui-sm text-text-muted"}>
+    <span aria-hidden="true" className="flex size-16 items-center justify-center rounded-2xl bg-surface-2 text-text shadow-lg ring-1 ring-border ring-inset">
+      <AftermathMark className="w-9" />
+    </span>
+  );
+}
+
+/** The invite: the organization, who invited them, a line about it, a few members. */
+function InviteCard({ invite }: { readonly invite: SignInInvite }) {
+  return (
+    <div data-testid="sign-in-invite" className="flex w-full items-center gap-3.5 rounded-xl bg-surface px-4 py-3.5 text-left ring-1 ring-border ring-inset">
+      <AccountAvatar name={invite.team} seed={invite.team} className="size-11 rounded-lg text-ui-title" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-ui-md font-medium text-text">{inviteLine(invite)}</span>
+        {invite.detail === null ? null : <span className="truncate text-ui-sm text-text-muted">{invite.detail}</span>}
+      </span>
+      {invite.members.length === 0 ? null : (
+        <span aria-hidden="true" className="flex -space-x-2">
+          {invite.members.slice(0, 3).map((name) => (
+            <AccountAvatar key={name} name={name} seed={name} className="size-6.5 text-ui-xs ring-2 ring-surface" />
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** A status line in a hairline box (waiting for the browser or the link; why it stopped). */
+function StatusBox({ tone, children, ...props }: { readonly tone: "muted" | "danger"; readonly children: ReactNode; readonly "data-testid"?: string }) {
+  return (
+    <div
+      {...props}
+      role="status"
+      className={cn(
+        "flex min-h-10.5 w-full items-center justify-center gap-2.5 rounded-lg px-3.5 py-2 text-ui-base ring-1 ring-border ring-inset",
+        tone === "danger" ? "text-status-danger" : "text-text-muted",
+      )}
+    >
       {children}
-    </p>
+    </div>
   );
 }
 
 export interface SignInPanelProps {
   readonly screen: SignInScreen;
   readonly options: Pick<SignInOptions, "providers">;
+  /** The invite that brought the person here; `null` for a plain sign-in. */
   readonly invite: SignInInvite | null;
-  /** The start screen's own title and line (off where a frame already titles it, e.g. onboarding; an invite always shows it). */
-  readonly startHead?: boolean;
   readonly state: AuthState;
   readonly attempt: AuthAttemptState["status"];
   /** The way in this window started last (`null`: none yet): which one is waiting on the browser. */
@@ -100,13 +153,20 @@ export interface SignInPanelProps {
   readonly failed: string | null;
   readonly draft: string;
   readonly draftInvalid: boolean;
+  /** Seconds before a link can be sent again (0: now). */
+  readonly resendIn: number;
   readonly onProvider: (provider: Exclude<AccountProvider, "email">) => void;
-  readonly onEmail: () => void;
   readonly onDraft: (value: string) => void;
   readonly onSend: () => void;
   readonly onBack: () => void;
   readonly onResend: () => void;
   readonly onCancel: () => void;
+  /** Opens the Mail app; absent where the app cannot (a browser). */
+  readonly onOpenMail?: () => void;
+  /** "Skip for now"; absent where the frame has its own (onboarding's footer). The note shows either way. */
+  readonly onSkip?: () => void;
+  /** The invite's "Not you? Sign in with another account". */
+  readonly onOtherAccount?: () => void;
 }
 
 /** The screens as drawn (no state of their own): `SignInScreens` wires them to the server. */
@@ -137,84 +197,50 @@ export function SignInPanel(props: SignInPanelProps) {
   if (screen.kind === "check") {
     const check = checkState(attempt);
     return (
-      <div data-testid="sign-in-screen" data-screen="check" className="flex flex-col gap-6">
-        <div className="flex items-start gap-4">
-          <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tint/15 text-tint">
-            <Icon name="mail" size="md" />
+      <div data-testid="sign-in-screen" data-screen="check" className="mx-auto flex w-95 max-w-full flex-col items-center gap-6 text-center">
+        <span aria-hidden="true" className="flex size-16 items-center justify-center rounded-2xl bg-tint/15 text-tint ring-1 ring-tint/35 ring-inset">
+          <Icon name="mail" size="auto" className="size-7" />
+        </span>
+        <ScreenHead title={COPY_CHECK_TITLE}>
+          We sent a sign-in link to{" "}
+          <span data-testid="sign-in-check-email" className="text-text">
+            {screen.email}
           </span>
-          <ScreenHead title={COPY_CHECK_TITLE}>
-            We sent a sign-in link to{" "}
-            <span data-testid="sign-in-check-email" className="font-medium text-text">
-              {screen.email}
-            </span>
-            . {COPY_CHECK_NOTE}
-          </ScreenHead>
-        </div>
-        {check === "waiting" && pending ? (
-          <Note tone="muted" data-testid="sign-in-check-waiting">
-            <Spinner className="size-3.5" />
-            Waiting for the link…
-          </Note>
-        ) : check === "expired" ? (
-          <Note tone="danger" data-testid="sign-in-check-expired">
+          . {COPY_CHECK_NOTE}
+        </ScreenHead>
+        {check === "expired" ? (
+          <StatusBox tone="danger" data-testid="sign-in-check-expired">
             {COPY_CHECK_EXPIRED}
-          </Note>
+          </StatusBox>
         ) : check === "refused" ? (
-          <Note tone="danger" data-testid="sign-in-check-refused">
+          <StatusBox tone="danger" data-testid="sign-in-check-refused">
             {COPY_REFUSED}
-          </Note>
+          </StatusBox>
+        ) : pending ? (
+          <StatusBox tone="muted" data-testid="sign-in-check-waiting">
+            <Spinner className="size-3.5" />
+            {COPY_CHECK_WAITING}
+          </StatusBox>
         ) : null}
-        {failed === null ? null : <Note tone="danger">{failed}</Note>}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button data-testid="sign-in-other-email" variant="ghost" size="sm" className="mr-auto" onClick={props.onBack}>
-            <Icon name="arrowLeft" size="sm" />
-            {COPY_OTHER_EMAIL}
-          </Button>
-          <Button data-testid="sign-in-resend" variant="secondary" size="sm" disabled={busy} onClick={props.onResend}>
-            <Icon name="send" size="sm" />
-            {COPY_RESEND}
+        {failed === null ? null : (
+          <StatusBox tone="danger" data-testid="sign-in-start-failed">
+            {failed}
+          </StatusBox>
+        )}
+        <div className="flex w-full gap-2.5">
+          {props.onOpenMail === undefined ? null : (
+            <Button data-testid="sign-in-open-mail" variant="secondary" className={cn(TALL, SOLID, "flex-1")} onClick={props.onOpenMail}>
+              {COPY_OPEN_MAIL}
+            </Button>
+          )}
+          <Button data-testid="sign-in-resend" variant="secondary" className={cn(TALL, LINE, "flex-1")} disabled={busy || props.resendIn > 0} onClick={props.onResend}>
+            {resendLabel(props.resendIn)}
           </Button>
         </div>
+        <Button data-testid="sign-in-other-email" variant="ghost" size="sm" className="text-text-muted" onClick={props.onBack}>
+          {COPY_OTHER_EMAIL}
+        </Button>
       </div>
-    );
-  }
-
-  if (screen.kind === "email") {
-    return (
-      <form
-        data-testid="sign-in-screen"
-        data-screen="email"
-        className="flex flex-col gap-6"
-        onSubmit={(event) => {
-          event.preventDefault();
-          props.onSend();
-        }}
-      >
-        <ScreenHead title={COPY_EMAIL_TITLE}>{COPY_EMAIL_DESCRIPTION}</ScreenHead>
-        <Field label={COPY_EMAIL_LABEL} error={props.draftInvalid ? COPY_EMAIL_INVALID : undefined}>
-          <Input
-            data-testid="sign-in-email-input"
-            type="email"
-            autoComplete="email"
-            autoFocus
-            maxLength={254}
-            placeholder={COPY_EMAIL_PLACEHOLDER}
-            value={props.draft}
-            aria-invalid={props.draftInvalid ? true : undefined}
-            onChange={(event) => props.onDraft(event.target.value)}
-          />
-        </Field>
-        {failed === null ? null : <Note tone="danger">{failed}</Note>}
-        <div className="flex items-center gap-2">
-          <Button data-testid="sign-in-other-way" type="button" variant="ghost" size="sm" className="mr-auto" onClick={props.onBack}>
-            <Icon name="arrowLeft" size="sm" />
-            {COPY_OTHER_WAY}
-          </Button>
-          <Button data-testid="sign-in-send-link" type="submit" variant="default" size="sm" disabled={busy}>
-            {COPY_SEND_LINK}
-          </Button>
-        </div>
-      </form>
     );
   }
 
@@ -222,52 +248,106 @@ export function SignInPanel(props: SignInPanelProps) {
   const web = webProviders(options);
   const message = failed ?? (attempt === "expired" ? COPY_DIDNT_FINISH : attempt === "refused" ? COPY_REFUSED : null);
   return (
-    <div data-testid="sign-in-screen" data-screen="start" data-invite={invite === null ? undefined : "true"} className="flex flex-col gap-6">
-      {props.startHead === false && invite === null ? null : <ScreenHead title={copy.title}>{copy.description}</ScreenHead>}
-      <div className="flex flex-col gap-2">
+    <div
+      data-testid="sign-in-screen"
+      data-screen="start"
+      data-invite={invite === null ? undefined : "true"}
+      className="mx-auto flex w-95 max-w-full flex-col items-center gap-6 text-center"
+    >
+      {invite === null ? <MarkTile /> : <InviteCard invite={invite} />}
+      <ScreenHead title={copy.title}>{copy.description}</ScreenHead>
+      <div className="flex w-full flex-col gap-2.5">
         {web.map((provider) => (
           <Button
             key={provider}
             data-testid={`sign-in-${provider}`}
             variant="secondary"
-            className="w-full"
+            className={cn(TALL, provider === "apple" ? SOLID : RAISED)}
             disabled={busy || pending}
             onClick={() => props.onProvider(provider)}
           >
-            {pending && started === provider ? <Spinner /> : <ProviderMark provider={provider} />}
+            {pending && started === provider ? (
+              <Spinner />
+            ) : provider === "apple" ? (
+              <Icon name="apple" size="auto" weight="fill" className="size-4.5" />
+            ) : (
+              <GoogleLogo className="size-4" />
+            )}
             {PROVIDER_LABEL[provider]}
           </Button>
         ))}
         {emailOffered(options) ? (
-          <>
+          <form
+            className="flex flex-col gap-2.5"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              props.onSend();
+            }}
+          >
             {web.length === 0 ? null : (
-              <div aria-hidden="true" className="flex items-center gap-3 text-ui-xs text-text-muted">
+              <div aria-hidden="true" className="my-1.5 flex items-center gap-3 text-ui-sm text-text-muted">
                 <span className="h-px flex-1 bg-border" />
                 {COPY_OR}
                 <span className="h-px flex-1 bg-border" />
               </div>
             )}
-            <Button data-testid="sign-in-email" variant="secondary" className="w-full" disabled={busy || pending} onClick={props.onEmail}>
-              <ProviderMark provider="email" />
+            <Input
+              data-testid="sign-in-email-input"
+              type="email"
+              autoComplete="email"
+              maxLength={254}
+              aria-label={COPY_EMAIL_LABEL}
+              placeholder={COPY_EMAIL_PLACEHOLDER}
+              value={props.draft}
+              disabled={busy || pending}
+              aria-invalid={props.draftInvalid ? true : undefined}
+              className="h-10.5 rounded-lg bg-surface px-3 text-ui-md shadow-none md:text-ui-md"
+              onChange={(event) => props.onDraft(event.target.value)}
+            />
+            {props.draftInvalid ? (
+              <p data-testid="sign-in-email-invalid" className="text-left text-ui-sm text-status-danger">
+                {COPY_EMAIL_INVALID}
+              </p>
+            ) : null}
+            <Button data-testid="sign-in-email" type="submit" variant="secondary" className={cn(TALL, LINE)} disabled={busy || pending}>
+              {pending && started === "email" ? <Spinner /> : null}
               {COPY_EMAIL}
             </Button>
-          </>
+          </form>
         ) : null}
       </div>
       {pending ? (
-        <div className="flex items-center gap-2">
-          <Note tone="muted" data-testid="onboarding-sign-in-pending">
-            <Spinner className="size-3.5" />
-            {COPY_WAITING}
-          </Note>
-          <Button data-testid="onboarding-sign-in-cancel" variant="ghost" size="sm" className="ml-auto" onClick={props.onCancel}>
+        <StatusBox tone="muted" data-testid="onboarding-sign-in-pending">
+          <Spinner className="size-3.5" />
+          {COPY_WAITING}
+          <Button data-testid="onboarding-sign-in-cancel" variant="ghost" size="xs" className="ml-auto" onClick={props.onCancel}>
             {COPY_CANCEL}
           </Button>
-        </div>
+        </StatusBox>
       ) : message === null ? null : (
-        <Note tone="danger" data-testid="onboarding-sign-in-failed">
+        <StatusBox tone="danger" data-testid="onboarding-sign-in-failed">
           {message}
-        </Note>
+        </StatusBox>
+      )}
+      {invite === null ? (
+        <div className="flex flex-col items-center gap-1">
+          {props.onSkip === undefined ? null : (
+            <Button data-testid="sign-in-skip" variant="ghost" size="sm" onClick={props.onSkip}>
+              {COPY_SKIP}
+            </Button>
+          )}
+          <span data-testid="sign-in-skip-note" className="text-ui-sm text-text-muted">
+            {SKIP_NOTE}
+          </span>
+        </div>
+      ) : (
+        <span className="text-ui-sm text-text-muted">
+          {COPY_NOT_YOU}{" "}
+          <button data-testid="sign-in-other-account" type="button" className="text-text hover:underline" onClick={props.onOtherAccount}>
+            {COPY_OTHER_ACCOUNT}
+          </button>
+        </span>
       )}
     </div>
   );
@@ -280,24 +360,37 @@ export function SignInPanel(props: SignInPanelProps) {
 export function SignInScreens({
   options,
   invite = null,
-  startHead = true,
+  onSkip,
 }: {
   readonly options: SignInOptions;
   readonly invite?: SignInInvite | null;
-  readonly startHead?: boolean;
+  readonly onSkip?: () => void;
 }) {
   const { state, attempt } = useSignIn();
   const [screen, setScreen] = useState<SignInScreen>({ kind: "start" });
   const [started, setStarted] = useState<AccountProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // "Not you?": the invite steps aside and the address starts empty.
+  const [ownInvite, setOwnInvite] = useState(true);
+  const shownInvite = ownInvite ? invite : null;
   const [draft, setDraft] = useState(invite?.email ?? "");
   const [draftInvalid, setDraftInvalid] = useState(false);
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const resendIn = sentAt === null ? 0 : Math.max(0, RESEND_COOLDOWN_S - (now - sentAt) / 1000);
+
   useEffect(() => {
     if (!state.signedIn) return;
     setScreen({ kind: "start" });
     setStarted(null);
   }, [state.signedIn]);
+  // The resend countdown ticks only while it runs.
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [resendIn > 0]);
 
   const start = (provider: AccountProvider, email?: string): Promise<boolean> => {
     setBusy(true);
@@ -310,27 +403,33 @@ export function SignInScreens({
       })
       .finally(() => setBusy(false));
   };
+  const sendLink = (email: string) =>
+    void start("email", email).then((ok) => {
+      if (!ok) return;
+      setSentAt(Date.now());
+      setNow(Date.now());
+      setScreen({ kind: "check", email });
+    });
   const send = () => {
     const email = emailToSend(draft);
     setDraftInvalid(email === null);
-    if (email === null) return;
-    void start("email", email).then((ok) => ok && setScreen({ kind: "check", email }));
+    if (email !== null) sendLink(email);
   };
   const cancel = () => void call((c) => c.AuthCancel({}));
   const back = () => {
-    // Leaving the email screens ends a link's attempt: a link opened later binds nothing.
+    // Leaving "Check your email" ends the link's attempt: a link opened later binds nothing.
     if (attempt === "pending" && started === "email") cancel();
     setFailed(null);
     setDraftInvalid(false);
-    setScreen(screen.kind === "check" ? { kind: "email" } : { kind: "start" });
+    setScreen({ kind: "start" });
   };
+  const openMail = window.aftermathShell?.openMailApp;
 
   return (
     <SignInPanel
       screen={screen}
       options={options}
-      invite={invite}
-      startHead={startHead}
+      invite={shownInvite}
       state={state}
       attempt={attempt}
       started={started}
@@ -338,19 +437,22 @@ export function SignInScreens({
       failed={failed}
       draft={draft}
       draftInvalid={draftInvalid}
+      resendIn={resendIn}
       onProvider={(provider) => void start(provider)}
-      onEmail={() => {
-        setFailed(null);
-        setScreen({ kind: "email" });
-      }}
       onDraft={(value) => {
         setDraft(value);
         if (draftInvalid) setDraftInvalid(false);
       }}
       onSend={send}
       onBack={back}
-      onResend={() => screen.kind === "check" && void start("email", screen.email)}
+      onResend={() => screen.kind === "check" && sendLink(screen.email)}
       onCancel={cancel}
+      {...(openMail === undefined ? {} : { onOpenMail: () => void openMail() })}
+      {...(onSkip === undefined ? {} : { onSkip })}
+      onOtherAccount={() => {
+        setOwnInvite(false);
+        setDraft("");
+      }}
     />
   );
 }

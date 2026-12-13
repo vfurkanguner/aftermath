@@ -174,7 +174,7 @@ export function AgentsStep() {
 export function SignInStep({ options }: { readonly options: SignInOptions }) {
   return (
     <div data-testid="onboarding-step-sign-in" className="flex flex-col gap-6">
-      <SignInScreens options={options} startHead={false} />
+      <SignInScreens options={options} />
     </div>
   );
 }

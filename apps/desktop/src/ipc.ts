@@ -73,6 +73,12 @@ export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
 export const OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL = "aftermath:open-local-network-settings";
 
 /**
+ * Renderer → main (sign-in, "Check your email" › Open Mail): opens the default mail app. No
+ * payload: the URL is fixed in main. Resolves `false` when refused.
+ */
+export const OPEN_MAIL_APP_CHANNEL = "aftermath:open-mail-app";
+
+/**
  * Dictation (the composer's microphone). Renderer → main, invoke: get ready to dictate. Starts the
  * on-device recogniser (the device helper's `--speech` mode) if it is not running and asks macOS
  * for the microphone the first time. Payload `{ microphone }`: `false` skips the microphone (Settings

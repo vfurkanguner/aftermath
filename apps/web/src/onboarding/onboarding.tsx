@@ -200,13 +200,22 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
           />
           {/* UI 9: each step's illustration beside its words; one size for every step, so moving
               on never shifts the layout, and left out on a narrow window instead of squeezing. */}
-          <div className="flex items-center gap-6">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
-              <DialogDescription className="text-ui-base text-text-muted">{copy.description}</DialogDescription>
+          {/* UI v2 Goal 6: the sign-in screen brings its own headline (SignIn.dc.html); the
+              frame's title stays for screen readers only. */}
+          {step === "sign-in" ? (
+            <div className="sr-only">
+              <DialogTitle>{copy.title}</DialogTitle>
+              <DialogDescription>{copy.description}</DialogDescription>
             </div>
-            <Illustration data-testid="onboarding-illustration" name={STEP_ILLUSTRATION[step]} hue={step === "agents" ? "violet" : undefined} size="sm" className="max-sm:hidden" />
-          </div>
+          ) : (
+            <div className="flex items-center gap-6">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
+                <DialogDescription className="text-ui-base text-text-muted">{copy.description}</DialogDescription>
+              </div>
+              <Illustration data-testid="onboarding-illustration" name={STEP_ILLUSTRATION[step]} hue={step === "agents" ? "violet" : undefined} size="sm" className="max-sm:hidden" />
+            </div>
+          )}
         </header>
         {/* `key`: each step starts scrolled to the top, with its own state. */}
         <div key={step} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">

@@ -242,22 +242,22 @@ test("onboarding-sign-in-fake-worker", async () => {
   await shot(page, "sign-in-step");
 
   // Email: the address (checked here first), then "Check your email" for it; back out again.
-  await page.getByTestId("sign-in-email").click();
-  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "email");
+  await expect(page.getByTestId("sign-in-skip-note")).toBeVisible();
   await page.getByTestId("sign-in-email-input").fill("not-an-address");
-  await page.getByTestId("sign-in-send-link").click();
+  await page.getByTestId("sign-in-email").click();
   await expect(page.getByTestId("sign-in-email-input")).toHaveAttribute("aria-invalid", "true");
-  await shot(page, "sign-in-email");
+  await expect(page.getByTestId("sign-in-email-invalid")).toBeVisible();
+  await shot(page, "sign-in-email-invalid");
   const beforeEmail = (await capturedUrls(a)).length;
   await page.getByTestId("sign-in-email-input").fill("ada@example.com");
-  await page.getByTestId("sign-in-send-link").click();
+  await page.getByTestId("sign-in-email").click();
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "check", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-check-email")).toHaveText("ada@example.com");
+  await expect(page.getByTestId("sign-in-resend")).toBeDisabled();
+  await expect(page.getByTestId("sign-in-resend")).toHaveText(/^Resend in \d:\d\d$/);
   await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(beforeEmail);
   await shot(page, "sign-in-check-email");
   await page.getByTestId("sign-in-other-email").click();
-  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "email");
-  await page.getByTestId("sign-in-other-way").click();
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
 
   const before = (await capturedUrls(a)).length;
