@@ -157,6 +157,12 @@ export interface ServerConfig {
    */
   readonly testWatchdogIdleMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_SUITE_IDLE_MS`, honoured only with the scripted agent): how long a
+   * test run's suite runner may stay silent with no child process before it is hung (harness
+   * 2026-12-13; `board.watchdog`'s `suiteIdleMin` otherwise). Always `undefined` when packaged.
+   */
+  readonly testSuiteIdleMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_GIT_FILE_REMOTE=on`, honoured only with the scripted agent): the git
    * sync (C2) may fetch a `file://` (local bare repo) remote. Always `undefined` when packaged.
    */
@@ -347,6 +353,7 @@ export const readConfig = (
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
       testWatchdogIdleMs: undefined,
+      testSuiteIdleMs: undefined,
       testGitFileRemote: undefined,
       testGitSyncIntervalMs: undefined,
       testGitSyncGapMs: undefined,
@@ -403,6 +410,7 @@ export const readConfig = (
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
     testWatchdogIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_WATCHDOG_IDLE_MS),
+    testSuiteIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_IDLE_MS),
     testGitFileRemote: env.AFTERMATH_TEST_SCRIPTED_AGENT && env.AFTERMATH_TEST_GIT_FILE_REMOTE === "on" ? true : undefined,
     testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
     testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),

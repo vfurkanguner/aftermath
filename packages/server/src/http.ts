@@ -167,6 +167,8 @@ export interface StartServerOptions {
   readonly testRetryDelayMs?: number | undefined;
   /** E2E only: the watchdog's idle limit (see `ServerConfig.testWatchdogIdleMs`). */
   readonly testWatchdogIdleMs?: number | undefined;
+  /** E2E only: a suite runner's silence limit (see `ServerConfig.testSuiteIdleMs`). */
+  readonly testSuiteIdleMs?: number | undefined;
   /** E2E only: the git sync may fetch a `file://` remote (see `ServerConfig.testGitFileRemote`). */
   readonly testGitFileRemote?: true | undefined;
   /** E2E only: the git sync loop's interval (see `ServerConfig.testGitSyncIntervalMs`). */
@@ -548,6 +550,7 @@ export const startServer = (
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
           retryDelayMs: opts.testRetryDelayMs,
           watchdogIdleMs: opts.testWatchdogIdleMs,
+          suiteIdleMs: opts.testSuiteIdleMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
         })),

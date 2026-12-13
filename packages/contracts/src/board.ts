@@ -504,8 +504,12 @@ export const sandboxSkipsCopy = (count: number): string =>
 /** The slot a test run's suite ran in (owner 2026-12-08: at most one whole-suite run at a time). */
 export const TEST_RUN_SLOTS = ["test", "whole-suite"] as const;
 export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
-/** Why a test run ended before every selected test ran (it ended with the report it had). */
-export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget"] as const;
+/**
+ * Why a test run ended before every selected test ran (it ended with the report it had):
+ * `time-budget`, its time limit passed; `hung` (harness 2026-12-13), its runner made no progress
+ * (no output, no child process) for the watchdog's `suiteIdleMin` and was stopped.
+ */
+export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget", "hung"] as const;
 export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
 /** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
@@ -658,7 +662,9 @@ export const AUTO_ROUNDS_COPY = "Automatic rounds per card";
 /**
  * C1 §4: the watchdog's limits, in minutes (`board.watchdog`, a JSON object, across every
  * project; the owner's only). `idleMin`: a card turn with no activity this long is stopped;
- * the others: the longest an implement/fix, review or test-writing turn may run.
+ * the others: the longest an implement/fix, review or test-writing turn may run. `suiteIdleMin`
+ * (harness 2026-12-13): a test run's suite runner with no output and no child process this long
+ * is hung: stopped, and its run tried once more before the owner is asked.
  */
 export const BOARD_WATCHDOG_KEY = "board.watchdog";
 export const WatchdogLimits = Schema.Struct({
@@ -666,9 +672,10 @@ export const WatchdogLimits = Schema.Struct({
   implementMin: Schema.Int,
   reviewMin: Schema.Int,
   testMin: Schema.Int,
+  suiteIdleMin: Schema.Int,
 });
 export type WatchdogLimits = typeof WatchdogLimits.Type;
-export const WATCHDOG_DEFAULTS: WatchdogLimits = { idleMin: 20, implementMin: 90, reviewMin: 30, testMin: 45 };
+export const WATCHDOG_DEFAULTS: WatchdogLimits = { idleMin: 20, implementMin: 90, reviewMin: 30, testMin: 45, suiteIdleMin: 10 };
 /** Every watchdog limit lies in `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` minutes. */
 export const WATCHDOG_MIN_MIN = 1;
 export const WATCHDOG_MIN_MAX = 1440;
