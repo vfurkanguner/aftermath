@@ -285,8 +285,10 @@ export async function launchApp(
   }
   // The packaged app ignores test switches, so its first launch shows onboarding for real (or, on
   // data with projects, its one-time offer): skipped in the background as soon as it shows, so the
-  // packaged specs find the window as before. Nothing shows: the click simply times out.
-  if (packaged) {
+  // packaged specs find the window as before. Nothing shows: the click simply times out. A launch
+  // that asks for onboarding (`AFTERMATH_TEST_ONBOARDING: ""`, the onboarding specs) is left alone:
+  // skipping it there would close the very dialog or offer the spec is testing.
+  if (packaged && env.AFTERMATH_TEST_ONBOARDING !== "") {
     void page
       .locator('[data-testid="onboarding-skip-all"], [data-testid="onboarding-offer-dismiss"]')
       .first()

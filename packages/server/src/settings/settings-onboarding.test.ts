@@ -46,7 +46,8 @@ test(
   "the progress the window writes survives a restart, and wins over the e2e default",
   async () => {
     const dir = scratch();
-    const written: OnboardingPrefs = { status: "open", step: "project", finished: ["welcome"] };
+    // The workspace choice (UI v2 onboarding) is part of the progress and survives with it.
+    const written: OnboardingPrefs = { status: "open", step: "project", finished: ["welcome", "workspace"], workspace: "create" };
     const after = await withSettings(dir, (s) => s.update({ onboarding: written }));
     expect(after.onboarding).toEqual(written);
     const reloaded = await withSettings(dir, (s) => Effect.succeed(s.get().onboarding), { status: "done", step: "welcome", finished: [] });
@@ -62,4 +63,8 @@ test("the e2e default applies while nothing is stored", async () => {
 
 test("finished steps are stored once each, in the steps' order", () => {
   expect(cleanOnboardingPrefs({ status: "open", step: "phone", finished: ["phone", "welcome", "phone"] }).finished).toEqual(["welcome", "phone"]);
+});
+
+test("a progress from before the workspace step decodes without a choice", () => {
+  expect(cleanOnboardingPrefs({ status: "open", step: "agents", finished: [] })).not.toHaveProperty("workspace");
 });

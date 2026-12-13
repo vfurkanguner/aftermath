@@ -96,6 +96,7 @@ const HOST_ONLY: Record<string, unknown> = {
   RelinkAccountSetup: { accountId: NO_ID, entry: "CLAUDE.md" },
   CheckAccountLogin: { accountId: NO_ID },
   OpenAccountTerminal: { accountId: NO_ID, action: "login", cols: 80, rows: 24 },
+  DetectAgents: {},
   GetServerStats: {},
   AuthStart: { method: "passkey" },
   AuthCancel: {},

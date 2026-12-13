@@ -147,22 +147,30 @@ export type SelfUpdatePrefs = typeof SelfUpdatePrefs.Type;
 export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
 
 /**
- * Desktop onboarding (spec 2026-12-11, "Desktop"): Welcome → agent accounts → a project → sign-in
- * (only when this build has an auth Worker) → your phone. `status`: `new` (never shown or offered),
+ * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): Welcome → sign-in (only when this
+ * build has an auth Worker) → workspace → the agents on this Mac → machines → projects → your phone. `status`: `new` (never shown or offered),
  * `open` (shown and not finished: the next launch reopens it at `step`), `done` (finished, skipped
  * whole, or its one-time offer to an existing user dismissed). Settings → "Run setup again" sets
  * it `open` at the first step. `finished` lists the steps the owner went through (each step is
  * skippable, so a step absent here was skipped or never reached).
  */
 export const ONBOARDING_SETTINGS_KEY = "onboarding";
-export const ONBOARDING_STEPS = ["welcome", "agents", "machines", "project", "sign-in", "phone"] as const;
+export const ONBOARDING_STEPS = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 export const ONBOARDING_STATUSES = ["new", "open", "done"] as const;
 export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
+/**
+ * Where the owner's boards live (UI v2 onboarding, Workspace): `join` the organization matched by
+ * their email's domain, `personal` ("Just me": boards stay local, in Personal), or `create` an
+ * organization. Absent until the owner picks one.
+ */
+export const ONBOARDING_WORKSPACE_CHOICES = ["join", "personal", "create"] as const;
+export type OnboardingWorkspaceChoice = (typeof ONBOARDING_WORKSPACE_CHOICES)[number];
 export const OnboardingPrefs = Schema.Struct({
   status: Schema.Literals(ONBOARDING_STATUSES),
   step: Schema.Literals(ONBOARDING_STEPS),
   finished: Schema.Array(Schema.Literals(ONBOARDING_STEPS)).check(Schema.isMaxLength(ONBOARDING_STEPS.length)),
+  workspace: Schema.optionalKey(Schema.Literals(ONBOARDING_WORKSPACE_CHOICES)),
 });
 export type OnboardingPrefs = typeof OnboardingPrefs.Type;
 export const ONBOARDING_DEFAULTS: OnboardingPrefs = { status: "new", step: "welcome", finished: [] };
