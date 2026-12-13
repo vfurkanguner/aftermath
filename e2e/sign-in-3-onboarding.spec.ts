@@ -124,17 +124,27 @@ test("onboarding-first-launch", async () => {
   await expect(page.getByTestId("onboarding-stepper")).toContainText("Every step can be skipped");
   // The frame (design: a 1000 × 640 card, a 232 px step list on its left), shrunk only to fit a
   // smaller window; the list sits at the card's left edge, the step's body beside it.
-  const box = await dialog(page).boundingBox();
-  const list = await page.getByTestId("onboarding-stepper").boundingBox();
-  const view = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  expect(box, "the frame is laid out").not.toBeNull();
-  expect(list, "the step list is laid out").not.toBeNull();
-  expect(Math.abs(box!.width - Math.min(1000, view.w * 0.94)), `frame width ${box!.width} in ${view.w}`).toBeLessThanOrEqual(1);
-  expect(Math.abs(box!.height - Math.min(640, view.h * 0.9)), `frame height ${box!.height} in ${view.h}`).toBeLessThanOrEqual(1);
-  expect(Math.abs(list!.width - 232), `list width ${list!.width}`).toBeLessThanOrEqual(1);
-  expect(Math.abs(list!.x - box!.x)).toBeLessThanOrEqual(1);
-  const body = await page.getByTestId("onboarding-body").boundingBox();
-  expect(body!.x).toBeGreaterThanOrEqual(list!.x + list!.width - 1);
+  // Layout sizes (offsetWidth/Height), not the bounding box: the dialog opens with a short scale-in,
+  // and a box read mid-animation is a pixel or two short.
+  const layout = await dialog(page).evaluate((frame) => {
+    const el = (id: string) => frame.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const list = el("onboarding-stepper");
+    const body = el("onboarding-body");
+    const left = (node: HTMLElement) => node.getBoundingClientRect().left - frame.getBoundingClientRect().left;
+    return {
+      w: frame.offsetWidth,
+      h: frame.offsetHeight,
+      listW: list.offsetWidth,
+      listLeft: list.offsetLeft,
+      bodyAfterList: left(body) >= left(list) + list.getBoundingClientRect().width - 1,
+      view: { w: window.innerWidth, h: window.innerHeight },
+    };
+  });
+  expect(Math.abs(layout.w - Math.min(1000, layout.view.w * 0.94)), `frame width ${layout.w} in ${layout.view.w}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.h - Math.min(640, layout.view.h * 0.9)), `frame height ${layout.h} in ${layout.view.h}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.listW - 232), `list width ${layout.listW}`).toBeLessThanOrEqual(1);
+  expect(layout.listLeft, "the list starts at the card's left edge").toBeLessThanOrEqual(1);
+  expect(layout.bodyAfterList, "the step's body sits beside the list").toBe(true);
   await shot(page, "first-launch-welcome");
   await storedOnboarding(page, (o) => o.status === "open");
 
