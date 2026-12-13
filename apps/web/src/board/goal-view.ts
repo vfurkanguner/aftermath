@@ -139,6 +139,34 @@ export const subtaskIds = (ids: readonly string[], card: (id: string) => BoardCa
     return c !== undefined && !isArchived(c);
   });
 
+/**
+ * The titles of a goal's subtasks, read from the board's column lists (the column's "is a parent
+ * card shown" check): the same cards `subtaskIds` lists, so an archived card's title never keeps
+ * a parent card the card itself hides (UI 12 follow-up).
+ */
+export const subtaskTitles = (
+  goalId: string,
+  lists: ColumnLists,
+  card: (id: string) => BoardCard | undefined,
+): string[] =>
+  subtaskIds(
+    BOARD_COLUMNS.flatMap((c) => lists[c].filter((id) => card(id)?.parentId === goalId)),
+    card,
+  ).map((id) => card(id)?.title ?? "");
+
+/**
+ * UI v2: the progress is one segment per card up to this many; a bigger goal gets one bar (a
+ * segment would be too thin to read).
+ */
+export const MAX_PROGRESS_SEGMENTS = 12;
+
+/** The progress segments, each done or not (none past `MAX_PROGRESS_SEGMENTS`: draw one bar). */
+export const progressSegments = (p: GoalProgress): readonly boolean[] | null =>
+  p.total === 0 || p.total > MAX_PROGRESS_SEGMENTS ? null : Array.from({ length: p.total }, (_, i) => i < p.done);
+
+/** "Open goal" in a parent card's footer. */
+export const OPEN_GOAL = "Open goal";
+
 /** What the list shows: the first `SUBTASKS_SHOWN` (all once expanded) and how many are folded. */
 export const visibleSubtasks = (
   ids: readonly string[],

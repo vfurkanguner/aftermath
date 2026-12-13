@@ -17,7 +17,10 @@ import {
   COLUMN_HUE,
   goalHue,
   goalsInColumn,
+  MAX_PROGRESS_SEGMENTS,
   moreSubtasksText,
+  progressSegments,
+  subtaskTitles,
   parentMatches,
   SUBTASKS_SHOWN,
   subtaskIds,
@@ -133,6 +136,24 @@ describe("parent cards", () => {
       ["c", make("c", { column: "done" })],
     ]);
     expect(subtaskIds(["a", "b", "c", "x"], (id) => cards.get(id))).toEqual(["a", "c"]);
+  });
+
+  test("the column's filter check reads the same subtasks as the card: no archived titles", () => {
+    const cards = new Map([
+      ["a", make("a", { column: "todo", parentId: "g", title: "alpha" })],
+      ["old", make("old", { column: "backlog", parentId: "g", title: "legacy export", badge: "cancelled" })],
+      ["z", make("z", { column: "todo", parentId: "other", title: "zeta" })],
+    ]);
+    const titles = subtaskTitles("g", lists({ backlog: ["old"], todo: ["a", "z"] }), (id) => cards.get(id));
+    expect(titles).toEqual(["alpha"]);
+    expect(parentMatches("g", "Ship", titles, "legacy", null)).toBe(false);
+  });
+
+  test("progress segments: one per card, done first; one bar past the cap or with no cards", () => {
+    expect(progressSegments({ done: 2, total: 4 })).toEqual([true, true, false, false]);
+    expect(progressSegments({ done: 0, total: 0 })).toBeNull();
+    expect(progressSegments({ done: 1, total: MAX_PROGRESS_SEGMENTS + 1 })).toBeNull();
+    expect(progressSegments({ done: 0, total: MAX_PROGRESS_SEGMENTS })).toHaveLength(MAX_PROGRESS_SEGMENTS);
   });
 
   test("a long list folds to the first few behind +N more; expanded it shows all", () => {

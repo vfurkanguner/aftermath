@@ -98,12 +98,18 @@ test("ui12-parent-card-lists-its-subtasks-and-opens-one", async () => {
   await more.click();
   await expect(parent.getByTestId("parent-subtask")).toHaveCount(6);
   await expect(more).toHaveText(COPY.fewer);
-  // Each row: its column's icon in the column's hue; step 1 carries its priority and type marks.
+  // Each row (UI v2): its column's icon in the column's hue, its title and its owner (the agent).
   const first = subtask(parent, kids[0]!.id);
   await expect(first).toHaveAttribute("data-column", "backlog");
   await expect(first.getByTestId("parent-subtask-state")).toHaveAttribute("data-hue", "orange");
-  await expect(first.getByTestId("parent-subtask-priority")).toHaveAttribute("data-priority", "high");
-  await expect(first.getByTestId("parent-subtask-type")).toHaveAttribute("data-type", "bug");
+  await expect(first.getByTestId("parent-subtask-owner")).toHaveAttribute("data-agent", "claude");
+  // UI v2: the head says "Goal", the progress is one segment per card, "Open goal" opens it, and
+  // two layers under the card make it a stack.
+  await expect(parent.getByTestId("parent-card-kind")).toHaveText(/^Goal/);
+  await expect(parent.getByTestId("parent-card-segments").locator(".board-parent-seg")).toHaveCount(6);
+  await expect(parent.getByTestId("parent-card-segments")).toHaveAttribute("aria-valuenow", "0");
+  await expect(parent.getByTestId("parent-card-layer")).toHaveCount(2);
+  await expect(parent.getByTestId("parent-card-open-goal")).toBeVisible();
   await screenshot(e.page, "ui12-parent-card-lists-its-subtasks-and-opens-one", "backlog");
   await more.click();
   await expect(parent.getByTestId("parent-subtask")).toHaveCount(SUBTASKS_SHOWN);
@@ -121,6 +127,9 @@ test("ui12-parent-card-lists-its-subtasks-and-opens-one", async () => {
   await expect(subtask(parent, kids[1]!.id).getByTestId("parent-subtask-state")).toHaveAttribute("data-hue", "blue");
   await expect(subtask(parent, kids[2]!.id)).toHaveAttribute("data-column", "done");
   await expect(parent.getByTestId("parent-card-progress")).toHaveText("1/6");
+  await expect(parent.getByTestId("parent-card-segments").locator('.board-parent-seg[data-done="true"]')).toHaveCount(1);
+  // A done subtask is struck through.
+  await expect(subtask(parent, kids[2]!.id).getByTestId("parent-subtask-title")).toHaveCSS("text-decoration-line", "line-through");
   // In progress still counts no card of its own.
   await expect(column(e.page, "in_progress").getByTestId("board-column-count")).toHaveText("0");
   await expect(column(e.page, "in_progress").getByTestId("board-column-empty")).toHaveCount(0);
@@ -136,6 +145,10 @@ test("ui12-parent-card-lists-its-subtasks-and-opens-one", async () => {
   await closeDrawer(e.page);
   // The header opens the goal; a child card's goal chip does too.
   await parent.getByTestId("parent-card-open").click();
+  await expect(goalDrawer(e.page)).toBeVisible({ timeout: UI_MS });
+  await closeDrawer(e.page);
+  // So does "Open goal" in its footer.
+  await parent.getByTestId("parent-card-open-goal").click();
   await expect(goalDrawer(e.page)).toBeVisible({ timeout: UI_MS });
   await closeDrawer(e.page);
   await card(e.page, "checkout step 4").getByTestId("card-goal-chip").click();
