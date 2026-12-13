@@ -151,7 +151,11 @@ test("ui10-sidebar-keyboard", async () => {
   // Down goes to the next chat of the flat list, Up back.
   await rows.nth(0).focus();
   await page.keyboard.press("ArrowDown");
-  expect(await focusedThread()).toBe(t1);
+  // The next row of the flat list: the next chat, or a card chat under the first when it is open.
+  const next = await focusedThread();
+  expect(next).not.toBeNull();
+  expect(next).not.toBe(t0);
+  if ((await page.locator(`[role="group"][id="thread-children-${t0}"]:not([hidden])`).count()) === 0) expect(next).toBe(t1);
   await page.keyboard.press("ArrowUp");
   expect(await focusedThread()).toBe(t0);
   expect(await focusedTestId()).toBe("thread-row");

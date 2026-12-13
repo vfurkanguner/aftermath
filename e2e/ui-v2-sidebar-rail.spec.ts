@@ -2,8 +2,9 @@
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
 //  - rail-v2-layout: top to bottom the logo, the workspace tile (caret badge), All, a tile per
-//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, Machines, the bell and
-//    Settings. Hovering the workspace tile opens its menu with "Create an organization" and
+//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, From terminal,
+//    Machines, the bell and Settings. Scheduled and From terminal live in the rail only: the sidebar
+//    panel has no rows for them (Sidebar panel v2). Hovering the workspace tile opens its menu with "Create an organization" and
 //    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
 //    every project back.
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
@@ -71,6 +72,7 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
     rail.getByTestId("open-scheduled"),
+    rail.getByTestId("open-from-terminal"),
     rail.getByTestId("open-machines"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
@@ -85,6 +87,13 @@ test("rail-v2-layout", async () => {
   const projects = Object.values(seed.projectIds);
   await expect(rail.getByTestId("rail-project")).toHaveCount(projects.length);
   await expect(rail.getByTestId("rail-workspace-caret")).toBeVisible();
+  // Scheduled and From terminal are rail entries only; the panel has no rows for them.
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
+  await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
+  await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
+  await expect(rail.getByTestId("open-from-terminal")).toHaveAttribute("aria-label", /^From terminal/);
   await screenshot(page, "rail-v2-layout", "rail");
 
   // Hover opens the workspace menu.
