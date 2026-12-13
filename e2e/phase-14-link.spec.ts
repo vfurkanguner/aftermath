@@ -61,9 +61,9 @@ import { addProjectRpc, openSettings } from "./helpers/phase9";
 import { send } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
-import { noiseRequest } from "./helpers/remote-rpc";
 import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
 import { openColumn } from "./helpers/phase11";
+import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
@@ -1266,14 +1266,13 @@ test("replay-forged", async () => {
   const device = deviceOf(r.a, r.b, r.host.hostId);
   const sign = (o: { path: string; ts?: number; nonce?: string; hostId?: string }) =>
     signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: o.hostId ?? r.host.hostId, method: "GET", path: o.path, ...(o.ts === undefined ? {} : { ts: o.ts }), ...(o.nonce === undefined ? {} : { nonce: o.nonce }) });
-  // B is a Mac: its signed requests travel only inside Noise, as its link sends them (each request's
-  // headers go over the wire once, so a replay is the same headers sent again).
-  const get = async (path: string, headers: Record<string, string>) =>
-    (await noiseRequest({ port: r.host.port, hostId: r.host.hostId, device: { deviceId: device.deviceId, deviceKey: device.deviceKey } }, path, headers)).status;
+  // B is a Mac with its Noise static registered (`connect` above): its signed requests travel only
+  // inside Noise, as its link sends them (Noise spec); in plaintext the host refuses even a good one.
+  const get = async (path: string, headers: Record<string, string>) => (await noiseRequest({ port: r.host.port, hostId: r.host.hostId, device }, path, headers)).status;
   const used = sign({ path: cap.url });
   const altered = cap.url.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
   const attempts = [
-    { what: "plaintext (a Mac's signed request outside Noise)", status: (await lanRequest(r.host.port, cap.url, { headers: sign({ path: cap.url }) })).status, want: HTTP_UNAUTHORIZED },
+    { what: "plaintext, freshly signed (a Mac's plaintext is refused)", status: (await lanRequest(r.host.port, cap.url, { headers: sign({ path: cap.url }) })).status, want: HTTP_UNAUTHORIZED },
     { what: "fresh (the key works)", status: await get(cap.url, used), want: 200 },
     { what: "ts +31 s", status: await get(cap.url, sign({ path: cap.url, ts: Date.now() + STALE_TS_MS })), want: HTTP_UNAUTHORIZED },
     { what: "reused nonce, signed afresh", status: await get(cap.url, sign({ path: cap.url, nonce: used[HEADER_NONCE]! })), want: HTTP_UNAUTHORIZED },

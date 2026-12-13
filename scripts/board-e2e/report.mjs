@@ -312,6 +312,26 @@ export function failedKeys(lanes) {
  * another reason still counts, and its message says how main failed (`mainChecked`: no other
  * main-check line is added). Returns a new document and the marked tests.
  */
+/**
+ * Harness 2026-12-13 (main's baseline, packages/server/src/kanban/main-baseline.ts): what the main
+ * check saw at main's head, by the board's test names (`<file> › <title path>`): `passed`, the
+ * re-run failures that pass there; `failed`, those that fail there the same way. One that fails
+ * there differently is in neither (it still counts against the change). Read before
+ * `markPreExisting`.
+ */
+export function mainCheckResults(doc, onMain, mainSha) {
+  const passed = [];
+  const failed = [];
+  for (const r of doc.run.results) {
+    if (!rerunnable(r)) continue;
+    const name = [r.file, ...r.titlePath].filter((p) => p !== undefined && p !== "").join(" › ");
+    const atMain = onMain.get(keyOf(r.file, r.titlePath));
+    if (atMain === undefined) passed.push(name);
+    else if (atMain === signatureOf(r)) failed.push(name);
+  }
+  return { sha: String(mainSha), passed, failed };
+}
+
 export function markPreExisting(doc, onMain, mainSha) {
   const marked = [];
   const short = String(mainSha).slice(0, 10);
