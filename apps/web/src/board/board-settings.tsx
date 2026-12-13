@@ -277,7 +277,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-        <DialogContent data-testid="board-test-settings" className="max-w-lg">
+        <DialogContent data-testid="board-test-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{TEST_COPY.title}</DialogTitle>
             <DialogDescription>{TEST_COPY.intro}</DialogDescription>
