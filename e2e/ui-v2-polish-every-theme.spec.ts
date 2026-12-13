@@ -30,6 +30,22 @@ const launchGallery = async (): Promise<Page> => {
   return page;
 };
 
+/**
+ * Puts a theme on and waits out the colour transitions it starts (Button eases its background over
+ * --motion-fast): read at once, a light theme's button is still on its way from the dark one's white.
+ */
+const switchTheme = async (page: Page, theme: (typeof DS_THEMES)[number]): Promise<void> => {
+  await applyTheme(page, theme);
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
+};
+
 const contrast = (a: readonly number[], b: readonly number[]): number => {
   const lum = (c: readonly number[]) => {
     const [r, g, b2] = c.map((v) => {
@@ -87,7 +103,7 @@ test("ui-v2-polish-every-theme", async () => {
   await expect(lit).toHaveText("Ship");
   const perTheme: Record<string, { lit: string; words: number }> = {};
   for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
+    await switchTheme(page, theme);
     await expect(lit, theme.id).toBeVisible();
     const p = await polish(page);
     if (theme.scheme === "dark") expect(p.litBg, `${theme.id}: the lit primary is white`).toEqual([255, 255, 255]);
@@ -116,7 +132,7 @@ test("ui-v2-no-undefined-token", async () => {
   const page = await launchGallery();
   const missing: Record<string, string[]> = {};
   for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
+    await switchTheme(page, theme);
     const gone = await page.evaluate((runtime) => {
       const skip = new RegExp(runtime);
       const declared = new Set<string>();
