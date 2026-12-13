@@ -555,6 +555,43 @@ test("pipeline-review-approve-empty-diff", async () => {
   evidence("pipeline-review-approve-empty-diff", { cardId: c.id, refused: true, runs: await runsOf(e, c.id) });
 });
 
+// Harness 2026-12-14 (cards 019998a8, 324a5b2d): the card's fix reached main through another card.
+// How it could fail: its branch has no net diff against main, the reviewer cannot approve "nothing",
+// the review ends without a verdict twice and the card sits in Review with review-error; Done is
+// refused for want of an approved review, so only the owner's cancel gets it out.
+test("pipeline-review-already-on-main", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  // The pipeline is off: the implement run ends in Review with no review.
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve onmain");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  const tree = (await pipelineDetail(e, c.id)).worktree!.path;
+  const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd }).toString().trim();
+  // The card's own commit of its change…
+  gitAt(tree, "add", "card.txt");
+  gitAt(tree, "commit", "-q", "-m", "the card's fix");
+  // …and the same change landing on main through another card (a commit of its own).
+  writeFileSync(join(e.repo, "card.txt"), readFileSync(join(tree, "card.txt")));
+  gitAt(e.repo, "add", "card.txt");
+  gitAt(e.repo, "commit", "-q", "-m", "another card: the same fix");
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "todo", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  // The review run ends before any turn; the card closes in Done, never marked merged.
+  await waitRuns(e, c.id, ["review:cancelled", "first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("done");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.badge).toBeNull();
+  expect(d.review?.threadId ?? null).toBeNull();
+  expect(d.activity.map((a) => a.text)).toContain("Already on main: moved to Done (not merged by this card)");
+  expect(d.activity.map((a) => a.text).some((t) => t.includes("review-error") || t.includes(REVIEW_NO_VERDICT_COPY))).toBe(false);
+  evidence("pipeline-review-already-on-main", { cardId: c.id, column: "done", badge: null, runs: await runsOf(e, c.id) });
+});
+
 // How it could fail: the approval lives only in memory (`run.review`), so an app restart between
 // the approve and the suite's end leaves the card with nothing to check its tree against.
 test("pipeline-review-approval-saved", async () => {
