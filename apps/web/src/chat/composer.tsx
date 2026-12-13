@@ -81,6 +81,7 @@ import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-target
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 import { Icon } from "@/components/ui/icon";
+import { MachinePicker } from "./machine-picker";
 
 export interface DraftValues {
   agent: AgentInfo["id"];
@@ -125,6 +126,8 @@ export type ComposerTarget =
       running: boolean;
       /** The thread's account; absent until the workspace has the thread. */
       accountId?: string | undefined;
+      /** A root chat: it can move to another machine (the machine picker). */
+      movable?: boolean | undefined;
     };
 
 /** The account picker's "Add account…" row; never an account id (those are UUIDs). */
@@ -1319,6 +1322,10 @@ export function Composer({
                       .finally(() => setSwitchingAccount(false));
                   }}
                 />
+              ) : null}
+              {target.kind === "thread" && target.movable === true ? (
+                // Where the chat runs; picking another machine moves it there (UI v2).
+                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CONTROL_CLASS} />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (
                 <WorktreeToggle

@@ -247,6 +247,19 @@ export const MOVE_COPY = {
   movedHint: "This chat continues on {name}. Its history stays here, read-only.",
   cancel: "Cancel",
   done: "Continued on {name}",
+  /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
+  picker: {
+    label: "Runs on {name}. Move to another machine",
+    menu: "Run on",
+    thisMac: "This Mac",
+    yours: "Your machines",
+    here: "Running here",
+    available: "Available",
+    cloud: "Aftermath Cloud",
+    cloudHint: "Keeps working while your machines sleep",
+    note: "The chat, its branch and its changes move with it.",
+    busy: "Stop the running turn to move the chat",
+  },
   errors: {
     busy: "Stop the chat first: a turn, an approval, a queued message or a background agent is still going.",
     "card-busy": "The card is running or in the merge queue. Stop it or take it out first.",

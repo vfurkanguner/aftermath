@@ -2013,9 +2013,9 @@ test("thread-move-pull", async () => {
   const chat = await movableChat(r.a, r.alpha.id, "Move me");
   const { remote } = await connect(r);
   await expectOnline(r, remote);
-  // A's thread, in A's window on B: Move → Continue on this Mac.
+  // A's thread, in A's window on B: the composer's machine picker → This Mac.
   await remote.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
-  await remote.getByTestId("thread-move-menu").click();
+  await remote.getByTestId("machine-picker").click();
   await screenshot(remote, t, "b-move-menu");
   await remote.getByTestId("thread-move-continue-here").click();
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");

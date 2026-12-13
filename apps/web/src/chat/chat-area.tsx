@@ -134,6 +134,7 @@ export function ChatArea({
                   mode,
                   running,
                   accountId: thread?.accountId,
+                  movable: thread !== undefined && thread.parentThreadId === null,
                 }
           }
         />
