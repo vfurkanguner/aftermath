@@ -1,5 +1,4 @@
 import { RISK_LEVEL_LABELS, RISK_LEVELS, type RiskLevel } from "@aftermath/contracts";
-import type { StatusTone } from "@/components/ui/status";
 
 /* Risk policy (2026-12-12): the card's risk level as the board and its drawer say it. Pure. */
 
@@ -18,8 +17,6 @@ export const RISK_COPY = {
   } satisfies Record<RiskLevel, string>,
   ownerApproval: "Waits for your Merge once its tests pass",
 } as const;
-
-export const RISK_TONE: Readonly<Record<RiskLevel, StatusTone>> = { light: "success", normal: "neutral", strict: "warning" };
 
 /** The levels the owner may raise to: those stricter than the policy's (all but light while unread). */
 export const raiseOptions = (computed: RiskLevel | null): RiskLevel[] =>

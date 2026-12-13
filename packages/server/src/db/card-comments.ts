@@ -125,10 +125,12 @@ export type MentionTarget = "agent" | "reviewer";
 /**
  * Whether a comment may reach `target`'s prompt. The review is independent: the card's own
  * agent's comments never reach a review run (as its progress note never does), even when they
- * mention @reviewer. People's comments and the reviewer's own do.
+ * mention @reviewer. People's comments do. No agent gets its own words back either (an agent
+ * quoting "@Claude asked me to…" would otherwise read it as a new request, run after run).
  */
 export const reachesTarget = (c: CardComment, target: MentionTarget): boolean =>
-  !(target === "reviewer" && c.author.kind === "agent" && c.author.role === "agent");
+  // So an agent's comment reaches only the card's agent, and only when the reviewer wrote it.
+  c.author.kind !== "agent" || (target === "agent" && c.author.role === "reviewer");
 
 /** The comments that mention `target`, may reach it (`reachesTarget`) and were not sent to it yet, oldest first. */
 export const unsent = (cardId: string, target: MentionTarget) =>
