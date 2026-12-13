@@ -70,8 +70,8 @@ const STEP: Readonly<Record<string, number>> = {
   ArrowUp: -1,
 };
 
-/** The theme a key moves to from index `at`, or `undefined` for a key the group ignores. */
-const targetOf = (
+/** The theme a key moves to from index `at`, or `undefined` for a key the group ignores (onboarding's picker too). */
+export const targetOf = (
   key: string,
   at: number,
 ): (typeof THEMES)[number] | undefined => {

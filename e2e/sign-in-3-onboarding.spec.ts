@@ -3,7 +3,10 @@
 //    build has no auth Worker, so there is no Sign in step; the machines step shows this Mac, no
 //    other Macs and no Aftermath Cloud (not signed in); the projects step lists a repo found in the
 //    home's Developer folder (added with one click) and adds another through the folder picker; a
-//    relaunch mid-way reopens it at the same step; Finish closes it for good.
+//    relaunch mid-way reopens it at the same step; Preferences applies the theme at once and stores
+//    the approvals choice, notifications on and computer use off; the phone step offers the app and
+//    a pairing code ("Later" skips it); Finish closes it for good and shows the summary, whose
+//    "Start a chat" closes it.
 //  - onboarding-skip-all: "Skip setup" closes it at once and a relaunch does not bring it back.
 //  - onboarding-existing-user-offer: an upgrade (projects already there, nothing stored) is only
 //    offered it, once: no dialog, a card; "Not now" and a relaunch show nothing.
@@ -40,8 +43,8 @@ const UI_MS = 10_000;
 const SHOTS = join(import.meta.dirname, "artifacts", "sign-in-3-onboarding");
 /** Asks for onboarding as a real launch has it (every other spec's launch counts it as done). */
 const ONBOARDING_ON = { AFTERMATH_TEST_ONBOARDING: "" } as const;
-const STEPS_WITHOUT_WORKER = ["welcome", "workspace", "agents", "machines", "project", "phone"];
-const STEPS_WITH_WORKER = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"];
+const STEPS_WITHOUT_WORKER = ["welcome", "workspace", "agents", "machines", "project", "prefs", "phone"];
+const STEPS_WITH_WORKER = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"];
 /** The agents the Agents step looks for, in its order (`DETECTABLE_AGENTS`). */
 const AGENTS = ["claude", "codex", "gemini", "antigravity"];
 
@@ -186,20 +189,48 @@ test("onboarding-first-launch", async () => {
   expect((stored as { workspace?: string }).workspace).toBe("personal");
   await storedOnboarding(again.page, (o) => (o as { workspace?: string }).workspace === "personal");
 
-  // Phone: the download row; without a Worker, no "same account" row.
+  // Preferences: a theme applies at once; Approvals is stored for new chats; notifications on and
+  // computer use off (its default) as Settings has them.
+  await again.page.getByTestId("onboarding-continue").click();
+  await atStep(again.page, "prefs");
+  const html = again.page.locator("html");
+  await again.page.getByTestId("onboarding-theme-midnight").click();
+  await expect(html).toHaveAttribute("data-theme", "midnight");
+  await expect(again.page.getByTestId("onboarding-theme-midnight")).toHaveAttribute("aria-checked", "true");
+  await again.page.getByTestId("onboarding-theme-graphite").click();
+  await expect(html).toHaveAttribute("data-theme", "graphite");
+  await expect(again.page.getByTestId("approvals-mode")).toHaveAttribute("data-value", "auto", { timeout: UI_MS });
+  await again.page.getByTestId("approvals-mode-ask").click();
+  await expect(again.page.getByTestId("approvals-mode")).toHaveAttribute("data-value", "ask", { timeout: UI_MS });
+  await streamValues(again.page, "WatchSettings", {}, { until: (v) => v.some((x) => (x as { sandbox: { newChatMode?: string } }).sandbox.newChatMode === "ask"), ms: UI_MS });
+  await expect(again.page.getByTestId("onboarding-notify")).toHaveAttribute("data-checked", "true");
+  await expect(again.page.getByTestId("onboarding-computer")).toHaveAttribute("data-checked", "false");
+  await shot(again.page, "first-launch-prefs");
+
+  // Phone: the app, then a pairing code; without a Worker, no "same account" line. Later skips it.
   await again.page.getByTestId("onboarding-continue").click();
   await atStep(again.page, "phone");
   await expect(again.page.getByTestId("onboarding-phone-download")).toBeVisible();
   await expect(again.page.getByTestId("onboarding-phone-qr-row")).toBeVisible();
   await expect(again.page.getByTestId("onboarding-phone-account")).toHaveCount(0);
+  await expect(again.page.getByTestId("onboarding-skip")).toHaveText("Later");
   await expect(again.page.getByTestId("onboarding-continue")).toHaveText(/Finish/);
   await shot(again.page, "first-launch-phone");
 
-  // Finish: gone, stored done with the steps gone through.
+  // Finish: gone, stored done with the steps gone through; the summary says what is set up and
+  // offers first chats in the first project.
   await again.page.getByTestId("onboarding-continue").click();
   await expect(dialog(again.page)).toHaveCount(0, { timeout: UI_MS });
   const done = await storedOnboarding(again.page, (o) => o.status === "done");
-  expect(done.finished).toEqual(["welcome", "workspace", "project", "phone"]);
+  expect(done.finished).toEqual(["welcome", "workspace", "project", "prefs", "phone"]);
+  const summary = again.page.getByTestId("onboarding-done");
+  await expect(summary).toBeVisible({ timeout: UI_MS });
+  await expect(again.page.getByTestId("onboarding-summary")).toContainText("2 projects added");
+  await expect(again.page.getByTestId("onboarding-summary")).toContainText("Just me");
+  await expect(again.page.getByTestId("onboarding-starter")).toHaveCount(3);
+  await shot(again.page, "first-launch-done");
+  await again.page.getByTestId("onboarding-done-chat").click();
+  await expect(summary).toHaveCount(0, { timeout: UI_MS });
 
   // Settings → General → Run setup again: back at Welcome.
   const panel = await openSettings(again.page, "general");
@@ -302,7 +333,7 @@ test("onboarding-sign-in-fake-worker", async () => {
   const ownerDomain = owner.email.slice(owner.email.indexOf("@"));
   await expect(page.getByTestId("onboarding-workspace-note")).toContainText(ownerDomain);
   await shot(page, "workspace-step-signed-in");
-  for (const step of ["agents", "machines", "project", "phone"]) {
+  for (const step of ["agents", "machines", "project", "prefs", "phone"]) {
     await page.getByTestId("onboarding-continue").click();
     await atStep(page, step);
   }
@@ -318,7 +349,11 @@ test("onboarding-sign-in-fake-worker", async () => {
   await page.getByTestId("onboarding-continue").click();
   await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
   const done = await storedOnboarding(page, (o) => o.status === "done");
-  expect(done.finished).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"]);
+  expect(done.finished).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"]);
+  // The summary follows Finish; Escape closes it.
+  await expect(page.getByTestId("onboarding-done")).toBeVisible({ timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("onboarding-done")).toHaveCount(0, { timeout: UI_MS });
 });
 
 /**
@@ -387,7 +422,8 @@ test("onboarding-every-theme", async () => {
       frame.locator('[aria-current="step"] span').last(),
       // A step's first row (the workspace step's first choice card, by its title); the projects
       // step on a fresh home has none, only its "none found" note.
-      frame.locator('[data-slot="list-item"], [data-slot="choice-title"], [data-testid="onboarding-project-none"]').first(),
+      // Preferences and Phone: a theme's name, a phone line.
+      frame.locator('[data-slot="list-item"], [data-slot="choice-title"], [data-slot="onboarding-row-title"], [data-testid="onboarding-project-none"]').first(),
     ];
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);

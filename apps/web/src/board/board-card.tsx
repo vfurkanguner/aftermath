@@ -5,7 +5,8 @@ import { countCardRender, useBoardAutoRounds, useBoardCard, useBoardMergeAuto, u
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { resumable } from "./badge-view";
-import { CardResume, CardStatusRow } from "./card-badges";
+import { CardChips, CardResume, CardStatusRow } from "./card-badges";
+import { CardFooter } from "./card-footer";
 import { useCardMatches } from "./board-ui-store";
 import { CardMergeButton, CardRevertButton } from "./merge-actions";
 import { canMerge, canRevert } from "./merge-view";
@@ -67,9 +68,10 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
   root?.querySelector<HTMLElement>(`[data-testid="board-card-handle"][data-card-id="${CSS.escape(cardId)}"]`) ?? null;
 
 /**
- * What a card shows inside its handle; shared by the sortable card and the drag overlay (UI 7):
- * the title (two lines at most) and one status row (the run state in a few words, then the meta
- * icons). Branch, account, tags and the rest are in the drawer, or in a tooltip.
+ * What a card shows inside its handle; shared by the sortable card and the drag overlay (UI 7,
+ * UI v2 `BoardCard.dc.html`): the title (two lines at most), its chips (goal, type), one status
+ * row (the run state in a few words, then the meta icons), and the footer (source and branch or
+ * issue key, pull request, priority, assignee). The rest is in the drawer, or in a tooltip.
  */
 export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hideGoal?: boolean }) {
   const maxRounds = useBoardAutoRounds(card.projectId);
@@ -78,7 +80,9 @@ export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hide
       <div data-testid="card-title" className="board-card-title text-ui-base text-text">
         {card.title}
       </div>
-      <CardStatusRow card={card} maxRounds={maxRounds} hideGoal={hideGoal} />
+      <CardChips card={card} hideGoal={hideGoal} />
+      <CardStatusRow card={card} maxRounds={maxRounds} />
+      <CardFooter card={card} />
     </>
   );
 }
@@ -132,7 +136,7 @@ function observeNear(el: Element, onChange: (near: boolean) => void): () => void
 
 export const CARD_CLASS =
   "board-card group/card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
-export const HANDLE_CLASS = "block cursor-grab rounded-lg px-3 pt-2.5 pb-2 outline-none";
+export const HANDLE_CLASS = "block cursor-grab rounded-lg p-3.5 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,
@@ -258,7 +262,7 @@ export const BoardCard = memo(function BoardCard({
       mergeable ||
       (card.merge !== null && canRevert(card.merge)) ||
       (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
-        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3 pb-2.5">
+        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3.5 pb-3.5">
           {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}
           {card.merge !== null && canRevert(card.merge) ? <CardRevertButton cardId={id} merge={card.merge} /> : null}
