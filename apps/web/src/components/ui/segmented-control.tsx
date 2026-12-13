@@ -113,12 +113,43 @@ function Tabs({ className, ...props }: React.ComponentProps<typeof TabsPrimitive
   return <TabsPrimitive.Root data-slot="tabs" className={cn("flex flex-col gap-3", className)} {...props} />;
 }
 
-function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.List>) {
-  return <TabsPrimitive.List data-slot="tabs-list" className={cn(TRACK, className)} {...props} />;
+/**
+ * The tabs' second look (UI v2, a drawer's sections): labels on a hairline, the chosen one
+ * underlined in the text colour. Give the list and its triggers the same `variant`.
+ */
+const LINE_TRACK = "flex h-9 w-full items-stretch gap-5 border-b border-border";
+const LINE_TAB =
+  "-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent text-ui-base whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-text data-[state=active]:text-text [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
+
+type TabsVariant = "segmented" | "underline";
+
+function TabsList({
+  className,
+  variant = "segmented",
+  ...props
+}: React.ComponentProps<typeof TabsPrimitive.List> & { readonly variant?: TabsVariant }) {
+  return (
+    <TabsPrimitive.List
+      data-slot="tabs-list"
+      data-variant={variant}
+      className={cn(variant === "underline" ? LINE_TRACK : TRACK, className)}
+      {...props}
+    />
+  );
 }
 
-function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
-  return <TabsPrimitive.Trigger data-slot="tabs-trigger" className={cn(SEGMENT, className)} {...props} />;
+function TabsTrigger({
+  className,
+  variant = "segmented",
+  ...props
+}: React.ComponentProps<typeof TabsPrimitive.Trigger> & { readonly variant?: TabsVariant }) {
+  return (
+    <TabsPrimitive.Trigger
+      data-slot="tabs-trigger"
+      className={cn(variant === "underline" ? LINE_TAB : SEGMENT, className)}
+      {...props}
+    />
+  );
 }
 
 function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Content>) {
