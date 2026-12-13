@@ -112,15 +112,17 @@ export function RunIcon({
  * UI v2's status glyphs (`.st` in docs/design/ui-v2/ui.css): one 12 px monochrome set where the
  * shape carries the meaning. Running is a ring spinner in the signal colour (it turns only when
  * motion is allowed); needs-you a filled dot inside a faint ring, failed a ringed cross, both in
- * the text colour; idle a small hollow ring, muted (a terminal whose shell exited).
+ * the text colour; idle a small hollow ring, muted (a terminal whose shell exited); scheduled a
+ * clock face, muted (a run that waits for its time).
  */
-export type StatusGlyphState = "running" | "needs-you" | "failed" | "idle";
+export type StatusGlyphState = "running" | "needs-you" | "failed" | "idle" | "scheduled";
 
 const GLYPH_TONE: Readonly<Record<StatusGlyphState, string>> = {
   running: "text-status-running motion-safe:animate-spin",
   "needs-you": "text-text",
   failed: "text-text",
   idle: "text-text-muted",
+  scheduled: "text-text-muted",
 };
 
 const GLYPH_LABEL: Readonly<Record<StatusGlyphState, string>> = {
@@ -128,6 +130,7 @@ const GLYPH_LABEL: Readonly<Record<StatusGlyphState, string>> = {
   "needs-you": "Needs you",
   failed: "Failed",
   idle: "Idle",
+  scheduled: "Scheduled",
 };
 
 const glyphPaths = (state: StatusGlyphState) => {
@@ -155,6 +158,13 @@ const glyphPaths = (state: StatusGlyphState) => {
       );
     case "idle":
       return <circle cx="7" cy="7" r="3.25" strokeWidth="1.25" />;
+    case "scheduled":
+      return (
+        <>
+          <circle cx="7" cy="7" r="5.25" strokeWidth="1.25" />
+          <path d="M7 4.5V7l1.75 1" strokeWidth="1.25" />
+        </>
+      );
   }
 };
 
@@ -174,7 +184,7 @@ export function StatusGlyph({
       role="img"
       aria-label={name}
       title={name}
-      data-run-lamp={state === "idle" ? undefined : state}
+      data-run-lamp={state === "idle" || state === "scheduled" ? undefined : state}
       data-status-glyph={state}
       className={cn("inline-flex size-3 shrink-0", GLYPH_TONE[state], className)}
       {...rest}
