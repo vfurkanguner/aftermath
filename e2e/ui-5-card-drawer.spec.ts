@@ -178,6 +178,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   // The failed card: Tests; counts as chips; the 40-line message folded to six lines until asked.
   await card(e.page, "failed tests card").getByTestId("board-card-handle").click();
   await expect(drawer).toHaveAttribute("data-tab", "tests", { timeout: UI_MS });
+  // UI v2: the header's state says how many specs failed.
+  await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("1 of 4 specs failed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("3 passed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toContainText("1 failed");
   await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
@@ -207,6 +209,10 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-meta-owner")).toContainText("You");
   await expect(drawer.getByTestId("drawer-meta-machine")).toContainText("This Mac");
   await expect(drawer.getByTestId("drawer-meta-rounds")).toHaveText("0/3");
+  // UI v2 header: the project and board, who works the card, five tabs.
+  await expect(drawer.getByTestId("drawer-place")).toContainText("Local board");
+  await expect(drawer.getByTestId("drawer-agent-owner")).toBeVisible();
+  await expect(drawer.getByTestId("drawer-tab")).toHaveText(["Overview", "Comments", "Review", "Tests", "Activity"]);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
 
   evidence("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", {

@@ -75,8 +75,45 @@ function Picker({
 }
 
 /**
+<<<<<<< HEAD
  * The card's agent, owner, model, account, machine and permission mode, as detail rows (UI v2
  * Overview order): agent, model and account are fixed once its chat has started (the rows say so).
+=======
+ * Who works the card, on the header's status line: the agent's logo over its owner's avatar, then
+ * "Claude for Furkan · Opus 5.5" (the account is the owner the agent runs for).
+ */
+export function AgentOwner({
+  card,
+  agents,
+  accounts,
+}: {
+  readonly card: Pick<BoardCard, "agent" | "model" | "accountId">;
+  readonly agents: readonly AgentInfo[];
+  readonly accounts: ReadonlyArray<Account> | null;
+}) {
+  const agent = agents.find((a) => a.id === card.agent);
+  const agentName = agent?.label ?? card.agent;
+  const model = agent?.models.find((m) => m.id === card.model)?.label ?? card.model;
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  const owner = account !== undefined ? accountLabel(account) : null;
+  const text = `${owner !== null ? `${agentName} for ${owner}` : agentName} · ${model}`;
+  return (
+    <span data-testid="drawer-agent-owner" title={text} className="inline-flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
+      <span className="flex shrink-0 items-center">
+        <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5.5 ring-2 ring-surface [&_svg]:size-3.5" />
+        {owner !== null ? (
+          <AccountAvatar name={owner} seed={card.accountId} className="-ml-1.5 size-4.5 ring-2 ring-surface" />
+        ) : null}
+      </span>
+      <span className="min-w-0 truncate">{text}</span>
+    </span>
+  );
+}
+
+/**
+ * The card's agent and model, account and permission mode, as detail rows: fixed once its chat
+ * has started (the rows say so).
+>>>>>>> 0fae0f074834b9f77398e08351ac46c125c40ba6
  */
 export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) {
   const locked = card.threadId !== null;
