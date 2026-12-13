@@ -4,7 +4,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Meter } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { useAccounts } from "@/data/accounts";
-import { mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
+import { addCardComment, mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
 import { useAgents, useProject } from "@/data/store";
 import { AgentOwner, AgentRows } from "./card-drawer/agent-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
@@ -40,7 +40,10 @@ import { GoalDrawer } from "./goal-drawer";
 import { GoalLink } from "./parent-card";
 import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
-import type { CardMerge } from "@aftermath/contracts";
+import type { CardComment, CardMerge } from "@aftermath/contracts";
+import { useSignIn } from "@/settings/sign-in-section";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { CommentsSection } from "./card-drawer/comments-section";
 import { canMerge, MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 
 export interface CardDrawerProps {
@@ -60,12 +63,14 @@ const COPY = {
   noTestsHint: "The suite runs when the card reaches Test.",
   noActivity: "Nothing yet",
   noActivityHint: "Runs and what agents do to the card show here.",
-  noComments: "No comments yet",
-  noCommentsHint: "People and agents comment on the card here.",
   tabs: "Card sections",
+  you: "You",
+  owner: "Owner",
   /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
   board: "Local board",
 } as const;
+
+const NO_COMMENTS: ReadonlyArray<CardComment> = [];
 
 /** A merge state's tone: merged is a success, a refusal or conflict says so, else its lamp's. */
 const mergeStatusTone = (merge: CardMerge): StatusTone => {
@@ -119,6 +124,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const agents = useAgents();
   const project = useProject(projectId);
   const accounts = useAccounts();
+  const signIn = useSignIn();
   const { detail, live, shown, worktree, actions } = d;
   const maxRounds = useBoardAutoRounds(projectId);
   const mergeAuto = useBoardMergeAuto(projectId);
@@ -160,6 +166,13 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const failed = testsCount(live?.badge, detail?.testReport);
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
+  const comments = detail?.comments ?? NO_COMMENTS;
+  const postComment = useCallback((body: string, parentId: string | null) => addCardComment(cardId, body, parentId), [cardId]);
+  // The owner's name is this Mac's sign-in (host only): a remote window never learns the host
+  // owner's, so it labels the owner's comments "Owner" and its own composer "You".
+  const remote = isRemoteWindow();
+  const ownerName = remote ? COPY.owner : (signIn.state.name ?? signIn.state.email ?? COPY.you);
+  const viewerName = remote ? COPY.you : ownerName;
   // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
   const cardThreadId = live?.threadId ?? null;
   const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
@@ -217,15 +230,16 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="shrink-0 px-6">
           <TabsList variant="underline" aria-label={COPY.tabs} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
-              const count = t === "review" ? findings : t === "tests" ? failed : 0;
+              const count = t === "review" ? findings : t === "tests" ? failed : t === "comments" ? comments.length : 0;
+              const tone = t === "tests" ? "danger" : t === "comments" ? "neutral" : reviewTone;
               return (
                 <TabsTrigger key={t} variant="underline" value={t} data-testid="drawer-tab" data-tab={t}>
                   {DRAWER_TAB_LABEL[t]}
                   {count > 0 ? (
                     <span
                       data-testid="drawer-tab-count"
-                      data-tone={t === "tests" ? "danger" : reviewTone}
-                      className={cn("inline-flex h-4.5 items-center rounded-full px-1.5 font-mono text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
+                      data-tone={tone}
+                      className={cn("inline-flex h-4.5 items-center rounded-full px-1.5 font-mono text-ui-xs tabular-nums", COUNT_TONE_CLASS[tone])}
                     >
                       {count}
                     </span>
@@ -319,8 +333,10 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             {detail !== null ? <ProgressSection progress={detail.progress} /> : null}
           </TabsContent>
 
-          <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
-            <EmptyState icon="chat" title={COPY.noComments} description={COPY.noCommentsHint} />
+          <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="min-h-full data-[state=inactive]:hidden">
+            {live !== undefined ? (
+              <CommentsSection post={postComment} agent={live.agent} comments={comments} ownerName={ownerName} viewerName={viewerName} onDetail={d.takeDetail} />
+            ) : null}
           </TabsContent>
 
           <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">

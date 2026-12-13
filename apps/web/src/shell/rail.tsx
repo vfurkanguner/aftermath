@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/data/store";
-import { addProjectAndOpen, openScheduled, openSettings, openThread } from "@/dock/dock-store";
+import { openScheduled, openSettings, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -26,15 +26,21 @@ import { cn } from "@/lib/utils";
 import { activityLamp, activityOf, activityText, needsYouChats, shortAgo } from "./sidebar-details";
 import { useScheduledLists } from "./global-lists";
 import { scheduledCount } from "./global-list-words";
+import { projectMonograms, railProjectOf, selectRailProject, useRailProject } from "./rail-store";
+import { addLocalProject } from "./add-local-project";
 import {
-  PERSONAL_WORKSPACE,
-  type RailWorkspace,
-  projectMonograms,
-  railProjectOf,
-  railWorkspaces,
-  selectRailProject,
-  useRailProject,
-} from "./rail-store";
+  type Workspace,
+  addProjectHint,
+  boardCounts,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+  workspaceDetail,
+  workspaceLetter,
+  workspacesOf,
+} from "./workspace-store";
+import { useSignIn } from "@/settings/sign-in-section";
 
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
@@ -101,7 +107,15 @@ function RailButton({
 }
 
 /** A workspace's letter tile: an organization on the app icon's black-grey, Personal on a surface. */
-function WorkspaceMark({ workspace, className }: { readonly workspace: RailWorkspace; readonly className?: string }) {
+function WorkspaceMark({
+  workspace,
+  personalName,
+  className,
+}: {
+  readonly workspace: Workspace;
+  readonly personalName: string | null;
+  readonly className?: string;
+}) {
   return (
     <span
       aria-hidden="true"
@@ -113,19 +127,36 @@ function WorkspaceMark({ workspace, className }: { readonly workspace: RailWorks
         className,
       )}
     >
-      {workspace.name.slice(0, 1).toUpperCase()}
+      {workspaceLetter(workspace, personalName)}
     </span>
   );
 }
 
+/** Switching workspaces starts at All: a project picked in the last workspace is not in this one. */
+const switchWorkspace = (id: string): void => {
+  selectWorkspace(id);
+  selectRailProject(null);
+};
+
 /**
- * The workspace tile, a caret badge at its corner. Hover or a click opens its menu to the right:
- * the workspaces, then "Create an organization" and "Organization settings". Organizations come
- * with Goal 5 ("Workspaces: Personal and organizations"); until then both are shown, disabled.
+ * The workspace tile (Workspaces: Personal and organizations; design V2HomeWorkspaces), a caret
+ * badge at its corner. Hover or a click opens its menu to the right: each organization with its
+ * members and shared boards, then Personal, where local boards live; a check on the current one,
+ * and picking one switches. Then "Create an organization" and "Organization settings", whose flows
+ * are cards of their own (shown disabled until they land).
  */
-function WorkspaceTile() {
-  const workspaces = railWorkspaces();
-  const current = workspaces[0] ?? PERSONAL_WORKSPACE;
+function WorkspaceTile({
+  projectIds,
+  personalName,
+}: {
+  readonly projectIds: ReadonlyArray<string>;
+  /** Who is signed in, for Personal's letter (`null`: signed out, or not this Mac's owner). */
+  readonly personalName: string | null;
+}) {
+  const state = useWorkspaceState();
+  const workspaces = workspacesOf(state);
+  const current = currentWorkspaceOf(state);
+  const counts = boardCounts(state, projectIds);
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<number | null>(null);
   const hold = () => {
@@ -144,6 +175,7 @@ function WorkspaceTile() {
           type="button"
           data-testid="rail-workspace"
           data-workspace-id={current.id}
+          data-organization={current.organization ? "true" : "false"}
           aria-label={`Workspace: ${current.name}`}
           onPointerEnter={(e) => {
             if (e.pointerType !== "mouse") return;
@@ -155,7 +187,7 @@ function WorkspaceTile() {
           }}
           className={cn(TILE, "ring-1 ring-border", FOCUS)}
         >
-          <WorkspaceMark workspace={current} className="size-9 rounded-lg text-ui-md" />
+          <WorkspaceMark workspace={current} personalName={personalName} className="size-9 rounded-lg text-ui-md" />
           <span
             aria-hidden="true"
             data-testid="rail-workspace-caret"
@@ -175,22 +207,29 @@ function WorkspaceTile() {
         onPointerLeave={leave}
       >
         <DropdownMenuLabel className="text-ui-sm font-medium text-text">Workspaces</DropdownMenuLabel>
-        {workspaces.map((w) => (
-          <DropdownMenuItem
-            key={w.id}
-            data-testid="rail-workspace-item"
-            data-workspace-id={w.id}
-            aria-current={w.id === current.id ? "true" : undefined}
-            className={cn("gap-2.5 py-1.5", w.id === current.id && "bg-surface-2")}
-          >
-            <WorkspaceMark workspace={w} className="size-7 rounded-md text-ui-sm" />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="truncate text-ui-base text-text">{w.name}</span>
-              <span className="truncate text-ui-sm text-text-muted">{w.detail}</span>
-            </span>
-            <Icon name="check" size="sm" className={w.id === current.id ? "" : "invisible"} />
-          </DropdownMenuItem>
-        ))}
+        {workspaces.map((w) => {
+          const isCurrent = w.id === current.id;
+          return (
+            <DropdownMenuItem
+              key={w.id}
+              data-testid="rail-workspace-item"
+              data-workspace-id={w.id}
+              data-current={isCurrent ? "true" : "false"}
+              aria-current={isCurrent ? "true" : undefined}
+              onSelect={() => switchWorkspace(w.id)}
+              className={cn("gap-2.5 py-1.5", isCurrent && "bg-surface-2")}
+            >
+              <WorkspaceMark workspace={w} personalName={personalName} className="size-7 rounded-md text-ui-sm" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-ui-base text-text">{w.name}</span>
+                <span data-testid="rail-workspace-detail" className="truncate text-ui-sm text-text-muted">
+                  {workspaceDetail(w, counts.get(w.id) ?? 0)}
+                </span>
+              </span>
+              <Icon name="check" size="sm" className={isCurrent ? "" : "invisible"} />
+            </DropdownMenuItem>
+          );
+        })}
         <DropdownMenuSeparator />
         <DropdownMenuItem data-testid="rail-create-organization" disabled className="gap-2.5 text-text-muted">
           <span className="flex w-7 justify-center">
@@ -207,6 +246,12 @@ function WorkspaceTile() {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The owner's tile: Personal shows the signed-in name's initial (AuthState is the owner's). */
+function SignedInWorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+  const { state } = useSignIn();
+  return <WorkspaceTile projectIds={projectIds} personalName={state.signedIn ? state.name : null} />;
 }
 
 /** Picking a project or All also brings the panel back when it was folded away. */
@@ -371,10 +416,20 @@ function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<str
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
+  const workspaces = useWorkspaceState();
+  const inOrganization = currentWorkspaceOf(workspaces).organization;
+  // The tiles: the current workspace's boards only (Personal: the local ones).
+  const shown = useMemo(
+    () => projectsInWorkspace(projects, workspaces, currentWorkspaceOf(workspaces).id),
+    [projects, workspaces],
+  );
   const stored = useRailProject();
   const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
-  const marks = useMemo(() => projectMonograms(projects.map(({ project }) => project.name)), [projects]);
-  const selected = railProjectOf(stored, projectIds);
+  const marks = useMemo(() => projectMonograms(shown.map(({ project }) => project.name)), [shown]);
+  const selected = railProjectOf(
+    stored,
+    shown.map(({ project }) => project.id),
+  );
   // Scheduled is the owner's (its RPCs are owner-only); Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
   const waiting = useMemo(
@@ -401,7 +456,11 @@ export function Rail() {
         >
           <AftermathMark className="w-6.5" />
         </span>
-        <WorkspaceTile />
+        {hostOwner && !isRemoteWindow() ? (
+          <SignedInWorkspaceTile projectIds={projectIds} />
+        ) : (
+          <WorkspaceTile projectIds={projectIds} personalName={null} />
+        )}
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -418,7 +477,7 @@ export function Rail() {
           <TooltipContent side="right">All projects</TooltipContent>
         </Tooltip>
         {RULE}
-        {projects.map(({ project, threads }, i) => (
+        {shown.map(({ project, threads }, i) => (
           <ProjectTile
             key={project.id}
             id={project.id}
@@ -432,8 +491,9 @@ export function Rail() {
         <RailButton
           testId="rail-add-project"
           label="Add project"
+          hint={addProjectHint(inOrganization)}
           icon="add"
-          onClick={() => void addProjectAndOpen()}
+          onClick={() => addLocalProject()}
           className="border border-border text-text-muted"
         />
         <span className="flex-1" />

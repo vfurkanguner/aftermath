@@ -99,10 +99,12 @@ test("rail-v2-layout", async () => {
   // Organizations come with Goal 5: both entries are shown, not yet usable.
   await expect(menu.getByTestId("rail-create-organization")).toHaveAttribute("data-disabled", "");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveAttribute("data-disabled", "");
-  // Beside the rail, to its right.
-  const menuBox = (await menu.boundingBox())!;
+  // Beside the rail, to its right. A menu opening to the right slides in from the left
+  // (styles.css, am-slide-from-left), so the position is read once the slide has settled.
   const railBox = (await rail.boundingBox())!;
-  expect(menuBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
+  await expect
+    .poll(async () => (await menu.boundingBox())?.x ?? 0, { timeout: UI_MS })
+    .toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
   await screenshot(page, "rail-v2-layout", "workspace-menu");
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden({ timeout: UI_MS });
