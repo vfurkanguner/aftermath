@@ -1,15 +1,16 @@
 /* The dock's theme: dockview's own variables mapped onto the §7.8 tokens (styles.css), so it follows every theme. */
 .dockview-theme-aftermath {
   --dv-group-view-background-color: var(--bg);
-  --dv-tabs-and-actions-container-background-color: var(--sidebar);
+  /* UI v2: the strip sits on the window chrome; the shown tab takes the page it opens onto. */
+  --dv-tabs-and-actions-container-background-color: var(--shell-chrome);
   --dv-tabs-and-actions-container-height: var(--tabs-strip-height);
   --dv-tabs-and-actions-container-font-size: var(--font-size-ui-base);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--control);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
   --dv-activegroup-visiblepanel-tab-color: var(--text);
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
   --dv-activegroup-hiddenpanel-tab-color: var(--text-muted);
-  --dv-inactivegroup-visiblepanel-tab-background-color: color-mix(in srgb, var(--control) 60%, transparent);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--text-muted);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text);
   --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
   --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
   --dv-tab-divider-color: transparent;
@@ -17,7 +18,7 @@
   --dv-active-sash-color: var(--text-muted);
   --dv-drag-over-background-color: color-mix(in srgb, var(--text) 6%, transparent);
   --dv-drag-over-border-color: var(--text-muted);
-  --dv-icon-hover-background-color: var(--surface-2);
+  --dv-icon-hover-background-color: var(--sidebar-hover);
   --dv-tabs-container-scrollbar-color: var(--border);
 }
 
@@ -51,28 +52,33 @@
 }
 
 /*
- * Tabs as macOS (Safari-style) pills: rounded tabs inset in the strip, the visible one raised on
- * the control face with its hairline, the others flat until hovered. No dividers between them.
+ * UI v2 tabs (`.dtab`, docs/design/ui-v2/ui.css): quiet on the chrome, no strip border and no
+ * dividers; 28 px tall with the 8 px radius, 2 px apart. The group's shown tab takes the page
+ * background with a 1 px inset hairline; a hover washes the text in at 5 %. The tab's own content
+ * (DockTab) carries the insets: 10 px left, 4 or 10 px right.
  */
 .dockview-theme-aftermath .dv-tabs-and-actions-container {
-  padding-inline: 6px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 var(--space-1_5) 0 var(--space-0_5);
+  border-bottom: 0;
 }
 .dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) {
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0_5);
 }
 .dockview-theme-aftermath .dv-tabs-container:not(.dv-tabs-container-vertical) > .dv-tab {
-  height: calc(var(--tabs-strip-height) - 10px);
-  border-radius: 7px;
-  /* The tab's own content (DockTab) carries the inset. */
+  height: var(--space-7);
+  border-radius: var(--radius-md);
   padding: 0;
+  transition:
+    background-color var(--motion-fast) var(--motion-easing),
+    color var(--motion-fast) var(--motion-easing);
 }
-.dockview-theme-aftermath .dv-groupview.dv-active-group > .dv-tabs-and-actions-container .dv-tabs-container > .dv-tab.dv-active-tab {
-  box-shadow: var(--control-shadow);
+.dockview-theme-aftermath .dv-tabs-container > .dv-tab.dv-active-tab {
+  box-shadow: inset 0 0 0 1px var(--sidebar-line);
 }
 .dockview-theme-aftermath .dv-tabs-container > .dv-tab.dv-inactive-tab:hover {
-  background-color: color-mix(in srgb, var(--text) 6%, transparent);
+  background-color: var(--sidebar-hover);
+  color: var(--text);
 }
 .dockview-theme-aftermath .dv-tab:focus-visible {
   outline-color: var(--tint);

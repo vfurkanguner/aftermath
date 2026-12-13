@@ -94,10 +94,17 @@ export function EmptyThread() {
       data-testid="empty-thread"
       className="relative isolate flex h-full min-h-0 w-full flex-1 flex-col items-center overflow-x-hidden overflow-y-auto px-10 pt-6 pb-10"
     >
+      {/*
+        * The dots and the glow, centred over the hero (which starts 24 px down) as wide as the design
+        * draws them, inside a layer as wide as this view: what reaches past its sides is cut here,
+        * as before, without widening the view's scrollable content (the audit's overflow-clipped).
+        */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-110 overflow-hidden">
+        <div data-testid="home-dots" className="home-dots absolute -top-4 left-1/2 h-110 w-290 -translate-x-1/2" />
+        <div data-testid="home-glow" className="home-glow absolute -top-24 left-1/2 h-90 w-155 max-w-[100vw] -translate-x-1/2" />
+      </div>
       <div className="flex w-full max-w-180 flex-col items-center">
         <div className="relative flex w-full flex-col items-center pt-9 text-center">
-          <div aria-hidden="true" data-testid="home-dots" className="home-dots pointer-events-none absolute -top-10 -right-55 -left-55 h-110" />
-          <div aria-hidden="true" data-testid="home-glow" className="home-glow pointer-events-none absolute -top-30 h-90 w-155 max-w-[100vw]" />
           <div data-testid="empty-thread-illustration" className="home-tile relative flex size-21 shrink-0 items-center justify-center rounded-3xl">
             <AftermathMark gradient className="h-8 w-11.5" />
           </div>
@@ -199,12 +206,12 @@ export function EmptyThread() {
                       >
                         <span className="flex w-full items-center gap-2 text-ui-sm text-text-muted">
                           <RunIcon state={threadLampState(thread.status)} idleIcon="chat" aria-hidden="true" />
-                          <span className="min-w-0 flex-1 truncate">{words.status}</span>
+                          <span title={words.status} className="min-w-0 flex-1 truncate">{words.status}</span>
                           <span className="font-mono text-ui-xs tabular-nums">{shortAgo(thread.updatedAt, now)}</span>
                         </span>
                         <span className="flex w-full min-w-0 flex-col gap-1">
-                          <span className="truncate text-ui-base font-medium">{thread.title}</span>
-                          <span className="truncate text-ui-sm text-text-muted">{words.activity}</span>
+                          <span title={thread.title} className="truncate text-ui-base font-medium">{thread.title}</span>
+                          <span title={words.activity} className="truncate text-ui-sm text-text-muted">{words.activity}</span>
                         </span>
                       </button>
                     );
