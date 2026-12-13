@@ -99,27 +99,29 @@ const BOOT_FILES = new Map([
  */
 export function wholeSuiteReasons(changed) {
   const reasons = [];
-  for (const { path, patch } of changed) {
+  for (const { path, patch, source } of changed) {
     const harness = HARNESS_FILES.get(path);
     if (harness !== undefined) {
       reasons.push(`${path} changed: ${harness}, a global input of every test`);
       continue;
     }
     const boot = BOOT_FILES.get(path);
-    if (boot !== undefined && !isAdditiveChange(patch))
-      reasons.push(`${path} changed: ${boot}, the app's boot path (lines of it removed or rewritten)`);
+    if (boot !== undefined && !isAdditiveChange(patch, source))
+      reasons.push(
+        `${path} changed: ${boot}, the app's boot path (more than a new import, registration or new function)`,
+      );
   }
   return reasons;
 }
 
-/** The report's notes on the boot files changed by additions only (not a whole-suite reason). */
+/** The report's notes on the boot files changed by registrations only (not a whole-suite reason). */
 export function additiveBootNotes(changed) {
   const notes = [];
-  for (const { path, patch } of changed) {
+  for (const { path, patch, source } of changed) {
     const boot = BOOT_FILES.get(path);
-    if (boot !== undefined && isAdditiveChange(patch))
+    if (boot !== undefined && isAdditiveChange(patch, source))
       notes.push(
-        `${path} (${boot}) changed by additions only (no line of the boot path removed or rewritten): not a whole-suite reason; every selected test boots through it`,
+        `${path} (${boot}) changed by additions only (new imports, registrations or new functions; no line of the boot path removed or rewritten): not a whole-suite reason; every selected test boots through it`,
       );
   }
   return notes;
@@ -128,18 +130,60 @@ export function additiveBootNotes(changed) {
 const BLANK_OR_COMMENT = /^\s*(?:$|\/\/|\/\*|\*)/;
 /** A whole import statement on one line (`import { a, b } from "x";`, `import "x";`). */
 const IMPORT_LINE = /^\s*import\b.*["'][^"']+["'];?\s*$/;
+/**
+ * A removed line that held no code: blank, a `//` comment, or a block comment closed on the same
+ * line with nothing after it (review of 2026-12-13: ` * scale` or `/* x *\/ doThing();` may be code).
+ */
+const NO_CODE_LINE = /^\s*(?:$|\/\/.*$|\/\*(?:(?!\*\/).)*\*\/\s*$)/;
+/**
+ * The registrations a boot file may gain without a whole-suite run (review of 2026-12-13: any other
+ * added statement, such as a global middleware or an early return, may change the boot of every
+ * screen): a handler layer in the server's list (`xHandlersLayer.pipe(…),`, `makeXHandlers().pipe(…),`),
+ * an IPC install call in the desktop main process (`installXIpc(win);`), a preload bridge entry
+ * that only forwards to the main process (`name: (…) => ipcRenderer.invoke(…),`).
+ */
+const REGISTRATION_LINES = [
+  /^\s*(?:[a-z][\w$]*HandlersLayer|make[A-Z][\w$]*Handlers\(\))(?:\.pipe\(.*\))?,\s*$/,
+  /^\s*install[A-Z][\w$]*Ipc\(\s*[\w$]*\s*\);\s*$/,
+  /^\s*[A-Za-z_$][\w$]*\s*:\s*\([^)]*\)(?:\s*:\s*[^=]+?)?\s*=>\s*ipcRenderer\.(?:invoke|send)\([^;]*\),?\s*$/,
+];
+/** A new top-level declaration that runs nothing when the module loads: a function, or a literal constant. */
+const INERT_DECLARATION = [
+  /^(?:export\s+)?(?:async\s+)?function\b/,
+  /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*(?:\s*:[^=]+)?\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]*)?=>/,
+  /^(?:export\s+)?const\s+[A-Za-z_$][\w$]*\s*=\s*(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false);\s*$/,
+];
 
 /**
- * Whether a diff only adds: every removed line is blank, a comment or a one-line import (an import
- * rewritten to name one more binding). Unknown (null: a new or deleted file) is not additive.
+ * Whether a boot file's diff only adds what cannot change its existing boot path: every removed
+ * line holds no code or is a one-line import (an import rewritten to name one more binding), and
+ * every added line is blank, a comment, part of an import, a registration (`REGISTRATION_LINES`), or
+ * part of a wholly new function or literal constant (`INERT_DECLARATION`, reached only through a
+ * registration). `source`: the file now, to place the added lines (null: only the line kinds count).
+ * Unknown (no diff: a new or deleted file) is not additive.
  */
-export function isAdditiveChange(patch) {
+export function isAdditiveChange(patch, source = null) {
   if (patch === null || patch === undefined) return false;
-  const lines = patch.split("\n").filter((l) => !l.startsWith("+++") && !l.startsWith("---"));
-  if (!lines.some((l) => l.startsWith("+") || l.startsWith("-"))) return false;
-  return lines
-    .filter((l) => l.startsWith("-"))
-    .every((l) => BLANK_OR_COMMENT.test(l.slice(1)) || IMPORT_LINE.test(l.slice(1)));
+  const hunks = hunksOf(patch);
+  if (!hunks.some((h) => h.added.length > 0 || h.removed.length > 0)) return false;
+  if (!hunks.every((h) => h.removed.every((l) => NO_CODE_LINE.test(l) || IMPORT_LINE.test(l)))) return false;
+  const statements = typeof source === "string" && source !== "" ? topStatementsOf(source) : [];
+  const addedAt = new Set();
+  for (const h of hunks) for (let i = 0; i < h.added.length; i++) addedAt.add(h.start + i);
+  const at = (line) => statements.find((s) => line >= s.first && line <= s.last) ?? null;
+  /** A top-level statement every line of which this diff added, and that runs nothing on load. */
+  const newInert = (s) => {
+    if (s.kind !== "declaration" || !INERT_DECLARATION.some((re) => re.test(s.text.split("\n")[0]))) return false;
+    for (let n = s.first; n <= s.last; n++) if (!addedAt.has(n)) return false;
+    return true;
+  };
+  return hunks.every((h) =>
+    h.added.every((l, i) => {
+      if (BLANK_OR_COMMENT.test(l) || IMPORT_LINE.test(l) || REGISTRATION_LINES.some((re) => re.test(l))) return true;
+      const s = at(h.start + i);
+      return s !== null && (s.kind === "import" || newInert(s));
+    }),
+  );
 }
 
 // ---------------------------------------------------------------- what a module's diff changes
@@ -203,7 +247,8 @@ function hunksOf(patch) {
 /**
  * The names a module's diff changes: the top-level declarations whose lines it touches, and every
  * declaration of the module using one of those (followed to a fixpoint: a component calling a
- * changed function is changed). Not changed: added imports, comments, and entries added to a
+ * changed function is changed), and the names declared on removed lines (an export renamed or
+ * deleted: its callers still name it). Not changed: added imports, comments, and entries added to a
  * literal table (a new icon name, a new glyph): what used the module before never looks them up,
  * and what does is in the change itself. Null: unknown, treat every name as changed (no diff, a
  * deleted file, or a changed statement that declares nothing, such as a top-level call).
@@ -214,6 +259,15 @@ export function changedNamesOf(source, patch) {
   const at = (line) => statements.find((s) => line >= s.first && line <= s.last) ?? null;
   const changed = new Set();
   for (const h of hunksOf(patch)) {
+    // Review of 2026-12-13: a declaration on a removed line (an export renamed or deleted) is
+    // changed too, under its old name, so the callers that still use it are selected.
+    for (const l of h.removed) {
+      const d = TOP_DECLARATION.exec(l);
+      if (d !== null) changed.add(d[1] ?? d[2] ?? d[3] ?? d[4]);
+      for (const m of l.matchAll(/\bexport\s*\{([^}]*)\}/g))
+        for (const part of m[1].split(","))
+          for (const n of part.trim().split(/\s+as\s+/)) if (/^[A-Za-z_$][\w$]*$/.test(n)) changed.add(n);
+    }
     const lines = h.count === 0 ? [Math.max(1, h.start)] : Array.from({ length: h.count }, (_, i) => h.start + i);
     const owners = lines.map(at);
     // Only added: imports, comments, or entries of a literal table it does not otherwise touch.
@@ -232,6 +286,8 @@ export function changedNamesOf(source, patch) {
       if (s === null || s.kind === "import") {
         const text = h.count === 0 ? (h.removed.find((l) => !BLANK_OR_COMMENT.test(l)) ?? "") : h.added[i] ?? "";
         if (BLANK_OR_COMMENT.test(text) || IMPORT_LINE.test(text) || s?.kind === "import") continue;
+        // Whole top-level declarations deleted: their names (added above) are what changed.
+        if (h.count === 0 && removedWholeDeclarations(h.removed)) continue;
         return null;
       }
       if (s.name === null) return null;
@@ -249,6 +305,19 @@ export function changedNamesOf(source, patch) {
     }
   }
   return [...changed];
+}
+
+/**
+ * Whether removed lines are whole top-level declarations (and blanks, comments, imports): each
+ * statement starts at column 0 with a declaration or an `export { … }` list, and any other line is
+ * indented (its body) or closes it.
+ */
+function removedWholeDeclarations(removed) {
+  const code = removed.filter((l) => !BLANK_OR_COMMENT.test(l));
+  if (code.length === 0 || !/^\S/.test(code[0])) return false;
+  return code.every(
+    (l) => !/^\S/.test(l) || /^[)}\];]/.test(l) || TOP_DECLARATION.test(l) || IMPORT_LINE.test(l) || /^export\s*\{/.test(l),
+  );
 }
 
 /** The top-level declarations of a module that use one of `seeds`, followed to a fixpoint. */

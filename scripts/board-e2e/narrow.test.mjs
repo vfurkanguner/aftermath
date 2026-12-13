@@ -52,6 +52,24 @@ const MAIN_PATCH = `--- a/apps/desktop/src/main.ts
 +  installMailAppIpc(opened);
 `;
 
+/** A file of `length` lines, each `// …` but the ones given (1-based line → text). */
+const fileOf = (length, lines) =>
+  Array.from({ length }, (_, i) => lines[i + 1] ?? `// line ${i + 1}`).join("\n") + "\n";
+// apps/desktop/src/main.ts after MAIN_PATCH: the new function is wholly added; its call sits in
+// installWindow.
+const MAIN_SRC = fileOf(221, {
+  13: 'import { OPEN_AUTH_URL_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";',
+  169: "const installLocalNetworkSettingsIpc = (win: BrowserWindow): void => {};",
+  170: '/** "Open Mail" in `win`. */',
+  171: "const installMailAppIpc = (win: BrowserWindow): void => {",
+  172: "  win.webContents.ipc.handle(OPEN_MAIL_APP_CHANNEL, async () => true);",
+  173: "};",
+  200: "const installWindow = (opened: BrowserWindow): void => {",
+  201: "  watchWindow(opened);",
+  219: "  installMailAppIpc(opened);",
+  220: "};",
+});
+
 // A rewrite of the boot path: a line of it removed.
 const REWRITE_PATCH = `--- a/packages/server/src/http.ts
 +++ b/packages/server/src/http.ts
@@ -87,14 +105,16 @@ test("regression: a boot file changed by additions only is no whole-suite reason
 
 test("an import rewritten to name one more binding is still an addition; any other removed line is not", () => {
   assert.equal(isAdditiveChange(HTTP_PATCH), true);
-  assert.equal(isAdditiveChange(MAIN_PATCH), true);
+  assert.equal(isAdditiveChange(MAIN_PATCH, MAIN_SRC), true);
   assert.equal(isAdditiveChange(REWRITE_PATCH), false);
   // Unknown (a new or deleted file): never additive.
   assert.equal(isAdditiveChange(null), false);
-  assert.deepEqual(wholeSuiteReasons([change("apps/desktop/src/main.ts", "", MAIN_PATCH)]), []);
+  assert.deepEqual(wholeSuiteReasons([change("apps/desktop/src/main.ts", MAIN_SRC, MAIN_PATCH)]), []);
+  // Without the file to place them, the new function's lines are not known to be wholly new.
+  assert.equal(isAdditiveChange(MAIN_PATCH, null), false);
   // The whole suite stays, with the file that triggered it, for a rewrite or an unknown change.
   assert.deepEqual(wholeSuiteReasons([change("packages/server/src/http.ts", "", REWRITE_PATCH)]), [
-    "packages/server/src/http.ts changed: the server's HTTP entry, the app's boot path (lines of it removed or rewritten)",
+    "packages/server/src/http.ts changed: the server's HTTP entry, the app's boot path (more than a new import, registration or new function)",
   ]);
   const s = selectSpecs({
     changed: [change("packages/server/src/http.ts", "", REWRITE_PATCH)],
@@ -104,6 +124,34 @@ test("an import rewritten to name one more binding is still an addition; any oth
   assert.deepEqual(wholeSuiteSlotReasons(s), s.whole);
   assert.match(wholeSuiteSlotReasons(s)[0], /^packages\/server\/src\/http\.ts changed: /);
   assert.equal(wholeSuiteReasons([change("e2e/run.mjs", "", HTTP_PATCH)]).length, 1, "the harness: always whole");
+});
+
+test("review: an added statement that may change every screen's boot keeps the whole suite", () => {
+  const added = (line) => `@@ -1044,0 +1045 @@ export const startServer = (\n+${line}\n`;
+  // A global middleware, a service replaced for every layer, an early return, a top-level call.
+  for (const line of [
+    "  app.use(cors());",
+    "  Layer.provide(FakeDbLayer),",
+    "  if (process.env.X) return;",
+    "startTelemetry();",
+  ])
+    assert.equal(isAdditiveChange(added(line)), false, line);
+  // Registrations stay narrowable: a handler layer, an IPC install call, a preload bridge entry.
+  for (const line of [
+    "      boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),",
+    "      makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),",
+    "  installMailAppIpc(opened);",
+    "  openMailApp: (): Promise<boolean> => ipcRenderer.invoke(OPEN_MAIL_APP_CHANNEL),",
+  ])
+    assert.equal(isAdditiveChange(added(line)), true, line);
+  // A wholly new top-level declaration that runs something when the module loads is not inert.
+  const src = fileOf(4, { 2: "const server = startSomething();" });
+  assert.equal(isAdditiveChange("@@ -1,0 +2 @@\n+const server = startSomething();\n", src), false);
+  // A removed line shaped like a comment that still holds code is a rewrite.
+  for (const line of [" * scale", "/* x */ doThing();", "/* open"])
+    assert.equal(isAdditiveChange(`@@ -5 +4,0 @@\n-${line}\n`), false, line);
+  assert.equal(isAdditiveChange("@@ -5 +4,0 @@\n-// old note\n"), true);
+  assert.equal(isAdditiveChange("@@ -5 +4,0 @@\n-/* old note */\n"), true);
 });
 
 // ---------------------------------------------------------------- shared UI components
@@ -317,6 +365,36 @@ test("a helper function a hook uses runs its importers whole; a new export alone
   });
   assert.equal(n.smoke, true);
   assert.ok(selectionNotes(n).some((x) => /^Narrowed: e2e\/helpers\/project\.ts changed, but no test uses what changed in it/.test(x)));
+});
+
+test("review: a renamed or deleted helper export selects the specs that still call its old name", () => {
+  const renamed = "export function bar(page) {\n  return page;\n}\n";
+  const renamePatch = "@@ -1 +1 @@\n-export function foo(page) {\n+export function bar(page) {\n";
+  assert.deepEqual(changedNamesOf(renamed, renamePatch).sort(), ["bar", "foo"]);
+  const deletedSrc = "export function a() {\n  return 1;\n}\n\nexport function c() {\n  return 3;\n}\n";
+  const deletePatch = "@@ -5,4 +4,0 @@\n-export function b() {\n-  return 2;\n-}\n-\n";
+  assert.ok(changedNamesOf(deletedSrc, deletePatch).includes("b"));
+  assert.ok(changedNamesOf("export const a = 1;\n", "@@ -2 +1,0 @@\n-export { b as c };\n").includes("c"));
+  const specs = [
+    { name: "old.spec.ts", source: 'import { foo, b } from "./helpers/x";\ntest("calls foo", () => { foo(); });\ntest("calls b", () => { b(); });\ntest("none", () => {});\n' },
+    { name: "phase-1.spec.ts", source: 'test("boots", () => {});' },
+  ];
+  for (const [source, patch, title] of [
+    [renamed, renamePatch, "calls foo"],
+    [deletedSrc, deletePatch, "calls b"],
+  ]) {
+    const s = selectSpecs({
+      changed: [change("e2e/helpers/x.ts", source, patch)],
+      specs,
+      helpers: [{ name: "x.ts", source }],
+      captureBrowserInstalled: true,
+    });
+    assert.deepEqual(
+      s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]),
+      [["old.spec.ts", [title]]],
+      title,
+    );
+  }
 });
 
 // ---------------------------------------------------------------- the reason shown
