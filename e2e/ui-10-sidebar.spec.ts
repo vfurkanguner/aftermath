@@ -1,14 +1,16 @@
 // UI 10 (owner request 2026-12-12): the sidebar is easy to scan. On the real built app with the
 // demo workspace (scripted agent), one chat running and one waiting for approval.
-//  - ui10-sidebar-details: each project row has its own hue (a tinted folder tile); chat rows show
-//    their status as a tinted icon (running, needs you), a short relative time, and a hover line
-//    with the agent; the "Needs you" badge counts the waiting chat and opens it, the running badge
-//    counts the running one; a folded project still shows what moves inside it; the chat menu
-//    leads with Open and Open in a split, as the dock tab menu leads with what the tab does.
-//  - ui10-sidebar-keyboard: arrows move across project rows and their chats (Down past a project's
-//    last chat lands on the next project), Right opens a folded project and steps in, Left goes back
-//    up and folds, Enter opens the focused chat; the focused row draws a visible ring.
-//  - ui10-sidebar-themes: the sidebar in every theme at the default size and at the compact width.
+//  - ui10-sidebar-details: chat rows show their status as a tinted icon (running, needs you), a
+//    short relative time, and a hover line with the agent; the "Needs you" badge counts the waiting
+//    chat and opens it, the running badge counts the running one; the chat menu leads with Open and
+//    Open in a split, as the dock tab menu leads with what the tab does. Sidebar panel v2
+//    (2026-12-13): All projects reads "All projects · N projects · N running" with no Board button,
+//    Recent is one flat list (no project rows), a Running row's second line is the project then
+//    what the chat does; a project's view has its header and Board, its Running rows the activity only.
+//  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
+//    the focused row draws a visible ring.
+//  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, All projects and a project's
+//    view, at the default size and at the compact width.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the running turn is
 // interrupted before the app closes.
@@ -32,7 +34,6 @@ import { createReporter } from "./helpers/report";
 const { screenshot, evidence, record, writeReport } = createReporter("ui-10");
 const tr = newTracker();
 
-const HUES = ["blue", "teal", "green", "amber", "orange", "red", "pink", "violet"];
 const TURN_MS = 30_000;
 
 // oxlint-disable-next-line no-empty-pattern
@@ -45,8 +46,8 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 const row = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
-const projectRow = (page: Page, projectId: string): Locator =>
-  page.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`);
+const runningRow = (page: Page, threadId: string): Locator =>
+  page.locator(`[data-testid="running-row"][data-thread-id="${threadId}"]`);
 
 /** The demo workspace, launched; one chat running (`hang`) and one waiting for approval (`ask`). */
 async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; waiting: string; app: P10Env["app"] }> {
@@ -81,14 +82,19 @@ test("ui10-sidebar-details", async () => {
   test.setTimeout(180_000);
   const { page, seed, running, waiting } = await setup();
   try {
-    // Every project: a tinted folder tile in its own, stable hue.
     const projects = Object.values(seed.projectIds);
-    for (const id of projects) {
-      const r = projectRow(page, id);
-      expect(HUES).toContain(await r.getAttribute("data-hue"));
-      await expect(r.getByTestId("project-mark")).toHaveAttribute("data-hue", (await r.getAttribute("data-hue"))!);
-      await expect(r).toHaveAttribute("title", /\n\//);
-    }
+    const cometName = (await page.locator(`[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
+    // All projects: its own header, no Board button, and no project rows: Recent is a flat list.
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
+    await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
+    await expect(page.getByTestId("sidebar-all-count")).toHaveText(`${projects.length} projects · 2 running`);
+    await expect(page.getByTestId("sidebar-board")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-project-header")).toHaveCount(0);
+    await expect(page.getByTestId("project-row")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
+    // A Running row's second line: the project, then what the chat does.
+    await expect(runningRow(page, running).getByTestId("running-row-activity")).toHaveText(`${cometName} · Working`);
+    await expect(runningRow(page, waiting).getByTestId("running-row-activity")).toHaveText(`${cometName} · Waiting for you`);
     // Chat status as tinted icons, with the time on the right and the agent on hover.
     await expect(row(page, running).locator('[data-run-icon="running"]')).toHaveCount(1);
     await expect(row(page, waiting).locator('[data-run-icon="needs-you"]')).toHaveCount(1);
@@ -106,16 +112,15 @@ test("ui10-sidebar-details", async () => {
     await row(page, running).click();
     await page.getByTestId("sidebar-needs-you").click();
     await expect(row(page, waiting)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
-    // Folded, the project still says what moves inside it.
-    const comet = projectRow(page, seed.projectIds.comet!);
-    await comet.click();
-    await expect(comet).toHaveAttribute("data-open", "false");
-    await expect(comet.getByTestId("project-activity")).toHaveText("2");
-    await expect(comet.getByTestId("project-activity")).toHaveAttribute("aria-label", "1 running, 1 waiting for you");
-    await expect(comet.getByTestId("project-activity").locator('[data-run-icon="needs-you"]')).toHaveCount(1);
-    await screenshot(page, "ui10-sidebar-details", "folded");
-    await comet.click();
-    await expect(comet).toHaveAttribute("data-open", "true");
+    // A project's view: its header and Board button, its Running rows the activity alone.
+    await page.locator(`[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).click();
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project");
+    await expect(page.getByTestId("sidebar-project-name")).toHaveText(cometName);
+    await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.projectIds.comet!}"]`)).toBeVisible();
+    await expect(runningRow(page, running).getByTestId("running-row-activity")).toHaveText("Working");
+    await screenshot(page, "ui10-sidebar-details", "project-view");
+    await page.getByTestId("rail-all").click();
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // The chat menu leads with Open / Open in a split.
     await row(page, running).click({ button: "right" });
     await expect(page.getByTestId("thread-menu-open")).toBeVisible({ timeout: UI_MS });
@@ -137,48 +142,32 @@ test("ui10-sidebar-keyboard", async () => {
   await closeApp(tr, { launched: first } as P10Env);
   seedDemoWorkspace(h.dataDir, h.home);
   const { page } = await launchTracked(tr, h);
-  const rows = page.getByTestId("project-row");
+  const rows = page.locator('[data-testid="thread-tree"][aria-label="Recent"]').getByTestId("thread-row");
   await expect(rows.nth(1)).toBeVisible({ timeout: UI_MS });
   const focusedTestId = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.testid ?? null);
-  const focusedProject = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.projectId ?? null);
-  const p0 = (await rows.nth(0).getAttribute("data-project-id"))!;
-  const p1 = (await rows.nth(1).getAttribute("data-project-id"))!;
-  // Fold the first project, then walk: Down goes to the next project row, Up back.
+  const focusedThread = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.threadId ?? null);
+  const t0 = (await rows.nth(0).getAttribute("data-thread-id"))!;
+  const t1 = (await rows.nth(1).getAttribute("data-thread-id"))!;
+  // Down goes to the next chat of the flat list, Up back.
   await rows.nth(0).focus();
-  if ((await rows.nth(0).getAttribute("data-open")) === "true") await page.keyboard.press("ArrowLeft");
-  await expect(rows.nth(0)).toHaveAttribute("data-open", "false");
   await page.keyboard.press("ArrowDown");
-  expect(await focusedProject()).toBe(p1);
+  expect(await focusedThread()).toBe(t1);
   await page.keyboard.press("ArrowUp");
-  expect(await focusedProject()).toBe(p0);
+  expect(await focusedThread()).toBe(t0);
+  expect(await focusedTestId()).toBe("thread-row");
   // The ring is drawn on the focused row (a keyboard focus).
   const ring = await page.evaluate(() => getComputedStyle(document.activeElement!).boxShadow);
   expect(ring).not.toBe("none");
-  // Right opens, Right again steps into the first chat; Left goes back up to the project.
-  await page.keyboard.press("ArrowRight");
-  await expect(rows.nth(0)).toHaveAttribute("data-open", "true");
-  await page.keyboard.press("ArrowRight");
-  expect(await focusedTestId()).toBe("thread-row");
   await screenshot(page, "ui10-sidebar-keyboard", "chat-focused");
-  const chatId = await page.evaluate(() => (document.activeElement as HTMLElement).dataset.threadId!);
   // Enter opens the focused chat.
   await page.keyboard.press("Enter");
-  await expect(row(page, chatId)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
-  await row(page, chatId).focus();
-  await page.keyboard.press("ArrowLeft");
-  expect(await focusedProject()).toBe(p0);
-  // End of the first project's chats: Down goes on to the next project's row.
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("End");
-  await page.keyboard.press("ArrowDown");
-  expect(await focusedProject()).toBe(p1);
-  expect(await focusedTestId()).toBe("project-row");
+  await expect(row(page, t0)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
   evidence("ui10-sidebar-keyboard", { walked: true });
 });
 
 test("ui10-sidebar-themes", async () => {
   test.setTimeout(240_000);
-  const { page, app, running, waiting } = await setup();
+  const { page, app, seed, running, waiting } = await setup();
   try {
     const sidebar = page.getByTestId("sidebar");
     for (const size of [
@@ -187,6 +176,9 @@ test("ui10-sidebar-themes", async () => {
     ]) {
       await setContentSize(app, page, size.width, size.height);
       for (const theme of DS_THEMES) {
+        for (const view of ["all", "project"] as const) {
+        await page.locator(view === "all" ? '[data-testid="rail-all"]' : `[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).click();
+        await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view);
         await applyTheme(page, theme);
         await page.mouse.move(2, 2);
         // Let the theme's colour transitions end before the picture.
@@ -206,10 +198,17 @@ test("ui10-sidebar-themes", async () => {
           return inner.scrollWidth - inner.clientWidth;
         });
         expect(overflow, `${theme.id} at ${size.name}`).toBeLessThanOrEqual(1);
-        await screenshot(page, "ui10-sidebar-themes", `${theme.id}--${size.name}`);
+        // The panel is an inset card: radius 14, an 8 px margin right and below.
+        const card = await page.getByTestId("sidebar-panel").evaluate((el) => {
+          const st = getComputedStyle(el);
+          return { radius: st.borderTopLeftRadius, right: st.marginRight, bottom: st.marginBottom };
+        });
+        expect(card, `${theme.id} card`).toEqual({ radius: "14px", right: "8px", bottom: "8px" });
+        await screenshot(page, "ui10-sidebar-themes", `${theme.id}--${view}--${size.name}`);
+        }
       }
     }
-    evidence("ui10-sidebar-themes", { themes: DS_THEMES.length, sizes: 2 });
+    evidence("ui10-sidebar-themes", { themes: DS_THEMES.length, views: 2, sizes: 2 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);

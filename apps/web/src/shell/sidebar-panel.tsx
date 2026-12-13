@@ -83,14 +83,43 @@ function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMembe
   );
 }
 
-/** The header's mono subline: the project's branch and whether its checkout is clean. */
-function HeaderGitLine({ projectId }: { readonly projectId: string }) {
-  const text = headerGitText(sidebarGitView(useProjectGit(projectId)));
-  if (text === null) return null;
+/**
+ * The header's mono subline, "main ↑2 · uncommitted": the project's branch, ahead/behind and
+ * whether its checkout is clean. It is the project's Source Control entry: a click opens it.
+ */
+function HeaderGitLine({ projectId, projectName }: { readonly projectId: string; readonly projectName: string }) {
+  const view = sidebarGitView(useProjectGit(projectId));
+  const text = headerGitText(view);
+  if (view === null || text === null) return null;
   return (
-    <span data-testid="sidebar-project-git" className="truncate font-mono text-ui-xs text-text-muted">
-      {text}
-    </span>
+    <button
+      type="button"
+      data-testid="project-git"
+      data-project-id={projectId}
+      data-dirty={view.dirty > 0 ? "true" : "false"}
+      aria-label={`Source Control for ${projectName}: ${view.label}`}
+      title={`${text} · Source Control`}
+      onClick={() => openScm(projectId)}
+      className={cn("-mx-1 flex min-w-0 self-start rounded-md px-1 text-left hover:bg-surface", FOCUS)}
+    >
+      <span data-testid="sidebar-project-git" className="truncate font-mono text-ui-xs text-text-muted">
+        <span data-testid="project-git-branch">{view.branch}</span>
+        {view.ahead > 0 ? (
+          <>
+            {" ↑"}
+            <span data-testid="project-git-ahead">{view.ahead}</span>
+          </>
+        ) : null}
+        {view.behind > 0 ? (
+          <>
+            {" ↓"}
+            <span data-testid="project-git-behind">{view.behind}</span>
+          </>
+        ) : null}
+        {" · "}
+        {view.dirty > 0 ? <span data-testid="project-git-dirty">uncommitted</span> : "clean"}
+      </span>
+    </button>
   );
 }
 
@@ -120,7 +149,7 @@ export function ProjectHeader({
         </h2>
         <MemberAvatars members={members} />
       </div>
-      {project === undefined ? null : <HeaderGitLine projectId={project.id} />}
+      {project === undefined ? null : <HeaderGitLine projectId={project.id} projectName={project.name} />}
     </div>
   );
   return <>{wrap === undefined || project === undefined ? row : wrap(row)}</>;

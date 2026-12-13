@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "@/data/store";
-import { openScheduled, openSettings, openThread } from "@/dock/dock-store";
+import { openFromTerminal, openScheduled, openSettings, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -24,8 +24,8 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { RunIcon } from "@/components/run-lamp";
 import { cn } from "@/lib/utils";
 import { activityLamp, activityOf, activityText, needsYouChats, shortAgo } from "./sidebar-details";
-import { useScheduledLists } from "./global-lists";
-import { scheduledCount } from "./global-list-words";
+import { useOutsideLists, useScheduledLists } from "./global-lists";
+import { outsideCount, scheduledCount } from "./global-list-words";
 import { projectMonograms, railProjectOf, selectRailProject, useRailProject } from "./rail-store";
 import { addLocalProject } from "./add-local-project";
 import {
@@ -285,6 +285,7 @@ function ProjectTile({
           type="button"
           data-testid="rail-project"
           data-project-id={id}
+          data-project-name={name}
           data-selected={selected ? "true" : "false"}
           aria-pressed={selected}
           aria-label={lamp === "idle" ? name : `${name}, ${activityText(activity)}`}
@@ -413,6 +414,33 @@ function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<str
   );
 }
 
+/**
+ * From terminal (Claude sessions started outside Aftermath), with how many were found (every
+ * project's). It left the sidebar panel with Sidebar panel v2: the rail holds the global lists.
+ */
+function FromTerminalEntry({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+  const sessions = outsideCount(useOutsideLists(projectIds, true));
+  return (
+    <RailButton
+      testId="open-from-terminal"
+      label={sessions > 0 ? `From terminal, ${sessions}` : "From terminal"}
+      hint={sessions > 0 ? `From terminal · ${sessions} ${sessions === 1 ? "session" : "sessions"}` : "From terminal"}
+      icon="fromTerminal"
+      onClick={openFromTerminal}
+    >
+      {sessions > 0 ? (
+        <span
+          data-testid="from-terminal-count"
+          aria-label={`${sessions} sessions`}
+          className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-2 px-1 text-ui-xs font-semibold text-text tabular-nums ring-2 ring-sidebar"
+        >
+          {sessions}
+        </span>
+      ) : null}
+    </RailButton>
+  );
+}
+
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
@@ -430,7 +458,7 @@ export function Rail() {
     stored,
     shown.map(({ project }) => project.id),
   );
-  // Scheduled is the owner's (its RPCs are owner-only); Machines is this Mac's window only.
+  // Scheduled and From terminal are the owner's (their RPCs are owner-only); Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
   const waiting = useMemo(
     () =>
@@ -508,6 +536,7 @@ export function Rail() {
         <RailButton testId="rail-plugins" label="Plugins" hint="Plugins (coming soon)" icon="plugins" disabled />
         {RULE}
         {hostOwner ? <ScheduledEntry projectIds={projectIds} /> : null}
+        {hostOwner ? <FromTerminalEntry projectIds={projectIds} /> : null}
         {isRemoteWindow() ? null : (
           <RailButton testId="open-machines" label="Machines" icon="computer" onClick={() => openSettingsTab("machines")} />
         )}

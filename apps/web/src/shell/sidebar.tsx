@@ -1016,7 +1016,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         data-testid="sidebar-panel"
         data-view={all ? "all" : "project"}
         aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
-        className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] bg-sidebar ring-1 ring-border ring-inset"
+        className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-sidebar ring-1 ring-border ring-inset"
       >
       {/* UI v2: the project (or All projects), New chat and the project's board on top. */}
       <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">

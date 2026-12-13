@@ -58,7 +58,7 @@ import {
   UI_MS,
 } from "./helpers/phase14";
 import { addProjectRpc, openSettings } from "./helpers/phase9";
-import { send } from "./helpers/project";
+import { send, projectTile } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
 import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
@@ -289,13 +289,13 @@ const windowTitles = (app: ElectronApplication): Promise<string[]> =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()));
 
 const projectNames = async (page: Page): Promise<string[]> =>
-  (await page.getByTestId("project-row").allTextContents()).map((s) => s.trim());
+  page.getByTestId("rail-project").evaluateAll((els) => els.map((el) => el.getAttribute("data-project-name") ?? ""));
 
 /** The remote window is up and online: the chip shows, A's two projects are listed. */
 const expectOnline = async (r: Rig, remote: Page): Promise<void> => {
   await expect(remote.getByTestId("connection-chip")).toHaveText(COPY_CHIP, { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
 };
 
 type Exit = { ok: true; value: unknown } | { ok: false; tag: string };
@@ -550,7 +550,8 @@ test("link-owner-does-everything", async () => {
   await expectOnline(r, remote);
 
   // Chat with an approval, in alpha: the scripted reply streams into B's window.
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await remote.getByTestId("permission-toggle").click();
   await expect(remote.getByTestId("permission-toggle")).toHaveText("Ask");
   await send(remote, "edit-inside");
@@ -668,7 +669,8 @@ test("link-layout-on-client", async () => {
   const { remote } = await connect(r);
   await expectOnline(r, remote);
   // A change to the remote window's dock: alpha's board opens as a tab (a host-side panel no window holds).
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await openBoardViaKey(remote, r.alpha.id);
   await expect(boardTabs(remote)).toHaveCount(1);
   const remoteId = `${REMOTE_LAYOUT_PREFIX}${r.host.hostId}`;
@@ -706,7 +708,7 @@ test("link-version-mismatch", async () => {
   const tags = perConnection.flat();
   expect(tags.length).toBeGreaterThan(0);
   expect([...new Set(tags)]).toEqual(["GetAppInfo"]);
-  await expect(remote.getByTestId("project-row")).toHaveCount(0);
+  await expect(remote.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(remote, t, "b-version-mismatch");
   evidence(t, { clientVersion: TEST_APP_VERSION, rpcConnections: perConnection.length, tagsSeenByA: tags });
 });
@@ -848,7 +850,7 @@ test("link-access-removed-banner", async () => {
   const r = await rig({}, { as: "person" });
   const { remote } = await connect(r);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(1, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
   await localValue(r.a.page, "SetGrants", { accountId: r.accountId, projectIds: [] });
   await expect(remote.getByTestId("access-removed-banner")).toContainText(COPY_REMOVED(r.alpha.name), { timeout: UI_MS });
   await screenshot(remote, t, "b-access-removed");
@@ -1193,7 +1195,8 @@ const dbMaxSeq = (dataDir: string, threadId: string): number => sqlite<{ n: numb
 
 /** A host window: alpha opened, the long scripted run sent; its thread id once it streams. */
 const startLongRun = async (r: Rig, remote: Page): Promise<string> => {
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await send(remote, STREAM_FIXTURE);
   await expect(remote.getByText(STREAM_START).first()).toBeVisible({ timeout: UI_MS });
   const threadId = await remote.getByTestId("chat-panel").first().getAttribute("data-thread-id");
@@ -1378,7 +1381,7 @@ test("remote-port-taken-on-restart", async () => {
     // B finds the new port by Bonjour and comes back without a re-pair.
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: PORT_RECOVER_MS });
     const recoveredMs = Date.now() - movedAt;
-    await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+    await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
     const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
     expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
     expect(sqlite<{ deviceId: string }>(r.b.dataDir, "SELECT device_id AS deviceId FROM paired_hosts WHERE host_id = ?", r.host.hostId)).toEqual(deviceBefore);
@@ -1627,7 +1630,7 @@ test("link-repair-unwedges-window", async () => {
   seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
   resealPairedHost(r.b, r.host.hostId, keys.deviceId, keys.deviceKey);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
   await screenshot(remote, t, "b-online-after-repair");
   evidence(t, { before: "removed", after: "online", sameWindow: true });
 });

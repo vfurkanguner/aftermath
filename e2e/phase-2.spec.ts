@@ -255,7 +255,7 @@ test("add-project", async () => {
   const path = repo();
   await addProject(launched, path);
   const { page } = launched;
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path));
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path));
   await expect(page.getByTestId("draft-thread")).toBeVisible();
   expect(existsSync(join(launched.dataDir, "aftermath.db"))).toBe(true);
   await screenshot(page, "add-project", "added");
@@ -267,7 +267,7 @@ test("add-project-cancel", async () => {
   await page.getByTestId("add-project").click();
   await expect(page.getByTestId("projects-empty")).toBeVisible();
   await expect(page.getByTestId("sidebar-error")).toHaveCount(0);
-  await expect(page.getByTestId("project-row")).toHaveCount(0);
+  await expect(page.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(page, "add-project-cancel", "cancelled");
 });
 
@@ -277,7 +277,7 @@ test("add-project-rejects-non-git", async () => {
   await stubFolderDialog(app, plain);
   await page.getByTestId("add-project").click();
   await expect(page.getByTestId("sidebar-error")).toContainText("Not a git repository");
-  await expect(page.getByTestId("project-row")).toHaveCount(0);
+  await expect(page.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(page, "add-project-rejects-non-git", "rejected");
 });
 
@@ -287,7 +287,7 @@ test("add-project-duplicate", async () => {
   await addProject(launched, path);
   await screenshot(launched.page, "add-project-duplicate", "first");
   await addProject(launched, path);
-  await expect(launched.page.getByTestId("project-row")).toHaveCount(1);
+  await expect(launched.page.getByTestId("rail-project")).toHaveCount(1);
   await expect(launched.page.getByTestId("sidebar-error")).toHaveCount(0);
   await screenshot(launched.page, "add-project-duplicate", "second");
 });
@@ -1290,7 +1290,7 @@ test("resume-after-restart", async () => {
 
   const second = await chat({ dataDir });
   const { page } = second;
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path), { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("thread-row")).toBeVisible();
   await page.getByTestId("thread-row").click();
   await expect(page.getByText("You said: echo first")).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -1601,19 +1601,19 @@ test("add-project-subfolder-resolves-root", async () => {
   await stubFolderDialog(app, sub);
   await page.getByTestId("add-project").click();
   // The project is the repo root, not the picked subfolder.
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path), { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   const viaSub = await rawRpc(page, "AddProject", { path: sub });
   const viaRoot = await rawRpc(page, "AddProject", { path });
   const stored = (r: typeof viaSub) => (r.ok ? (r.value as { id: string; path: string }) : null);
   expect(stored(viaSub)?.path).toBe(realPath(path));
   expect(stored(viaRoot)?.id).toBe(stored(viaSub)?.id);
-  await expect(page.getByTestId("project-row")).toHaveCount(1);
+  await expect(page.getByTestId("rail-project")).toHaveCount(1);
   await screenshot(page, "add-project-subfolder-resolves-root", "root-project");
   evidence("add-project-subfolder-resolves-root", {
     picked: "<repo>/src",
     storedPathIsRepoRoot: stored(viaSub)?.path === realPath(path),
     sameProjectAsRoot: stored(viaRoot)?.id === stored(viaSub)?.id,
-    projectRows: await page.getByTestId("project-row").count(),
+    projectRows: await page.getByTestId("rail-project").count(),
   });
 });
 

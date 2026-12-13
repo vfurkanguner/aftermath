@@ -557,7 +557,7 @@ test("thread-total-in-top-bar", async () => {
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
   await screenshot(page, "thread-total-in-top-bar", "two-turns");
 
-  await page.getByTestId("project-new-chat").first().click();
+  await page.getByTestId("new-chat").click();
   const draft = draftPanels(page).first();
   await expect(draft).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(draft.getByTestId("chat-usage")).toHaveCount(0);
@@ -692,7 +692,7 @@ test("panel-opens-by-shortcut", async () => {
   await screenshot(page, "panel-opens-by-shortcut", "second-press-activates");
 
   // Carry-over (Task 5): ⌘J on the Usage panel opens a terminal on the first project.
-  const firstProjectId = await page.getByTestId("project-row").first().getAttribute("data-project-id");
+  const firstProjectId = await page.getByTestId("rail-project").first().getAttribute("data-project-id");
   const termTabs = page.locator('[data-testid="dock-tab"][data-kind="terminal"]');
   await press(page, "Meta+KeyJ");
   await expect(termTabs).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
@@ -872,8 +872,6 @@ test("rate-limit-status", async () => {
   };
   await checkRows(page);
   await expect(page.getByText(NO_LIMITS_NOTE)).toHaveCount(0);
-  // The sidebar's chip: the weekly window, the least left.
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("Weekly 19% left");
   await screenshot(page, "rate-limit-status", "rows");
   const stored = rateLimitRows(dataDir);
 
@@ -893,11 +891,10 @@ test("rate-limit-status", async () => {
   await openUsageFromSidebar(fresh.page);
   await expect(fresh.page.getByText(NO_LIMITS_NOTE)).toBeVisible();
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
-  // UI 3: the "Plan left" section stays, its card in the no-data state; the chip reads "—"
-  // (the selected account has no data yet), never another account's numbers.
+  // UI 3: the "Plan left" section stays, its card in the no-data state; the sidebar's 5-hour bar
+  // reads "—" (the selected account has no data yet), never another account's numbers.
   await expect(fresh.page.getByTestId("usage-plan-empty")).toBeVisible();
-  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveText("—");
-  await expect(fresh.page.getByTestId("usage-plan-chip")).toHaveAttribute("data-has-data", "false");
+  await expect(fresh.page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await screenshot(fresh.page, "rate-limit-status", "fresh-data-dir");
 
   evidence("rate-limit-status", {

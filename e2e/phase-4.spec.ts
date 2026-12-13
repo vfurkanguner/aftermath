@@ -652,7 +652,7 @@ test("sidebar-opens-and-focuses", async () => {
   steps.afterClickA = await counts(page);
   await screenshot(page, "sidebar-opens-and-focuses", "a-focused");
 
-  const projectRow = page.getByTestId("project-new-chat");
+  const projectRow = page.getByTestId("new-chat");
   await projectRow.click();
   await expect(page.getByTestId("dock-tab")).toHaveCount(3);
   await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
@@ -668,21 +668,13 @@ test("sidebar-opens-and-focuses", async () => {
 test("sidebar-project-accordion-and-new-chat", async () => {
   const { page } = await chatWithProject();
   const a = (await echoThread(page, "echo a")).threadId;
-  const row = page.getByTestId("project-row");
-  // Open by default: the project's chats are listed under it.
-  await expect(row).toHaveAttribute("aria-expanded", "true");
+  // Sidebar panel v2: Recent is one flat list of chats, no foldable project rows.
+  await expect(page.getByTestId("project-row")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-recent")).toBeVisible();
   await expect(rowOf(page, a)).toBeVisible();
   await screenshot(page, "sidebar-project-accordion-and-new-chat", "open");
-  // The row folds the chats away, and unfolds them again.
-  await row.click();
-  await expect(row).toHaveAttribute("aria-expanded", "false");
-  await expect(rowOf(page, a)).toBeHidden();
-  expect(await tabCount(page), "folding opens nothing").toBe(1);
-  await screenshot(page, "sidebar-project-accordion-and-new-chat", "folded");
-  await row.click();
-  await expect(rowOf(page, a)).toBeVisible();
-  // + beside the project opens a new chat in it, its composer focused.
-  await page.getByTestId("project-new-chat").click();
+  // New chat opens a new chat in the project, its composer focused.
+  await page.getByTestId("new-chat").click();
   await expect(page.getByTestId("dock-tab")).toHaveCount(2);
   await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
   await expect(page.locator('[data-testid="chat-panel"][data-panel-kind="draft"] [data-testid="composer-input"]')).toBeFocused();
@@ -697,7 +689,7 @@ test("untouched-new-chat-is-reused", async () => {
   const firstDraft = await drafts.getAttribute("data-panel-id");
   // Nothing written in it: another new chat (sidebar, project +, split) brings the same one back.
   await page.getByTestId("new-chat").click();
-  await page.getByTestId("project-new-chat").click();
+  await page.getByTestId("new-chat").click();
   await expect(page.getByTestId("dock-tab")).toHaveCount(2);
   await expect(drafts).toHaveAttribute("data-panel-id", firstDraft!);
   // The reused draft takes focus, as a new one would.
@@ -1528,7 +1520,7 @@ test("layout-corrupt-falls-back", async () => {
 
   writeLayoutBody(dataDir, '{"version":99,"dockview":{}}');
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(UNREADABLE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(third.page.getByTestId("empty-thread")).toBeVisible();
   await expect(third.page.getByTestId("dock-group")).toHaveCount(0);
@@ -1561,7 +1553,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
   expect(broken.version).toBe(UNDECODABLE_VERSION);
 
   const second = await chatWithRendererLog(dataDir);
-  await expect(second.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(second.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => second.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(second.page.getByTestId("dock-group")).toHaveCount(0);
   await screenshot(second.page, "layout-read-failure-keeps-saved-layout", "read-failed");
@@ -1576,7 +1568,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
 
   // Positive control: once the owner changes the layout, saving works again.
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   expect(layoutRow(dataDir)).toEqual(broken);
   await third.page.getByTestId("new-chat").click();

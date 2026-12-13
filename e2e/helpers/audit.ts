@@ -107,10 +107,11 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   const { page, seed } = ctx;
   const board = readyBoard(page, seed.boardProjectId);
   if ((await board.count()) > 0 && (await board.isVisible())) return board;
-  // The project's own "Open board" button, by its click handler: after the terminal screen the
-  // pointer click on the sidebar's + timed out at every viewport (seen 2026-12-07, `reach-failed
-  // board-busy`), and the screen under test is the board, not the button that opens it.
-  await page.locator(`[data-testid="project-board"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
+  // The project's rail tile, then the panel's Board button, by their click handlers: after the
+  // terminal screen the pointer click on the sidebar timed out at every viewport (seen 2026-12-07,
+  // `reach-failed board-busy`), and the screen under test is the board, not the buttons to it.
+  await page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
+  await page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;
 }

@@ -635,7 +635,7 @@ test("access-add-project-host-picker", async () => {
   const bWorkspace = ok<WorkspaceView>(await b.call("WatchWorkspace", {}), "B workspace");
   expect(projectIdsOf(bWorkspace)).toContain(added.id);
   // A shows it too.
-  await expect(r.a.page.getByTestId("project-row")).toHaveCount(3, { timeout: UI_MS });
+  await expect(r.a.page.getByTestId("rail-project")).toHaveCount(3, { timeout: UI_MS });
   // C may not browse or add.
   const cList = expectNotFound(await c.call("ListHostDirectory", {}), "C ListHostDirectory");
   const cAdd = expectNotFound(await c.call("AddProject", { path: realpathSync(newRepo) }), "C AddProject");

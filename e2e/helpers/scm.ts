@@ -6,12 +6,22 @@ import { readyBoard } from "./board";
  * a helper most specs import makes the board run the whole suite.
  */
 
-/** The sidebar's git line under a project's row (branch, ↑↓, dirty dot). */
+/**
+ * Narrows the sidebar panel to `projectId` (its rail tile): the panel's header, with its git line,
+ * shows in a project's view only (Sidebar panel v2).
+ */
+export async function showProjectInSidebar(page: Page, projectId: string, timeout = 20_000): Promise<void> {
+  await page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`).click({ timeout });
+  await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`)).toBeVisible({ timeout });
+}
+
+/** The sidebar panel header's git line ("main ↑1 · uncommitted"), in the project's view. */
 export const projectGitLine = (page: Page, projectId: string): Locator =>
   page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
 
-/** Opens (or brings back) the project's Source Control panel from the sidebar's git line; waits for its status. */
+/** Opens (or brings back) the project's Source Control panel from the sidebar header's git line; waits for its status. */
 export async function openScmFromSidebar(page: Page, projectId: string, timeout = 20_000): Promise<Locator> {
+  await showProjectInSidebar(page, projectId, timeout);
   await projectGitLine(page, projectId).click({ timeout });
   const panel = page.locator(`[data-testid="scm-panel"][data-project-id="${projectId}"]`);
   await expect(panel).toHaveAttribute("data-state", "ok", { timeout });

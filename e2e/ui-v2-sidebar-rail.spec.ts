@@ -112,12 +112,13 @@ test("rail-v2-layout", async () => {
   // A project tile narrows the panel to that project; All brings every project back.
   const comet = seed.projectIds.comet!;
   await rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
-  await expect(page.getByTestId("project-group")).toHaveCount(1, { timeout: UI_MS });
-  await expect(page.getByTestId("project-group")).toHaveAttribute("data-project-id", comet);
+  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", comet);
   await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, "rail-v2-layout", "one-project");
   await rail.getByTestId("rail-all").click();
-  await expect(page.getByTestId("project-group")).toHaveCount(projects.length, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-all-count")).toHaveText(new RegExp(`^${projects.length} projects?( ·|$)`));
   evidence("rail-v2-layout", { projects: projects.length, order: order.length });
 });
 
