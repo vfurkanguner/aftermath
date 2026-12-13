@@ -88,8 +88,12 @@ test("docs-panel-read-search-edit-new", async () => {
   await panel.getByTestId("docs-edit").click();
   await panel.getByTestId("docs-editor").fill("# Board server\n\nEdited from Docs.\n");
   await panel.getByTestId("docs-save").click();
-  await expect(doc.getByText("Edited from Docs.")).toBeVisible({ timeout: UI_MS });
-  expect(readFileSync(join(repo, "docs", "architecture", "board-server.md"), "utf8")).toBe("# Board server\n\nEdited from Docs.\n");
+  // The textarea mirrors its value as text: wait for it to close before reading the rendered page.
+  await expect(panel.getByTestId("docs-editor")).toHaveCount(0, { timeout: UI_MS });
+  await expect(doc.getByText("Edited from Docs.")).toBeVisible();
+  await expect
+    .poll(() => readFileSync(join(repo, "docs", "architecture", "board-server.md"), "utf8"), { timeout: UI_MS })
+    .toBe("# Board server\n\nEdited from Docs.\n");
 
   // + makes docs/untitled.md and opens it to edit.
   await panel.getByTestId("docs-new-page").click();
