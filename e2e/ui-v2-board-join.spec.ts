@@ -13,7 +13,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { card, createCard, openBoardViaKey, readyBoard, workspace } from "./helpers/board";
+import { card, column, createCard, openBoardViaKey, readyBoard, workspace } from "./helpers/board";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, relaunchInstance, UI_MS } from "./helpers/phase14";
@@ -85,7 +85,16 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   await banner(a).getByTestId("board-join-keep-local").click();
   await expect(banner(a)).toHaveAttribute("data-board-id", LAB.boardId, { timeout: UI_MS });
   await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a board for this repo");
+
+  // Still kept local after a relaunch: Lab's board is offered, never Acme's again.
+  a = await relaunchInstance(a);
+  instances = [a];
+  await ensureBoard(a, projectId);
+  await expect(card(a.page, "Local card one")).toBeVisible({ timeout: UI_MS });
+  await expect(banner(a)).toHaveAttribute("data-board-id", LAB.boardId, { timeout: UI_MS });
+  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a board for this repo");
   await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · 1 person · Your 1 local card comes along");
+  await expect(banner(a).getByTestId("board-join-faces").locator('[data-slot="avatar"]')).toHaveCount(1);
   await banner(a).getByTestId("board-join-keep-local").click();
   await expect(banner(a)).toHaveCount(0, { timeout: UI_MS });
   expect((await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId })).offer).toBeNull();
@@ -107,12 +116,19 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   await ensureBoard(a, projectId);
   await expect(banner(a)).toHaveAttribute("data-board-id", NEW.boardId, { timeout: UI_MS });
   await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme Labs shares a board for this repo");
+  // A second local card: the count follows the board.
+  await createCard(a.page, "backlog", "Local card two");
+  await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · Your 2 local cards come along", { timeout: UI_MS });
   await banner(a).getByTestId("board-join-join").click();
   await expect(banner(a)).toHaveCount(0, { timeout: UI_MS });
   await expect(a.page.getByText("Joined Acme Labs's board")).toBeVisible({ timeout: UI_MS });
 
-  // The local cards came along: the card is still on the board.
+  // The local cards came along: both are still on the board, in Backlog.
   await expect(card(a.page, "Local card one")).toBeVisible();
+  await expect(card(a.page, "Local card two")).toBeVisible();
+  for (const title of ["Local card one", "Local card two"]) {
+    await expect(column(a.page, "backlog").locator('[data-testid="card-title"]').getByText(title, { exact: true })).toBeVisible();
+  }
   const joined = await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId });
   expect(joined.mode).toBe("shared");
   expect(joined.board?.boardId).toBe(NEW.boardId);
@@ -124,6 +140,7 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   instances = [a];
   await ensureBoard(a, projectId);
   await expect(card(a.page, "Local card one")).toBeVisible({ timeout: UI_MS });
+  await expect(card(a.page, "Local card two")).toBeVisible();
   await expect.poll(async () => (await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId })).mode, { timeout: UI_MS }).toBe("shared");
   await expect(banner(a)).toHaveCount(0);
 });
