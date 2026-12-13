@@ -167,7 +167,28 @@ export interface SuitePlan {
   readonly suiteTests: number | null;
   /** Time to reserve after the tests (a whole-suite run's main check), ms. */
   readonly reserveMs: number;
+  /**
+   * 2026-12-13: why it takes the whole-suite slot, each naming the changed file that triggered it
+   * (absent: not said). The card's activity shows them.
+   */
+  readonly reasons?: ReadonlyArray<string>;
 }
+
+/** At most this many plan reasons are kept, each cut to `PLAN_REASON_MAX` characters. */
+const PLAN_REASONS_MAX = 6;
+const PLAN_REASON_MAX = 400;
+
+/**
+ * The card's activity line for a whole-suite plan: why it takes the whole-suite slot (the suite's
+ * reasons), or null for an affected-tests plan.
+ */
+export const wholeSuitePlanLine = (plan: SuitePlan): string | null => {
+  if (!plan.wholeSuite) return null;
+  const reasons = plan.reasons ?? [];
+  return reasons.length === 0
+    ? "Test (e2e): takes the whole-suite slot (the suite gave no reason)"
+    : `Test (e2e): takes the whole-suite slot: ${reasons.join("; ")}`;
+};
 
 /** The board's go (`<output>/board-go.json`): the slot, the workers, and the run's own time limit. */
 export interface SuiteGrant {
@@ -201,11 +222,19 @@ export const parsePlan = (text: string): SuitePlan => {
     // Unreadable: the defaults.
   }
   const reserve = doc["reserveMs"];
+  const rawReasons = doc["reasons"];
+  const reasons = Array.isArray(rawReasons)
+    ? rawReasons
+        .filter((r): r is string => typeof r === "string" && r.trim() !== "")
+        .slice(0, PLAN_REASONS_MAX)
+        .map((r) => (r.length > PLAN_REASON_MAX ? `${r.slice(0, PLAN_REASON_MAX - 1)}…` : r))
+    : [];
   return {
     wholeSuite: doc["wholeSuite"] === true,
     tests: countOrNull(doc["tests"]),
     suiteTests: countOrNull(doc["suiteTests"]),
     reserveMs: typeof reserve === "number" && Number.isFinite(reserve) && reserve > 0 ? Math.round(reserve) : 0,
+    ...(reasons.length > 0 ? { reasons } : {}),
   };
 };
 
