@@ -133,6 +133,12 @@ export const releaseStep = (
   return { counts, released };
 };
 
+/** The list less the tests a card's `flaky-fix:` keys name: that fix card's runs count its test. */
+export const withoutFixedBy = <R extends { readonly name: string }>(rows: ReadonlyArray<R>, followUpKeys: ReadonlyArray<string>): ReadonlyArray<R> => {
+  const fixing = new Set(followUpKeys.filter((k) => k.startsWith(FIX_KEY_PREFIX)).map((k) => k.slice(FIX_KEY_PREFIX.length)));
+  return fixing.size === 0 ? rows : rows.filter((r) => !fixing.has(r.name));
+};
+
 /** What a suite is told (`E2E_QUARANTINE_AUTO`): the list as scripts/board-e2e reads it. */
 export const autoQuarantineJson = (rows: ReadonlyArray<QuarantineRow>): string =>
   JSON.stringify(
@@ -156,6 +162,7 @@ export const fixCardDescription = (c: QuarantineCandidate): string => {
     `Runs that showed it: ${c.runIds.length === 0 ? "(none recorded)" : c.runIds.join(", ")}.`,
     "Make it pass the first time: find the race, the timing or the shared state it depends on, and fix that. Never skip the test, add retries, or raise a timeout to hide it.",
     `Run only the affected tests: this test${s === null ? "" : ` (\`e2e/${s.spec}\`, \`--grep "${s.title}"\`)`} and those your change selects. Never ask for the whole suite. Repeat it to show it is stable ("run it 5×").`,
+    "In this card's own test runs the test is not quarantined: it counts, so it must pass for the card to reach Done.",
     "It leaves quarantine by itself once it passed on main enough times in a row (the project's test settings).",
   ].join("\n\n");
   return Buffer.byteLength(text, "utf8") <= CARD_DESCRIPTION_MAX_BYTES ? text : clip(text, CARD_DESCRIPTION_MAX_BYTES / 4);
@@ -170,9 +177,52 @@ export interface FixCardTemplate {
 }
 
 /**
+ * The test's fix card: none is opened while a card for that test is still open (any column but
+ * Done: a cancelled one is the owner's call; it is told instead). Returns the card opened, else null.
+ * `cards`: the project's cards, kept up to date across calls.
+ */
+const ensureFixCard = (
+  projectId: string,
+  c: QuarantineCandidate,
+  template: FixCardTemplate,
+  cards: { list: ReadonlyArray<Cards.CardRow> | null },
+  line: string,
+) =>
+  Effect.gen(function* () {
+    cards.list ??= yield* Cards.listByProject(projectId);
+    const open = cards.list.find((k) => k.column !== "done" && k.followUpKeys.includes(fixKey(c.name)));
+    if (open !== undefined) {
+      yield* CardActivity.add(open.id, line);
+      return null;
+    }
+    if ((yield* Cards.countByProject(projectId)) >= BOARD_CARDS_MAX) return null;
+    const ranks = yield* Cards.neighbours(projectId, "todo");
+    const card = yield* Cards.insert({
+      id: randomUUID(),
+      projectId,
+      column: "todo",
+      rank: rankAt(ranks, ranks.length),
+      title: fixCardTitle(c.name),
+      description: fixCardDescription(c),
+      agent: template.agent,
+      model: template.model,
+      permissionMode: template.permissionMode,
+      accountId: template.accountId,
+      ...(template.createdByTask === undefined ? {} : { createdByTask: template.createdByTask }),
+      followUpKeys: [fixKey(c.name)],
+      priority: "low",
+      cardType: "bug",
+    }).pipe(Effect.option);
+    if (Option.isNone(card)) return null;
+    cards.list = [...cards.list, card.value];
+    yield* CardActivity.add(card.value.id, FIX_CARD_OPENED_LINE);
+    yield* CardActivity.add(card.value.id, line);
+    return card.value.id;
+  });
+
+/**
  * Quarantines the candidates the project has not quarantined yet, and opens each one's fix card in
- * To do, unless a card for that test is still open (any column but Done: a cancelled one is the
- * owner's call). Returns the newly quarantined names and the cards opened.
+ * To do (`ensureFixCard`). Returns the newly quarantined names and the cards opened.
  */
 export const quarantineWrite = (
   projectId: string,
@@ -183,8 +233,7 @@ export const quarantineWrite = (
   Effect.gen(function* () {
     const quarantined: string[] = [];
     const opened: string[] = [];
-    if (candidates.length === 0) return { quarantined, opened };
-    let cards: ReadonlyArray<Cards.CardRow> | null = null;
+    const cards = { list: null as ReadonlyArray<Cards.CardRow> | null };
     for (const c of candidates) {
       const added = yield* TestQuarantine.add({
         projectId,
@@ -196,42 +245,19 @@ export const quarantineWrite = (
       });
       if (!added) continue;
       quarantined.push(c.name);
-      cards ??= yield* Cards.listByProject(projectId);
-      const open = cards.find((k) => k.column !== "done" && k.followUpKeys.includes(fixKey(c.name)));
-      if (open !== undefined) {
-        yield* CardActivity.add(open.id, quarantinedLine(c.name, c.reason));
-        continue;
-      }
-      if ((yield* Cards.countByProject(projectId)) >= BOARD_CARDS_MAX) continue;
-      const ranks = yield* Cards.neighbours(projectId, "todo");
-      const card = yield* Cards.insert({
-        id: randomUUID(),
-        projectId,
-        column: "todo",
-        rank: rankAt(ranks, ranks.length),
-        title: fixCardTitle(c.name),
-        description: fixCardDescription(c),
-        agent: template.agent,
-        model: template.model,
-        permissionMode: template.permissionMode,
-        accountId: template.accountId,
-        ...(template.createdByTask === undefined ? {} : { createdByTask: template.createdByTask }),
-        followUpKeys: [fixKey(c.name)],
-        priority: "low",
-        cardType: "bug",
-      }).pipe(Effect.option);
-      if (Option.isNone(card)) continue;
-      cards = [...cards, card.value];
-      yield* CardActivity.add(card.value.id, FIX_CARD_OPENED_LINE);
-      yield* CardActivity.add(card.value.id, quarantinedLine(c.name, c.reason));
-      opened.push(card.value.id);
+      const id = yield* ensureFixCard(projectId, c, template, cards, quarantinedLine(c.name, c.reason));
+      if (id !== null) opened.push(id);
     }
     return { quarantined, opened };
   });
 
+export const STILL_FAILING_REASON = "still fails on main while quarantined, and no fix card is open";
+export const stillFailingLine = (name: string, runId: string): string => `Still failing on main (run ${runId}): ${name}`;
+
 /**
- * After a run on main (the nightly): its flaky tests are quarantined (with their fix cards), and
- * each quarantined test it ran counts toward its release (`releaseStep`).
+ * After a run on main (the nightly): its flaky tests are quarantined (with their fix cards), each
+ * quarantined test it ran counts toward its release (`releaseStep`), and one that still failed there
+ * keeps an open fix card.
  */
 export const mainQuarantineWrite = (p: {
   readonly projectId: string;
@@ -253,5 +279,21 @@ export const mainQuarantineWrite = (p: {
     for (const c of step.counts) yield* TestQuarantine.setCleanOnMain(p.projectId, c.name, c.clean);
     for (const name of step.released) yield* TestQuarantine.remove(p.projectId, name);
     const written = yield* quarantineWrite(p.projectId, mainCandidates(p.flaky, p.runId), p.template, p.now);
-    return { ...written, released: step.released };
+    // Review 2026-12-13: a quarantined test that still fails (or flakes) on main keeps an owner. Its
+    // fix card, if open, is told; if the last one is Done (or none is left), a new one is opened.
+    const cards = { list: null as ReadonlyArray<Cards.CardRow> | null };
+    const opened = [...written.opened];
+    for (const r of rows) {
+      const status = statusOf.get(r.name);
+      if (status !== "failed" && status !== "flaky") continue;
+      const id = yield* ensureFixCard(
+        p.projectId,
+        { name: r.name, reason: `${r.reason}; ${STILL_FAILING_REASON}`, source: r.source, runIds: [...r.runIds, p.runId].slice(-RUN_IDS_MAX) },
+        p.template,
+        cards,
+        stillFailingLine(r.name, p.runId),
+      );
+      if (id !== null) opened.push(id);
+    }
+    return { ...written, opened, released: step.released };
   });

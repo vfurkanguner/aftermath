@@ -1739,15 +1739,16 @@ export const boardServiceLayer = (
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
-        for (const [prefix, value] of fields) {
-          if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
-        }
+        // Checked with the others, before anything is written (review 2026-12-13: no half-applied update).
         const release = p.quarantineReleaseAfter;
         if (
           release !== undefined &&
           (!Number.isInteger(release) || release < QUARANTINE_RELEASE_AFTER_MIN || release > QUARANTINE_RELEASE_AFTER_MAX)
         ) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
+        for (const [prefix, value] of fields) {
+          if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
         if (release !== undefined)

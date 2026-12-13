@@ -25,6 +25,9 @@ import {
   quarantineName,
   releaseStep,
   splitName,
+  STILL_FAILING_REASON,
+  stillFailingLine,
+  withoutFixedBy,
 } from "./flaky-quarantine.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { runSuite } from "./test-run.js";
@@ -103,6 +106,13 @@ describe("the rules", () => {
       released: ["a"],
     });
     expect(releaseStep([{ name: "a", cleanOnMain: 0 }], new Map([["a", "passed"]] as const), 1).released).toEqual(["a"]);
+  });
+
+  test("a fix card's own runs count its test: the list less the tests its flaky-fix keys name", () => {
+    const rows = [{ name: Q_WOBBLY }, { name: "phase-6.spec.ts › x" }];
+    expect(withoutFixedBy(rows, [fixKey(Q_WOBBLY)])).toEqual([{ name: "phase-6.spec.ts › x" }]);
+    expect(withoutFixedBy(rows, ["flaky:other"])).toEqual(rows);
+    expect(fixCardDescription({ name: Q_WOBBLY, reason: MAIN_REASON, source: "main", runIds: [] })).toContain("this card's own test runs the test is not quarantined");
   });
 
   test("the suite's list: spec, title, reason, date, run ids", () => {
@@ -216,6 +226,27 @@ describe("quarantine and fix cards", () => {
     );
   });
 
+  test("still failing on main after its fix card was done: a new fix card; while one is open, it is only told", async () => {
+    await boot(
+      Effect.gen(function* () {
+        const first = yield* mainQuarantineWrite({ projectId, runId: "n1", flaky: [{ name: WOBBLY }], quarantine: [], releaseAfter: 5, template });
+        const failedNight = (runId: string) =>
+          mainQuarantineWrite({ projectId, runId, flaky: [], quarantine: [{ name: Q_WOBBLY, reason: MAIN_REASON, status: "failed" }], releaseAfter: 5, template });
+        // Open fix card: no second card, a line on the open one.
+        expect((yield* failedNight("n2")).opened).toEqual([]);
+        expect((yield* CardActivity.list(first.opened[0] ?? "", 10)).map((a) => a.text)).toContain(stillFailingLine(Q_WOBBLY, "n2"));
+        // Its card went Done, yet main still fails it: a new owner.
+        yield* Cards.move(first.opened[0] ?? "", "done", "a0");
+        const again = yield* failedNight("n3");
+        expect(again.opened).toHaveLength(1);
+        const cards = yield* fixCards();
+        expect(cards).toHaveLength(2);
+        expect(cards.find((c) => c.id === again.opened[0])?.description).toContain(STILL_FAILING_REASON);
+        expect(yield* TestQuarantine.list(projectId)).toHaveLength(1);
+      }),
+    );
+  });
+
   test("a done fix card does not stop a new one when the test is quarantined again", async () => {
     await boot(
       Effect.gen(function* () {
@@ -233,7 +264,60 @@ describe("quarantine and fix cards", () => {
 
 // ---------------------------------------------------------------- the report
 
+/** Runs a fake suite that writes `doc` as its report and exits 0. */
+const suiteWith = async (doc: unknown) => {
+  const root = runs.root("quarantine-report-");
+  const worktree = join(root, "wt");
+  mkdirSync(worktree, { recursive: true });
+  const script = join(root, "suite.cjs");
+  writeFileSync(
+    script,
+    `${runs.guard()}
+const fs = require("node:fs"); const path = require("node:path");
+const out = process.argv[process.argv.indexOf("--output") + 1];
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(doc))});
+process.exit(0);`,
+  );
+  return runs.run(
+    runSuite({
+      cwd: worktree,
+      command: `'${process.execPath}' '${script}'`,
+      outputRel: ".aftermath/e2e/run",
+      reportDir: join(root, "kept"),
+      timeoutMs: 30_000,
+      app: null,
+      sandbox: null,
+    }),
+  );
+};
+
 describe("the report", () => {
+  test("a run whose every selected test is quarantined (a fix card's own run) has a result, not 'no tests'", async () => {
+    const quarantinedOnly = (status: "passed" | "failed") => ({
+      schemaVersion: "report-1",
+      quarantine: [{ name: Q_WOBBLY, reason: MAIN_REASON, source: "auto", status }],
+      run: {
+        durationMs: 1,
+        results: [{ titlePath: ["drag", "drops the card"], file: "phase-5-review.spec.ts", status, selected: false, quarantined: true }],
+        summary: { selected: 0, passed: 0, failed: 0, flaky: 0 },
+      },
+    });
+    for (const status of ["passed", "failed"] as const) {
+      const outcome = await suiteWith(quarantinedOnly(status));
+      expect(outcome.kind).toBe("passed");
+      if (outcome.kind === "error") return;
+      expect(outcome.report.quarantine?.map((q) => q.status)).toEqual([status]);
+    }
+    // Nothing ran at all (the quarantined test was not run either): still "no tests".
+    const none = await suiteWith({
+      schemaVersion: "report-1",
+      quarantine: [{ name: Q_WOBBLY, reason: MAIN_REASON, status: "not-run" }],
+      run: { durationMs: 1, results: [], summary: { selected: 0, passed: 0, failed: 0, flaky: 0 } },
+    });
+    expect(none.kind).toBe("error");
+  });
+
   test("the run's quarantine list, with reasons and how each did, is kept in the report; a quarantined failure is not a failure", async () => {
     const root = runs.root("quarantine-report-");
     const worktree = join(root, "wt");

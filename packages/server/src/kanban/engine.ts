@@ -374,7 +374,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { autoQuarantineJson, mainQuarantineWrite } from "./flaky-quarantine.js";
+import { autoQuarantineJson, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedWrite } from "./main-red.js";
@@ -3208,7 +3208,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
                 ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
                 // Automatic quarantine (2026-12-13): the board's quarantine list.
-                ...(yield* quarantineEnv(run.projectId)),
+                ...(yield* quarantineEnv(run.projectId, run.cardId)),
               },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
@@ -6290,10 +6290,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Automatic quarantine (owner 2026-12-13): the project's quarantined tests, told to its suite
      * (`E2E_QUARANTINE_AUTO_ENV`): they run, reported apart, and never block. None: nothing.
      */
-    const quarantineEnv = (projectId: string): Effect.Effect<Readonly<Record<string, string>>> =>
-      TestQuarantine.list(projectId).pipe(
+    const quarantineEnv = (projectId: string, cardId?: string): Effect.Effect<Readonly<Record<string, string>>> =>
+      Effect.gen(function* () {
+        const rows = yield* TestQuarantine.list(projectId);
+        // A "Flaky: …" fix card's own runs leave its test out (review 2026-12-13): there the test
+        // counts, so a test still failing blocks the card meant to fix it.
+        const card = cardId === undefined ? null : Option.getOrNull(yield* Cards.get(cardId));
+        const list = card === null ? rows : withoutFixedBy(rows, card.followUpKeys);
+        const env: Readonly<Record<string, string>> = list.length === 0 ? {} : { [E2E_QUARANTINE_AUTO_ENV]: autoQuarantineJson(list) };
+        return env;
+      }).pipe(
         withDb,
-        Effect.map((rows): Readonly<Record<string, string>> => (rows.length === 0 ? {} : { [E2E_QUARANTINE_AUTO_ENV]: autoQuarantineJson(rows) })),
         Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
       );
 
@@ -6500,7 +6507,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               baseMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
               outputRel: `${SUITE_OUTPUT_DIR}/${id}`,
               reportDir,
-              extraEnv: yield* quarantineEnv(run.projectId),
+              extraEnv: yield* quarantineEnv(run.projectId, run.cardId),
               onWaiting: () => Effect.void,
             }),
           );

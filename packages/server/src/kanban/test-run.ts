@@ -1204,7 +1204,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
-        if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
+        // A run whose every selected test is quarantined (a "Flaky: …" fix card's own run, say) ran
+        // tests all the same: reported apart, never counted, but not "no tests" (review 2026-12-13).
+        const quarantinedRan = reportQuarantine(doc.value).some((q) => q.status !== "not-run");
+        if (!failing && doc.value.run.summary.selected === 0 && !quarantinedRan) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
         const passedAll = reportPassedAll(doc.value);
