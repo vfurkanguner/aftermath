@@ -195,14 +195,9 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
-  /* Board sources (UI v2): Aftermath's mark is the app icon (white on near-black in every theme);
-     Jira and Linear in their brand colours on a soft tint of them. */
-  --brand-aftermath: #ffffff;
-  --brand-aftermath-bg: #141414;
+  /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
-  --brand-jira-bg: color-mix(in srgb, var(--brand-jira) 16%, transparent);
   --brand-linear: #5e6ad2;
-  --brand-linear-bg: color-mix(in srgb, var(--brand-linear) 16%, transparent);
   /* UI v2: the sidebar's New chat, Vercel blue in every theme, white text (4.6:1). */
   --new-chat: #0070f3;
   --new-chat-hover: #0761d1;
@@ -561,12 +556,8 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
-  --color-brand-aftermath: var(--brand-aftermath);
-  --color-brand-aftermath-bg: var(--brand-aftermath-bg);
   --color-brand-jira: var(--brand-jira);
-  --color-brand-jira-bg: var(--brand-jira-bg);
   --color-brand-linear: var(--brand-linear);
-  --color-brand-linear-bg: var(--brand-linear-bg);
   --color-new-chat: var(--new-chat);
   --color-new-chat-hover: var(--new-chat-hover);
   --color-new-chat-fg: var(--new-chat-fg);

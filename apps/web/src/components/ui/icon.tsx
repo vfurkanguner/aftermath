@@ -35,6 +35,7 @@ import { CellSignalLowIcon } from "@phosphor-icons/react/CellSignalLow";
 import { CellSignalMediumIcon } from "@phosphor-icons/react/CellSignalMedium";
 import { CellSignalNoneIcon } from "@phosphor-icons/react/CellSignalNone";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
+import { CaretUpDownIcon } from "@phosphor-icons/react/CaretUpDown";
 import { CaretLeftIcon } from "@phosphor-icons/react/CaretLeft";
 import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
 import { CaretUpIcon } from "@phosphor-icons/react/CaretUp";
@@ -281,6 +282,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   clock: ClockIcon,
 
   chevronDown: CaretDownIcon,
+  chevronUpDown: CaretUpDownIcon,
   chevronUp: CaretUpIcon,
   chevronLeft: CaretLeftIcon,
   chevronRight: CaretRightIcon,

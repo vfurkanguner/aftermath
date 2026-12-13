@@ -1,6 +1,6 @@
 import type { Thread } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { fiveHourText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
+import { fiveHourText, headerGitText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
 
 const thread = (over: Partial<Thread> = {}): Thread =>
   ({
@@ -58,6 +58,13 @@ test("runningChats holds running and waiting chats across projects, waiting firs
   ];
   expect(runningChats(projects).map((t) => t.id)).toEqual(["waits", "run-new", "run-old"]);
   expect(runningChats([])).toEqual([]);
+});
+
+test("headerGitText reads branch, ahead/behind arrows and whether the checkout is clean", () => {
+  expect(headerGitText({ branch: "main", ahead: 2, behind: 0, dirty: 3 })).toBe("main ↑2 · uncommitted");
+  expect(headerGitText({ branch: "main", ahead: 0, behind: 1, dirty: 0 })).toBe("main ↓1 · clean");
+  expect(headerGitText({ branch: "dev", ahead: 1, behind: 4, dirty: 0 })).toBe("dev ↑1 ↓4 · clean");
+  expect(headerGitText(null)).toBeNull();
 });
 
 test("fiveHourText shows the share used, or a dash before any reading", () => {

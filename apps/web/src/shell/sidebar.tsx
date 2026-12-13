@@ -1115,7 +1115,6 @@ function AddProjectButton() {
  * build has none yet (Goal 5), so every board is local and the header shows no avatars.
  */
 const NO_MEMBERS: ReadonlyArray<BoardMember> = [];
-const NO_THREADS: ReadonlyArray<Thread> = [];
 
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
@@ -1160,10 +1159,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
       {/* UI v2: the project, New chat and its board on top. */}
-      <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2 px-2 pt-1">
-        <ProjectHeader project={current?.project} members={NO_MEMBERS}>
-          {current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
-        </ProjectHeader>
+      <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-2">
+        <ProjectHeader
+          project={current?.project}
+          members={NO_MEMBERS}
+          wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
+        />
         <NewChatButton
           onClick={() => newChat(false)}
           menu={
@@ -1184,9 +1185,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </DropdownMenu>
           }
         />
-        <BoardButton project={current?.project} threads={current?.threads ?? NO_THREADS} />
+        {current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
       </div>
-      <div className="no-drag mt-2 flex flex-col gap-0.5 px-2">
+      <div className="no-drag mt-3 flex flex-col gap-0.5 px-2">
         <Button
           data-testid="open-spotlight"
           onClick={() => openSpotlight()}
@@ -1231,7 +1232,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : (
           <ThreadListScroller>
-            <RunningList projects={projects} activeThreadId={dock.activeThreadId} />
+            <RunningList
+              projects={projects}
+              activeThreadId={dock.activeThreadId}
+              time={(iso) => <RowTime iso={iso} className="pt-px" />}
+            />
             <PanelSection title="Recent" testId="sidebar-recent">
               <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
               <AddProjectButton />
@@ -1368,10 +1373,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       </div>
 
       {/* UI v2: the 5-hour bar, then the account with Pull requests and Docs beside it. */}
-      <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-1 border-t border-border p-2">
+      <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-3 border-t border-border p-3">
         <UsageBar />
         <div className="flex items-center gap-0.5">
           <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
+          <span className="flex-1" />
           <FooterIcons project={current?.project} />
           <KeepAwakeMark />
         </div>

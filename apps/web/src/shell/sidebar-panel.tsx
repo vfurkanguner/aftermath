@@ -2,14 +2,22 @@ import { type Account, type Project, type Thread, accountLabel } from "@aftermat
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
-import { Meter } from "@/components/ui/progress";
-import { TintedIcon } from "@/components/ui/tinted-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { hueOf } from "@/components/ui/hue";
 import { RunIcon, threadLampState } from "@/components/run-lamp";
 import { SourceFan } from "@/components/source-logos";
-import { useAccounts } from "@/data/accounts";
+import { selectAccount, useAccounts } from "@/data/accounts";
+import { useProjectGit } from "@/data/project-git";
 import { usePlanLimits } from "@/data/usage";
 import { openBoard, openScm, openThread, openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -17,14 +25,16 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
 import { UsagePlanChip } from "@/usage/plan-chip";
+import { planName } from "@/usage/plan-left";
 import { nextReset, windowView } from "@/usage/plan-math";
 import { selectedClaudeAccount } from "@/usage/selected-account";
-import { fiveHourText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
+import { sidebarGitView } from "./project-git-words";
+import { fiveHourText, headerGitText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
 
 /*
- * UI v2 sidebar panel (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1 card 3):
- * the project header, the blue New chat, the Board button, the Running list, the 5-hour bar and
- * the account row. Every piece reads theme tokens only, so all 11 themes carry it.
+ * UI v2 sidebar panel (docs/design/ui-v2/Sidebar.dc.html, the panel beside the rail; spec Goal 1
+ * card 3): the project header, the blue New chat, the Board button, the Running list, the 5-hour
+ * bar and the account row with Pull requests and Docs. Theme tokens only, so all 11 themes carry it.
  */
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
@@ -40,8 +50,8 @@ export interface BoardMember {
 const MEMBERS_SHOWN = 3;
 
 /**
- * The shared board's people, overlapping avatars. Only an organization workspace shares a board,
- * so a personal (local) board passes none and nothing draws.
+ * The shared board's people, overlapping 20 px avatars ringed in the panel colour, then "+N".
+ * Only an organization workspace shares a board, so a personal (local) board passes none.
  */
 function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMember> }) {
   if (members.length === 0) return null;
@@ -49,73 +59,78 @@ function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMembe
   const more = members.length - shown.length;
   const names = members.map((m) => m.name).join(", ");
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span data-testid="sidebar-members" data-count={members.length} aria-label={`Shared with ${names}`} className="flex shrink-0 items-center">
-          {shown.map((m, i) => (
-            <Avatar key={m.id} name={m.name} seed={m.id} src={m.avatarUrl ?? null} size="xs" className={cn("ring-2 ring-sidebar", i > 0 && "-ml-1.5")} />
-          ))}
-          {more > 0 ? <span className="ml-1 text-ui-xs text-text-muted tabular-nums">{`+${more}`}</span> : null}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{names}</TooltipContent>
-    </Tooltip>
+    <span
+      data-testid="sidebar-members"
+      data-count={members.length}
+      role="img"
+      aria-label={`Shared with ${members.length} ${members.length === 1 ? "person" : "people"}`}
+      title={`Shared with ${names}`}
+      className="flex shrink-0 items-center"
+    >
+      {shown.map((m, i) => (
+        <Avatar key={m.id} name={m.name} seed={m.id} src={m.avatarUrl ?? null} size="xs" className={cn("ring-2 ring-sidebar", i > 0 && "-ml-1.5")} />
+      ))}
+      {more > 0 ? <span className="ml-1 text-ui-xs text-text-muted tabular-nums">{`+${more}`}</span> : null}
+    </span>
   );
 }
 
-/** The project the panel is about: its colour mark, its name, and its board's people. */
-export function ProjectHeader({
-  project,
-  members,
-  children,
-}: {
-  readonly project: Project | undefined;
-  readonly members: ReadonlyArray<BoardMember>;
-  /** The project's menu, wrapped around the name (Open, Reveal, Remove…). */
-  readonly children?: (row: ReactNode) => ReactNode;
-}) {
-  if (project === undefined) {
-    return (
-      <div data-testid="sidebar-project-header" className="flex h-8 items-center gap-2 px-1 text-ui-base font-semibold text-text-muted">
-        <Icon name="folder" />
-        No project
-      </div>
-    );
-  }
-  const row = (
-    <div
-      data-testid="sidebar-project-header"
-      data-project-id={project.id}
-      title={`${project.name}\n${project.path}`}
-      className="flex h-8 min-w-0 flex-1 items-center gap-2 px-1"
-    >
-      <TintedIcon name="folder" hue={hueOf(project.id)} size="sm" />
-      <span data-testid="sidebar-project-name" className="min-w-0 truncate text-ui-md font-semibold text-text">
-        {project.name}
-      </span>
-    </div>
-  );
+/** The header's mono subline: the project's branch and whether its checkout is clean. */
+function HeaderGitLine({ projectId }: { readonly projectId: string }) {
+  const text = headerGitText(sidebarGitView(useProjectGit(projectId)));
+  if (text === null) return null;
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      {children === undefined ? row : children(row)}
-      <MemberAvatars members={members} />
-    </div>
+    <span data-testid="sidebar-project-git" className="truncate font-mono text-ui-xs text-text-muted">
+      {text}
+    </span>
   );
 }
 
 /**
- * New chat, full width in Vercel blue (`--new-chat`, the same in every theme), with its options
- * menu as the right end of the same button.
+ * The project the panel is about: its name (15 px, semibold), the shared board's people beside it,
+ * and its git line under it. `wrap` puts the project's context menu around the name row.
+ */
+export function ProjectHeader({
+  project,
+  members,
+  wrap,
+}: {
+  readonly project: Project | undefined;
+  readonly members: ReadonlyArray<BoardMember>;
+  readonly wrap?: (row: ReactNode) => ReactNode;
+}) {
+  const row = (
+    <div
+      data-testid="sidebar-project-header"
+      data-project-id={project?.id}
+      title={project === undefined ? undefined : `${project.name}\n${project.path}`}
+      className="flex flex-col gap-1.5 pt-0.5 pr-0.5 pl-1"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <h2 data-testid="sidebar-project-name" className="m-0 min-w-0 flex-1 truncate text-ui-lg font-semibold tracking-tight text-text">
+          {project?.name ?? "No project"}
+        </h2>
+        <MemberAvatars members={members} />
+      </div>
+      {project === undefined ? null : <HeaderGitLine projectId={project.id} />}
+    </div>
+  );
+  return <>{wrap === undefined || project === undefined ? row : wrap(row)}</>;
+}
+
+/**
+ * New chat, full width in Vercel blue (`--new-chat`, the same in every theme), white text. Its
+ * options (a chat in a worktree) open from the small caret at its right end.
  */
 export function NewChatButton({ onClick, menu }: { readonly onClick: () => void; readonly menu: ReactNode }) {
   return (
-    <div className="flex h-8 w-full items-stretch overflow-hidden rounded-md bg-new-chat text-new-chat-fg shadow-xs">
+    <div className="flex h-8 w-full items-stretch overflow-hidden rounded-lg bg-new-chat text-new-chat-fg">
       <button
         type="button"
         data-testid="new-chat"
         onClick={onClick}
         className={cn(
-          "flex min-w-0 flex-1 items-center justify-center gap-2 text-ui-base font-medium transition-colors hover:bg-new-chat-hover",
+          "flex min-w-0 flex-1 items-center justify-center gap-2 pl-8 text-ui-base font-medium transition-colors hover:bg-new-chat-hover",
           FOCUS,
           "focus-visible:ring-inset",
         )}
@@ -123,106 +138,125 @@ export function NewChatButton({ onClick, menu }: { readonly onClick: () => void;
         <Icon name="compose" />
         New chat
       </button>
-      <span aria-hidden="true" className="my-1.5 w-px bg-new-chat-fg/30" />
       {menu}
     </div>
   );
 }
 
-/** The class the New chat menu's trigger takes, so it reads as the button's other half. */
+/** The class the New chat menu's trigger takes, so it reads as the button's own right end. */
 export const NEW_CHAT_MENU_TRIGGER = cn(
-  "flex w-8 shrink-0 items-center justify-center text-new-chat-fg transition-colors hover:bg-new-chat-hover",
+  "flex w-8 shrink-0 items-center justify-center text-new-chat-fg/80 transition-colors hover:bg-new-chat-hover hover:text-new-chat-fg",
   FOCUS,
   "focus-visible:ring-inset",
 );
 
 /**
- * The Board button: the three card sources fanned (Aftermath, Jira, Linear), "Board", and how
- * many of the project's cards are in progress.
+ * The Board button (an outlined row, 38 px): the three card sources fanned (Aftermath, Jira,
+ * Linear), "Board", how many of the project's cards are in progress, and a caret.
  */
-export function BoardButton({ project, threads }: { readonly project: Project | undefined; readonly threads: ReadonlyArray<Thread> }) {
+export function BoardButton({ project, threads }: { readonly project: Project; readonly threads: ReadonlyArray<Thread> }) {
   const n = inProgressCount(threads);
   const count = inProgressText(n);
   return (
-    <Button
+    <button
+      type="button"
       data-testid="sidebar-board"
       data-count={n}
-      variant="ghost"
-      disabled={project === undefined}
-      onClick={() => project !== undefined && openBoard(project.id)}
-      aria-label={project === undefined ? "Board" : `Board for ${project.name}${count === "" ? "" : `, ${count}`}`}
-      className="h-9 w-full justify-start gap-2 rounded-md border border-border bg-surface px-2 text-ui-base text-text hover:bg-surface-2"
+      onClick={() => openBoard(project.id)}
+      aria-label={`Open board${count === "" ? "" : `, ${count}`}`}
+      className={cn(
+        "flex h-9.5 w-full items-center gap-2 rounded-lg border border-border pr-2.5 pl-2 text-ui-base text-text transition-colors hover:bg-surface",
+        FOCUS,
+      )}
     >
       <SourceFan />
-      <span className="font-medium">Board</span>
+      <span className="flex-1 text-left">Board</span>
       {count === "" ? null : (
-        <span data-testid="sidebar-board-count" className="ml-auto text-ui-xs text-text-muted tabular-nums">
+        <span data-testid="sidebar-board-count" className="text-ui-sm text-text-muted tabular-nums">
           {count}
         </span>
       )}
-    </Button>
+      <Icon name="chevronRight" size="sm" className="text-text-muted" />
+    </button>
   );
 }
 
-/** A section's small heading ("Running", "Recent") with an optional count on its right. */
-export function PanelSection({ title, count, children, testId }: { readonly title: string; readonly count?: number; readonly children?: ReactNode; readonly testId?: string }) {
+/** A section's heading ("Running", "Recent"): muted 12 px, a mono count or actions on its right. */
+export function PanelSection({
+  title,
+  count,
+  children,
+  testId,
+}: {
+  readonly title: string;
+  readonly count?: number;
+  readonly children?: ReactNode;
+  readonly testId?: string;
+}) {
   return (
-    <div className="flex h-7 items-center gap-2 pl-1" data-testid={testId}>
-      <span className="text-ui-xs font-semibold text-text-muted">{title}</span>
-      {count === undefined || count === 0 ? null : <span className="text-ui-xs text-text-muted tabular-nums">{count}</span>}
-      <div className="ml-auto flex items-center gap-1">{children}</div>
+    <div className="flex h-6 items-center gap-2 px-2 text-ui-sm text-text-muted" data-testid={testId}>
+      <span className="flex-1">{title}</span>
+      {count === undefined || count === 0 ? null : <span className="font-mono text-ui-xs tabular-nums">{count}</span>}
+      {children}
     </div>
   );
 }
 
 /**
  * Running: every chat that runs or waits for the owner, across projects, the waiting ones first.
- * A row opens its chat; nothing shows while all is quiet.
+ * Each row has two lines: the status and title with its time, then the project in muted text.
+ * Nothing shows while all is quiet.
  */
 export function RunningList({
   projects,
   activeThreadId,
+  time,
 }: {
   readonly projects: ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }>;
   readonly activeThreadId: string | null | undefined;
+  /** The row's time on the right (the sidebar's ticking `RowTime`). */
+  readonly time: (iso: string) => ReactNode;
 }) {
   const chats = useMemo(() => runningChats(projects), [projects]);
   const names = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
   if (chats.length === 0) return null;
   return (
-    <div data-testid="sidebar-running-list" data-count={chats.length} className="flex flex-col">
+    <section aria-label="Running" data-testid="sidebar-running-list" data-count={chats.length} className="mb-4 flex flex-col gap-0.5">
       <PanelSection title="Running" count={chats.length} />
-      <ul className="flex flex-col gap-0.5">
-        {chats.map((t) => {
-          const state = threadLampState(t.status);
-          return (
-            <li key={t.id}>
-              <button
-                type="button"
-                data-testid="running-row"
-                data-thread-id={t.id}
-                data-state={state}
-                aria-current={t.id === activeThreadId ? "true" : undefined}
-                // Title and project are truncated in the row: the full text on hover (the audit's rule).
-                title={`${t.title}\n${names.get(t.projectId) ?? ""}`}
-                onClick={() => openThread(t.id, t.projectId)}
-                className={cn(
-                  "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-ui-base text-text hover:bg-surface aria-[current=true]:bg-surface-2",
-                  FOCUS,
-                  "focus-visible:ring-inset",
-                )}
-              >
-                <span className="flex size-6 shrink-0 items-center justify-center">
-                  <RunIcon state={state} />
-                </span>
+      {chats.map((t) => {
+        const state = threadLampState(t.status);
+        const project = names.get(t.projectId) ?? "";
+        return (
+          <button
+            key={t.id}
+            type="button"
+            data-testid="running-row"
+            data-thread-id={t.id}
+            data-state={state}
+            aria-current={t.id === activeThreadId ? "page" : undefined}
+            // Title and project are truncated in the row: the full text on hover (the audit's rule).
+            title={`${t.title}\n${project}`}
+            onClick={() => openThread(t.id, t.projectId)}
+            className={cn(
+              "flex w-full min-w-0 items-start gap-2 rounded-lg p-2 text-left text-ui-base text-text hover:bg-surface aria-[current=page]:bg-surface-2",
+              FOCUS,
+              "focus-visible:ring-inset",
+            )}
+          >
+            <span className="mt-px flex shrink-0">
+              <RunIcon state={state} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex min-w-0 gap-2">
                 <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                <span className="max-w-[40%] shrink-0 truncate text-ui-xs text-text-muted">{names.get(t.projectId) ?? ""}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+                {time(t.updatedAt)}
+              </span>
+              <span className="truncate text-ui-sm text-text-muted">{project}</span>
+            </span>
+          </button>
+        );
+      })}
+    </section>
   );
 }
 
@@ -230,15 +264,19 @@ export function RunningList({
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
- * The 5-hour bar: the selected Claude account's 5-hour window as a meter (share used), its plan
- * chip beside the label. The whole block opens Usage. One `WatchPlanLimits` stream feeds both.
+ * The 5-hour bar: the selected Claude account's 5-hour window, "5-hour limit" and "42% used" over
+ * a 2 px line in the text colour. The whole block opens Usage. The account's plan chip (its
+ * weekly share left) sits on the label line; one `WatchPlanLimits` stream feeds both.
  */
 export function UsageBar() {
   const limits = usePlanLimits();
   const account = selectedClaudeAccount(useAccounts());
   const accountId = account?.id;
   const fiveHour = useMemo(
-    () => (limits === null || accountId === undefined ? undefined : limits.rateLimits.find((l) => l.accountId === accountId && l.window === "five_hour")),
+    () =>
+      limits === null || accountId === undefined
+        ? undefined
+        : limits.rateLimits.find((l) => l.accountId === accountId && l.window === "five_hour"),
     [limits, accountId],
   );
   const [now, setNow] = useState(Date.now);
@@ -251,6 +289,7 @@ export function UsageBar() {
   useEffect(() => setNow(Date.now()), [fiveHour]);
   const view = fiveHour === undefined ? null : windowView(fiveHour, now);
   const left = view?.left ?? null;
+  const used = left === null ? 0 : 100 - left;
   const text = fiveHourText(left);
   return (
     <Tooltip>
@@ -266,26 +305,31 @@ export function UsageBar() {
               openUsage();
             }
           }}
-          aria-label={`Usage: 5-hour ${text}`}
-          className={cn("flex cursor-default flex-col gap-1.5 rounded-md px-2 py-1.5 hover:bg-surface", FOCUS)}
+          aria-label={`Usage: 5-hour limit ${text}`}
+          className={cn("-mx-1 flex cursor-default flex-col gap-2 rounded-md px-1.5 py-1 hover:bg-surface", FOCUS)}
         >
-          <div className="flex items-center gap-2 text-ui-xs">
-            <span className="font-medium text-text">5-hour usage</span>
-            <span data-testid="usage-five-hour-text" className="text-text-muted tabular-nums">
+          <div className="flex items-center gap-2 text-ui-sm">
+            <span className="flex-1 text-text-muted">5-hour limit</span>
+            <UsagePlanChip limits={limits} />
+            <span data-testid="usage-five-hour-text" className="font-mono text-ui-xs text-text tabular-nums">
               {text}
             </span>
-            <UsagePlanChip limits={limits} />
           </div>
-          <Meter
+          <div
+            role="meter"
             data-testid="usage-five-hour-bar"
-            value={left === null ? 0 : 100 - left}
-            tone={view === null ? "neutral" : view.tone}
-            valueText={view?.reset ?? text}
-            aria-label="5-hour usage"
-          />
+            aria-label="5-hour limit"
+            aria-valuenow={used}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuetext={view?.reset ?? text}
+            className="h-0.5 overflow-hidden rounded-full bg-border"
+          >
+            <div className="h-full rounded-full bg-text" style={{ width: `${used}%` }} />
+          </div>
         </div>
       </TooltipTrigger>
-      <TooltipContent side="right">{view?.reset === undefined || view.reset === null ? "Usage ⌘U" : `5-hour limit ${view.reset} · Usage ⌘U`}</TooltipContent>
+      <TooltipContent side="right">{view?.reset == null ? "Usage ⌘U" : `5-hour limit ${view.reset} · Usage ⌘U`}</TooltipContent>
     </Tooltip>
   );
 }
@@ -302,53 +346,86 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
-/** Who the account button names: the signed-in person, else the selected Claude account. */
-const accountName = (signedIn: string | null, account: Account | undefined): string =>
-  signedIn ?? (account === undefined ? "Account" : accountLabel(account));
+/** The account's subline: its Claude plan ("Claude Max"), else what kind of account it is. */
+const accountSubline = (account: Account | undefined): string => {
+  if (account === undefined) return "No account";
+  const plan = planName(account.identity?.plan);
+  return plan === null ? "Claude" : `Claude ${plan}`;
+};
 
 /**
- * The account button: the person's avatar (the server's state as a dot on it) and name, and under
- * the name the server status. Opens Settings › Accounts.
+ * The account button (avatar, name, plan, ⇅) and its menu: switch the selected Claude account
+ * (new chats start on it), or open Settings › Accounts. The server's state is the dot on the
+ * avatar, its words in the dot's tooltip.
  */
 function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; readonly signedInName: string | null }) {
-  const account = selectedClaudeAccount(useAccounts());
-  const name = accountName(signedInName, account);
+  const accounts = useAccounts();
+  const account = selectedClaudeAccount(accounts);
+  const claude = (accounts ?? []).filter((a) => a.kind === "claude");
+  const name = account === undefined ? (signedInName ?? "Account") : accountLabel(account);
   const { info } = app;
   return (
-    <button
-      type="button"
-      data-testid="sidebar-account"
-      onClick={() => openSettingsTab("accounts")}
-      aria-label={`${name}: account settings`}
-      className={cn("flex h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left hover:bg-surface", FOCUS)}
-    >
-      <span className="relative shrink-0">
-        <Avatar name={name} seed={account?.id ?? name} size="md" />
-        <span
-          aria-hidden="true"
-          data-testid="sidebar-account-status"
-          data-status={app.status}
-          className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])}
-        />
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
-          {name}
-        </span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span data-testid="server-status" className="truncate text-ui-xs text-text-muted">
-              {statusText(app)}
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="sidebar-account"
+          aria-label={`Switch account, ${name}`}
+          className={cn("flex h-9 min-w-0 items-center gap-2 rounded-lg pr-2 pl-1 text-left hover:bg-surface", FOCUS)}
+        >
+          <span className="relative shrink-0">
+            <Avatar name={name} seed={account?.id ?? name} size="sm" />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  data-testid="server-status"
+                  data-status={app.status}
+                  className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar", STATUS_DOT[app.status])}
+                >
+                  <span className="sr-only">{statusText(app)}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top" align="start">
+                <span className="flex flex-col">
+                  <span>{statusText(app)}</span>
+                  {info ? (
+                    <span data-testid="server-status-details" className="opacity-70">
+                      {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
+                    </span>
+                  ) : null}
+                </span>
+              </TooltipContent>
+            </Tooltip>
+          </span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
+              {name}
             </span>
-          </TooltipTrigger>
-          {info ? (
-            <TooltipContent side="top" align="start">
-              <span data-testid="server-status-details">{`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}</span>
-            </TooltipContent>
-          ) : null}
-        </Tooltip>
-      </span>
-    </button>
+            <span data-testid="sidebar-account-plan" className="truncate text-ui-xs text-text-muted">
+              {accountSubline(account)}
+            </span>
+          </span>
+          <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="w-60">
+        {signedInName === null ? null : <DropdownMenuLabel>{signedInName}</DropdownMenuLabel>}
+        {claude.length > 1 ? (
+          <DropdownMenuRadioGroup value={account?.id ?? ""} onValueChange={selectAccount}>
+            {claude.map((a) => (
+              <DropdownMenuRadioItem key={a.id} value={a.id} data-testid="sidebar-account-option">
+                {accountLabel(a)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        ) : null}
+        {claude.length > 1 || signedInName !== null ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem data-testid="sidebar-account-settings" onSelect={() => openSettingsTab("accounts")}>
+          <Icon name="settings" size="auto" />
+          Account settings
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -362,7 +439,7 @@ export function AccountButton({ app, owner }: { readonly app: AppInfoState; read
   return owner ? <SignedInAccountButton app={app} /> : <AccountButtonView app={app} signedInName={null} />;
 }
 
-/** A 32 px icon button with its tooltip above (the account row's PR and Docs). */
+/** A 32 px ghost icon button with its tooltip above (the account row's Pull requests and Docs). */
 function FooterIcon({
   testId,
   label,
@@ -386,7 +463,7 @@ function FooterIcon({
           aria-label={label}
           aria-disabled={disabled === true ? "true" : undefined}
           onClick={disabled === true ? undefined : onClick}
-          className={cn("size-8 shrink-0 text-text-muted", disabled === true && "opacity-50")}
+          className={cn("size-8 shrink-0 rounded-lg text-text-muted", disabled === true && "opacity-50")}
         >
           <Icon name={icon} />
         </Button>
@@ -397,8 +474,8 @@ function FooterIcon({
 }
 
 /**
- * Pull requests (the project's Source Control, where its branches and PRs live) and Docs, beside
- * the account button. Docs has no screen yet (Goal 7): it says so instead of opening nothing.
+ * Pull requests (the project's Source Control, where its branches and PRs live) and Docs, at the
+ * account row's right end. Docs has no screen yet (Goal 7): it says so instead of opening nothing.
  */
 export function FooterIcons({ project }: { readonly project: Project | undefined }) {
   return (

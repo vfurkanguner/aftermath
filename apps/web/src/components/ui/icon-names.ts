@@ -122,6 +122,7 @@ export const ICON_NAMES = [
   "clock",
   // Navigation and layout.
   "chevronDown",
+  "chevronUpDown",
   "chevronUp",
   "chevronLeft",
   "chevronRight",
