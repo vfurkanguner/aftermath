@@ -328,6 +328,8 @@ const FIXED_MODEL_PREFIX = "Model: ";
 const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 /** A control drawn as its mark alone (the agent's logo, the account's avatar): round, no chevron. */
 const MARK_CONTROL_CLASS = "w-8 shrink-0 justify-center rounded-full px-0 [&>svg:last-child]:hidden";
+/** Dropped in a narrow panel (the mode icons, the machine picker): the controls that matter keep their room. */
+const NARROW_HIDDEN = "@max-[440px]/panel:hidden";
 const PLACEHOLDER = "Message Claude";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
 const QUEUE_LABEL = "Queue";
@@ -1324,8 +1326,9 @@ export function Composer({
                 />
               ) : null}
               {target.kind === "thread" && target.movable === true ? (
-                // Where the chat runs; picking another machine moves it there (UI v2).
-                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CONTROL_CLASS} />
+                // Where the chat runs; picking another machine moves it there (UI v2). A narrow panel
+                // drops it, so the permission toggle keeps its room (the header shows a live move).
+                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={cn(CONTROL_CLASS, NARROW_HIDDEN)} />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (
                 <WorktreeToggle
@@ -1387,11 +1390,11 @@ export function Composer({
               >
                 {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
                 {values.mode === "auto" ? (
-                  <Icon name="trusted" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="trusted" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
                 ) : values.mode === "plan" ? (
-                  <Icon name="plan" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="plan" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
                 ) : (
-                  <Icon name="ask" size="sm" className="text-text-muted @max-[440px]/panel:hidden" aria-hidden="true" />
+                  <Icon name="ask" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
                 )}
                 {MODE_LABEL[values.mode]}
               </Button>
