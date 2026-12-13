@@ -23,6 +23,8 @@ export const FIELDS_COPY = {
   typeUnsetHint: "Its agent sets it at the first run, from what the card asks.",
   bugTest: "Regression test",
   bugTestMissing: "None recorded yet: the review cannot approve this bug without one.",
+  bugTestRecorded: "Fails before the fix, passes after",
+  bugTestShow: "Show the test",
   failedBefore: "Before the fix",
   passedAfter: "After the fix",
 } as const;

@@ -13,7 +13,7 @@ import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { setCardFields } from "@/data/board";
-import { DetailRow } from "./detail-row";
+import { DETAIL_TRIGGER, DetailRow } from "./detail-row";
 import { FIELDS_COPY, PRIORITY_ICON, priorityTitle, TYPE_ICON } from "./fields-view";
 
 /*
@@ -33,17 +33,17 @@ export function PriorityRow({ card }: { card: BoardCard }) {
     void setCardFields(card.id, { priority: v as CardPriority }).finally(() => setBusy(false));
   };
   return (
-    <DetailRow icon={PRIORITY_ICON[priority]} label={FIELDS_COPY.priority} data-testid="drawer-meta-priority">
-      <div className="flex w-full min-w-0 flex-col gap-1">
+    <DetailRow label={FIELDS_COPY.priority} data-testid="drawer-meta-priority">
+      <div className="flex min-w-0 flex-col items-start gap-1">
         <Select value={priority} disabled={busy} onValueChange={onChange}>
           <SelectTrigger
             data-testid="drawer-priority"
             data-priority={priority}
             aria-label={FIELDS_COPY.priority}
             size="sm"
-            className="h-8 w-full px-2.5 text-ui-base"
+            className={DETAIL_TRIGGER}
           >
-            <span className="min-w-0 flex-1 truncate text-left">
+            <span className="min-w-0 truncate text-left">
               <SelectValue />
             </span>
           </SelectTrigger>
@@ -78,17 +78,18 @@ export function TypeRow({ card }: { card: BoardCard }) {
     void setCardFields(card.id, { type: next }).finally(() => setBusy(false));
   };
   return (
-    <DetailRow icon={type === null ? "card" : TYPE_ICON[type]} label={FIELDS_COPY.type} data-testid="drawer-meta-type">
-      <div className="flex w-full min-w-0 flex-col gap-1">
+    <DetailRow label={FIELDS_COPY.type} data-testid="drawer-meta-type">
+      <div className="flex min-w-0 flex-col items-start gap-1">
         <Select value={type ?? UNSET} disabled={busy} onValueChange={onChange}>
           <SelectTrigger
             data-testid="drawer-type"
             data-type={type ?? ""}
             aria-label={FIELDS_COPY.type}
+            title={type === null ? FIELDS_COPY.typeUnsetHint : CARD_TYPE_COPY[type]}
             size="sm"
-            className="h-8 w-full px-2.5 text-ui-base"
+            className={DETAIL_TRIGGER}
           >
-            <span className="min-w-0 flex-1 truncate text-left">
+            <span className="min-w-0 truncate text-left">
               <SelectValue />
             </span>
           </SelectTrigger>
@@ -106,7 +107,7 @@ export function TypeRow({ card }: { card: BoardCard }) {
             ))}
           </SelectContent>
         </Select>
-        <span className="text-ui-sm text-text-muted">{type === null ? FIELDS_COPY.typeUnsetHint : CARD_TYPE_COPY[type]}</span>
+        {type === null ? <span className="text-ui-sm text-text-muted">{FIELDS_COPY.typeUnsetHint}</span> : null}
       </div>
     </DetailRow>
   );
@@ -117,20 +118,33 @@ export function BugTestRow({ card }: { card: BoardCard }) {
   if (card.type !== "bug") return null;
   const proof = card.bugProof;
   return (
-    <DetailRow icon="test" label={FIELDS_COPY.bugTest} data-testid="drawer-meta-bug-test">
+    <DetailRow label={FIELDS_COPY.bugTest} data-testid="drawer-meta-bug-test">
       {proof === undefined ? (
-        <span data-testid="drawer-bug-test-missing" className="text-ui-sm text-status-warning">
+        <span data-testid="drawer-bug-test-missing" className="inline-flex min-w-0 items-start gap-2 text-ui-sm text-status-warning">
+          <Icon name="warning" size="sm" className="mt-0.5 shrink-0" aria-hidden="true" />
           {FIELDS_COPY.bugTestMissing}
         </span>
       ) : (
-        <div data-testid="drawer-bug-test" className="flex w-full min-w-0 flex-col gap-1 text-ui-sm">
-          <span className="break-words font-mono text-text">{proof.testFile}</span>
-          <span className="break-words text-text-muted">{proof.testName}</span>
-          <span className="break-words font-mono text-text-muted">{proof.command}</span>
-          <span className="text-text-muted">{FIELDS_COPY.failedBefore}</span>
-          <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.failedBefore}</pre>
-          <span className="text-text-muted">{FIELDS_COPY.passedAfter}</span>
-          <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.passedAfter}</pre>
+        <div data-testid="drawer-bug-test" className="flex w-full min-w-0 flex-col gap-1">
+          <span className="inline-flex items-center gap-2">
+            <Icon name="check" size="sm" className="shrink-0 text-status-success" aria-hidden="true" />
+            {FIELDS_COPY.bugTestRecorded}
+          </span>
+          {/* What the agent recorded, as text only, one click away. */}
+          <details className="text-ui-sm">
+            <summary className="w-fit cursor-pointer rounded text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none">
+              {FIELDS_COPY.bugTestShow}
+            </summary>
+            <div className="mt-1 flex flex-col gap-1">
+              <span className="break-words font-mono text-text">{proof.testFile}</span>
+              <span className="break-words text-text-muted">{proof.testName}</span>
+              <span className="break-words font-mono text-text-muted">{proof.command}</span>
+              <span className="text-text-muted">{FIELDS_COPY.failedBefore}</span>
+              <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.failedBefore}</pre>
+              <span className="text-text-muted">{FIELDS_COPY.passedAfter}</span>
+              <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.passedAfter}</pre>
+            </div>
+          </details>
         </div>
       )}
     </DetailRow>
