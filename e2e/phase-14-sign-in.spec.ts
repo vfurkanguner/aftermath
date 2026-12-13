@@ -70,7 +70,7 @@ import { send } from "./helpers/project";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
-const SECTION_TITLE = "Your Aftermath account";
+const SECTION_TITLE = "Sign-in";
 /** `apps/desktop/src/keychain.ts` `RETIRED_FILES`: deleted at launch. */
 const RETIRED_KEYCHAIN_FILES = [...["apple", "google"].map((p) => `${p}-client.bin`), "email-sender.bin"];
 

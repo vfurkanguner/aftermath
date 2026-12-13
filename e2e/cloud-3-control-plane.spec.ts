@@ -494,7 +494,8 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(newRow.getByTestId("machine-state")).toHaveText("Waking — about a minute");
 
   // Remove takes a second click ("Remove for good"), then it leaves the list and the control plane.
-  await newRow.getByTestId("machine-remove-cloud").click();
+  await newRow.getByTestId("machine-more").click();
+  await a.page.getByTestId("machine-remove-cloud").click();
   await expect(newRow.getByTestId("machine-remove-cloud")).toHaveText("Remove for good");
   await newRow.getByTestId("machine-remove-cloud").click();
   await expect(newRow).toHaveCount(0, { timeout: 30_000 });

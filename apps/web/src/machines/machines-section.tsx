@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -73,7 +74,7 @@ export function MachinesSection() {
       title={MACHINES_COPY.title}
       description={MACHINES_COPY.note}
       actions={
-        <Button data-testid="machines-add" variant="secondary" size="sm" onClick={() => setAdding(true)}>
+        <Button data-testid="machines-add" variant="primary" size="sm" onClick={() => setAdding(true)}>
           <Icon name="add" size="sm" />
           {MACHINES_COPY.add}
         </Button>
@@ -95,8 +96,13 @@ export function MachinesSection() {
               data-state={m.state}
               data-cloud-state={m.cloud?.state ?? "none"}
               data-route={m.route ?? "none"}
-              className="rounded-none px-4 py-2.5"
-              icon={<Icon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "remote"} size="md" />}
+              className="min-h-17 rounded-none px-4 py-2.5"
+              icon={
+                // UI v2: the machine's kind in a 36 px tile.
+                <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-hover">
+                  <Icon name={m.kind === "this-mac" || m.kind === "mac" ? "computer" : "remote"} size="md" />
+                </span>
+              }
               title={
                 <span className="flex items-center gap-2">
                   <span data-testid="machine-name" className="truncate">
@@ -106,7 +112,7 @@ export function MachinesSection() {
                     {badge.text}
                   </StatusBadge>
                   {m.kind === "this-mac" ? null : (
-                    <span data-testid="machine-route" className="text-ui-xs text-text-muted">
+                    <span data-testid="machine-route" className="font-mono text-ui-xs text-text-muted">
                       {routeText(m)}
                     </span>
                   )}
@@ -135,46 +141,63 @@ export function MachinesSection() {
               trailing={
                 <>
                   {action === "open" ? (
-                    <Button data-testid="machine-open" variant="secondary" size="sm" onClick={() => void window.aftermathShell?.openRemoteWindow?.(m.id)}>
+                    <Button data-testid="machine-open" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => void window.aftermathShell?.openRemoteWindow?.(m.id)}>
                       {MACHINES_COPY.open}
                     </Button>
                   ) : null}
                   {action === "connect" ? (
-                    <Button data-testid="machine-connect" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => connect(m)}>
+                    <Button data-testid="machine-connect" variant="ghost" size="sm" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => connect(m)}>
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
                   {action === "wake" || action === "retry" ? (
-                    <Button data-testid="machine-wake" variant="secondary" size="sm" disabled={busy === m.id} onClick={() => wake(m)}>
+                    <Button data-testid="machine-wake" variant="ghost" size="sm" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => wake(m)}>
                       {action === "wake" ? MACHINES_COPY.cloud.wake : MACHINES_COPY.cloud.retry}
                     </Button>
                   ) : null}
                   {action === "pair" ? (
-                    <Button data-testid="machine-pair" variant="secondary" size="sm" onClick={() => setPairing(true)}>
+                    <Button data-testid="machine-pair" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => setPairing(true)}>
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
                   {m.kind === "this-mac" ? null : (
-                    <Button data-testid="machine-diagnose" variant="ghost" size="sm" onClick={() => setDiagnosing(m)}>
+                    <Button data-testid="machine-diagnose" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => setDiagnosing(m)}>
                       {MACHINES_COPY.diagnose}
                     </Button>
                   )}
-                  {canRemoveCloud(m) ? (
+                  {/* "Remove for good" stays on the row after Remove in the menu: the second click. */}
+                  {removing === m.id && canRemoveCloud(m) ? (
                     <Button
                       data-testid="machine-remove-cloud"
                       variant="danger"
                       size="sm"
                       disabled={busy === m.id}
                       title={MACHINES_COPY.removeCloudNote}
-                      onClick={() => (removing === m.id ? removeCloud(m) : setRemoving(m.id))}
+                      onClick={() => removeCloud(m)}
                     >
-                      {removing === m.id ? MACHINES_COPY.removeCloudConfirm : MACHINES_COPY.removeCloud}
+                      {MACHINES_COPY.removeCloudConfirm}
                     </Button>
                   ) : null}
-                  {m.connected && m.kind !== "this-mac" ? (
-                    <Button data-testid="machine-forget" variant="danger" size="sm" onClick={() => forget(m)}>
-                      {MACHINES_COPY.forget}
-                    </Button>
+                  {(canRemoveCloud(m) && removing !== m.id) || (m.connected && m.kind !== "this-mac") ? (
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger asChild>
+                        <Button data-testid="machine-more" aria-label={`More for ${m.name}`} variant="ghost" size="icon-xs" className="text-text-muted">
+                          <Icon name="more" size="sm" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {canRemoveCloud(m) && removing !== m.id ? (
+                          <DropdownMenuItem data-testid="machine-remove-cloud" variant="destructive" title={MACHINES_COPY.removeCloudNote} onSelect={() => setRemoving(m.id)}>
+                            {MACHINES_COPY.removeCloud}
+                          </DropdownMenuItem>
+                        ) : null}
+                        {m.connected && m.kind !== "this-mac" ? (
+                          <DropdownMenuItem data-testid="machine-forget" variant="destructive" onSelect={() => forget(m)}>
+                            {MACHINES_COPY.forget}
+                          </DropdownMenuItem>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   ) : null}
                 </>
               }
