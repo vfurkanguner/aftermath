@@ -9,12 +9,10 @@ import { SectionGroup } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { refreshAccounts, useAccounts } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
-import { addProject, useSidebarError, useWorkspace } from "@/data/store";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { STATUS_LABEL, STATUS_TONE } from "@/settings/account-row";
 import { useAddAccount } from "@/settings/accounts-section";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
-import { RowNote } from "@/settings/row-note";
 import { startAuth, useSignIn } from "@/settings/sign-in-section";
 import { pauseOnboarding } from "./onboarding-store";
 
@@ -32,7 +30,16 @@ export const STEP_COPY = {
     title: "Your agent account",
     description: "Aftermath runs Claude Code with your own account. It only checks whether an account is logged in; it never reads its credentials.",
   },
-  project: { label: "Project", title: "Add a project", description: "A project is a git repository on this Mac. Chats and cards work inside it." },
+  machines: {
+    label: "Machines",
+    title: "Where your agents run",
+    description: "Agents run on this Mac. Your other Macs and Aftermath Cloud can run them too, so work goes on while this Mac sleeps.",
+  },
+  project: {
+    label: "Projects",
+    title: "Your projects",
+    description: "Git repositories found on this Mac. Add the ones to work in; a repository your organization shares a board for joins it.",
+  },
   "sign-in": {
     label: "Sign in",
     title: "Sign in",
@@ -44,7 +51,8 @@ export const STEP_COPY = {
 /** What the welcome step lists: the steps to come. */
 const WELCOME_ROWS: ReadonlyArray<{ readonly icon: IconName; readonly title: string; readonly meta: string; readonly signIn?: true }> = [
   { icon: "agent", title: "Check your agent account", meta: "Claude Code, logged in with your own account." },
-  { icon: "folderAdd", title: "Add a project", meta: "A git repository to work in." },
+  { icon: "computer", title: "Pick your machines", meta: "This Mac, your other Macs and Aftermath Cloud." },
+  { icon: "folderAdd", title: "Add your projects", meta: "Git repositories found on this Mac." },
   { icon: "account", title: "Sign in", meta: "Optional: your Aftermath account, for your phone.", signIn: true },
   { icon: "phone", title: "Connect your phone", meta: "The iPhone app, signed in or paired with a QR code." },
 ];
@@ -153,58 +161,6 @@ export function AgentsStep() {
             {COPY_ADD_AGENT}
           </Button>
         )}
-      </div>
-    </div>
-  );
-}
-
-const COPY_ADD_PROJECT = "Add a project";
-const COPY_ADD_ANOTHER = "Add another";
-const COPY_NO_PROJECT = "No project yet. Pick a folder that is a git repository.";
-
-/** A project: the folder picker, as the sidebar's "Add project"; the projects already there. */
-export function ProjectStep() {
-  const workspace = useWorkspace();
-  const error = useSidebarError();
-  const [busy, setBusy] = useState(false);
-  const projects = workspace?.projects ?? [];
-  const add = () => {
-    setBusy(true);
-    void addProject().finally(() => setBusy(false));
-  };
-  return (
-    <div data-testid="onboarding-step-project" className="flex flex-col gap-6">
-      <Rows>
-        {projects.length === 0 ? (
-          <RowNote data-testid="onboarding-project-none">{COPY_NO_PROJECT}</RowNote>
-        ) : (
-          projects.map(({ project }) => (
-            <ListItem
-              key={project.id}
-              data-testid="onboarding-project-row"
-              className="rounded-none px-4 py-3"
-              icon={<RowIcon name="folder" />}
-              title={project.name}
-              meta={<span className="truncate font-mono text-ui-xs">{project.path}</span>}
-              trailing={
-                <StatusBadge tone="success" dot>
-                  Added
-                </StatusBadge>
-              }
-            />
-          ))
-        )}
-      </Rows>
-      <div className="flex items-center justify-end gap-2">
-        {error === null ? null : (
-          <span data-testid="onboarding-project-error" className="mr-auto text-ui-sm text-status-danger">
-            {error}
-          </span>
-        )}
-        <Button data-testid="onboarding-project-add" variant={projects.length === 0 ? "default" : "secondary"} size="sm" disabled={busy} onClick={add}>
-          <Icon name="folderAdd" size="sm" />
-          {projects.length === 0 ? COPY_ADD_PROJECT : COPY_ADD_ANOTHER}
-        </Button>
       </div>
     </div>
   );
