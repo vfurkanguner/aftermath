@@ -1462,6 +1462,12 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
  */
 export const alreadyOnMainWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(alreadyOnMainCardWrite(cardId, outcome)).pipe(Effect.orDie);
+  });
+
+const alreadyOnMainCardWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+  Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found)) return "skipped" as const;
     const card = found.value;
