@@ -13,6 +13,7 @@ import {
   differenceUsage,
   primaryModel,
   PROGRESS_HEADING,
+  COMMENTS_HEADING,
   CARD_TYPE_HEADING,
   PROGRESS_LAST_FAILED,
   planAttachmentDelivery,
@@ -83,7 +84,8 @@ const fixtureFor = (dir: string, text: string): string | undefined => {
 /**
  * The first whitespace-separated word picks the fixture; missing file falls back to echo. C1 §7:
  * a card run's prompt may start with the card's progress note and the previous run's failure
- * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`) or the main-conflict note (`MAIN_CONFLICT_NOTE_START`);
+ * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`), the main-conflict note (`MAIN_CONFLICT_NOTE_START`) or the
+ * comments that mention the agent (`COMMENTS_HEADING`);
  * then the first later paragraph whose first word
  * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
  */
@@ -94,7 +96,8 @@ const pickFixturePath = (dir: string, text: string): string => {
   if (
     trimmed.startsWith(PROGRESS_HEADING) ||
     trimmed.startsWith(PROGRESS_LAST_FAILED) ||
-    trimmed.startsWith(MAIN_CONFLICT_NOTE_START)
+    trimmed.startsWith(MAIN_CONFLICT_NOTE_START) ||
+    trimmed.startsWith(COMMENTS_HEADING)
   ) {
     for (const paragraph of trimmed.split(/\n\s*\n/).slice(1)) {
       const found = fixtureFor(dir, paragraph);
