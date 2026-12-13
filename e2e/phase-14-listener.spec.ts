@@ -95,6 +95,9 @@ const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 
+// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd). Two adverts at once could
+// collide and have macOS rename the Mac, and the rename guard (`renamed`) only stops the tests that
+// run after it in the same worker.
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 

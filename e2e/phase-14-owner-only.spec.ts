@@ -69,6 +69,8 @@ import { target } from "./helpers/target";
 
 const { evidence, record, writeReport } = p14;
 
+// Serial for now: owner-only, on real simulators and emulators in the device lane (one worker, so
+// parallel would save no time). Not yet audited for test independence, so the order stays.
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 

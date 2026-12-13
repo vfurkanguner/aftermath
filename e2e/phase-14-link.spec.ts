@@ -68,6 +68,9 @@ import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
+// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd). Two adverts at once could
+// collide and have macOS rename the Mac, and the rename guard (`renamed`, beforeEach) only stops
+// the tests that run after it in the same worker.
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 

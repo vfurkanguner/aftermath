@@ -180,6 +180,8 @@ class PageServer {
   }
 }
 
+// Serial on purpose: beforeAll sets up one app and device that every test continues with (device
+// lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 
 let sims: SimSet | null = null;

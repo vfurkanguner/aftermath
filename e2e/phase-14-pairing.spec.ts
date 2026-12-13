@@ -130,6 +130,9 @@ const PEER_FAILURES = "peer-failures";
 /** Deny-and-timeout: long enough for an account round, short enough to wait out. */
 const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
+// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd). Two adverts at once could
+// collide and have macOS rename the Mac, and the rename guard (`renamed`, beforeEach) only stops
+// the tests that run after it in the same worker.
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 

@@ -35,6 +35,8 @@ import { hello, makeDevice, seedPairedDevice } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
+// Serial on purpose: its tests advertise this Mac over Bonjour (dns-sd); two adverts at once could
+// collide and have macOS rename the Mac (the names are checked before and after the file).
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
