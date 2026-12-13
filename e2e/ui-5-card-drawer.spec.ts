@@ -181,6 +181,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   // UI v2: the header's state says how many specs failed.
   await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("1 of 4 specs failed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toHaveText("3 / 4 passed");
+  await expect(drawer.getByTestId("drawer-tests-bar").locator('[data-status="passed"]')).toHaveCount(3);
+  await expect(drawer.getByTestId("drawer-tests-bar").locator('[data-status="failed"]')).toHaveCount(1);
   await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
   const failure = drawer.getByTestId("drawer-test-failure");
   await expect(failure).toHaveCount(1);

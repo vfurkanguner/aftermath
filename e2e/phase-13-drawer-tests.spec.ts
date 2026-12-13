@@ -437,6 +437,9 @@ test("drawer-tests-fail", async () => {
   await expect(tests.getByTestId("drawer-test-file")).toContainText("tests/drawer.e2e.ts");
   await expect(tests.getByTestId("drawer-test-row")).toHaveText(["the page opens"]);
   await expect(tests.getByTestId("drawer-tests-bar").locator('[data-status="failed"]')).toHaveCount(3);
+  // One segment per test that ran: the passing one, the three failures; the skip has none.
+  await expect(tests.getByTestId("drawer-tests-bar").locator('[data-status="passed"]')).toHaveCount(1);
+  await expect(tests.getByTestId("drawer-tests-bar").locator("[data-status]")).toHaveCount(4);
   const failures = tests.getByTestId("drawer-test-failure");
   await expect(failures).toHaveCount(3);
   await expect(failures.nth(0).getByTestId("drawer-test-name")).toContainText("the greeting renders");
