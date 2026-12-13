@@ -168,3 +168,62 @@ export const sameProgress = (a: OnboardingPrefs, b: OnboardingPrefs): boolean =>
   a.workspace === b.workspace &&
   a.finished.length === b.finished.length &&
   a.finished.every((s, i) => s === b.finished[i]);
+
+// ---------------------------------------------------------------- machines and projects (UI v2 Goal 6)
+
+/** The machines step's groups: this Mac, the account's other machines (Macs, own servers), Aftermath Cloud. */
+export const machineGroups = <M extends { readonly kind: "this-mac" | "mac" | "cloud" | "server" }>(
+  machines: ReadonlyArray<M>,
+): { readonly thisMac: M | null; readonly others: ReadonlyArray<M>; readonly cloud: ReadonlyArray<M> } => ({
+  thisMac: machines.find((m) => m.kind === "this-mac") ?? null,
+  others: machines.filter((m) => m.kind === "mac" || m.kind === "server"),
+  cloud: machines.filter((m) => m.kind === "cloud"),
+});
+
+/** A board an organization shares for a repository, keyed by its remote (`host/owner/repo`). */
+export interface OrgBoard {
+  readonly org: string;
+  readonly remote: string;
+}
+
+/** A row of the projects step: an added project or a repository found on disk. */
+export interface ProjectRow {
+  readonly path: string;
+  readonly name: string;
+  readonly remote: string | null;
+  readonly added: boolean;
+  /** The organization whose shared board this repository joins once added; null when none. */
+  readonly board: string | null;
+}
+
+/**
+ * The projects step's rows: the added projects first (as they are listed), then the repositories
+ * found on disk that are not added yet (newest first). A repository whose remote an organization
+ * shares a board for names that organization.
+ */
+export const projectRows = (
+  added: ReadonlyArray<{ readonly name: string; readonly path: string }>,
+  found: ReadonlyArray<{ readonly name: string; readonly path: string; readonly remote: string | null }>,
+  boards: ReadonlyArray<OrgBoard>,
+): ProjectRow[] => {
+  const remoteOf = new Map(found.map((r) => [r.path, r.remote]));
+  const boardOf = (remote: string | null) => (remote === null ? null : (boards.find((b) => b.remote === remote)?.org ?? null));
+  const addedPaths = new Set(added.map((p) => p.path));
+  const row = (p: { readonly name: string; readonly path: string }, remote: string | null, isAdded: boolean): ProjectRow => ({
+    path: p.path,
+    name: p.name,
+    remote,
+    added: isAdded,
+    board: boardOf(remote),
+  });
+  return [
+    ...added.map((p) => row(p, remoteOf.get(p.path) ?? null, true)),
+    ...found.filter((r) => !addedPaths.has(r.path)).map((r) => row(r, r.remote, false)),
+  ];
+};
+
+/** The folders holding the added projects: repositories often sit beside each other. */
+export const nearFolders = (paths: ReadonlyArray<string>): string[] => {
+  const parents = paths.map((p) => p.replace(/\/+$/, "").replace(/\/[^/]*$/, "")).filter((p) => p !== "");
+  return [...new Set(parents)];
+};

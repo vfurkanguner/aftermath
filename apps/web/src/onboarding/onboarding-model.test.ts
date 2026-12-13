@@ -4,10 +4,13 @@ import {
   advance,
   agentState,
   dismiss,
+  machineGroups,
+  nearFolders,
   nextStep,
   onboardingView,
   pickedWorkspace,
   previousStep,
+  projectRows,
   restart,
   sameProgress,
   shownStep,
@@ -41,8 +44,8 @@ describe("onboardingView", () => {
 
 describe("steps", () => {
   it("hides Sign in without an auth Worker", () => {
-    expect(visibleSteps(true)).toEqual(["welcome", "sign-in", "workspace", "agents", "project", "phone"]);
-    expect(visibleSteps(false)).toEqual(["welcome", "workspace", "agents", "project", "phone"]);
+    expect(visibleSteps(true)).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"]);
+    expect(visibleSteps(false)).toEqual(["welcome", "workspace", "agents", "machines", "project", "phone"]);
   });
   it("moves a stored hidden step on to the next shown one", () => {
     expect(shownStep("sign-in", visibleSteps(false))).toBe("workspace");
@@ -50,6 +53,8 @@ describe("steps", () => {
   });
   it("walks forward and back", () => {
     const steps = visibleSteps(false);
+    expect(nextStep("agents", steps)).toBe("machines");
+    expect(nextStep("machines", steps)).toBe("project");
     expect(nextStep("project", steps)).toBe("phone");
     expect(nextStep("phone", steps)).toBeNull();
     expect(previousStep("phone", steps)).toBe("project");
@@ -71,6 +76,10 @@ describe("progress", () => {
     expect(restart(p).workspace).toBe("create");
     expect(dismiss(p).workspace).toBe("create");
     expect(sameProgress(p, { ...p, workspace: "personal" })).toBe(false);
+  });
+  it("goes from the agents to the machines", () => {
+    const b = advance(prefs({ status: "open", step: "agents" }), "agents", steps, false);
+    expect(b).toEqual({ status: "open", step: "machines", finished: [] });
   });
   it("is done past the last step, skipped or not", () => {
     expect(advance(prefs({ status: "open", step: "phone" }), "phone", steps, false).status).toBe("done");
@@ -136,5 +145,43 @@ describe("agentState", () => {
     expect(agentState("codex", true, null)).toBe("found");
     expect(agentState("gemini", false, null)).toBe("absent");
     expect(agentState("antigravity", null, null)).toBe("checking");
+  });
+});
+
+describe("machines", () => {
+  it("groups this Mac, the other Macs and servers, and the cloud hosts", () => {
+    const m = (id: string, kind: "this-mac" | "mac" | "cloud" | "server") => ({ id, kind });
+    const g = machineGroups([m("c", "cloud"), m("a", "mac"), m("t", "this-mac"), m("s", "server")]);
+    expect(g.thisMac?.id).toBe("t");
+    expect(g.others.map((x) => x.id)).toEqual(["a", "s"]);
+    expect(g.cloud.map((x) => x.id)).toEqual(["c"]);
+    expect(machineGroups([]).thisMac).toBeNull();
+  });
+});
+
+describe("projects", () => {
+  const found = [
+    { name: "api", path: "/code/api", remote: "github.com/acme/api" },
+    { name: "web", path: "/code/web", remote: "github.com/acme/web" },
+    { name: "notes", path: "/code/notes", remote: null },
+  ];
+  it("lists the added projects first, then the repositories not added yet", () => {
+    const rows = projectRows([{ name: "web", path: "/code/web" }, { name: "old", path: "/elsewhere/old" }], found, []);
+    expect(rows.map((r) => [r.name, r.added])).toEqual([
+      ["web", true],
+      ["old", true],
+      ["api", false],
+      ["notes", false],
+    ]);
+    expect(rows[0]!.remote).toBe("github.com/acme/web");
+    expect(rows[1]!.remote).toBeNull();
+  });
+  it("names the organization whose board a repository joins", () => {
+    const rows = projectRows([], found, [{ org: "Acme", remote: "github.com/acme/api" }]);
+    expect(rows.map((r) => r.board)).toEqual(["Acme", null, null]);
+  });
+  it("looks beside the added projects", () => {
+    expect(nearFolders(["/code/api", "/code/web/", "/x/y"])).toEqual(["/code", "/x"]);
+    expect(nearFolders(["/top"])).toEqual([]);
   });
 });

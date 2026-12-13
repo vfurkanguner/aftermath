@@ -12,11 +12,13 @@ import { useWorkspace } from "@/data/store";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { advance, dismiss, onboardingView, previousStep, restart, sameProgress, shownStep, visibleSteps } from "./onboarding-model";
 import { forgetWritten, pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, useOnboardingLocal } from "./onboarding-store";
-import { AgentsStep, PhoneStep, ProjectStep, SignInStep, STEP_COPY, WelcomeStep, WorkspaceStep } from "./onboarding-steps";
+import { MachinesStep, ProjectStep } from "./onboarding-machines-projects";
+import { AgentsStep, PhoneStep, SignInStep, STEP_COPY, WelcomeStep, WorkspaceStep } from "./onboarding-steps";
 
 /*
  * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): on first launch, Welcome → Sign in
- * (optional; only with an auth Worker) → workspace → the agents on this Mac → a project → your phone. Every step skippable, the
+ * (optional; only with an auth Worker) → workspace → the agents on this Mac → machines → projects →
+ * your phone. Every step skippable, the
  * whole of it too; where it stands is stored in the server's settings, so a relaunch reopens it at
  * the same step and a finished or skipped setup never comes back unless Settings → "Run setup
  * again" asks. An existing user (projects already there) is offered it once, never forced.
@@ -27,6 +29,7 @@ const STEP_ILLUSTRATION: Readonly<Record<OnboardingStep, IllustrationName>> = {
   welcome: "welcome",
   workspace: "machines",
   agents: "signIn",
+  machines: "machines",
   project: "emptyBoard",
   "sign-in": "signIn",
   phone: "phonePairing",
@@ -41,7 +44,7 @@ const COPY_GET_STARTED = "Get started";
 const COPY_CONTINUE = "Continue";
 const COPY_FINISH = "Finish";
 const COPY_OFFER_TITLE = "Set up Aftermath";
-const COPY_OFFER_BODY = "A short setup: your agent account, sign-in and your phone. You can also run it later from Settings.";
+const COPY_OFFER_BODY = "A short setup: sign-in, your workspace, agents, machines, projects and your phone. You can also run it later from Settings.";
 const COPY_OFFER_START = "Start setup";
 const COPY_OFFER_DISMISS = "Not now";
 const COPY_PAUSED_TITLE = "Setup is waiting";
@@ -198,6 +201,8 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
       <WorkspaceStep prefs={prefs} onPick={(workspace) => void saveOnboarding({ ...prefs, step, workspace })} />
     ) : step === "agents" ? (
       <AgentsStep />
+    ) : step === "machines" ? (
+      <MachinesStep />
     ) : step === "project" ? (
       <ProjectStep />
     ) : step === "sign-in" ? (

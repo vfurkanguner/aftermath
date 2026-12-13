@@ -148,14 +148,14 @@ export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
 
 /**
  * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): Welcome → sign-in (only when this
- * build has an auth Worker) → workspace → the agents on this Mac → a project → your phone. `status`: `new` (never shown or offered),
+ * build has an auth Worker) → workspace → the agents on this Mac → machines → projects → your phone. `status`: `new` (never shown or offered),
  * `open` (shown and not finished: the next launch reopens it at `step`), `done` (finished, skipped
  * whole, or its one-time offer to an existing user dismissed). Settings → "Run setup again" sets
  * it `open` at the first step. `finished` lists the steps the owner went through (each step is
  * skippable, so a step absent here was skipped or never reached).
  */
 export const ONBOARDING_SETTINGS_KEY = "onboarding";
-export const ONBOARDING_STEPS = ["welcome", "sign-in", "workspace", "agents", "project", "phone"] as const;
+export const ONBOARDING_STEPS = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 export const ONBOARDING_STATUSES = ["new", "open", "done"] as const;
 export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
