@@ -44,10 +44,10 @@ const withRegistry = <A>(dir: string, body: Effect.Effect<A, unknown, RemoteAcce
     body.pipe(Effect.provide(Layer.provideMerge(remoteAccessRegistryLayer, dbLayer(dir))), Effect.scoped, Effect.orDie),
   );
 
-describe("migration 0068: grants made before keep what they allowed", () => {
+describe("migration 0069: grants made before keep what they allowed", () => {
   test("an existing grant reads, writes and manages the board", async () => {
     const dir = freshDir();
-    const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0068"));
+    const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0069"));
     const connected = SqliteClient.layer({ filename: join(dir, DB_FILE) });
     const layer = Layer.provideMerge(SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }), connected);
     await Effect.runPromise(

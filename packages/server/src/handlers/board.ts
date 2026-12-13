@@ -2,6 +2,7 @@ import {
   type Actor,
   actorActivityLine,
   BoardRpcs,
+  type CardCommentAuthor,
   CardInvalid,
   CardNotFound,
   MERGE_AUTO_KEY_PREFIX,
@@ -40,6 +41,7 @@ import { GoalPlanner } from "../kanban/goal-planner.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { riskRaisedLine } from "../kanban/risk-policy.js";
+import { addComment } from "../kanban/card-comments.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
@@ -175,6 +177,22 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("SetCardArchived"),
         ),
+      // Comments on cards: the owner's comment, or a remote person's under the name the host stored.
+      AddCardComment: ({ cardId, body, parentId }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const [actor, nonOwner] = yield* Effect.all([currentActor, isRemoteNonOwner]);
+          const author: CardCommentAuthor =
+            actor !== undefined && nonOwner ? { kind: "person", name: actor.name } : { kind: "owner" };
+          const written = yield* engine.withProject(
+            row.value.projectId,
+            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null }),
+          );
+          if ("refused" in written) return yield* Effect.fail(new CardInvalid({ reason: "comment" }));
+          yield* engine.changed(row.value.projectId);
+          return yield* board.detail(cardId);
+        }).pipe(Effect.provideContext(db), dbBoundary("AddCardComment")),
       // Risk policy (owner only): the owner's raise of the card's level, read at its next step.
       SetCardRisk: ({ cardId, raised }) =>
         Effect.gen(function* () {

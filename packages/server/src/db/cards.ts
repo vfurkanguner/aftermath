@@ -557,6 +557,9 @@ export const setProgress = (id: string, text: string) =>
     (sql, now) => sql`UPDATE cards SET progress = ${text === "" ? null : text}, updated_at = ${now} WHERE id = ${id}`,
   );
 
+/** Moves the card's `updated_at` (a comment was added: open drawers read the card again). */
+export const touch = (id: string) => write((sql, now) => sql`UPDATE cards SET updated_at = ${now} WHERE id = ${id}`);
+
 /** The card's progress note; null when none was written or the card is gone. */
 export const progress = (id: string) =>
   Effect.gen(function* () {

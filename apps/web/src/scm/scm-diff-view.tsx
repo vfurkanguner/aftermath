@@ -84,7 +84,10 @@ export function ScmDiffView({
           </div>
           {parsed.hunks.map((h, i) => (
             <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex h-7 items-center gap-2 text-ui-sm">
-              <span className="min-w-0 flex-1 truncate font-mono text-text-muted">
+              <span
+                className="min-w-0 flex-1 truncate font-mono text-text-muted"
+                title={`@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@${h.section}`}
+              >
                 <span className="text-hue-blue">
                   @@ -{h.oldStart},{h.oldCount} +{h.newStart},{h.newCount} @@
                 </span>

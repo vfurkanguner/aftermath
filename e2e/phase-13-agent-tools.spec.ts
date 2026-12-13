@@ -63,6 +63,8 @@ const PRECHECK_TOOL_NAME = "board_run_e2e";
 /** 2026-12-12: every card turn records finding outcomes (after the progress note) and reports problems (last). */
 const FINDING_OUTCOME_TOOL_NAME = "board_finding_outcome";
 const PROBLEM_TOOL_NAME = "board_report_problem";
+/** 2026-12-13: every card turn comments on its card (after the problem report). */
+const COMMENT_TOOL_NAME = "board_comment";
 /** Card fields (2026-12-12): every card turn sets its card's type and records a bug's regression test (after the problem report). */
 const TYPE_TOOL_NAMES = ["board_set_type", "board_record_bug_test"];
 /** Metrics 1: the owner's own chats only, listed right after the read tools. */
@@ -906,7 +908,7 @@ test("agent-tools-off", async () => {
   // C1 §7: a card's turn also gets its progress note tool.
   // 2026-12-07: the owner-chat tools (`board_plan_goal`, `board_stop_card`, `board_resume_card`)
   // are listed too; they refuse in a card's turn.
-  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, ...TYPE_TOOL_NAMES] });
+  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, COMMENT_TOOL_NAME, ...TYPE_TOOL_NAMES] });
   // A chat turn in the project gets it too. Metrics 1: an owner chat also gets `board_metrics`
   // (after the read tools; a card's turn never sees it).
   const chat = await createThread(e.page, e.projectId, "board chat");
@@ -940,7 +942,7 @@ test("agent-tools-off", async () => {
 
   const off = await echoOf("echo-options tools off");
   // C1 §7: the card tools are gone; the progress note tool does not hang on the setting.
-  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, ...TYPE_TOOL_NAMES] });
+  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, COMMENT_TOOL_NAME, ...TYPE_TOOL_NAMES] });
   const offTurn = await sendRpc(e.page, chat.id, "tools-list again");
   await waitTurnEnd(e.dataDir, chat.id, offTurn);
   const offEvents = storedEvents(e.dataDir, chat.id).filter((ev) => ev.turnId === offTurn && ev.type === "tool-result");

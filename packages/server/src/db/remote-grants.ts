@@ -10,7 +10,7 @@ import { SqlClient } from "effect/sql";
  */
 
 /**
- * Migration `0068_grant_permissions` (Cloud 4, teams): what each project grant allows, as stored
+ * Migration `0069_grant_permissions` (Cloud 4, teams): what each project grant allows, as stored
  * permissions (`team-permissions.ts`, space-separated), never a role. A grant made before stays as
  * it was: everything a project grant allowed then (`LEGACY_GRANT_PERMISSIONS`). And which accounts
  * a team's host admitted as team members (`remote_accounts.team_member`). Idempotent.
