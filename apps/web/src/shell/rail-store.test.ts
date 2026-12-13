@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { projectMonograms, railProjectOf, visibleProjects } from "./rail-store";
+import { getRailProject, projectMonograms, railProjectOf, revealRailProject, selectRailProject, visibleProjects } from "./rail-store";
 
 const p = (id: string) => ({ project: { id } });
 
@@ -16,6 +16,18 @@ describe("rail pick", () => {
   it("a picked project that is gone reads as All", () => {
     expect(railProjectOf("gone", ["a", "b"])).toBeNull();
     expect(visibleProjects([p("a"), p("b")], "gone")).toHaveLength(2);
+  });
+
+  it("a chat revealed in another project moves the pick to it; All stays All", () => {
+    selectRailProject(null);
+    revealRailProject("b");
+    expect(getRailProject()).toBeNull();
+    selectRailProject("a");
+    revealRailProject("a");
+    expect(getRailProject()).toBe("a");
+    revealRailProject("b");
+    expect(getRailProject()).toBe("b");
+    selectRailProject(null);
   });
 });
 
