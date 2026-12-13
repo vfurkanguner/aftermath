@@ -272,6 +272,8 @@ test("pipeline-review-reads-only", async () => {
   const d = await pipelineDetail(e, c.id);
   const reviewEcho = echoOf(e, d.review!.threadId!);
   expect([...(reviewEcho.disallowedTools ?? [])].sort()).toEqual(REVIEW_DISALLOWED_SORTED);
+  // A live review's board server holds only the problem report and comments (2026-12-13): no card tools.
+  expect(reviewEcho.sdkMcp).toEqual({ "aftermath-board": ["board_report_problem", "board_comment"] });
   const presets = await getPresets(e.page, e.projectId);
   expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
   // The implementer's own turn on the card's thread is never restricted.
@@ -282,6 +284,7 @@ test("pipeline-review-reads-only", async () => {
     cardId: c.id,
     reviewDisallowed: [...(reviewEcho.disallowedTools ?? [])].sort(),
     reviewPreset: "default",
+    reviewBoardTools: reviewEcho.sdkMcp,
     implementDisallowed: implementEcho.disallowedTools,
   });
 });
@@ -353,7 +356,7 @@ test("pipeline-self-move-starts-review", async () => {
   const c = await rpcCard(e.page, e.projectId, "pipe-selfmove one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   // Its review runs the same fixture: a review turn gets no card tools (the reviewer only reads;
-  // its board server holds only board_report_problem), so both board calls fail there and no
+  // its board server holds only board_report_problem and board_comment), so both board calls fail there and no
   // verdict comes: the review ends as an error, as does its one automatic retry.
   await waitRuns(e, c.id, NO_VERDICT_RUNS);
   await expect(card(e.page, "pipe-selfmove one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
