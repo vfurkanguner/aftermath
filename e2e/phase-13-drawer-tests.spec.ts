@@ -516,17 +516,23 @@ test("drawer-tests-flaky-auto-quarantined", async () => {
   expect(report).toMatchObject({ passed: 1, failed: 0 });
   expect(report.failures).toEqual([]);
   expect(report.quarantine?.map((q) => [q.name, q.source, q.status])).toEqual([[QNAME, "auto", "failed"]]);
-  // Neither a new flake nor a second fix card: the fix card is opened once.
-  expect(flakeRows(e.dataDir)).toHaveLength(2);
+  // Neither a new flake for this card nor a second fix card: the fix card is opened once. (The fix
+  // card's own runs, if the dispatcher pulls it meanwhile, count its test: only this card is checked.)
+  expect(flakeRows(e.dataDir).filter((f) => f.card_id === c.id)).toEqual([]);
   expect(quarantineRows(e.dataDir)).toHaveLength(1);
   expect(fixCardRows(e.dataDir)).toHaveLength(1);
+  // On the board: exactly one "Flaky: <spec › test>" card.
+  await expect(card(e.page, `Flaky: ${QNAME}`)).toHaveCount(1, { timeout: UI_MS });
 
   // The Tests tab lists the quarantine with its reason and how it did here.
   const d = await openDrawer(e, "echo quarantined does not block", "tests");
   const tests = d.getByTestId("drawer-tests");
   await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
   await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
-  const row = tests.getByTestId("drawer-test-quarantine").getByTestId("drawer-test-quarantine-row");
+  const section = tests.getByTestId("drawer-test-quarantine");
+  await expect(section).toContainText("Quarantined 1");
+  await expect(section).toContainText("never block the card");
+  const row = section.getByTestId("drawer-test-quarantine-row");
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(QNAME);
   await expect(row).toContainText("on 2 branches within 24 h");
