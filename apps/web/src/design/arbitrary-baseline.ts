@@ -57,7 +57,6 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "spotlight/result-row.tsx": 1,
   "spotlight/spotlight-dialog.tsx": 4,
   "terminal/terminal-overlays.tsx": 3,
-  "usage/daily-chart.tsx": 2,
   "voice/dictation-ui.tsx": 14,
   "voice/voice-command-bar.tsx": 7,
 };
