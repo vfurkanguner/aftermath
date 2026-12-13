@@ -1,9 +1,10 @@
 // Workspaces: Personal and organizations (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md,
 // Goal 5; artboard current-V2HomeWorkspaces). On the real built app with the demo workspace.
 // Organizations are seeded the way the "Create an organization" and "Share board" flows store them
-// (localStorage "aftermath.workspaces"): Acme holds the comet board, Globex holds none.
-//  - workspaces-switch: the tile starts on Personal; its menu lists Personal (the local boards, only
-//    you) then Acme and Globex with their shared boards, a check on the current one. Personal shows
+// (localStorage "aftermath.workspaces"): Acme (5 members) holds the comet board, Globex holds none.
+// Design: docs/design/ui-v2/V2HomeWorkspaces.dc.html (menu in Sidebar.dc.html).
+//  - workspaces-switch: the tile starts on Personal; its menu lists Acme and Globex with their
+//    members and shared boards, then Personal ("Only you · local boards"), a check on the current one. Personal shows
 //    every local board but comet; picking Acme switches the tile and narrows the rail and the panel
 //    to comet, kept across a reload; an organization with no boards says so and leads back to
 //    Personal.
@@ -41,7 +42,7 @@ async function setup(): Promise<{ page: Page; seed: DemoSeed }> {
       "aftermath.workspaces",
       JSON.stringify({
         organizations: [
-          { id: "acme", name: "Acme" },
+          { id: "acme", name: "Acme", members: 5 },
           { id: "globex", name: "Globex" },
         ],
         current: "personal",
@@ -80,25 +81,23 @@ test("workspaces-switch", async () => {
   await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveCount(0);
   await expect(page.getByTestId("project-group")).toHaveCount(local);
 
-  // The menu: Personal first, then the organizations, each with its boards; a check on the current.
+  // The menu: the organizations, then Personal; a check on the current one.
   let menu = await openMenu(page);
   const items = menu.getByTestId("rail-workspace-item");
   await expect(items).toHaveCount(3);
-  await expect(items.nth(0)).toHaveAttribute("data-workspace-id", "personal");
-  await expect(items.nth(0)).toHaveAttribute("data-current", "true");
-  await expect(items.nth(0).getByTestId("rail-workspace-detail")).toHaveText(
-    local === 1 ? "1 local board · only you" : `${local} local boards · only you`,
-  );
-  await expect(items.nth(1)).toContainText("Acme");
-  await expect(items.nth(1).getByTestId("rail-workspace-detail")).toHaveText("1 shared board");
-  await expect(items.nth(2)).toContainText("Globex");
-  await expect(items.nth(2).getByTestId("rail-workspace-detail")).toHaveText("No shared boards yet");
+  await expect(items.nth(0)).toContainText("Acme");
+  await expect(items.nth(0).getByTestId("rail-workspace-detail")).toHaveText("5 members · 1 shared board");
+  await expect(items.nth(1)).toContainText("Globex");
+  await expect(items.nth(1).getByTestId("rail-workspace-detail")).toHaveText("1 member · no shared boards");
+  await expect(items.nth(2)).toHaveAttribute("data-workspace-id", "personal");
+  await expect(items.nth(2)).toHaveAttribute("data-current", "true");
+  await expect(items.nth(2).getByTestId("rail-workspace-detail")).toHaveText("Only you · local boards");
   await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
   await screenshot(page, "workspaces-switch", "menu");
 
   // Acme: the tile switches; the rail and the panel show comet only.
-  await items.nth(1).click();
+  await items.nth(0).click();
   await expect(menu).toBeHidden({ timeout: UI_MS });
   await expect(tile).toHaveAttribute("data-workspace-id", "acme");
   await expect(tile).toHaveAttribute("data-organization", "true");

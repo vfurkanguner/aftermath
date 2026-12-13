@@ -7,10 +7,10 @@ import { PERSONAL_WORKSPACE, getWorkspaceState, selectWorkspace } from "./worksp
  * in Personal: from an organization the rail switches to Personal first, so the new project shows
  * up where it lives instead of vanishing.
  */
-export const addLocalProject = (): void => {
+export const addLocalProject = (focusComposer = false): void => {
   if (getWorkspaceState().current !== PERSONAL_WORKSPACE.id) {
     selectWorkspace(PERSONAL_WORKSPACE.id);
     selectRailProject(null);
   }
-  void addProjectAndOpen();
+  void addProjectAndOpen(focusComposer);
 };

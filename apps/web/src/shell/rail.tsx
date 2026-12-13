@@ -466,7 +466,7 @@ export function Rail() {
           label="Add project"
           hint={addProjectHint(inOrganization)}
           icon="add"
-          onClick={addLocalProject}
+          onClick={() => addLocalProject()}
           className="border border-border text-text-muted"
         />
         <span className="flex-1" />

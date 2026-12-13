@@ -94,11 +94,12 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // From terminal right under Usage in the panel; Scheduled is one entry in the rail (Sidebar rail
-  // v2); nothing per project.
-  await expect(page.getByTestId("open-usage").locator("xpath=following-sibling::*[1]")).toHaveAttribute("data-testid", "open-from-terminal");
+  // Scheduled is one entry in the rail (Sidebar rail v2), From terminal in the panel, Usage the
+  // 5-hour bar in the footer (UI v2); nothing per project.
   await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("project-group").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(page.getByTestId("scheduled-count")).toHaveCount(0);
 

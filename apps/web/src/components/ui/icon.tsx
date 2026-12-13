@@ -22,6 +22,7 @@ import { ArrowsInIcon } from "@phosphor-icons/react/ArrowsIn";
 import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
+import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
 import { BroadcastIcon } from "@phosphor-icons/react/Broadcast";
@@ -34,6 +35,7 @@ import { CellSignalLowIcon } from "@phosphor-icons/react/CellSignalLow";
 import { CellSignalMediumIcon } from "@phosphor-icons/react/CellSignalMedium";
 import { CellSignalNoneIcon } from "@phosphor-icons/react/CellSignalNone";
 import { CaretDownIcon } from "@phosphor-icons/react/CaretDown";
+import { CaretUpDownIcon } from "@phosphor-icons/react/CaretUpDown";
 import { CaretLeftIcon } from "@phosphor-icons/react/CaretLeft";
 import { CaretRightIcon } from "@phosphor-icons/react/CaretRight";
 import { CaretUpIcon } from "@phosphor-icons/react/CaretUp";
@@ -63,7 +65,6 @@ import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { BellIcon } from "@phosphor-icons/react/Bell";
 import { BuildingsIcon } from "@phosphor-icons/react/Buildings";
-import { CaretUpDownIcon } from "@phosphor-icons/react/CaretUpDown";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
@@ -274,6 +275,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   cloudOff: CloudSlashIcon,
   preview: EyeIcon,
   bookmark: BookmarkSimpleIcon,
+  docs: BookOpenTextIcon,
   keepAwake: CoffeeIcon,
   sleep: MoonIcon,
   runs: ListChecksIcon,
@@ -283,6 +285,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   clock: ClockIcon,
 
   chevronDown: CaretDownIcon,
+  chevronUpDown: CaretUpDownIcon,
   chevronUp: CaretUpIcon,
   chevronLeft: CaretLeftIcon,
   chevronRight: CaretRightIcon,
