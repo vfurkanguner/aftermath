@@ -643,7 +643,9 @@ test("pipeline-test-turn-product-change", async () => {
   expect(bounced.activity.map((a) => a.text)).toContain(productChangedFinding(["card.txt"]));
   // The test turn's edit stays (nothing is reverted).
   expect(readFileSync(join(bounced.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change\n");
-  const firstReview = bounced.review!.runId;
+  // The review that approved the code before the test turn (`review` is the newest, already the pending one).
+  const firstReview = bounced.runs.find((r) => r.kind === "review" && r.state === "completed")!.id;
+  expect(bounced.review?.runId).not.toBe(firstReview);
   await screenshot(e.page, "pipeline-test-turn-product-change", "back-in-review");
   // That review (`pipe-nochange`: approve, nothing written) reads the new card.txt and approves;
   // Test runs again on the reviewed code and the card reaches Done, with no owner action.
