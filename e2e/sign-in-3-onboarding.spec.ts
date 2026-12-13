@@ -321,22 +321,35 @@ test("onboarding-sign-in-fake-worker", async () => {
   expect(done.finished).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"]);
 });
 
-/** The colour of `el`'s text and of the nearest ancestor with a fill, as RGB (a canvas resolves `color-mix`). */
+/**
+ * The colour of `el`'s text and of the surface under it, as RGB (a canvas resolves `color-mix`).
+ * A translucent fill (the picked card's `bg-selection`, a tint at 18 %) is blended over the fills
+ * beneath it down to the first opaque one, as the screen shows it; read alone, the canvas would
+ * return the full-strength tint and the ratio would be wrong.
+ */
 const textOnFill = (el: Locator) =>
   el.evaluate((node) => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     ctx.canvas.width = 1;
     ctx.canvas.height = 1;
-    const rgb = (color: string): [number, number, number] => {
+    const rgba = (color: string): [number, number, number, number] => {
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = color;
       ctx.fillRect(0, 0, 1, 1);
-      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-      return [r!, g!, b!];
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r!, g!, b!, a! / 255];
     };
-    let fill: Element | null = node;
-    while (fill !== null && getComputedStyle(fill).backgroundColor.replace(/\s/g, "") === "rgba(0,0,0,0)") fill = fill.parentElement;
-    return { fg: rgb(getComputedStyle(node).color), bg: rgb(fill === null ? "white" : getComputedStyle(fill).backgroundColor) };
+    const layers: Array<[number, number, number, number]> = [];
+    for (let fill: Element | null = node; fill !== null; fill = fill.parentElement) {
+      const layer = rgba(getComputedStyle(fill).backgroundColor);
+      if (layer[3] === 0) continue;
+      layers.push(layer);
+      if (layer[3] === 1) break;
+    }
+    let bg: [number, number, number] = [255, 255, 255];
+    for (const [r, g, b, a] of layers.reverse()) bg = [r * a + bg[0] * (1 - a), g * a + bg[1] * (1 - a), b * a + bg[2] * (1 - a)];
+    const [r, g, b] = rgba(getComputedStyle(node).color);
+    return { fg: [r, g, b] as [number, number, number], bg };
   });
 
 const contrast = (a: readonly number[], b: readonly number[]): number => {

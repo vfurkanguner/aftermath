@@ -23,6 +23,7 @@ import {
   USAGE_PANEL_ID,
   SCHEDULED_COMPONENT,
   FROM_TERMINAL_COMPONENT,
+  DOCS_COMPONENT,
   PULL_REQUESTS_COMPONENT,
   asRestore,
   boardPanelId,
@@ -165,6 +166,7 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
     scheduled: { component: SCHEDULED_COMPONENT, tab: SCHEDULED_COMPONENT },
     "from-terminal": { component: FROM_TERMINAL_COMPONENT, tab: FROM_TERMINAL_COMPONENT },
+    docs: { component: DOCS_COMPONENT, tab: DOCS_COMPONENT },
     prs: { component: PULL_REQUESTS_COMPONENT, tab: PULL_REQUESTS_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
     scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
@@ -236,8 +238,8 @@ const prune = (
       else seenUsage = true;
       continue;
     }
-    // UI 1: Scheduled, From terminal and (UI v2) Pull requests are singletons under their kind's id, like Usage.
-    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs") {
+    // UI 1: Scheduled, From terminal and (UI v2) Pull requests and Docs are singletons under their kind's id, like Usage.
+    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs" || p.kind === "docs") {
       if (panel.id !== p.kind || seenSingletons.has(p.kind)) doomed.push(panel);
       else seenSingletons.add(p.kind);
       continue;

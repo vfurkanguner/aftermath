@@ -73,12 +73,14 @@ const setup = async () => {
   };
 };
 
-/** Creates a task through the panel's New task, which asks for the project. */
+/** Creates a task through the panel's New task; the form asks for the project ("In", UI v2). */
 const newTask = async (page: Page, projectId: string, title: string, manual = false) => {
   await page.getByTestId("scheduled-new").first().click();
-  await page.locator(`[data-testid="scheduled-new-project"][data-project-id="${projectId}"]`).click();
   const dialog = page.getByTestId("scheduled-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("scheduled-project").click();
+  await page.locator(`[data-testid="scheduled-project-item"][data-project-id="${projectId}"]`).click();
+  await expect(page.getByTestId("scheduled-project-item")).toHaveCount(0);
   await dialog.getByTestId("scheduled-title").fill(title);
   await dialog.getByTestId("scheduled-prompt").fill(`echo ${title}`);
   if (manual) await dialog.getByTestId("scheduled-trigger").locator('[data-value="manual"]').click();
