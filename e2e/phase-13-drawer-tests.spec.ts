@@ -262,6 +262,65 @@ function makeQuarantinedReportRepo(): string {
   return repo;
 }
 
+/**
+ * Automatic quarantine (owner 2026-12-13): a stand-in suite with the adapter's own quarantine code.
+ * Its one wobbly test fails, then passes on its retry (a flaky row for the ledger), unless the board
+ * told the suite it is quarantined (`E2E_QUARANTINE_AUTO`): then it fails outright, and the report
+ * marks it apart (`markQuarantined`), as scripts/board-e2e does. It exits 0 either way, as the
+ * adapter does when only quarantined tests failed.
+ */
+const AUTO_QUARANTINE_REPORT = `// Automatic quarantine stand-in suite (written by the spec).
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const { markQuarantined, mergeQuarantine, parseAutoQuarantine } = await import(${JSON.stringify(pathToFileURL(join(BOARD_E2E_DIR, "quarantine.mjs")).href)});
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const auto = parseAutoQuarantine(process.env.E2E_QUARANTINE_AUTO).tests;
+const quarantined = auto.some((t) => t.spec === "flaky.spec.ts" && t.title === "the drag lands");
+const file = "tests/flaky.spec.ts";
+const wobbly = quarantined
+  ? { titlePath: ["the drag lands"], file, status: "failed", attempts: [{ error: { message: "still racing" } }] }
+  : { titlePath: ["the drag lands"], file, status: "flaky", flakyOnRetry: true, attempts: [{ error: { message: "rpc GetCard: no Exit within 5000 ms" } }, {}] };
+let doc = {
+  schemaVersion: "report-1",
+  run: { durationMs: 1234, results: [{ titlePath: ["the page opens"], file, status: "passed", attempts: [{}] }, wobbly],
+    summary: { selected: 2, passed: 1, failed: quarantined ? 1 : 0, flaky: quarantined ? 0 : 1 } },
+};
+if (auto.length > 0) doc = markQuarantined(doc, mergeQuarantine([], auto));
+writeFileSync(join(output, "report.json"), JSON.stringify(doc));
+process.exit(0);
+`;
+
+function makeAutoQuarantineRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "auto-quarantine-report.mjs"), AUTO_QUARANTINE_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "auto quarantine report");
+  return repo;
+}
+
+/** The automatic quarantine's rows (read only). */
+function quarantineRows(dataDir: string): Array<{ name: string; reason: string; source: string; run_ids: string }> {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db.prepare("SELECT name, reason, source, run_ids FROM test_quarantine ORDER BY name").all() as never;
+  } finally {
+    db.close();
+  }
+}
+
+/** The "Flaky: <spec › test>" fix cards (read only). */
+function fixCardRows(dataDir: string): Array<{ title: string; priority: string; follow_up_keys: string | null }> {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db.prepare("SELECT title, priority, follow_up_keys FROM cards WHERE title LIKE 'Flaky: %' ORDER BY created_at").all() as never;
+  } finally {
+    db.close();
+  }
+}
+
 /** The flaky ledger's rows (read only). */
 function flakeRows(dataDir: string): Array<{ name: string; message: string; sha: string | null; card_id: string | null }> {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
@@ -400,12 +459,18 @@ test("drawer-tests-quarantined", async () => {
   await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
   await expect(tests.getByTestId("drawer-tests-counts")).toHaveText("1 / 1 passed");
   await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
-  await expect(tests).not.toContainText("the drag lands");
   await expect(tests.getByTestId("drawer-test-flaky-row")).toHaveCount(0);
   // The quarantined tests are in no row: the one test that ran is the only row, and nothing reads as a skip.
   await expect(tests.getByTestId("drawer-test-row")).toHaveCount(1);
   await expect(tests.getByTestId("drawer-test-skipped-row")).toHaveCount(0);
   await expect(tests.getByTestId("drawer-tests-bar").locator("[data-status]")).toHaveCount(1);
+  // 2026-12-13: the quarantine list is shown apart, with each reason and how it did here.
+  const quarantine = tests.getByTestId("drawer-test-quarantine");
+  await expect(quarantine.getByTestId("drawer-test-quarantine-row")).toHaveCount(2);
+  await expect(quarantine.getByTestId("drawer-test-quarantine-row").first()).toContainText("the drag lands");
+  await expect(quarantine.getByTestId("drawer-test-quarantine-row").first()).toContainText("flaky in card runs");
+  await expect(quarantine.getByTestId("drawer-test-quarantine-row").first()).toContainText("failed here, not counted");
+  await expect(quarantine.getByTestId("drawer-test-quarantine-row").nth(1)).toContainText("not run here");
   // The adapter's HTML report keeps both, apart: the board keeps it as written (the drawer's report).
   expect(report.reportPath?.endsWith("report.html")).toBe(true);
   const html = readFileSync(report.reportPath!, "utf8");
@@ -414,6 +479,66 @@ test("drawer-tests-quarantined", async () => {
   expect(html).toMatch(/Quarantined \(not run\): 1 known-flaky test/);
   await screenshot(e.page, "drawer-tests-quarantined", "drawer");
   evidence("drawer-tests-quarantined", { column: "done", passed: report.passed, failed: report.failed, flaky: 0, ledgerRows: 0, quarantinedListed: 2 });
+});
+
+test("drawer-tests-flaky-auto-quarantined", async () => {
+  test.setTimeout(TEST_RUN_MS * 4);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeAutoQuarantineRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/auto-quarantine-report.mjs" });
+  const QNAME = "flaky.spec.ts › the drag lands";
+  const runTest = async (title: string) => {
+    const c = await rpcCard(e.page, e.projectId, title);
+    await rpcMove(e.page, c.id, "test", 0);
+    await waitColumn(e.page, title, "done", TEST_RUN_MS);
+    return c;
+  };
+
+  // Flaky on one branch: in the ledger, not quarantined, no fix card.
+  await runTest("echo flaky branch one");
+  expect(flakeRows(e.dataDir)).toHaveLength(1);
+  expect(quarantineRows(e.dataDir)).toEqual([]);
+  expect(fixCardRows(e.dataDir)).toEqual([]);
+
+  // Flaky on a second branch within 24 h: quarantined with the reason and both run ids, and one
+  // low-priority "Flaky: <spec › test>" fix card keyed by the test's name.
+  await runTest("echo flaky branch two");
+  const rows = quarantineRows(e.dataDir);
+  expect(rows.map((r) => [r.name, r.reason, r.source])).toEqual([[QNAME, "failed, then passed on retry, on 2 branches within 24 h", "branches"]]);
+  expect(JSON.parse(rows[0]!.run_ids)).toHaveLength(2);
+  expect(fixCardRows(e.dataDir)).toEqual([{ title: `Flaky: ${QNAME}`, priority: "low", follow_up_keys: JSON.stringify([`flaky-fix:${QNAME}`]) }]);
+
+  // Quarantined, it still runs, and its failure does not block the next card: Done, nothing failed.
+  const c = await runTest("echo quarantined does not block");
+  const report = (await detailOf(e, c.id)).testReport! as TestReportView & {
+    quarantine?: Array<{ name: string; reason: string; source?: string; status: string }>;
+  };
+  expect(report).toMatchObject({ passed: 1, failed: 0 });
+  expect(report.failures).toEqual([]);
+  expect(report.quarantine?.map((q) => [q.name, q.source, q.status])).toEqual([[QNAME, "auto", "failed"]]);
+  // Neither a new flake for this card nor a second fix card: the fix card is opened once. (The fix
+  // card's own runs, if the dispatcher pulls it meanwhile, count its test: only this card is checked.)
+  expect(flakeRows(e.dataDir).filter((f) => f.card_id === c.id)).toEqual([]);
+  expect(quarantineRows(e.dataDir)).toHaveLength(1);
+  expect(fixCardRows(e.dataDir)).toHaveLength(1);
+  // On the board: exactly one "Flaky: <spec › test>" card.
+  await expect(card(e.page, `Flaky: ${QNAME}`)).toHaveCount(1, { timeout: UI_MS });
+
+  // The Tests tab lists the quarantine with its reason and how it did here.
+  const d = await openDrawer(e, "echo quarantined does not block", "tests");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
+  const section = tests.getByTestId("drawer-test-quarantine");
+  await expect(section).toContainText("Quarantined 1");
+  await expect(section).toContainText("never block the card");
+  const row = section.getByTestId("drawer-test-quarantine-row");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(QNAME);
+  await expect(row).toContainText("on 2 branches within 24 h");
+  await expect(row).toContainText("failed here, not counted");
+  await screenshot(e.page, "drawer-tests-flaky-auto-quarantined", "drawer");
+  evidence("drawer-tests-flaky-auto-quarantined", { column: "done", failed: report.failed, quarantined: rows.length, fixCards: 1, ledgerRows: 2 });
 });
 
 test("drawer-tests-fail", async () => {

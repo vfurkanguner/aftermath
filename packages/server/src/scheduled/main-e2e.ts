@@ -1,6 +1,6 @@
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { TestFailure } from "@aftermath/contracts";
+import type { QuarantinedTest, TestFailure } from "@aftermath/contracts";
 import { Context, Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Projects from "../db/projects.js";
@@ -17,13 +17,23 @@ import type { SuiteOutcome } from "../kanban/test-run.js";
  */
 
 /** What a nightly suite came to, as the scheduler sees it. */
+/**
+ * Automatic quarantine (owner 2026-12-13): the night's flaky tests (failed on main, passed when
+ * re-run) and its quarantine list with how each did. Absent: neither.
+ */
+export interface MainQuarantineSignal {
+  readonly flaky: ReadonlyArray<{ readonly name: string }>;
+  readonly quarantine: ReadonlyArray<QuarantinedTest>;
+}
+
 export type MainSuiteResult =
-  | { readonly kind: "passed" }
+  | { readonly kind: "passed"; readonly signal?: MainQuarantineSignal }
   | {
       readonly kind: "failed";
       readonly failures: ReadonlyArray<TestFailure>;
       readonly failuresOmitted: number;
       readonly reportPath: string | null;
+      readonly signal?: MainQuarantineSignal;
     }
   /** The suite could not run, or stopped before its end (a harness failure, not main's). */
   | { readonly kind: "error"; readonly message: string };
@@ -65,14 +75,20 @@ const MAIN_BRANCHES = ["main", "master"] as const;
 export const MERGES_MAX = 200;
 
 /** A suite's outcome as a nightly result: an incomplete run is the harness's, never main's. */
+const signalOf = (outcome: Extract<SuiteOutcome, { readonly kind: "passed" | "failed" }>): { readonly signal?: MainQuarantineSignal } => {
+  const flaky = outcome.flakyAll ?? outcome.report.flaky ?? [];
+  const quarantine = outcome.report.quarantine ?? [];
+  return flaky.length === 0 && quarantine.length === 0 ? {} : { signal: { flaky, quarantine } };
+};
+
 export const mainSuiteResultOf = (outcome: SuiteOutcome): MainSuiteResult => {
   switch (outcome.kind) {
     case "passed":
-      return { kind: "passed" };
+      return { kind: "passed", ...signalOf(outcome) };
     case "failed": {
       const r = outcome.report;
       // A failed run whose report lists nothing failed is still red (a lane error the report counted).
-      return { kind: "failed", failures: r.failures, failuresOmitted: r.failuresOmitted ?? 0, reportPath: r.reportPath ?? null };
+      return { kind: "failed", failures: r.failures, failuresOmitted: r.failuresOmitted ?? 0, reportPath: r.reportPath ?? null, ...signalOf(outcome) };
     }
     case "incomplete":
       return { kind: "error", message: outcome.message };

@@ -2,9 +2,9 @@
 //   [--no-main-check] [--no-retry] [--nightly [--quarantine-state <file>]]
 //
 // Quarantine (owner 2026-12-09, scripts/board-e2e/quarantine.mjs): the known-flaky tests listed in
-// e2e/quarantine.json are skipped by a card's run (listed in the report as "quarantined (not
-// run)"). `--nightly` runs the whole suite, the quarantined tests too: their results are reported
-// apart and never fail the night; one that passed 5 nightly runs in a row leaves the list (the
+// e2e/quarantine.json, plus the board's automatic list (`E2E_QUARANTINE_AUTO`, 2026-12-13), run in
+// every run but are reported apart: they never fail a card or the night. `--nightly` runs the whole
+// suite; one that passed 5 nightly runs in a row leaves the list (the
 // file is rewritten; the counts live in `--quarantine-state`, by default in the repo's git dir).
 //
 // Flaky-test policy (owner 2026-12-09, scripts/board-e2e/retry.mjs): when a run fails, its failed
@@ -108,13 +108,16 @@ import {
   wholeSuiteSlotReasons,
 } from "./board-e2e/select.mjs";
 import {
-  applyQuarantine,
   formatQuarantine,
   markQuarantined,
+  mergeQuarantine,
   nightlyRelease,
+  parseAutoQuarantine,
   parseQuarantine,
+  QUARANTINE_AUTO_ENV,
   QUARANTINE_FILE,
-  quarantineNote,
+  quarantinedInSelection,
+  quarantineRunNote,
 } from "./board-e2e/quarantine.mjs";
 import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
 import { readRerun, rerunNote, rerunSelection } from "./board-e2e/rerun.mjs";
@@ -507,19 +510,21 @@ const asked = applyInstructions(
   { specs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
 );
 const { notes: askedNotes, repeatEach } = asked;
-// Known-flaky tests (e2e/quarantine.json): a card run leaves them out; the nightly runs them.
+// Known-flaky tests (e2e/quarantine.json, plus the board's automatic list): every run runs them
+// and reports them apart (never blocking a card); the nightly's clean runs release the file's.
 const quarantine = readQuarantineFile();
+const autoQuarantine = parseAutoQuarantine(process.env[QUARANTINE_AUTO_ENV]);
+const quarantined = mergeQuarantine(quarantine.tests, autoQuarantine.tests);
 const titlesOf = (name) => testBlocksOf(specSources.get(name) ?? "").blocks.map((b) => b.title);
-const smokeName = SMOKE_SPECS.find((n) => specSources.has(n));
-const { selection, grepInvert } = opts.nightly || opts.probe
-  ? { selection: { ...asked.selection, quarantined: [] }, grepInvert: null }
-  : applyQuarantine(asked.selection, quarantine.tests, {
-      titlesOf,
-      smoke: smokeName === undefined ? null : { name: smokeName, count: titlesOf(smokeName).length },
-    });
+const grepInvert = null;
+const selection =
+  opts.nightly || opts.probe
+    ? { ...asked.selection, quarantined: [] }
+    : quarantinedInSelection(asked.selection, quarantined, { titlesOf });
 const grep = grepOf(selection);
 const notes = [...selectionNotes(selection), ...askedNotes];
-const qNote = quarantineNote(selection.quarantined);
+if (autoQuarantine.error !== null) notes.push(`The board's quarantine list was not read: ${autoQuarantine.error}.`);
+const qNote = quarantineRunNote(selection.quarantined);
 if (qNote !== null) notes.push(qNote);
 if (rerun !== null) notes.unshift(rerunNote(rerun.tests.length, rerun.sinceSha));
 if (mergeBase === null && !opts.nightly) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
@@ -541,7 +546,7 @@ console.log(
   `board-e2e: ${opts.nightly ? "nightly run" : `${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}`}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${share === null ? "" : ` of the suite's ${selection.suite.tests} (${Math.round(share * 100)} %)`}${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
 );
 if (overShare(selection)) console.log("  over 60 % of the suite: runs as selected, in the whole-suite slot");
-for (const q of selection.quarantined) console.log(`  quarantined (not run)  ${q.spec} › ${q.title}  (${q.reason})`);
+for (const q of selection.quarantined) console.log(`  quarantined (runs, never blocks)  ${q.spec} › ${q.title}  (${q.reason})`);
 for (const n of askedNotes) console.log(`  asked ${n}`);
 for (const s of selection.run) {
   if (s.tests === null) console.log(`  run   ${s.name} whole, ${s.count} test(s)  (${s.why.join("; ")})`);
@@ -761,10 +766,10 @@ const writeDoc = (next) => {
   writeFileSync(join(output, "report.json"), `${JSON.stringify(next, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(next, { selected: selection.run }));
 };
-// The nightly's quarantined tests are reported apart, before the retry or the main check: their
-// failures never count, so they are neither retried nor blamed (quarantine.mjs).
-if (opts.nightly && quarantine.tests.length > 0) {
-  doc = markQuarantined(doc, quarantine.tests);
+// Quarantined tests are reported apart, before the retry or the main check: their failures never
+// count, so they are neither retried nor blamed (quarantine.mjs). A card run's too (2026-12-13).
+if (quarantined.length > 0) {
+  doc = markQuarantined(doc, quarantined);
   writeDoc(doc);
 }
 const quarantinedFailed = doc.run.summary.quarantined?.failed ?? 0;
