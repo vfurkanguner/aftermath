@@ -1,5 +1,6 @@
 import { type CardRisk, RISK_LEVEL_LABELS, type RiskLevel } from "@aftermath/contracts";
 import { useState } from "react";
+import { Icon } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { setCardRisk } from "@/data/board";
@@ -27,7 +28,7 @@ export function RiskRow({ cardId, risk }: { cardId: string; risk: CardRisk | nul
     void setCardRisk(cardId, v === POLICY ? null : (v as RiskLevel)).finally(() => setBusy(false));
   };
   return (
-    <DetailRow icon="trusted" label={RISK_COPY.label} data-testid="drawer-meta-risk">
+    <DetailRow icon="unsafe" label={RISK_COPY.label} data-testid="drawer-meta-risk">
       <div className="flex w-full min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {level !== null ? (
@@ -44,11 +45,19 @@ export function RiskRow({ cardId, risk }: { cardId: string; risk: CardRisk | nul
           ) : (
             <span className="text-ui-sm text-text-muted">{RISK_COPY.notRead}</span>
           )}
+          {raised !== null ? (
+            <span data-testid="drawer-risk-raised" className="text-ui-sm text-text-muted">
+              {RISK_COPY.raisedByYou}
+            </span>
+          ) : null}
           {options.length > 0 ? (
-            <span className="min-w-0 flex-1 basis-32">
+            <span className="ml-auto shrink-0">
+              {/* A compact "Raise" menu: its options name the level; the policy's undoes a raise. */}
               <Select value={raised ?? POLICY} disabled={busy} onValueChange={onChange}>
-                <SelectTrigger data-testid="drawer-risk-raise" aria-label={RISK_COPY.raise} size="sm" className="h-8 w-full px-2.5 text-ui-base">
-                  <span className="min-w-0 flex-1 truncate text-left">
+                <SelectTrigger data-testid="drawer-risk-raise" aria-label={RISK_COPY.raise} size="sm" className="h-7 gap-1.5 px-2.5 text-ui-sm">
+                  <Icon name="arrowUp" size="sm" aria-hidden="true" />
+                  {RISK_COPY.raiseButton}
+                  <span className="sr-only">
                     <SelectValue />
                   </span>
                 </SelectTrigger>

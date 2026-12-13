@@ -203,6 +203,9 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("Idle");
   await expect(drawer.getByTestId("drawer-status").locator('[data-primary="true"]')).toHaveCount(0);
   await expect(drawer.getByTestId("drawer-meta-agent")).toBeVisible();
+  // UI v2 Overview: the owner and the machine have their own rows.
+  await expect(drawer.getByTestId("drawer-meta-owner")).toContainText("You");
+  await expect(drawer.getByTestId("drawer-meta-machine")).toContainText("This Mac");
   await expect(drawer.getByTestId("drawer-meta-rounds")).toHaveText("0/3");
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
 
