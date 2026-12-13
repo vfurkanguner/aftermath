@@ -33,7 +33,10 @@ mkdirSync(dirname(planFile), { recursive: true });
 // The branch `FIXTURE_RESERVE_BRANCH` asks the board to reserve `FIXTURE_RESERVE_MS` up front (the
 // main check's budget): that run may outlive the base timeout; every other one has only the base.
 const reserveMs = branch === process.env.FIXTURE_RESERVE_BRANCH ? Number(process.env.FIXTURE_RESERVE_MS ?? "0") : 0;
-writeFileSync(`${planFile}.tmp`, JSON.stringify({ wholeSuite, tests: 1, suiteTests: 1, reserveMs }));
+// 2026-12-13: a whole-suite plan says why, naming the changed file (as scripts/board-e2e.mjs does);
+// the board puts it in the card's activity.
+const reasons = wholeSuite ? [`e2e/run.mjs changed: the e2e runner (${branch}), a global input of every test`] : [];
+writeFileSync(`${planFile}.tmp`, JSON.stringify({ wholeSuite, tests: 1, suiteTests: 1, reserveMs, reasons }));
 renameSync(`${planFile}.tmp`, planFile);
 writeFileSync(join(probeDir, `plan-${branch}.json`), JSON.stringify({ wholeSuite, plannedAt }));
 

@@ -7,6 +7,7 @@ import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { cardCommentsMigration } from "./card-comments.js";
 import { testQuarantineMigration } from "./test-quarantine.js";
+import { mainTestResultsMigration } from "./main-test-results.js";
 import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
@@ -1354,5 +1355,6 @@ export const migrations = {
   "0066_machines": machinesMigration,
   "0067_project_environments": projectEnvironmentsMigration,
   "0068_card_comments": cardCommentsMigration,
-  "0069_test_quarantine": testQuarantineMigration,
+  "0069_main_test_results": mainTestResultsMigration,
+  "0070_test_quarantine": testQuarantineMigration,
 };

@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 
 /*
- * The automatic quarantine (0069, owner 2026-12-13): the tests the board quarantined by itself,
+ * The automatic quarantine (0070, owner 2026-12-13): the tests the board quarantined by itself,
  * per project. One row per test (`name`: `spec › title`), with why (`reason`), the runs that showed
  * it (`run_ids`, JSON), where it came from (`source`: `branches`, flaky on 2 branches within 24 h,
  * or `main`, failing on main then passing on its re-run), and its passes on main in a row
