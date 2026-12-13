@@ -141,7 +141,7 @@ const ChildRow = memo(function ChildRow({
         {/* Its owner: the person the agent works for (their avatar), else the agent's own mark. */}
         <span data-testid="goal-child-owner" role="img" aria-label={ownerText} title={ownerText} className="flex shrink-0 items-center">
           {owner !== null ? (
-            <AccountAvatar name={owner} seed={card.accountId} className="size-5 text-[9px]" />
+            <AccountAvatar name={owner} seed={card.accountId} className="size-5" />
           ) : (
             <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5 [&_svg]:size-3" />
           )}
@@ -216,7 +216,7 @@ export function GoalDrawer({
         className="goal-drawer-head gap-3.5 pb-5"
         goal={
           <span data-testid="goal-drawer-kind" className="flex shrink-0 items-center gap-2">
-            <span className={cn("inline-flex size-8 items-center justify-center rounded-[9px] text-surface", HUE_SOLID[hue])}>
+            <span className={cn("inline-flex size-8 items-center justify-center rounded-lg text-surface", HUE_SOLID[hue])}>
               <Icon name="goal" weight="fill" aria-hidden="true" />
             </span>
             <span className={cn("text-ui-sm font-medium", HUE_TEXT[hue])}>{COPY.goal}</span>
