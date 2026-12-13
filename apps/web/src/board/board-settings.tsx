@@ -618,6 +618,7 @@ const WATCHDOG_FIELDS: ReadonlyArray<{ readonly key: keyof WatchdogLimits; reado
   { key: "implementMin", label: "Implement or fix turn" },
   { key: "reviewMin", label: "Review turn" },
   { key: "testMin", label: "Test-writing turn" },
+  { key: "suiteIdleMin", label: "Test runner silent for" },
 ];
 const sameLimits = (a: WatchdogLimits, b: WatchdogLimits): boolean =>
   WATCHDOG_FIELDS.every(({ key }) => a[key] === b[key]);

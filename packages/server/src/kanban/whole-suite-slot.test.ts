@@ -328,7 +328,7 @@ describe("the plan handshake (runSuite)", () => {
    */
   const planned = (
     plan: SuitePlan,
-    answer: (plan: SuitePlan) => Promise<SuiteGrant>,
+    answer: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>,
     timeoutMs: number,
     runMs: number,
     end: { readonly report: unknown; readonly exit: number } = { report: REPORT, exit: 0 },
@@ -378,9 +378,12 @@ wait();`,
 
   test("queue time is not counted against the timeout; the report records slot, workers and wait", async () => {
     const plan: SuitePlan = { wholeSuite: true, tests: 5, suiteTests: 5, reserveMs: 0 };
-    // The slot is granted after 2.5 s, longer than the run's whole 2 s limit.
-    const answer = () =>
-      new Promise<SuiteGrant>((resolve) => setTimeout(() => resolve({ slot: "whole-suite", workers: 2, timeoutMs: 2_000 }), 2_500));
+    // The slot is granted after 2.5 s, longer than the run's whole 2 s limit. Harness 2026-12-13:
+    // the board says the suite is queued (`requestSuiteSlot`); only then does its limit stop.
+    const answer = (_: SuitePlan, queued: () => void) => {
+      queued();
+      return new Promise<SuiteGrant>((resolve) => setTimeout(() => resolve({ slot: "whole-suite", workers: 2, timeoutMs: 2_000 }), 2_500));
+    };
     const run = planned(plan, answer, 2_000, 300);
     const outcome: SuiteOutcome = await run.outcome;
     expect(outcome.kind).toBe("passed");
@@ -461,6 +464,6 @@ wait();`,
     const plan: SuitePlan = { wholeSuite: false, tests: 1, suiteTests: 5, reserveMs: 0 };
     const run = planned(plan, () => Promise.resolve({ slot: "test", workers: 1, timeoutMs: 500 }), 60_000, 5_000);
     const outcome = await run.outcome;
-    expect(outcome).toEqual({ kind: "error", message: "The test run timed out after 1 s." });
+    expect(outcome).toEqual({ kind: "error", message: "The test run timed out after 1 s.", stop: "time-budget" });
   }, 15_000);
 });
