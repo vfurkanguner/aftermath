@@ -500,6 +500,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmApplySelection: OWNER_REMOTE,
   ScmDraftMessage: OWNER_REMOTE,
   ScmPrStatus: OWNER_REMOTE,
+  ScmPrList: OWNER_REMOTE,
   ScmPrDraft: OWNER_REMOTE,
   ScmPrCreate: OWNER_REMOTE,
   ScmLog: OWNER_REMOTE,

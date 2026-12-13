@@ -1,0 +1,103 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test, expect } from "@playwright/test";
+import type { Launched } from "./helpers/launch";
+import { addProject, launchChat, makeGitRepo } from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+/*
+ * Docs (UI v2, Goal 7: "Docs"; docs/design/ui-v2/Docs.dc.html): the sidebar's Docs opens one dock
+ * panel with every project's pages (its README and docs/**.md). A folder with a README is a page
+ * with its pages under it; the chosen page reads with a breadcrumb and its own H1; search narrows
+ * the list; Edit writes the file in the project's checkout; + makes a new page.
+ *
+ * How this can fail: the Docs button stays disabled or opens nothing; non-Markdown files or files
+ * outside docs/ show as pages; a nested page is unreachable; Save does not reach the file on disk.
+ */
+
+const { screenshot, record, writeReport } = createReporter("docs-panel");
+
+const UI_MS = 10_000;
+
+let apps: Launched[] = [];
+let tempDirs: string[] = [];
+
+// Playwright rejects a hook whose first parameter is not an object pattern.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    apps = [];
+    tempDirs = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+test("docs-panel-read-search-edit-new", async () => {
+  test.setTimeout(90_000);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  writeFileSync(join(repo, "README.md"), "# My project\n\nThe overview.\n");
+  mkdirSync(join(repo, "docs", "architecture"), { recursive: true });
+  writeFileSync(join(repo, "docs", "architecture", "README.md"), "# Architecture\n\nHow it fits.\n");
+  writeFileSync(join(repo, "docs", "architecture", "board-server.md"), "# Board server\n\nThe board server runs the kanban.\n\n## How a card moves\n");
+  writeFileSync(join(repo, "docs", "release-process.md"), "Ship it.\n");
+  writeFileSync(join(repo, "docs", "notes.txt"), "not a page\n");
+
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  await addProject(launched, repo);
+
+  await page.getByTestId("sidebar-docs").click();
+  const panel = page.getByTestId("docs-panel");
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator('[data-kind="docs"]').first()).toBeVisible();
+
+  // The first page (Overview, the root README) opens by itself, its H1 as the title.
+  const rows = panel.getByTestId("docs-page-row");
+  await expect(rows).toHaveCount(3, { timeout: UI_MS });
+  await expect(rows).toHaveText(["Overview", "Architecture", "Release process"]);
+  await expect(panel.getByTestId("docs-page")).toHaveAttribute("data-path", "README.md");
+  await expect(panel.getByTestId("docs-title")).toHaveText("My project");
+  await expect(panel.locator('[data-path="docs/notes.txt"]')).toHaveCount(0);
+
+  // A folder with a README is a page; expanding it shows the page under it.
+  await panel.getByRole("button", { name: "Expand Architecture" }).click();
+  await panel.locator('[data-testid="docs-page-row"][data-path="docs/architecture/board-server.md"]').getByRole("button").click();
+  const doc = panel.getByTestId("docs-page");
+  await expect(doc).toHaveAttribute("data-path", "docs/architecture/board-server.md");
+  await expect(panel.getByTestId("docs-title")).toHaveText("Board server");
+  await expect(doc.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Architecture");
+  await expect(doc.getByRole("heading", { name: "How a card moves" })).toBeVisible();
+  await screenshot(page, "docs-panel-read-search-edit-new", "page");
+
+  // Search narrows the list to the matching pages.
+  await panel.getByTestId("docs-search").fill("release");
+  await expect(rows).toHaveText(["Release process"]);
+  await panel.getByTestId("docs-search").fill("zzz");
+  await expect(panel.getByTestId("docs-no-results")).toBeVisible();
+  await panel.getByTestId("docs-search").fill("");
+
+  // Edit writes the file in the checkout.
+  await panel.getByTestId("docs-edit").click();
+  await panel.getByTestId("docs-editor").fill("# Board server\n\nEdited from Docs.\n");
+  await panel.getByTestId("docs-save").click();
+  // The textarea mirrors its value as text: wait for it to close before reading the rendered page.
+  await expect(panel.getByTestId("docs-editor")).toHaveCount(0, { timeout: UI_MS });
+  await expect(doc.getByText("Edited from Docs.")).toBeVisible();
+  await expect
+    .poll(() => readFileSync(join(repo, "docs", "architecture", "board-server.md"), "utf8"), { timeout: UI_MS })
+    .toBe("# Board server\n\nEdited from Docs.\n");
+
+  // + makes docs/untitled.md and opens it to edit.
+  await panel.getByTestId("docs-new-page").click();
+  await expect(panel.getByTestId("docs-editor")).toBeVisible({ timeout: UI_MS });
+  await expect(doc).toHaveAttribute("data-path", "docs/untitled.md");
+  expect(readFileSync(join(repo, "docs", "untitled.md"), "utf8")).toBe("# Untitled\n\n");
+});

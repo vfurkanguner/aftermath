@@ -2,6 +2,7 @@ import type { DockviewPanelApi } from "dockview-react";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ContextMenu, ContextMenuTrigger, isContextMenuKey } from "@/components/ui/context-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
 import { useDockLayoutVersion } from "./tab-actions";
 import { TabMenuContent } from "./tab-menu";
 
@@ -13,21 +14,21 @@ const MENU_KEYS = "Shift+F10 ContextMenu";
 
 export interface DockTabProps {
   readonly api: DockviewPanelApi;
+  /** The tab's name: its tooltip, and its text unless `label` is given. */
   readonly title: string;
+  /** Shorter visible text than the title (the Board tab reads "Board"; its title names the project). */
+  readonly label?: string;
   /** Extra `data-*` attributes on the tab root (thread id, kind, terminal id). */
   readonly attrs?: Readonly<Record<`data-${string}`, string | undefined>>;
-  /** Drawn before the title: a status dot. */
+  /** Drawn before the title: a status glyph. */
   readonly leading?: ReactNode;
+  /** Drawn after the title: the Board tab's muted count. */
+  readonly trailing?: ReactNode;
   /** The kind's icon: a pinned tab shows it alone (UI 6). */
   readonly icon: IconName;
-  /** Draw the icon before the title on an unpinned tab too (Usage, Settings). */
+  /** Draw the icon before the title on an unpinned tab too (Board, Terminal, Usage, Settings). */
   readonly showIcon?: boolean;
 }
-
-/** Opens the tab menu at a point, as a right click there would (Radix opens on `contextmenu`). */
-const openMenuAt = (target: HTMLElement, x: number, y: number): void => {
-  target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-};
 
 const isPinned = (api: DockviewPanelApi): boolean =>
   (api.getParameters() as { pinned?: unknown } | undefined)?.pinned === true;
@@ -35,20 +36,26 @@ const isPinned = (api: DockviewPanelApi): boolean =>
 /**
  * The one dock tab shell every panel kind uses: the active flag, the title, a close mark, a middle
  * click that closes, and (UI 6) the tab menu: a right click, Shift+F10 or the Menu key on the
- * focused tab, or the "…" mark. A pinned tab shows its icon only. The phase-4 helpers find tabs by
+ * focused tab. UI v2 (`.dtab`, docs/design/ui-v2/ui.css): no per-tab "…"; the close mark shows
+ * only on the active or hovered tab, which then narrows its right inset from 10 to 4 px (the
+ * strip's look, dock.css). A pinned tab shows its icon only. The phase-4 helpers find tabs by
  * `dock-tab` and `dock-tab-close`.
  */
-export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: DockTabProps) {
+export function DockTab({ api, title, label, attrs, leading, trailing, icon, showIcon = false }: DockTabProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(api.isActive);
+  /** The group's shown tab (dockview's `dv-active-tab`), active group or not: it keeps its close mark. */
+  const [shown, setShown] = useState(api.isVisible);
   const [pinned, setPinned] = useState(() => isPinned(api));
   /** The menu was opened from the keyboard: closing it gives focus back to the tab. */
   const byKey = useRef(false);
   useEffect(() => {
     setActive(api.isActive);
+    setShown(api.isVisible);
     setPinned(isPinned(api));
     const subs = [
       api.onDidActiveChange((e) => setActive(e.isActive)),
+      api.onDidVisibilityChange((e) => setShown(e.isVisible)),
       api.onDidParametersChange(() => setPinned(isPinned(api))),
     ];
     return () => {
@@ -125,7 +132,10 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
           className={
             pinned
               ? "group/tab flex h-full items-center gap-1 px-2.5"
-              : "group/tab flex h-full max-w-[220px] items-center gap-2 pr-1.5 pl-3 text-ui-base"
+              : cn(
+                  "group/tab flex h-full max-w-50 items-center gap-2 pl-2.5 text-ui-base",
+                  shown ? "pr-1" : "pr-2.5 group-hover/tab:pr-1 group-data-[state=open]/tab:pr-1",
+                )
           }
           onMouseDown={(e) => {
             // No autoscroll cursor on a middle press.
@@ -144,38 +154,24 @@ export function DockTab({ api, title, attrs, leading, icon, showIcon = false }: 
             <>
               {showIcon ? <Icon name={icon} size="sm" className="text-text-muted" /> : null}
               {leading}
+              {/* At least 80 px: a click in the middle of a tab lands on its title (and activates it). */}
+              <span className="min-w-20 flex-1 truncate">{label ?? title}</span>
+              {trailing}
               {/*
-                * At least 80 px: a click in the middle of a tab lands on its title (and activates
-                * it), never on the "…" or the close mark beside a short title.
-                */}
-              <span className="min-w-20 flex-1 truncate">{title}</span>
-              {/*
-                * Not buttons: dockview puts role="tab" on the element around this component, and a
+                * Not a button: dockview puts role="tab" on the element around this component, and a
                 * tab's children are presentational, so a focusable control inside it is
-                * nested-interactive (the audit's G02). The marks are pointer affordances only; the
-                * keyboard opens the menu with Shift+F10 or the Menu key on the focused tab, and closes
-                * a tab with Delete or Backspace (dockview's tablist), ⌘W and the ⌘K "Close tab".
-                * 24 px squares (the audit's hit-target floor).
+                * nested-interactive (the audit's G02). The mark is a pointer affordance only; the
+                * keyboard closes a tab with Delete or Backspace (dockview's tablist), ⌘W and the ⌘K
+                * "Close tab". A 24 px square (the audit's hit-target floor), shown on the active or
+                * hovered tab only (it takes no width otherwise: the title keeps it).
                 */}
-              <span
-                data-testid="dock-tab-more"
-                aria-hidden="true"
-                // Takes no width until the tab is hovered (or its menu open): the title keeps it.
-                className="hidden size-6 shrink-0 cursor-default items-center justify-center rounded text-text-muted group-hover/tab:flex group-data-[state=open]/tab:flex hover:bg-surface-2 hover:text-text"
-                {...stopPress}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  if (rootRef.current !== null) openMenuAt(rootRef.current, r.left, r.bottom);
-                }}
-              >
-                <Icon name="more" size="sm" />
-              </span>
               <span
                 data-testid="dock-tab-close"
                 aria-hidden="true"
-                className="flex size-6 shrink-0 cursor-default items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+                className={cn(
+                  "size-6 shrink-0 cursor-default items-center justify-center rounded-md text-text-muted hover:bg-sidebar-hover hover:text-text",
+                  shown ? "flex" : "hidden group-hover/tab:flex group-data-[state=open]/tab:flex",
+                )}
                 {...stopPress}
                 onClick={close}
               >

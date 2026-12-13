@@ -2,12 +2,17 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useProject } from "@/data/store";
 import { useTerminalExited, useTerminalInputLost } from "@/terminal/terminal-client";
+import { StatusGlyph } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
 
 const TITLE_PREFIX = "Terminal";
 const INPUT_LOST_HINT = "Some input could not be delivered";
+const EXITED_HINT = "The shell exited";
 
-/** A terminal's dock tab: `Terminal · <project>`, with a muted dot once its shell exited. */
+/**
+ * A terminal's dock tab: the terminal-window icon and `Terminal · <project>`; a failed glyph when
+ * input was lost, a muted idle glyph once its shell exited (UI v2 status glyphs, not dots).
+ */
 export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
   const p = decodeDockPanelParams(params);
   const project = useProject(p?.kind === "terminal" ? p.projectId : "");
@@ -22,6 +27,7 @@ export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanel
     <DockTab
       api={api}
       icon="terminal"
+      showIcon
       title={title}
       attrs={{
         "data-kind": "terminal",
@@ -30,17 +36,9 @@ export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanel
       }}
       leading={
         inputLost ? (
-          <span
-            data-testid="dock-tab-input-lost"
-            title={INPUT_LOST_HINT}
-            aria-label={INPUT_LOST_HINT}
-            className="size-1.5 shrink-0 rounded-full bg-danger"
-          />
+          <StatusGlyph state="failed" data-testid="dock-tab-input-lost" label={INPUT_LOST_HINT} />
         ) : exited ? (
-          <span
-            data-testid="dock-tab-exited"
-            className="size-1.5 shrink-0 rounded-full bg-text-muted opacity-60"
-          />
+          <StatusGlyph state="idle" data-testid="dock-tab-exited" label={EXITED_HINT} />
         ) : null
       }
     />
