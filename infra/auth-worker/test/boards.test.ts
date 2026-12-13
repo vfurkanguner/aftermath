@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { claims, setup } from "./harness.js";
 
-type Board = { boardId: string; teamId: string; teamName: string; name: string };
+type Board = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
 
 const world = async () => {
   const w = await setup();
@@ -28,13 +28,14 @@ describe("shared boards", () => {
     const board = ((await created.json()) as { board: Board }).board;
     expect(board).toMatchObject({ teamId: t.team.teamId, teamName: "Acme", name: "app" });
 
-    expect(await t.boards(t.ada, "github.com/acme/app")).toEqual([board]);
+    expect(await t.boards(t.ada, "github.com/acme/app")).toEqual([{ ...board, people: 1, members: ["ada@example.com"] }]);
     expect(await t.boards(t.ada, "github.com/acme/other")).toEqual([]);
-    // Invited but not joined: nothing; joined: the board.
+    // Invited but not joined: nothing (and not counted); joined: the board, with both people.
     expect((await t.api(t.ada, `/cloud/teams/${t.team.teamId}/members/${t.bob.id}`, "PUT", { role: "member" })).status).toBe(202);
     expect(await t.boards(t.bob, "github.com/acme/app")).toEqual([]);
+    expect((await t.boards(t.ada, "github.com/acme/app"))[0]).toMatchObject({ people: 1 });
     expect((await t.api(t.bob, `/cloud/teams/${t.team.teamId}/join`, "POST")).status).toBe(200);
-    expect(await t.boards(t.bob, "github.com/acme/app")).toEqual([board]);
+    expect(await t.boards(t.bob, "github.com/acme/app")).toEqual([{ ...board, people: 2, members: ["ada@example.com", "bob@example.com"] }]);
     expect(await t.boards(t.eve, "github.com/acme/app")).toEqual([]);
   });
 

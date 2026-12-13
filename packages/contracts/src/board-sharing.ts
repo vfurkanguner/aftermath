@@ -61,6 +61,12 @@ export const SharedBoard = Schema.Struct({
   orgId: Schema.String,
   orgName: Schema.String,
   boardName: Schema.String,
+  /** The repository it is for (`remoteKey`, e.g. `github.com/acme/app`). */
+  remote: Schema.String,
+  /** How many people work on it (the organization's members). */
+  people: Schema.Number,
+  /** The first few of them (emails), for their faces. */
+  members: Schema.Array(Schema.String),
 });
 export type SharedBoard = typeof SharedBoard.Type;
 
@@ -98,7 +104,10 @@ export class BoardSharingFailed extends Schema.TaggedError<BoardSharingFailed>()
 export const BOARD_JOIN_COPY = {
   join: "Join board",
   keepLocal: "Keep local",
-  body: "Your local cards come along. Chats, worktrees, code and keys stay on this Mac.",
+  /** "4 people", "1 person". */
+  people: (n: number): string => `${n} ${n === 1 ? "person" : "people"}`,
+  /** "Your 4 local cards come along" (none: "Your local cards come along"). */
+  localCards: (n: number): string => (n === 0 ? "Your local cards come along" : `Your ${n} local card${n === 1 ? "" : "s"} come${n === 1 ? "s" : ""} along`),
   joined: (orgName: string): string => `Joined ${orgName}'s board`,
   failed: "Couldn't join the board",
   saveFailed: "Couldn't keep the board local",

@@ -32,10 +32,21 @@ const parse = (raw: Option.Option<string>): unknown => {
   }
 };
 
-/** The stored joined board, or null when none (or unreadable). */
+/** The stored joined board, or null when none (or unreadable). Fields a row lacks read as empty. */
 export const parseJoined = (raw: Option.Option<string>): SharedBoard | null => {
   const value = parse(raw);
-  return isBoard(value) ? { boardId: value.boardId, orgId: value.orgId, orgName: value.orgName, boardName: value.boardName } : null;
+  if (!isBoard(value)) return null;
+  const r = value as unknown as Record<string, unknown>;
+  const members = Array.isArray(r.members) ? r.members.filter((m): m is string => typeof m === "string") : [];
+  return {
+    boardId: value.boardId,
+    orgId: value.orgId,
+    orgName: value.orgName,
+    boardName: value.boardName,
+    remote: typeof r.remote === "string" ? r.remote : "",
+    people: typeof r.people === "number" ? r.people : members.length,
+    members,
+  };
 };
 
 export const parseKeptLocal = (raw: Option.Option<string>): readonly string[] => {

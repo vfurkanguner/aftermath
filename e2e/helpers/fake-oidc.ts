@@ -65,7 +65,7 @@ export type FakeCloudHost = {
 };
 
 /** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
-export type FakeSharedBoard = { boardId: string; teamId: string; teamName: string; name: string };
+export type FakeSharedBoard = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
 
 const CLOUD_PREFIX = "/cloud/";
 

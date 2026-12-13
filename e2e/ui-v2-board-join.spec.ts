@@ -23,8 +23,8 @@ import { rpcValue } from "./helpers/phase9";
 const ROOT = join(import.meta.dirname, "..");
 const ORIGIN = "git@github.com:Acme/App.git";
 const REMOTE = "github.com/acme/app";
-const ACME = { boardId: "b-acme-app-0001", teamId: "t-acme-000001", teamName: "Acme", name: "app" };
-const LAB = { boardId: "b-lab-app-00002", teamId: "t-lab-0000002", teamName: "Lab", name: "app" };
+const ACME = { boardId: "b-acme-app-0001", teamId: "t-acme-000001", teamName: "Acme", name: "app", people: 4, members: ["furkan@acme.test", "ada@acme.test", "mia@acme.test", "kai@acme.test"] };
+const LAB = { boardId: "b-lab-app-00002", teamId: "t-lab-0000002", teamName: "Lab", name: "app", people: 1, members: ["lee@lab.test"] };
 
 type Sharing = { mode: "local" | "shared"; board: { boardId: string; orgName: string } | null; offer: { boardId: string } | null };
 
@@ -74,7 +74,10 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   expect(issuer.boardLookups()).toContain(REMOTE);
   await expect(banner(a)).toHaveAttribute("data-board-id", ACME.boardId);
   await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme shares a board for this repo");
-  await expect(banner(a).getByTestId("board-join-body")).toHaveText("Your local cards come along. Chats, worktrees, code and keys stay on this Mac.");
+  // As the design has it: the repo, how many people, and how many local cards come along.
+  await expect(banner(a).getByTestId("board-join-org")).toHaveText("A");
+  await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · 4 people · Your 1 local card comes along");
+  await expect(banner(a).getByTestId("board-join-faces").locator('[data-slot="avatar"]')).toHaveCount(4);
   await expect(banner(a).getByTestId("board-join-keep-local")).toHaveText("Keep local");
   await expect(banner(a).getByTestId("board-join-join")).toHaveText("Join board");
 
@@ -82,6 +85,7 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   await banner(a).getByTestId("board-join-keep-local").click();
   await expect(banner(a)).toHaveAttribute("data-board-id", LAB.boardId, { timeout: UI_MS });
   await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a board for this repo");
+  await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · 1 person · Your 1 local card comes along");
   await banner(a).getByTestId("board-join-keep-local").click();
   await expect(banner(a)).toHaveCount(0, { timeout: UI_MS });
   expect((await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId })).offer).toBeNull();
@@ -175,12 +179,18 @@ test("ui-v2-board-join-unit-suites", async () => {
     "board sharing > a joined board is shared, with no offer and no lookup needed",
     "board sharing > a local board offers the first organization board for its remote that was not kept local",
     "board sharing > remembers a kept-local board once, newest last, up to the cap",
+    "board sharing > reads the Worker's board: the team is the organization; people and a few members for the offer",
     "originUrl: the configured origin, read locally; null without one or outside a checkout",
   ]) {
     expect(server).toContain(name);
   }
   const web = unitRun(join(ROOT, "apps", "web"), ["src/board/board-join-banner.test.tsx"]);
-  for (const name of ["nothing without an offer", "an offer: the organization's title, the local-cards note and both actions, sentence case", "both actions wait while a join is in flight"]) {
+  for (const name of [
+    "nothing without an offer",
+    "an offer, as the design has it: the organization, the repo, people, the local cards, faces and both actions",
+    "counts read right, and what is not known is left out",
+    "both actions wait while a join is in flight",
+  ]) {
     expect(web).toContain(name);
   }
   // The Worker's route: members only, owners and admins share, normalized remotes only.

@@ -11,7 +11,8 @@ import { allows, badRequest, forbidden, readBody, roleIn, validName } from "./ac
  * that remote, so the board can offer "Acme shares a board for this repo". Only members see a
  * team's boards; an invite that was not accepted shows nothing.
  *
- * - `GET /cloud/boards?remote=<key>`: `{ boards: [{ boardId, teamId, teamName, name }] }`.
+ * - `GET /cloud/boards?remote=<key>`: `{ boards: [{ boardId, teamId, teamName, name, people,
+ *   members }] }` (`people`: the team's member count; `members`: the first few members' emails).
  * - `POST /cloud/boards` `{ teamId, remote, name }`: a team's owner or admin shares a board for
  *   the remote (one per team and remote; sharing it again answers the existing board).
  */
@@ -21,6 +22,8 @@ const REMOTE_KEY = /^[a-z0-9.-]+(?:\/[a-z0-9._~-]+)+$/;
 const REMOTE_KEY_MAX = 300;
 const TEAM_ID = /^[A-Za-z0-9_-]{8,64}$/;
 export const BOARDS_PER_TEAM = 200;
+/** Members a listed board names (its offer shows their faces); `people` counts them all. */
+export const MEMBERS_SHOWN = 4;
 
 const validRemote = (x: unknown): x is string => typeof x === "string" && x.length <= REMOTE_KEY_MAX && REMOTE_KEY.test(x);
 
@@ -46,7 +49,19 @@ export const listBoards = async (ctx: Ctx): Promise<Response> => {
   )
     .bind(who.sub, remote)
     .all<BoardRow>();
-  return json(200, { boards: results.map(view) });
+  // Who works on it, for the offer ("4 people", a few faces): the caller is a member, and members
+  // already see each other's emails (`GET /cloud/teams`).
+  const boards = await Promise.all(
+    results.map(async (r) => {
+      const { results: members } = await ctx.env.DB.prepare(
+        "SELECT a.email FROM team_members m JOIN accounts a ON a.id = m.account_id WHERE m.team_id = ? ORDER BY m.created_at, m.rowid",
+      )
+        .bind(r.team_id)
+        .all<{ email: string | null }>();
+      return { ...view(r), people: members.length, members: members.slice(0, MEMBERS_SHOWN).map((m) => m.email ?? "") };
+    }),
+  );
+  return json(200, { boards });
 };
 
 export const createBoard = async (ctx: Ctx): Promise<Response> => {

@@ -1,9 +1,11 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import { sharedBoardOf } from "../auth/account-client.js";
 import { boardSharingOf, KEPT_LOCAL_MAX, parseJoined, parseKeptLocal, withKeptLocal } from "./board-sharing.js";
 
-const acme = { boardId: "b-1", orgId: "t-1", orgName: "Acme", boardName: "app" };
-const lab = { boardId: "b-2", orgId: "t-2", orgName: "Lab", boardName: "app" };
+const REMOTE = "github.com/acme/app";
+const acme = { boardId: "b-1", orgId: "t-1", orgName: "Acme", boardName: "app", remote: REMOTE, people: 4, members: ["ada@acme.test", "bob@acme.test"] };
+const lab = { boardId: "b-2", orgId: "t-2", orgName: "Lab", boardName: "app", remote: REMOTE, people: 1, members: [] };
 
 describe("board sharing", () => {
   it("a joined board is shared, with no offer and no lookup needed", () => {
@@ -20,8 +22,26 @@ describe("board sharing", () => {
     expect(boardSharingOf(null, [], undefined)).toEqual({ mode: "local", board: null, offer: null });
   });
 
+  it("reads the Worker's board: the team is the organization; people and a few members for the offer", () => {
+    expect(sharedBoardOf({ boardId: "b-1", teamId: "t-1", teamName: "Acme", name: "app", people: 4, members: ["ada@acme.test", "bob@acme.test", 7, ""] }, REMOTE)).toEqual([acme]);
+    // An older Worker (no people or members): none shown, nothing made up.
+    expect(sharedBoardOf({ boardId: "b-2", teamId: "t-2", teamName: "Lab", name: "app" }, REMOTE)).toEqual([{ ...lab, people: 0 }]);
+    expect(sharedBoardOf({ boardId: "b-3", teamId: "t-3" }, REMOTE)).toEqual([]);
+    expect(sharedBoardOf(null, REMOTE)).toEqual([]);
+  });
+
   it("reads what it stored, and nothing from a broken row", () => {
     expect(parseJoined(Option.some(JSON.stringify({ ...acme, extra: 1 })))).toEqual(acme);
+    // A row written before the board carried its remote and people: those read as empty.
+    expect(parseJoined(Option.some(JSON.stringify({ boardId: "b-1", orgId: "t-1", orgName: "Acme", boardName: "app" })))).toEqual({
+      boardId: "b-1",
+      orgId: "t-1",
+      orgName: "Acme",
+      boardName: "app",
+      remote: "",
+      people: 0,
+      members: [],
+    });
     expect(parseJoined(Option.none())).toBeNull();
     expect(parseJoined(Option.some("{"))).toBeNull();
     expect(parseJoined(Option.some(JSON.stringify({ boardId: "b-1" })))).toBeNull();

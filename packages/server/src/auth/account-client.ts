@@ -50,11 +50,13 @@ export interface CloudHostRow {
 }
 
 /** One board of the Worker's `GET /cloud/boards` answer (its team is the organization), or none. */
-export const sharedBoardOf = (x: unknown): SharedBoard[] => {
+export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
   const r = x as Record<string, unknown> | null;
   if (r === null || typeof r !== "object") return [];
   if (typeof r.boardId !== "string" || typeof r.teamId !== "string" || typeof r.teamName !== "string" || typeof r.name !== "string") return [];
-  return [{ boardId: r.boardId, orgId: r.teamId, orgName: r.teamName, boardName: r.name }];
+  const members = Array.isArray(r.members) ? r.members.filter((m): m is string => typeof m === "string" && m !== "") : [];
+  const people = typeof r.people === "number" && Number.isInteger(r.people) && r.people >= 0 ? r.people : members.length;
+  return [{ boardId: r.boardId, orgId: r.teamId, orgName: r.teamName, boardName: r.name, remote, people, members }];
 };
 
 const PERIODS = ["daily", "weekly", "monthly"] as const;
@@ -279,7 +281,7 @@ export const makeAccountClient = (opts: {
       if (response?.ok !== true) return undefined;
       const body = (await response.json().catch(() => null)) as { boards?: unknown } | null;
       if (!Array.isArray(body?.boards)) return undefined;
-      return body.boards.flatMap(sharedBoardOf);
+      return body.boards.flatMap((b) => sharedBoardOf(b, remote));
     },
     wakeCloudHost: async (hostId) => {
       const response = await withAccess((token) =>
