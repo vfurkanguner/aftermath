@@ -584,6 +584,9 @@ test("pipeline-review-already-on-main", async () => {
   // The review run ends before any turn; the card closes in Done, never marked merged.
   await waitRuns(e, c.id, ["review:cancelled", "first:completed"]);
   await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("done");
+  // What the owner sees: the card on the board in Done, with no review-error badge.
+  await waitColumn(e.page, "pipe-approve onmain", "done");
+  await expect(card(e.page, "pipe-approve onmain")).not.toHaveAttribute("data-badge", "review-error");
   const d = await pipelineDetail(e, c.id);
   expect(d.card.badge).toBeNull();
   expect(d.review?.threadId ?? null).toBeNull();
