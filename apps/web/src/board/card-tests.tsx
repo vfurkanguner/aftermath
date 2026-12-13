@@ -8,6 +8,7 @@ import {
   TESTS_PASSED_COPY,
   type TestFailure,
   type TestReport,
+  type QuarantinedTest,
   type TestSkip,
 } from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useState } from "react";
@@ -58,6 +59,8 @@ const COPY = {
   preExisting: "Pre-existing on main",
   preExistingHint: "These fail at main's head too: they do not count against this change.",
   skipped: "Skipped",
+  quarantined: "Quarantined",
+  quarantinedHint: "Known-flaky tests: they run and are reported here, but never block the card. Each has its own fix card.",
   wholeSuite: "whole suite",
   affected: "affected tests",
   incomplete: "incomplete: time budget",
@@ -237,6 +240,17 @@ function TestList({
   );
 }
 
+/** How a quarantined test did in this run (exact copy). */
+const QUARANTINE_STATUS_COPY: Readonly<Record<QuarantinedTest["status"], string>> = {
+  passed: "passed here",
+  failed: "failed here, not counted",
+  flaky: "flaky here, not counted",
+  "not-run": "not run here",
+};
+/** A quarantined test's line: why it is quarantined, then how it did here. */
+export const quarantineReason = (q: QuarantinedTest): string =>
+  [q.reason, q.since !== undefined ? `since ${q.since}` : null, QUARANTINE_STATUS_COPY[q.status]].filter((p) => p !== null).join(" · ");
+
 const SKIP_ROW = "drawer-test-skip";
 const FLAKY_ROW = "drawer-test-flaky-row";
 
@@ -300,6 +314,7 @@ export function CardTests({
   const reportSkips = shown === null ? 0 : skippedCount(shown);
   const flaky = shown?.flaky ?? [];
   const preExisting = shown?.preExisting ?? [];
+  const quarantine = shown?.quarantine ?? [];
   const html = report?.reportPath?.endsWith(HTML_REPORT_SUFFIX) === true;
   const act = async (fn: () => Promise<string | null>) => {
     setBusy(true);
@@ -417,6 +432,20 @@ export function CardTests({
               tests={flaky.map((f) => ({ name: f.name, reason: firstLine(f.message) }))}
               more={shown?.flakyOmitted ?? 0}
               moreText={moreFlakyText}
+            />
+          </Group>
+        </div>
+      ) : null}
+      {quarantine.length > 0 ? (
+        <div data-testid="drawer-test-quarantine">
+          <Group title={COPY.quarantined} icon="warning" count={quarantine.length}>
+            <p className="max-w-[72ch] text-ui-base text-text-muted">{COPY.quarantinedHint}</p>
+            <TestList
+              testId="drawer-test-quarantine-list"
+              rowTestId="drawer-test-quarantine-row"
+              tests={quarantine.map((q) => ({ name: q.name, reason: quarantineReason(q) }))}
+              more={0}
+              moreText={moreNotNamedText}
             />
           </Group>
         </div>

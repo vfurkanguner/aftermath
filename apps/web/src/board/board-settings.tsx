@@ -36,6 +36,8 @@ import {
   SUITE_UNSANDBOXED_HINT_COPY,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
   TEST_TURN_COPY,
   TEST_TURN_HINT_COPY,
   TEST_TURN_MODE_COPY,
@@ -119,6 +121,9 @@ const TEST_COPY = {
   fewerTestRuns: "Fewer test runs at once",
   moreTestRuns: "More test runs at once",
   timeoutRange: `The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`,
+  quarantineRelease: "Leave quarantine after (passes on main)",
+  quarantineReleaseHint: "A quarantined flaky test is released after this many passes in a row on main (nightly run).",
+  quarantineRange: `Leave quarantine after must be ${QUARANTINE_RELEASE_AFTER_MIN} to ${QUARANTINE_RELEASE_AFTER_MAX} passes.`,
   found: "Found",
   missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
   e2eCommandSet: "No e2e config found; the E2E command runs the suite.",
@@ -135,6 +140,7 @@ type TestForm = {
   appStartCommand: string;
   appUrl: string;
   timeoutMin: string;
+  quarantineReleaseAfter: string;
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
 };
@@ -191,6 +197,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appStartCommand: r.value.appStartCommand,
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
+        quarantineReleaseAfter: String(r.value.quarantineReleaseAfter),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
       });
@@ -207,6 +214,15 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
       setError(TEST_COPY.timeoutRange);
       return;
     }
+    const quarantineReleaseAfter = Number.parseInt(form.quarantineReleaseAfter, 10);
+    if (
+      !Number.isInteger(quarantineReleaseAfter) ||
+      quarantineReleaseAfter < QUARANTINE_RELEASE_AFTER_MIN ||
+      quarantineReleaseAfter > QUARANTINE_RELEASE_AFTER_MAX
+    ) {
+      setError(TEST_COPY.quarantineRange);
+      return;
+    }
     if ((form.appStartCommand.trim() === "") !== (form.appUrl.trim() === "")) {
       setError(TEST_COPY.appBoth);
       return;
@@ -220,6 +236,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appStartCommand: form.appStartCommand,
         appUrl: form.appUrl,
         timeoutMin,
+        quarantineReleaseAfter,
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
       }),
@@ -241,7 +258,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         className={FIELD_CLASS}
         value={form?.[key] ?? ""}
         placeholder={placeholder}
-        inputMode={key === "timeoutMin" ? "numeric" : undefined}
+        inputMode={key === "timeoutMin" || key === "quarantineReleaseAfter" ? "numeric" : undefined}
         disabled={form === null || busy}
         onChange={(e) => setForm((f) => (f === null ? f : { ...f, [key]: e.target.value }))}
       />
@@ -279,6 +296,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
+            {field("quarantineReleaseAfter", TEST_COPY.quarantineRelease, "test-settings-quarantine-release", TEST_COPY.quarantineReleaseHint)}
             <div className="flex flex-col gap-1">
               <div role="group" aria-label={TEST_COPY.testRuns} className="flex items-center gap-1">
                 <span className="flex-1 text-[12px] text-text">{TEST_COPY.testRuns}</span>
