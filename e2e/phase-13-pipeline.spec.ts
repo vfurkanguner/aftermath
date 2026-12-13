@@ -273,7 +273,8 @@ test("pipeline-review-reads-only", async () => {
   const reviewEcho = echoOf(e, d.review!.threadId!);
   expect([...(reviewEcho.disallowedTools ?? [])].sort()).toEqual(REVIEW_DISALLOWED_SORTED);
   // A live review's board server holds only the problem report and comments (2026-12-13): no card tools.
-  expect(reviewEcho.sdkMcp).toEqual({ "aftermath-board": ["board_report_problem", "board_comment"] });
+  // (Its own `aftermath-review` server, with `board_submit_review`, is beside it.)
+  expect(reviewEcho.sdkMcp?.["aftermath-board"]).toEqual(["board_report_problem", "board_comment"]);
   const presets = await getPresets(e.page, e.projectId);
   expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
   // The implementer's own turn on the card's thread is never restricted.
@@ -284,7 +285,7 @@ test("pipeline-review-reads-only", async () => {
     cardId: c.id,
     reviewDisallowed: [...(reviewEcho.disallowedTools ?? [])].sort(),
     reviewPreset: "default",
-    reviewBoardTools: reviewEcho.sdkMcp,
+    reviewBoardTools: reviewEcho.sdkMcp?.["aftermath-board"] ?? null,
     implementDisallowed: implementEcho.disallowedTools,
   });
 });
