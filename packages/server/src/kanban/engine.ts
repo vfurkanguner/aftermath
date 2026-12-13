@@ -109,11 +109,10 @@ import * as GoalPlans from "../db/goal-plans.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
 import {
-  branchHoldsMain,
+  branchVsMain,
   cardSyncStep,
   cardSyncTurnFor,
   mainAheadOf,
-  mainHeadSha,
   savedUncommittedLine,
   updateCardFromMain,
   withMainNote,
@@ -126,6 +125,7 @@ import {
   failedSuiteStep,
   type FailureVerdict,
   failureVerdict,
+  NO_BRANCH_INFO,
   outcomeWithBaseline,
   redOnMainLine,
   type RerunSpec,
@@ -1774,7 +1774,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
 
     const runs = new Map<string, LiveRun>();
-    /** Harness 2026-12-13: a card's next test run re-runs only these failed tests (`E2E_RERUN_ENV`); taken by that run. */
+    /**
+     * Harness 2026-12-13: by test run id, the failed tests that run re-runs only (`E2E_RERUN_ENV`),
+     * set when the old-main retest requests it. Taken at its suite's start; a run that never gets
+     * there leaves an entry no other run can match (cleared with the engine).
+     */
     const pendingRerun = new Map<string, RerunSpec>();
     /** A live review run's own thread → that run (set once its start made the thread). */
     const reviewThreads = new Map<string, string>();
@@ -2939,43 +2943,46 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * Harness 2026-12-13 (main's baseline): a failed suite's failures against the latest result of
      * each test on main (`failureVerdict`), and the branch's merge base with main (the re-run's
-     * `sinceSha`). Also keeps what the adapter's main check saw at main's head (`preExisting`) as
-     * main's results. DB and git, outside the project lock. Nothing readable: every failure unknown.
+     * `sinceSha`). First keeps what the adapter's main check saw (`mainCheck`: passes and same-way
+     * failures, at the sha it ran at), so a fix on main clears an older failure. DB and git, outside
+     * the project lock. Nothing readable: every failure unknown.
      */
     const suiteBaseline = (
       run: LiveRun,
-      report: TestReport,
-    ): Effect.Effect<{ readonly verdicts: ReadonlyArray<FailureVerdict>; readonly mergeBase: string | null }> =>
-      Effect.gen(function* () {
+      outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
+    ): Effect.Effect<{ readonly verdicts: ReadonlyArray<FailureVerdict>; readonly mergeBase: string | null }> => {
+      const unknown = () => ({
+        verdicts: outcome.report.failures.map((f) => failureVerdict(f.name, undefined, NO_BRANCH_INFO)),
+        mergeBase: null,
+      });
+      return Effect.gen(function* () {
         const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
         const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
-        if (project === null || worktree === null) return { verdicts: report.failures.map((f) => failureVerdict(f.name, undefined, () => false)), mergeBase: null };
-        if ((report.preExisting ?? []).length > 0) {
-          const head = yield* mainHeadSha(project.path);
-          if (head !== null) {
-            yield* MainTestResults.record(
-              run.projectId,
-              (report.preExisting ?? []).map((f) => ({ name: f.name, failed: true })),
-              { sha: head, source: "main-check", at: new Date(now()).toISOString() },
-            ).pipe(withDb);
-          }
+        if (project === null || worktree === null) return unknown();
+        const checked = outcome.mainCheck;
+        if (checked !== undefined && checked.passed.length + checked.failed.length > 0) {
+          yield* MainTestResults.record(
+            run.projectId,
+            [...checked.passed.map((name) => ({ name, failed: false })), ...checked.failed.map((name) => ({ name, failed: true }))],
+            { sha: checked.sha, source: "main-check", at: new Date(now()).toISOString() },
+          ).pipe(withDb);
         }
-        const names = report.failures.map((f) => f.name);
+        const names = outcome.report.failures.map((f) => f.name);
         const onMain = yield* MainTestResults.latest(run.projectId, names).pipe(withDb);
-        const git = yield* branchHoldsMain({
+        const results = [...onMain.values()];
+        const git = yield* branchVsMain({
           root: project.path,
           worktreePath: worktree.path,
-          shas: [...onMain.values()].filter((r) => !r.failed).map((r) => r.sha),
+          baseRef: worktree.baseRef,
+          holds: results.filter((r) => !r.failed).map((r) => r.sha),
+          afterBase: results.filter((r) => r.failed).map((r) => r.sha),
         });
-        const verdicts = names.map((name) => failureVerdict(name, onMain.get(name), (sha) => git.holds.has(sha)));
-        return { verdicts, mergeBase: git.mergeBase };
+        const branch = { holds: (sha: string) => git.holds.has(sha), atOrAfterBase: (sha: string) => git.afterBase.has(sha) };
+        return { verdicts: names.map((name) => failureVerdict(name, onMain.get(name), branch)), mergeBase: git.mergeBase };
       }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.succeed({ verdicts: report.failures.map((f) => failureVerdict(f.name, undefined, () => false)), mergeBase: null }),
-        ),
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(unknown()))),
       );
+    };
 
     const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
@@ -3141,8 +3148,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             /** The suites running as this one starts, itself included (see `extraEnv` below). */
             const parallelSuites = Math.max(1, suitesRunning(run));
             // Harness 2026-12-13: the catch-up's re-run of the failed tests, taken by this run only.
-            const rerun = pendingRerun.get(run.cardId);
-            pendingRerun.delete(run.cardId);
+            const rerun = pendingRerun.get(run.id);
+            pendingRerun.delete(run.id);
             // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             const suiteOutcome: SuiteOutcome =
@@ -3177,7 +3184,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
             // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
             // main is a pass (listed, not counted); the verdicts decide catch-up or fix below.
-            const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome.report) : null;
+            const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
@@ -3453,7 +3460,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               let failedStep: FailedSuiteStep | null = null;
               const verdictsOf = (report: TestReport): ReadonlyArray<FailureVerdict> =>
                 baseline?.verdicts ??
-                report.failures.map((f) => failureVerdict(f.name, undefined, () => false));
+                report.failures.map((f) => failureVerdict(f.name, undefined, NO_BRANCH_INFO));
               if (card !== null && !retry) {
                 const red = (baseline?.verdicts ?? []).filter((v) => v.kind === "red-on-main");
                 for (const v of red.slice(0, BASELINE_LINES_MAX)) {
@@ -5039,10 +5046,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return;
             }
             if (step.kind === "retest") {
-              pendingRerun.delete(card.id);
               if (card.column !== "test") return;
-              if (step.rerun !== undefined) pendingRerun.set(card.id, step.rerun);
-              yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
+              const requested = yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
+              // Review 2026-12-13: the re-run belongs to this one run only (an undone or replaced
+              // run never hands it to a later test run of the card, which runs its full selection).
+              if (step.rerun !== undefined) pendingRerun.set(requested.runId, step.rerun);
               yield* logRun(ended.id, "pipeline:retest");
               return;
             }

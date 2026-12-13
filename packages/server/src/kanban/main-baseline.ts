@@ -11,12 +11,14 @@ import type { SuiteOutcome } from "./test-run.js";
  * Main's baseline: the latest result of each test on main, with the sha it ran at
  * (db/main-test-results.ts; from the nightly's whole suite and the adapter's main check). A card's
  * failure is then:
- * - `red-on-main`: the test's latest result on main failed. Not the card's: listed in the report
- *   ("pre-existing on main", with main's sha), never counted, never blocking the merge.
+ * - `red-on-main`: the test's latest result on main failed, at the card's merge base with main or a
+ *   later main (review 2026-12-13: a failure on an older main may have been fixed since, and the
+ *   card may have brought it back). Not the card's: listed in the report ("pre-existing on main",
+ *   with main's sha), never counted, never blocking the merge.
  * - `own`: it passed on main at a commit the card's branch already has. The card's own: a fix round
  *   at once, never an "old main" retest.
- * - `unknown`: no result on main, or it passed only on a main the branch lacks (main may have fixed
- *   it since). Main moved: catch up and re-run only the failed tests (plus the specs main's new
+ * - `unknown`: no result on main, it passed only on a main the branch lacks (main may have fixed
+ *   it since), or it failed only on a main older than the card's merge base. Main moved: catch up and re-run only the failed tests (plus the specs main's new
  *   commits affect); else a fix round as before.
  */
 
@@ -39,18 +41,24 @@ export type FailureVerdict =
   | { readonly kind: "own"; readonly name: string; readonly mainSha: string }
   | { readonly kind: "unknown"; readonly name: string };
 
-/**
- * One failure against main's baseline. `branchHas(sha)`: whether the card's branch contains that
- * main commit (its merge base is it or a later one).
- */
-export const failureVerdict = (
-  name: string,
-  onMain: MainTestResult | undefined,
-  branchHas: (sha: string) => boolean,
-): FailureVerdict => {
+/** Where a main commit stands against the card's branch (git, read by the engine). */
+export interface BranchVsMain {
+  /** The branch contains that main commit (its merge base is it or a later one). */
+  readonly holds: (sha: string) => boolean;
+  /** That main commit is the branch's merge base with main, or a later main (it descends from it). */
+  readonly atOrAfterBase: (sha: string) => boolean;
+}
+
+/** Nothing known about the branch: every failure unknown, unless main passed it at a held commit (never). */
+export const NO_BRANCH_INFO: BranchVsMain = { holds: () => false, atOrAfterBase: () => false };
+
+/** One failure against main's baseline. */
+export const failureVerdict = (name: string, onMain: MainTestResult | undefined, branch: BranchVsMain): FailureVerdict => {
   if (onMain === undefined) return { kind: "unknown", name };
-  if (onMain.failed) return { kind: "red-on-main", name, mainSha: onMain.sha };
-  return branchHas(onMain.sha) ? { kind: "own", name, mainSha: onMain.sha } : { kind: "unknown", name };
+  if (onMain.failed) {
+    return branch.atOrAfterBase(onMain.sha) ? { kind: "red-on-main", name, mainSha: onMain.sha } : { kind: "unknown", name };
+  }
+  return branch.holds(onMain.sha) ? { kind: "own", name, mainSha: onMain.sha } : { kind: "unknown", name };
 };
 
 /** What a failed suite does, once its failures were compared with main. */

@@ -290,35 +290,42 @@ export const mainAheadOf = (input: {
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /**
- * Harness 2026-12-13 (main's baseline): which of these main commits the card's branch holds, and
- * the branch's merge base with main (null: unknown). Read only; a git failure holds nothing.
+ * Harness 2026-12-13 (main's baseline): against the card's branch and its merge base with main
+ * (`refs/heads/<baseRef>`, else the main checkout's branch; never a detached or other HEAD), which
+ * of `holds` the branch contains, and which of `afterBase` are the merge base or descend from it.
+ * Read only; a git failure (or no main branch) answers none of either.
  */
-export const branchHoldsMain = (input: {
+export const branchVsMain = (input: {
   readonly root: string;
   readonly worktreePath: string;
-  readonly shas: ReadonlyArray<string>;
-}): Effect.Effect<{ readonly holds: ReadonlySet<string>; readonly mergeBase: string | null }> =>
+  readonly baseRef: string | null;
+  readonly holds: ReadonlyArray<string>;
+  readonly afterBase: ReadonlyArray<string>;
+}): Effect.Effect<{ readonly holds: ReadonlySet<string>; readonly afterBase: ReadonlySet<string>; readonly mergeBase: string | null }> =>
   Effect.gen(function* () {
+    const none = { holds: new Set<string>(), afterBase: new Set<string>(), mergeBase: null };
     const git = yield* harnessGit(input.root);
     const dir = yield* git.cardDir(input.worktreePath);
     const head = sha((yield* readHeads(dir)).head);
-    const mainSha = sha((yield* readHeads(git.realRoot)).head);
+    const checkout = yield* readHeads(git.realRoot);
+    const branch =
+      input.baseRef ?? (checkout.ref.startsWith("refs/heads/") ? checkout.ref.slice("refs/heads/".length) : null);
+    if (head === null || branch === null) return none;
+    const mainSha = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { readOnly: true }));
+    if (mainSha === null) return none;
+    const mergeBase = sha(yield* git.run(git.realRoot, ["merge-base", head, mainSha], { readOnly: true }));
     const holds = new Set<string>();
-    if (head === null) return { holds, mergeBase: null };
-    for (const s of new Set(input.shas)) {
-      if (sha(s) === null) continue;
-      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", s, head])).ok) holds.add(s);
+    for (const s of new Set(input.holds)) {
+      if (sha(s) !== null && (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", s, head])).ok) holds.add(s);
     }
-    const mergeBase = mainSha === null ? null : sha(yield* git.run(git.realRoot, ["merge-base", head, mainSha], { readOnly: true }));
-    return { holds, mergeBase };
-  }).pipe(Effect.catch(() => Effect.succeed({ holds: new Set<string>(), mergeBase: null })));
-
-/** Main's head sha in the project's checkout, or null. Read only. */
-export const mainHeadSha = (root: string): Effect.Effect<string | null> =>
-  Effect.gen(function* () {
-    const git = yield* harnessGit(root);
-    return sha((yield* readHeads(git.realRoot)).head);
-  }).pipe(Effect.catch(() => Effect.succeed(null)));
+    const afterBase = new Set<string>();
+    if (mergeBase !== null) {
+      for (const s of new Set(input.afterBase)) {
+        if (sha(s) !== null && (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", mergeBase, s])).ok) afterBase.add(s);
+      }
+    }
+    return { holds, afterBase, mergeBase };
+  }).pipe(Effect.catch(() => Effect.succeed({ holds: new Set<string>(), afterBase: new Set<string>(), mergeBase: null })));
 
 /** The card's activity line for a result, or null when it says nothing new. */
 export const cardSyncActivity = (result: CardSyncResult): string | null => {

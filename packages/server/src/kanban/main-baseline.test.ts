@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestReport } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
@@ -10,6 +10,8 @@ import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import {
   baselineStep,
+  type BranchVsMain,
+  NO_BRANCH_INFO,
   failedSuiteStep,
   failureVerdict,
   type MainTestResult,
@@ -20,6 +22,7 @@ import {
   rerunFailedLine,
 } from "./main-baseline.js";
 import { stewardStallOf, testCatchUpStep } from "./pipeline.js";
+import { decodeReport, reportMainCheck } from "./test-run.js";
 
 /*
  * Harness 2026-12-13 (card "compare test failures with main's baseline and re-run only the failed
@@ -28,6 +31,9 @@ import { stewardStallOf, testCatchUpStep } from "./pipeline.js";
  * them (phase-4 › four-chats-narrow) passed on main and was the card's own.
  */
 
+/** A main commit before the card's merge base (the branch holds it; main went on from it). */
+const OLDER_MAIN = "9".repeat(40);
+/** The card's merge base with main. */
 const OLD_MAIN = "a".repeat(40);
 const NEW_MAIN = "b".repeat(40);
 const OWN = "phase-4.spec.ts › four-chats-narrow";
@@ -41,8 +47,11 @@ const result = (name: string, failed: boolean, sha: string): MainTestResult => (
   source: failed ? "main-check" : "nightly",
   at: "2026-12-13T10:00:00.000Z",
 });
-/** The card's branch holds the old main only (main moved to NEW_MAIN since). */
-const holdsOld = (sha: string) => sha === OLD_MAIN;
+/** The card's branch is based on OLD_MAIN (it holds OLDER_MAIN too); main moved to NEW_MAIN since. */
+const holdsOld: BranchVsMain = {
+  holds: (sha) => sha === OLD_MAIN || sha === OLDER_MAIN,
+  atOrAfterBase: (sha) => sha === OLD_MAIN || sha === NEW_MAIN,
+};
 
 describe("one failure against main's baseline", () => {
   test("fails on main too: red on main, named with main's sha", () => {
@@ -53,6 +62,15 @@ describe("one failure against main's baseline", () => {
   });
   test("passes only on a main the branch lacks: unknown (main may have fixed it since)", () => {
     expect(failureVerdict(OWN, result(OWN, false, NEW_MAIN), holdsOld)).toEqual({ kind: "unknown", name: OWN });
+  });
+  test("failed only on an older main the branch is past: unknown (main may have fixed it, the card brought it back)", () => {
+    expect(failureVerdict(RED, result(RED, true, OLDER_MAIN), holdsOld)).toEqual({ kind: "unknown", name: RED });
+  });
+  test("fails at the card's merge base itself: red on main", () => {
+    expect(failureVerdict(RED, result(RED, true, OLD_MAIN), holdsOld)).toEqual({ kind: "red-on-main", name: RED, mainSha: OLD_MAIN });
+  });
+  test("nothing known about the branch: a failure on main is unknown, never red on main", () => {
+    expect(failureVerdict(RED, result(RED, true, NEW_MAIN), NO_BRANCH_INFO)).toEqual({ kind: "unknown", name: RED });
   });
   test("no result on main: unknown", () => {
     expect(failureVerdict(NEW, undefined, holdsOld)).toEqual({ kind: "unknown", name: NEW });
@@ -201,5 +219,23 @@ describe("main's baseline table", () => {
     expect(got.get(OWN)).toMatchObject({ failed: false, sha: OLD_MAIN, source: "nightly" });
     expect(got.get(RED)).toMatchObject({ failed: true, sha: NEW_MAIN, source: "main-check" });
     expect(got.has(NEW)).toBe(false);
+  });
+});
+
+describe("the adapter's main check in the report (its own sha, passes and same-way failures)", () => {
+  const doc = (mainCheck: unknown) =>
+    JSON.stringify({
+      schemaVersion: "report-1",
+      run: { results: [], summary: { selected: 0, passed: 0, failed: 0 }, ...(mainCheck === undefined ? {} : { mainCheck }) },
+    });
+  test("read with main's sha as the adapter saw it", () => {
+    const parsed = decodeReport(doc({ sha: NEW_MAIN.toUpperCase(), passed: [OWN], failed: [RED] }));
+    expect(Option.isSome(parsed) ? reportMainCheck(parsed.value) : "unreadable").toEqual({ sha: NEW_MAIN, passed: [OWN], failed: [RED] });
+  });
+  test("none, or no usable sha: nothing to record", () => {
+    const none = decodeReport(doc(undefined));
+    expect(Option.isSome(none) ? reportMainCheck(none.value) : "unreadable").toBeNull();
+    const bad = decodeReport(doc({ sha: "main", passed: [OWN], failed: [] }));
+    expect(Option.isSome(bad) ? reportMainCheck(bad.value) : "unreadable").toBeNull();
   });
 });
