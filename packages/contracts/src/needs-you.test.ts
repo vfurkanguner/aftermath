@@ -12,6 +12,9 @@ import {
   needsYouHeading,
   needsYouKey,
   needsYouOf,
+  TEST_QUEUED_KIND,
+  TEST_QUEUED_LONG_MS,
+  testQueuedLong,
 } from "./needs-you.js";
 
 const boardCard = (over: Partial<BoardCard> = {}): BoardCard => ({
@@ -224,5 +227,28 @@ describe("card fields: Urgent cards sit at the top of Needs you", () => {
       boardCard({ id: "d", badge: "interrupted", priority: "urgent" }),
     ];
     expect(needsYouCards(cards).map((r) => r.card.id)).toEqual(["b", "d", "a", "c"]);
+  });
+});
+
+describe("a test run queued too long (harness 2026-12-13)", () => {
+  const queued = (ms: number | undefined, over: Partial<BoardCard> = {}) =>
+    boardCard({ column: "test", badge: "queued", waitingFor: "agent-slot", ...(ms === undefined ? {} : { testQueuedMs: ms }), ...over });
+  test("from 20 min a queued test run is in Needs you, with how long it waited", () => {
+    const n = needsYouOf(queued(TEST_QUEUED_LONG_MS));
+    expect(n).toEqual({ kind: TEST_QUEUED_KIND, reason: "Test run queued for 20 min", action: "open", actionLabel: "Open" });
+    expect(needsYouOf(queued(34 * 60_000))?.reason).toBe("Test run queued for 34 min");
+    expect(needsYouKey(queued(34 * 60_000))).toBe("test-queued@test");
+  });
+  test("not before 20 min, not without its wait, not outside Test or once it runs", () => {
+    expect(needsYouOf(queued(TEST_QUEUED_LONG_MS - 60_000))).toBeNull();
+    expect(needsYouOf(queued(undefined))).toBeNull();
+    expect(needsYouOf(queued(TEST_QUEUED_LONG_MS, { column: "in_progress" }))).toBeNull();
+    expect(needsYouOf(queued(TEST_QUEUED_LONG_MS, { badge: "running" }))).toBeNull();
+  });
+  test("testQueuedLong reads the request time", () => {
+    const at = "2026-12-13T03:00:00.000Z";
+    expect(testQueuedLong(at, Date.parse(at) + TEST_QUEUED_LONG_MS - 1)).toBe(false);
+    expect(testQueuedLong(at, Date.parse(at) + TEST_QUEUED_LONG_MS)).toBe(true);
+    expect(testQueuedLong("not a date", Date.now())).toBe(false);
   });
 });

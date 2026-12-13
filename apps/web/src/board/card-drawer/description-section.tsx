@@ -33,8 +33,9 @@ const COPY = {
   less: "Show less",
 } as const;
 
+/** A ghost toggle (UI v2: the heading's quiet "Edit"); the pressed one reads in the body's colour. */
 const SEGMENT =
-  "inline-flex h-6 items-center gap-1 rounded px-2 text-ui-sm text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
+  "inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-sm text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
 
 /**
  * The card's description: rendered Markdown by default, the editor one click away (Preview | Edit).
@@ -79,10 +80,9 @@ export function DescriptionSection({
 
   return (
     <DrawerSection
-      icon="fileText"
       title="Description"
       action={
-        <div role="group" aria-label="Description view" className="inline-flex rounded-md border border-border p-0.5">
+        <div role="group" aria-label="Description view" className="inline-flex gap-0.5">
           <button
             type="button"
             data-testid="drawer-description-preview"
@@ -110,7 +110,7 @@ export function DescriptionSection({
         empty ? (
           <div
             data-testid="drawer-description-rendered"
-            className="flex items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-3 text-ui-base text-text-muted"
+            className="flex items-center gap-1.5 rounded-xl border border-dashed border-border px-4 py-3.5 text-ui-base text-text-muted"
           >
             <span>{COPY.empty}</span>
             <button
@@ -122,7 +122,7 @@ export function DescriptionSection({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1 rounded-xl border border-border bg-surface px-4 py-3.5">
             <div
               ref={renderedRef}
               data-testid="drawer-description-rendered"

@@ -1,7 +1,6 @@
 import { type CardActivity, type CardRunKind, type CardRunState, type CardRunSummary, CARD_RUNS_SHOWN } from "@aftermath/contracts";
 import { useMemo, useState } from "react";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { CollapsibleSection } from "@/components/ui/section";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { HUE_TEXT } from "@/components/ui/hue";
 import { STEP_TONE_HUE, STEP_TONE_LABEL, StepMark, type StepTone } from "@/components/ui/step-mark";
@@ -187,19 +186,18 @@ export interface ProgressSectionProps {
 
 const PROGRESS_TITLE = "Progress note";
 
-/** C1 unattended §7: the note the card's runs keep (`board_set_progress`), foldable; nothing when none. */
+/** C1 unattended §7: the note the card's runs keep (`board_set_progress`); nothing when none. */
 export function ProgressSection({ progress }: ProgressSectionProps) {
-  const [open, setOpen] = useState(true);
   if (progress === null || progress.trim() === "") return null;
   return (
-    <CollapsibleSection title={PROGRESS_TITLE} open={open} onOpenChange={setOpen} grouped={false} data-testid="drawer-progress">
+    <DrawerSection title={PROGRESS_TITLE} data-testid="drawer-progress">
       <p
         data-testid="drawer-progress-text"
-        className="max-w-[72ch] rounded-xl border border-border bg-surface-2 px-3 py-2.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text"
+        className="rounded-xl border border-border bg-surface px-4 py-3.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text-muted"
       >
         {progress}
       </p>
-    </CollapsibleSection>
+    </DrawerSection>
   );
 }
 

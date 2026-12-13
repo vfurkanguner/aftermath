@@ -55,6 +55,8 @@ const spread = (s: MetricsSpread): { value: string; hint: string | null } =>
     ? { value: NONE, hint: null }
     : { value: durationText(s.medianMs), hint: `median · p90 ${durationText(s.p90Ms ?? s.medianMs)} · ${s.count} card${s.count === 1 ? "" : "s"}` };
 
+const EMPTY_SPREAD: MetricsSpread = { count: 0, medianMs: null, p90Ms: null };
+
 const link = (key: MetricsLinkKey): string => key;
 
 /** The panel's numbers, in the order shown. */
@@ -75,6 +77,8 @@ export const panelNumbers = (m: BoardMetrics): PanelNumber[] => {
     { id: "reverted", label: "Reverted", value: String(a.reverted), hint: null, link: link("reverted") },
     { id: "stuck", label: "Stuck", value: String(a.stuck), hint: a.stuck === 0 ? null : "waiting for you now", link: link("stuck") },
     { id: "approvedToTest", label: "Approved → test", ...toTest, link: link("approvedToTest") },
+    // Harness 2026-12-13: how long test runs waited for their slots (request → start).
+    { id: "testQueued", label: "Test run queued", ...spread(a.testQueued ?? EMPTY_SPREAD), link: link("testQueued") },
     { id: "approvedToMerge", label: "Approved → merged", ...toMerge, link: link("approvedToMerge") },
     { id: "testWhole", label: "Whole-suite runs", value: durationText(t.wholeMs), hint: null, link: link("testWhole") },
     { id: "testAffected", label: "Affected-test runs", value: durationText(t.affectedMs), hint: null, link: link("testAffected") },

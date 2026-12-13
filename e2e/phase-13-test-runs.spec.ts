@@ -521,6 +521,56 @@ test("test-run-turn-waits-for-agent-slot", async () => {
   evidence("test-run-turn-waits-for-agent-slot", { waitingFor: "agent-slot", after: "test:completed" });
 });
 
+test("test-run-turn-before-new-todo-card", async () => {
+  // Harness 2026-12-13 (test runs starved): with max running 2 and both agent slots taken, a test
+  // run waits for its test-writing turn while auto-pull has a To do card ready. The slot that frees
+  // goes to the test turn; the To do card starts only after it (never the other way round).
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 2 })).ok).toBe(true);
+  const one = await rpcCard(e.page, e.projectId, "hang agent one");
+  const two = await rpcCard(e.page, e.projectId, "hang agent two");
+  const tester = await rpcCard(e.page, e.projectId, "e2e-pass turn first");
+  const fresh = await rpcCard(e.page, e.projectId, "new todo card");
+  await rpcMove(e.page, one.id, "in_progress", 0);
+  await rpcMove(e.page, two.id, "in_progress", 1);
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 2 of 2", { timeout: PAST_WINDOW_MS + UI_MS });
+  await rpcMove(e.page, tester.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  await expect(card(e.page, "e2e-pass turn first").locator('[data-testid="card-waiting-for"][data-kind="agent-slot"]')).toHaveText(
+    COPY_WAITING_AGENT_SLOT,
+    { timeout: TEST_RUN_MS },
+  );
+  // A To do card is ready and auto-pull is on: no slot is free, so it waits.
+  await rpcMove(e.page, fresh.id, "todo", 0);
+  const auto = await rawRpc(e.page, "SetBoardAutoPull", { projectId: e.projectId, autoPull: true });
+  expect(auto.ok).toBe(true);
+  await sleep(2_000);
+  expect(await runsOf(e, fresh.id)).toEqual([]);
+  await waitColumn(e.page, "new todo card", "todo");
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 2 of 2");
+  // A slot frees (the owner stops one agent): the test turn takes it, not the To do card.
+  await rpcMove(e.page, one.id, "backlog", 0, true);
+  const testStartedAt = async () =>
+    (await detailOf(e, tester.id)).runs.find((r) => r.kind === "test" && r.startedAt !== null)?.startedAt ?? null;
+  await expect.poll(testStartedAt, { timeout: TEST_RUN_MS, ...POLL }).not.toBeNull();
+  // The test turn holds the freed slot: the To do card has no run yet.
+  const freshAtTestStart = await detailOf(e, fresh.id);
+  if (freshAtTestStart.runs.length > 0) {
+    expect(Date.parse(freshAtTestStart.runs[0]!.requestedAt)).toBeGreaterThanOrEqual(Date.parse((await testStartedAt())!));
+  }
+  await screenshot(e.page, "test-run-turn-before-new-todo-card", "test-turn-first");
+  await waitColumn(e.page, "e2e-pass turn first", "done", TEST_RUN_MS);
+  expect(await runsOf(e, tester.id)).toEqual(["test:completed"]);
+  // Its turn over (its suite takes no agent slot), the To do card starts.
+  await expect.poll(async () => (await detailOf(e, fresh.id)).runs.length, { timeout: TEST_RUN_MS, ...POLL }).toBeGreaterThan(0);
+  const freshRequested = Date.parse((await detailOf(e, fresh.id)).runs[0]!.requestedAt);
+  const testStarted = Date.parse((await testStartedAt())!);
+  expect(freshRequested, "the To do card was started only after the test turn took the slot").toBeGreaterThanOrEqual(testStarted);
+  evidence("test-run-turn-before-new-todo-card", { maxRunning: 2, testTurnFirst: true, tester: "test:completed", todoStartedAfter: true });
+});
+
 test("test-run-app-url-one-at-a-time", async () => {
   // A project that starts its app at one App URL tests one card there at a time: the second
   // waits for the URL (never "Something else is already serving the App URL").
