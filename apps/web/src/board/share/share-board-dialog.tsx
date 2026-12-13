@@ -426,7 +426,6 @@ function ShareBoardSteps({
                     placeholder={chips.length === 0 ? SHARE_COPY.invitePlaceholder : undefined}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={onDraftKey}
-                    onBlur={() => (draft.trim() === "" ? undefined : takeDraft(draft))}
                     className="h-6 min-w-24 flex-1 bg-transparent text-ui-sm text-text outline-none placeholder:text-text-muted"
                   />
                 </label>
