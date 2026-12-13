@@ -1309,6 +1309,12 @@ export const CardReview = Schema.Struct({
   report: Schema.NullOr(ReviewReport),
   error: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
+  /**
+   * The findings `report.previous` numbers (1-based): the anchor this re-review checked (the
+   * card's verdict before it), so the drawer can name each one. Absent: a first review, or that
+   * verdict is no longer readable.
+   */
+  previousFindings: Schema.optionalKey(Schema.Array(ReviewFinding)),
 });
 export type CardReview = typeof CardReview.Type;
 

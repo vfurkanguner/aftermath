@@ -73,6 +73,17 @@ function Picker({
   );
 }
 
+/** "Claude for Furkan" (the agent and the owner of the account it runs on), or the agent alone. */
+export const agentForOwner = (
+  card: Pick<BoardCard, "agent" | "accountId">,
+  agents: readonly AgentInfo[],
+  accounts: ReadonlyArray<Account> | null,
+): string => {
+  const agentName = agents.find((a) => a.id === card.agent)?.label ?? card.agent;
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  return account !== undefined ? `${agentName} for ${accountLabel(account)}` : agentName;
+};
+
 /**
  * Who works the card, on the header's status line: the agent's logo over its owner's avatar, then
  * "Claude for Furkan · Opus 5.5" (the account is the owner the agent runs for).
@@ -87,11 +98,10 @@ export function AgentOwner({
   readonly accounts: ReadonlyArray<Account> | null;
 }) {
   const agent = agents.find((a) => a.id === card.agent);
-  const agentName = agent?.label ?? card.agent;
   const model = agent?.models.find((m) => m.id === card.model)?.label ?? card.model;
   const account = (accounts ?? []).find((a) => a.id === card.accountId);
   const owner = account !== undefined ? accountLabel(account) : null;
-  const text = `${owner !== null ? `${agentName} for ${owner}` : agentName} · ${model}`;
+  const text = `${agentForOwner(card, agents, accounts)} · ${model}`;
   return (
     <span data-testid="drawer-agent-owner" title={text} className="inline-flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
       <span className="flex shrink-0 items-center">
