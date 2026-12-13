@@ -53,7 +53,9 @@ let live: Instance[] = [];
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 
-test.describe.configure({ mode: "serial" });
+// Parallel: each test launches its own instance (and issuer and browser); the afterEach disposes
+// them, so no test reads what another left.
+test.describe.configure({ mode: "parallel" });
 test.afterEach(async () => {
   await disposeTracker(tr);
   await disposeInstances(live);
