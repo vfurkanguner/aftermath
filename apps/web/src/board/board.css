@@ -12,7 +12,7 @@
    * scroll height and the cards around it never move.
    */
   content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
+  contain-intrinsic-size: auto 112px;
   /* `translate`, not `transform`: the drag library owns the card's transform. */
   transition:
     translate var(--motion-fast) var(--motion-easing),

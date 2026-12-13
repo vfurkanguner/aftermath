@@ -1073,6 +1073,9 @@ export const CardRisk = Schema.Struct({
 export type CardRisk = typeof CardRisk.Type;
 export const RISK_REASONS_MAX = 5;
 
+/** Shared board: a card's source (`CARD_SOURCES`). */
+export const CardSource = Schema.Literals(["aftermath", "jira", "linear"]);
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -1203,9 +1206,23 @@ export const BoardCard = Schema.Struct({
   type: Schema.optionalKey(CardType),
   /** Card fields: a bug card's recorded regression test (`BugProof`). Absent: none recorded. */
   bugProof: Schema.optionalKey(BugProof),
+  /**
+   * Shared board (UI v2): where the card comes from. Absent: an Aftermath card (every card the
+   * board makes itself); a Jira or Linear card is one a tracker brought in.
+   */
+  source: Schema.optionalKey(CardSource),
+  /** Shared board: a tracker card's issue key ("ATT-6988", "ENG-412"), shown instead of the branch. Absent: none. */
+  issueKey: Schema.optionalKey(Schema.String),
+  /** Shared board: the pull request open for the card's branch. Absent: none. */
+  pullRequest: Schema.optionalKey(Schema.Struct({ number: PositiveInt, url: Schema.String })),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+/** The board's card sources; a card without `source` is an Aftermath card. */
+export const CARD_SOURCES = ["aftermath", "jira", "linear"] as const;
+export type CardSourceId = (typeof CARD_SOURCES)[number];
+/** The card's source as the board reads it (absent: Aftermath). */
+export const sourceOf = (card: { readonly source?: CardSourceId }): CardSourceId => card.source ?? "aftermath";
 /** Card fields: a To do card waiting this long is raised one level by the dispatcher (never to Urgent). */
 export const PRIORITY_AGING_MS = 48 * 60 * 60_000;
 /** The card's priority as the board reads it (absent: the default). */
