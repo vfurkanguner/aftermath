@@ -1257,6 +1257,10 @@ test("test-run-suite-only-setting", async () => {
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
+  // 2026-12-13: the settings say the whole suite runs on main per batch, and how often.
+  await expect(dialog.getByTestId("test-settings-main-batch")).toHaveText(
+    "The whole suite runs on main once per batch of merges: at most every 60 min, or sooner when no test run is queued. Cards run only their affected tests.",
+  );
   await dialog.getByTestId("test-settings-unsandboxed").check();
   await dialog.getByTestId("test-settings-test-turn-never").check();
   await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();
