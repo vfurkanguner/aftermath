@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { test, expect } from "@playwright/test";
 import { press } from "./helpers/dock";
 import type { Launched } from "./helpers/launch";
@@ -56,7 +56,13 @@ test("home-v2-composer-and-pick-up", async () => {
   // The design's copy (docs/design/ui-v2/HomeV2.dc.html): title, its line, the composer's placeholder.
   await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
   await expect(home.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
-  await expect(home.getByTestId("home-composer-input")).toHaveAttribute("placeholder", "Message Claude");
+  await expect(home.getByTestId("composer-input")).toHaveAttribute("placeholder", "Message Claude");
+  // The unified composer, as in a chat: the project it starts in, the agent and model, the mode.
+  const controls = home.getByTestId("composer-controls");
+  await expect(controls.getByTestId("composer-project")).toContainText(basename(repo));
+  await expect(controls.getByTestId("agent-picker")).toBeVisible();
+  await expect(controls.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "false");
+  await expect(controls.getByTestId("permission-toggle")).toBeVisible();
   // Pinned near the top, not centred: the tile sits within the top third of Home.
   const homeBox = (await home.boundingBox())!;
   const tileBox = (await home.getByTestId("empty-thread-illustration").boundingBox())!;
@@ -65,8 +71,8 @@ test("home-v2-composer-and-pick-up", async () => {
   await screenshot(page, "home-v2-composer-and-pick-up", "empty");
 
   // Enter in Home's composer starts a chat in the project with those words.
-  await home.getByTestId("home-composer-input").fill(TEXT);
-  await home.getByTestId("home-composer-input").press("Enter");
+  await home.getByTestId("composer-input").fill(TEXT);
+  await home.getByTestId("composer-input").press("Enter");
   const panel = page.locator('[data-testid="chat-panel"][data-thread-id]');
   await expect(panel).toHaveCount(1, { timeout: UI_MS });
   await expect(panel.getByTestId("message-user").filter({ hasText: TEXT })).toHaveCount(1, { timeout: TURN_MS });
