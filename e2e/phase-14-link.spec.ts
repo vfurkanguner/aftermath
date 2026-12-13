@@ -144,13 +144,21 @@ test.afterEach(async () => {
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  guard().check(info.title, namesBefore, after);
+  // One entry per test run: a `--repeat-each` run repeats titles, so the repeat index is part of it.
+  guard().check(info.repeatEachIndex > 0 ? `${info.title} #${info.repeatEachIndex}` : info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(() => {
   const final = macNames();
-  evidence("phase-14-link-mac-names", { before: namesBefore, perTest: guard().checks(), final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed() });
+  const perTest = guard().checks();
+  const unchanged = JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed();
+  evidence("phase-14-link-mac-names", { before: namesBefore, perTest, final, unchanged });
   writeReport();
+  // Every worker's afterAll sees the checks of all the tests that ran so far (any worker), once each,
+  // each measured against the one stored baseline.
+  expect(new Set(perTest.map((c) => c.test)).size, "one name check per test that ran").toBe(perTest.length);
+  for (const c of perTest) expect(c.before, `${c.test}: checked against the stored baseline`).toEqual(namesBefore);
+  expect(unchanged, "this Mac's names are unchanged and no test flagged a rename").toBe(true);
 });
 
 const capturedUrls = (inst: Instance): Promise<string[]> =>
@@ -2143,4 +2151,48 @@ test("thread-move-push", async () => {
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
   evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
+});
+
+// ---------------------------------------------------------------- the Mac-name guard across workers
+
+// This spec runs in "default" mode: a failed test restarts the worker and the rest of the file goes
+// on. The guard (helpers/dns-sd.ts macNameGuard) must keep its baseline, flag and checks across that
+// restart, or a rename no afterEach caught would become the next worker's baseline. Proved here on a
+// scratch output dir (never this spec's real guard files), one guard object per simulated worker. It
+// never advertises and never changes the Mac's names: the "rename" is a stored baseline that differs.
+test("mac-name-guard-survives-worker-restart", () => {
+  const t = "mac-name-guard-survives-worker-restart";
+  const out = mkdtempSync(join(tmpdir(), "aftermath-e2e-name-guard-"));
+  scratch.push(out);
+  const spec = "guard-probe";
+  const real = macNames();
+
+  // Worker 1: stores the baseline (the Mac's names now), records a clean check, sees no rename.
+  const w1 = macNameGuard(out, spec);
+  const b1 = w1.baseline();
+  expect(b1, "the first worker's baseline is this Mac's names").toEqual(real);
+  w1.check("probe-1", b1, real);
+  expect(w1.renamed(), "an unchanged check sets no flag").toBe(false);
+
+  // Worker 2 (after a restart): reads the stored baseline back instead of the Mac.
+  const w2 = macNameGuard(out, spec);
+  expect(w2.baseline(), "a later worker reads the stored baseline").toEqual(real);
+  expect(w2.renamed()).toBe(false);
+  w2.check("probe-2", real, real);
+
+  // A rename no afterEach caught: the stored baseline no longer matches the Mac's names.
+  const stale = { ...real, localHostName: `${real.localHostName}-before` };
+  writeFileSync(join(out, `${spec}.mac-names-before.json`), JSON.stringify(stale));
+  const w3 = macNameGuard(out, spec);
+  expect(w3.baseline(), "the stored baseline wins, not the renamed names").toEqual(stale);
+  expect(w3.renamed(), "the next worker flags the rename, so the spec's remaining tests skip").toBe(true);
+
+  // A check that differs also flags, and every worker's checks survive for the evidence.
+  const w4 = macNameGuard(out, `${spec}-check`);
+  const b4 = w4.baseline();
+  w4.check("probe-renamed", b4, { ...b4, computerName: `${b4.computerName} (2)` });
+  expect(w4.renamed(), "a differing afterEach check flags the rename").toBe(true);
+  expect(macNameGuard(out, spec).checks().map((c) => c.test), "checks from every worker, in order").toEqual(["probe-1", "probe-2"]);
+
+  evidence(t, { workers: 4, checks: macNameGuard(out, spec).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed() });
 });
