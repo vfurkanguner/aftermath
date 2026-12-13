@@ -11,14 +11,15 @@ import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { advance, dismiss, onboardingView, previousStep, restart, sameProgress, shownStep, visibleSteps } from "./onboarding-model";
-import { forgetWritten, pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, useOnboardingLocal } from "./onboarding-store";
+import { forgetWritten, pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, showSummary, useOnboardingLocal } from "./onboarding-store";
 import { MachinesStep, ProjectStep } from "./onboarding-machines-projects";
-import { AgentsStep, PhoneStep, SignInStep, STEP_COPY, WelcomeStep, WorkspaceStep } from "./onboarding-steps";
+import { DoneDialog, PhoneStep, PrefsStep } from "./onboarding-finish";
+import { AgentsStep, SignInStep, STEP_COPY, WelcomeStep, WorkspaceStep } from "./onboarding-steps";
 
 /*
  * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): on first launch, Welcome → Sign in
  * (optional; only with an auth Worker) → workspace → the agents on this Mac → machines → projects →
- * your phone. Every step skippable, the
+ * preferences → your phone, then a summary with first things to do. Every step skippable, the
  * whole of it too; where it stands is stored in the server's settings, so a relaunch reopens it at
  * the same step and a finished or skipped setup never comes back unless Settings → "Run setup
  * again" asks. An existing user (projects already there) is offered it once, never forced.
@@ -32,6 +33,7 @@ const STEP_ILLUSTRATION: Readonly<Record<OnboardingStep, IllustrationName>> = {
   machines: "machines",
   project: "emptyBoard",
   "sign-in": "signIn",
+  prefs: "welcome",
   phone: "phonePairing",
 };
 
@@ -40,11 +42,12 @@ const COPY_SKIP_ALL = "Skip setup";
 const COPY_BACK = "Back";
 const COPY_SKIP = "Skip";
 const COPY_SKIP_FOR_NOW = "Skip for now";
+const COPY_LATER = "Later";
 const COPY_GET_STARTED = "Get started";
 const COPY_CONTINUE = "Continue";
 const COPY_FINISH = "Finish";
 const COPY_OFFER_TITLE = "Set up Aftermath";
-const COPY_OFFER_BODY = "A short setup: sign-in, your workspace, agents, machines, projects and your phone. You can also run it later from Settings.";
+const COPY_OFFER_BODY = "A short setup: sign-in, your workspace, agents, machines, projects, preferences and your phone. You can also run it later from Settings.";
 const COPY_OFFER_START = "Start setup";
 const COPY_OFFER_DISMISS = "Not now";
 const COPY_PAUSED_TITLE = "Setup is waiting";
@@ -97,6 +100,8 @@ export function OnboardingHost() {
     }
   }, [view, prefs]);
 
+  // Just finished here: the summary, whatever the stored status says now.
+  if (local.summary && prefs !== null) return <DoneDialog prefs={prefs} />;
   if (prefs === null || view === "hidden") return null;
   if (view === "offer") return <OfferCard prefs={prefs} />;
   if (local.paused) return <PausedCard prefs={prefs} />;
@@ -180,6 +185,7 @@ function PausedCard({ prefs }: { readonly prefs: OnboardingPrefs }) {
 
 /** The steps: a stepper, the step's title and body, and Back · Skip · Continue under it. */
 function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
+  const settings = useAppSettings();
   const options = useSignInOptions(prefs.step);
   const accountSignIn = options?.account === true;
   const steps = visibleSteps(accountSignIn);
@@ -191,7 +197,11 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   if (options === null) return null;
 
   const go = (to: OnboardingStep) => void saveOnboarding({ ...prefs, status: "open", step: to });
-  const leave = (finished: boolean) => void saveOnboarding(advance({ ...prefs, step }, step, steps, finished));
+  const leave = (finished: boolean) => {
+    // Past the last step (Finish or Later): the summary takes the dialog's place.
+    if (last) showSummary();
+    void saveOnboarding(advance({ ...prefs, step }, step, steps, finished));
+  };
   const skipAll = () => void saveOnboarding(dismiss(prefs));
 
   const body =
@@ -207,6 +217,8 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
       <ProjectStep />
     ) : step === "sign-in" ? (
       <SignInStep />
+    ) : step === "prefs" ? (
+      settings === null ? null : <PrefsStep settings={settings} />
     ) : (
       <PhoneStep options={options} onSignIn={accountSignIn ? () => go("sign-in") : null} />
     );
@@ -254,7 +266,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
           )}
           {step === "welcome" ? null : (
             <Button data-testid="onboarding-skip" variant="secondary" size="sm" onClick={() => leave(false)}>
-              {step === "sign-in" ? COPY_SKIP_FOR_NOW : COPY_SKIP}
+              {step === "sign-in" ? COPY_SKIP_FOR_NOW : step === "phone" ? COPY_LATER : COPY_SKIP}
             </Button>
           )}
           <Button data-testid="onboarding-continue" variant="default" size="sm" onClick={() => leave(true)}>
