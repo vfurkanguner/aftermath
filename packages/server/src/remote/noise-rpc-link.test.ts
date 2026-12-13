@@ -87,7 +87,8 @@ const rpcRoute: LanRpcRoute = Effect.gen(function* () {
   Effect.as(HttpServerResponse.empty()),
 ) as LanRpcRoute;
 
-test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over Noise", async () => {
+/** A Mac-kind link from a fresh client to a real host; `revoked`: the host ended the device first. */
+const runMacLink = async (revoked: boolean): Promise<{ readonly states: RemoteLinkState[]; readonly heardFrom: string[]; readonly deviceId: string }> => {
   const tn = fakeTailnet();
   const hostDir = scratch("noise-rpc-host-");
   const heardFrom: string[] = [];
@@ -105,6 +106,7 @@ test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over
   }).pipe(Layer.provide(dbLayer(hostDir)), Layer.provide(Layer.succeed(AuthService, signedIn)));
 
   const states: RemoteLinkState[] = [];
+  let deviceId = "";
   await Effect.runPromise(
     Effect.gen(function* () {
       const remote = yield* RemoteService;
@@ -116,7 +118,7 @@ test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over
         Effect.timeout(WAIT_MS),
       );
       const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-      const deviceId = `dev-${randomBytes(6).toString("hex")}`;
+      deviceId = `dev-${randomBytes(6).toString("hex")}`;
       const h = new DatabaseSync(join(hostDir, DB_FILE));
       const accountId = `acct-${randomBytes(6).toString("hex")}`;
       const now = new Date().toISOString();
@@ -127,6 +129,7 @@ test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over
         (publicKey.export({ format: "jwk" }) as { x: string }).x,
         now,
       );
+      if (revoked) h.prepare(`UPDATE paired_devices SET revoked_at = ? WHERE id = ?`).run(now, deviceId);
       h.close();
 
       const clientDir = scratch("noise-rpc-client-");
@@ -151,8 +154,24 @@ test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over
         unsubscribe();
         release();
       }).pipe(Effect.provide(clientLayer), Effect.scoped);
-      expect(heardFrom).toContain(deviceId);
     }).pipe(Effect.provide(hostLayer), Effect.scoped, Effect.orDie),
   );
+  return { states, heardFrom, deviceId };
+};
+
+test.skipIf(!SH_WORKS)("a Mac-kind link comes online: its /rpc upgrade runs over Noise", async () => {
+  const { states, heardFrom, deviceId } = await runMacLink(false);
+  expect(heardFrom).toContain(deviceId);
   expect(states.at(-1)).toBe("online");
+}, 20_000);
+
+/**
+ * phase-14-link link-host-says-unpaired: a Mac-kind link registers its Noise static first
+ * (`POST /noise-key`). An ended device is answered `401` + `Aftermath-Refusal: unpaired` there,
+ * which is final (`removed`), like the upgrade's answer, never a redial that stays `connecting`.
+ */
+test.skipIf(!SH_WORKS)("an ended device's Mac-kind link is removed when the host refuses its Noise key as unpaired", async () => {
+  const { states } = await runMacLink(true);
+  expect(states.at(-1)).toBe("removed");
+  expect(states).not.toContain("online");
 }, 20_000);
