@@ -69,27 +69,29 @@
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
 
   /*
-   * UI v2 polish (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1). Every theme
-   * gets it: each value is built from the theme's own --text, so it recolours with the theme, and
-   * the light scheme below swaps the few that must flip (white light on dark, ink on light).
-   * The running-status colour is `--status-running-fg` (above), already set for every theme.
+   * UI v2 polish (docs/design/ui-v2/ui.css, "UI v2 · Dusk"), in every theme. Each value is built
+   * from the theme's own --text, --bg and --tint, so it recolours with the theme; the light scheme
+   * below swaps only the lit button (white on dark schemes, near-black on light ones).
    *
-   * A selected row: the theme's text, fading left to right over the row (`bg-selected-row`).
+   * The signal: the one accent UI v2 lights things with (the canvas's `--signal: var(--tint)`).
+   * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
    */
+  --signal: var(--tint);
+  /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
   --selected-row: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--text) 11%, transparent),
-    color-mix(in srgb, var(--text) 4%, transparent)
+    color-mix(in srgb, var(--signal) 14%, transparent),
+    color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
-  /* The content surface's top light: a lit top edge and a soft glow down from it (`content-surface`). */
-  --content-top-edge: inset 0 1px 0 color-mix(in srgb, var(--text) 8%, transparent);
-  --content-top-light: linear-gradient(to bottom, color-mix(in srgb, var(--text) 4%, transparent), transparent 160px);
-  /* The lit primary button: white on dark schemes, near-black on light ones (`variant="primary"`). */
+  --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+  /* The content surface's top light: a touch of the text at its top, gone by 320 px (`content-surface`). */
+  --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
+  /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
   --primary-lit: #ffffff;
-  --primary-lit-foreground: #0a0a0a;
-  --primary-lit-hover: color-mix(in srgb, var(--primary-lit) 88%, var(--bg));
-  --primary-lit-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 2px rgb(0 0 0 / 0.4),
-    0 0 14px color-mix(in srgb, var(--primary-lit) 16%, transparent);
+  --primary-lit-end: #d9dce4;
+  --primary-lit-fill: linear-gradient(180deg, var(--primary-lit), var(--primary-lit-end));
+  --primary-lit-foreground: #0b0c0f;
+  --primary-lit-shadow: 0 0 0 1px rgb(255 255 255 / 0.2), 0 1px 2px rgb(0 0 0 / 0.4);
 
   /*
    * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
@@ -166,7 +168,8 @@
   /*
    * Status colours: semantic aliases of the palette. `fg` is text and icons (above 4.5:1 on its
    * `bg` and on --surface), `bg` a quiet fill, `border` a hairline. `running` is work in progress
-   * (violet), `waiting` is work held for someone (orange). `--status-mix` is how much of the fg
+   * (UI v2's signal, the theme's tint mixed toward its text so it reads as text too), `waiting`
+   * is work held for someone (orange). `--status-mix` is how much of the fg
    * tints the fill (less on light themes, where a tint reads stronger).
    */
   --status-mix: 14%;
@@ -176,7 +179,7 @@
   --status-warning-fg: var(--hue-amber-fg);
   --status-danger-fg: var(--hue-red-fg);
   --status-neutral-fg: var(--text-muted);
-  --status-running-fg: var(--hue-violet-fg);
+  --status-running-fg: color-mix(in srgb, var(--signal) 64%, var(--text));
   --status-waiting-fg: var(--hue-orange-fg);
   --status-waiting-bg: color-mix(in srgb, var(--status-waiting-fg) var(--status-mix), var(--surface));
   --status-waiting-border: color-mix(in srgb, var(--status-waiting-fg) var(--status-border-mix), var(--border));
@@ -200,7 +203,7 @@
    * each one is a status `fg`, which reads at 4.5:1 on `--surface` in every theme (the test
    * measures it), and the editor draws on `--bg`, darker/lighter still.
    */
-  --code-keyword: var(--status-running-fg);
+  --code-keyword: var(--hue-violet-fg);
   --code-string: var(--status-success-fg);
   --code-number: var(--status-warning-fg);
   --code-function: var(--status-info-fg);
@@ -408,18 +411,11 @@
   /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
   --status-mix: 10%;
   --brand-claude: #b5532f;
-  /* UI v2 polish on light themes: ink reads where white light would vanish. */
-  --selected-row: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--text) 8%, transparent),
-    color-mix(in srgb, var(--text) 3%, transparent)
-  );
-  --content-top-edge: inset 0 1px 0 rgb(255 255 255 / 0.9);
-  --content-top-light: linear-gradient(to bottom, rgb(255 255 255 / 0.7), transparent 160px);
-  --primary-lit: color-mix(in srgb, var(--text) 90%, #000000);
+  /* UI v2's lit primary on light themes: near-black, lit from the top. */
+  --primary-lit: #2c2d31;
+  --primary-lit-end: #0b0c0f;
   --primary-lit-foreground: #ffffff;
-  --primary-lit-hover: color-mix(in srgb, var(--primary-lit) 86%, var(--bg));
-  --primary-lit-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 1px 2px rgb(0 0 0 / 0.24);
+  --primary-lit-shadow: 0 0 0 1px rgb(0 0 0 / 0.2), 0 1px 2px rgb(0 0 0 / 0.25);
 }
 :root[data-theme="daylight"] {
   --bg: #ffffff;
@@ -520,7 +516,6 @@
   --color-selection: var(--selection);
   --color-primary-lit: var(--primary-lit);
   --color-primary-lit-foreground: var(--primary-lit-foreground);
-  --color-primary-lit-hover: var(--primary-lit-hover);
   --shadow-control: var(--control-shadow);
   --shadow-primary-lit: var(--primary-lit-shadow);
   --font-mono: var(--font-code, Menlo, monospace);
@@ -601,10 +596,17 @@
 /* UI v2 polish (the tokens above): utilities for what a colour utility cannot hold. */
 @utility bg-selected-row {
   background-image: var(--selected-row);
+  /* The hairline takes Tailwind's inset-shadow slot, so a focus ring (`ring-*`) still draws with it. */
+  --tw-inset-shadow: var(--selected-row-edge);
+  box-shadow:
+    var(--tw-inset-shadow), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
 }
 @utility content-surface {
   background-image: var(--content-top-light);
-  box-shadow: var(--content-top-edge);
+}
+@utility primary-lit-fill {
+  background-image: var(--primary-lit-fill);
 }
 
 @layer base {

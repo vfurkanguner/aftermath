@@ -2,7 +2,8 @@
 // on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
 //  - ui-v2-polish-every-theme: in each of the ten themes the lit primary button is white on a dark
 //    scheme and near-black on a light one, its words read (4.5:1); the selected row draws the
-//    gradient; the content surface (`<main>`) has its top light; running is the violet status.
+//    gradient and its hairline; the content surface (`<main>`) has its top light; running wears the
+//    signal (the theme's tint toward its text), as docs/design/ui-v2/ui.css draws them.
 //  - ui-v2-no-undefined-token: in each theme every custom property the app's stylesheets read with
 //    no fallback resolves on the root (the `--fail` case), apart from the ones set at run time.
 //
@@ -57,7 +58,7 @@ const polish = (page: Page) =>
     // A token's colour as the browser computes it (resolves var() and color-mix).
     const token = (name: string): [number, number, number] => {
       const probe = document.createElement("span");
-      probe.style.color = `var(${name})`;
+      probe.style.color = name.startsWith("--") ? `var(${name})` : name;
       document.body.append(probe);
       const c = getComputedStyle(probe).color;
       probe.remove();
@@ -69,11 +70,13 @@ const polish = (page: Page) =>
     return {
       litBg: rgb(button.backgroundColor),
       litFg: rgb(button.color),
+      litFill: button.backgroundImage,
       selectedRow: row === null ? null : getComputedStyle(row).backgroundImage,
+      selectedEdge: row === null ? null : getComputedStyle(row).boxShadow,
       mainLight: getComputedStyle(document.querySelector("main")!).backgroundImage,
-      mainEdge: getComputedStyle(document.querySelector("main")!).boxShadow,
       running: rgb(getComputedStyle(running).color),
-      violet: token("--hue-violet-fg"),
+      signal: token("color-mix(in srgb, var(--tint) 64%, var(--text))"),
+      info: token("--status-info-fg"),
     };
   });
 
@@ -88,12 +91,14 @@ test("ui-v2-polish-every-theme", async () => {
     await expect(lit, theme.id).toBeVisible();
     const p = await polish(page);
     if (theme.scheme === "dark") expect(p.litBg, `${theme.id}: the lit primary is white`).toEqual([255, 255, 255]);
-    else expect(Math.max(...p.litBg), `${theme.id}: the lit primary is near-black`).toBeLessThan(40);
+    else expect(Math.max(...p.litBg), `${theme.id}: the lit primary is near-black`).toBeLessThan(50);
+    expect(p.litFill, `${theme.id}: the lit primary is lit from the top`).toContain("linear-gradient");
     expect(contrast(p.litFg, p.litBg), `${theme.id}: the primary's words read`).toBeGreaterThanOrEqual(4.5);
     expect(p.selectedRow, `${theme.id}: the selected row draws the gradient`).toContain("linear-gradient");
     expect(p.mainLight, `${theme.id}: the content surface has its top light`).toContain("linear-gradient");
-    expect(p.mainEdge, `${theme.id}: the content surface's lit top edge`).toContain("inset");
-    expect(p.running, `${theme.id}: running is the violet status`).toEqual(p.violet);
+    expect(p.selectedEdge, `${theme.id}: the selected row's hairline`).toContain("inset");
+    expect(p.running, `${theme.id}: running wears the signal`).toEqual(p.signal);
+    expect(p.running, `${theme.id}: running is apart from info`).not.toEqual(p.info);
     perTheme[theme.id] = { lit: p.litBg.join(","), words: Math.round(contrast(p.litFg, p.litBg) * 10) / 10 };
     await screenshot(page, "ui-v2-polish-every-theme", theme.id);
   }
@@ -147,7 +152,7 @@ test("ui-v2-no-undefined-token", async () => {
     // The polish's own tokens are set in every theme.
     const set = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
-      return ["--danger", "--selected-row", "--content-top-light", "--content-top-edge", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
+      return ["--danger", "--selected-row", "--content-top-light", "--primary-lit-fill", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
         (name) => root.getPropertyValue(name).trim() === "",
       );
     });

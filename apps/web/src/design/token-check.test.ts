@@ -284,9 +284,9 @@ describe("token-check: every theme defines the tokens", () => {
         success: "green",
         warning: "amber",
         danger: "red",
-        running: "violet",
         waiting: "orange",
       };
+      // Running wears UI v2's signal (the theme's tint), not a palette hue.
       for (const [tone, hue] of Object.entries(ALIAS)) {
         expect(resolveColor(`--status-${tone}-fg`, vars), `${theme.id} ${tone} is --hue-${hue}-fg`).toEqual(resolveColor(`--hue-${hue}-fg`, vars));
       }
@@ -378,24 +378,33 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
 
     test(`${theme.id}: the UI v2 polish resolves and reads`, () => {
       const vars = themeVars(css, theme.id, theme.scheme);
-      for (const token of ["--selected-row", "--content-top-edge", "--content-top-light", "--primary-lit-shadow"]) {
+      for (const token of ["--selected-row", "--selected-row-edge", "--content-top-light", "--primary-lit-fill", "--primary-lit-shadow"]) {
         expect(() => substitute(`var(${token})`, vars), token).not.toThrow();
       }
-      // The selected row is the theme's own text, lit over its sidebar: visible, yet quiet.
+      // The selected row (ui.css `.sb-sel`): the signal at its start, over the sidebar: visible, yet quiet.
       const sidebar = resolveColor("--sidebar", vars);
-      const row = over(parseColor(substitute("color-mix(in srgb, var(--text) 11%, transparent)", vars)), sidebar);
+      const row = over(parseColor(substitute("color-mix(in srgb, var(--signal) 14%, transparent)", vars)), sidebar);
       expect(contrast(row, sidebar), `${theme.id} selected row`).toBeGreaterThan(1.05);
-      // Running work is the violet status in every theme.
-      expect(resolveColor("--status-running-fg", vars)).toEqual(resolveColor("--hue-violet-fg", vars));
-      // The lit primary: white on a dark scheme, near-black on a light one; its words read (4.5:1).
+      expect(contrast(row, sidebar), `${theme.id} selected row stays quiet`).toBeLessThan(2);
+      // Running wears the signal: the theme's tint, toward the text (it reads at 4.5:1 above).
+      const running = resolveColor("--status-running-fg", vars);
+      expect(running).toEqual(parseColor(substitute("color-mix(in srgb, var(--tint) 64%, var(--text))", vars)));
+      expect(running, `${theme.id} running is apart from info`).not.toEqual(resolveColor("--status-info-fg", vars));
+      // The top light: a touch of the text over --bg at the top, --bg itself by 320 px.
+      const bg = resolveColor("--bg", vars);
+      const top = parseColor(substitute("color-mix(in srgb, var(--text) 3%, var(--bg))", vars));
+      expect(top, `${theme.id} top light`).not.toEqual(bg);
+      expect(contrast(top, bg), `${theme.id} top light stays quiet`).toBeLessThan(1.2);
+      // The lit primary (ui.css `.btn-solid`): white on a dark scheme, near-black on a light one,
+      // lit from the top; its words read (4.5:1) on both ends of the gradient.
       const lit = resolveColor("--primary-lit", vars);
+      const end = resolveColor("--primary-lit-end", vars);
       const words = resolveColor("--primary-lit-foreground", vars);
-      const hover = over(resolveColor("--primary-lit-hover", vars), resolveColor("--bg", vars));
       if (theme.scheme === "dark") expect(lit).toEqual([255, 255, 255, 1]);
-      else expect(Math.max(lit[0], lit[1], lit[2]), `${theme.id} near-black`).toBeLessThan(40);
-      expect(contrast(words, lit), `${theme.id} primary words`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(words, hover), `${theme.id} primary words on hover`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(lit, resolveColor("--bg", vars)), `${theme.id} primary stands out`).toBeGreaterThanOrEqual(3);
+      else expect(Math.max(end[0], end[1], end[2]), `${theme.id} near-black`).toBeLessThan(40);
+      expect(contrast(words, lit), `${theme.id} primary words (top)`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(words, end), `${theme.id} primary words (bottom)`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(lit, bg), `${theme.id} primary stands out`).toBeGreaterThanOrEqual(3);
     });
   }
 });
