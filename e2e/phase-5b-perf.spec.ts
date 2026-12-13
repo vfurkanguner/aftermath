@@ -281,7 +281,7 @@ test("perf-usage-10k", { tag: PERF_TAG }, async () => {
 
   // Agreement only (the exact proof is `panel-totals-match-seed`): the 30-day tile and the
   // 30 bars equal the generator's totals.
-  const sub = tile(page, "30d").locator(":scope > div").nth(2);
+  const sub = tile(page, "30d").locator("[data-sub]");
   await expect(sub).toHaveText(`${formatTokens(expected.tokens)} tokens · ${expected.turns} turns`);
   expect(expected.unknownCostTurns).toBeGreaterThan(0);
   await expect(tile(page, "30d").locator("[data-value]")).toHaveText(/^≥ \$/);
