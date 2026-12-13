@@ -1179,7 +1179,7 @@ test("worktree-edge-cases", async () => {
   const detached = await startRpc(page, projectId, "echo detached", inReview);
   expect(detached.worktree?.baseRef).toBeNull();
   const dDrawer = await openDrawer(page, cardById(page, detached.card.id));
-  await expect(dDrawer.getByTestId("drawer-base")).toHaveText(`Based on ${short} @${short}`);
+  await expect(dDrawer.getByTestId("drawer-base")).toHaveText(short);
   await dDrawer.getByTestId("drawer-open-thread").click();
   await closeDrawer(page);
   const dChat = panelOf(page, detached.card.threadId!);

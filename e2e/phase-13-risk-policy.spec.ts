@@ -109,6 +109,7 @@ test("risk-policy-card-shows-its-level-and-why-the-owner-raises-it-strict-held-f
   await expect(e.page.getByRole("option", { name: "Raise to Light" })).toHaveCount(0);
   await e.page.getByRole("option", { name: COPY.raiseToStrict }).click();
   await expect(level).toHaveAttribute("data-level", "strict", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-risk-raised")).toHaveText("Raised by you");
   await expect(card(e.page, "risk light card").getByTestId("card-risk")).toHaveText(COPY.strictChip);
   // The policy's reasons stay: the raise is said on the card's activity.
   await expect(drawer.getByTestId("drawer-risk-reasons")).toHaveText("docs only: README.md");
