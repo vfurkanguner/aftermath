@@ -6,8 +6,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmen
 import { StatusBadge } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
-import { useAgents } from "@/data/store";
-import { AgentRows } from "./card-drawer/agent-section";
+import { useAgents, useProject } from "@/data/store";
+import { AgentOwner, AgentRows } from "./card-drawer/agent-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { DetailList, DetailRow } from "./card-drawer/detail-row";
@@ -61,7 +61,11 @@ const COPY = {
   noTestsHint: "The suite runs when the card reaches Test.",
   noActivity: "Nothing yet",
   noActivityHint: "Runs and what agents do to the card show here.",
+  noComments: "No comments yet",
+  noCommentsHint: "People and agents comment on the card here.",
   tabs: "Card sections",
+  /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
+  board: "Local board",
 } as const;
 
 /** A merge state's tone: merged is a success, a refusal or conflict says so, else its lamp's. */
@@ -95,7 +99,7 @@ const useNow = (ticking: boolean): number => {
 /**
  * The card drawer (`card-drawer`): a sheet at the right of the board panel (UI 5). The header
  * holds the title, one status line with the one action for the card's state, and what went
- * wrong; under it four tabs (Overview · Review · Tests · Activity) scroll. It opens on the tab
+ * wrong; under it five tabs (Overview · Comments · Review · Tests · Activity) scroll; 620 px wide (UI v2). It opens on the tab
  * that explains the card's state, picked once as it opens (`openingTab`): a later state change
  * never switches tabs under the owner. Its state lives in `useCardDrawer`;
  * the parts under `card-drawer/` only draw it. Escape closes it; focus stays inside it while it is
@@ -104,6 +108,7 @@ const useNow = (ticking: boolean): number => {
 export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const d = useCardDrawer({ projectId, cardId, onClose });
   const agents = useAgents();
+  const project = useProject(projectId);
   const accounts = useAccounts();
   const { detail, live, shown, worktree, actions } = d;
   const maxRounds = useBoardAutoRounds(projectId);
@@ -115,7 +120,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const rounds = { used: detail?.autoRounds ?? 0, max: maxRounds };
   const running = live?.badge === "running" || live?.badge === "reviewing";
   const now = useNow(running);
-  const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now) : null;
+  const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now, detail?.testReport ?? null) : null;
   // The opening tab is picked once, when the card and its detail are read; until then, the live guess.
   const opening = openingTab(live, detail, detail !== null || d.loadError !== null);
   useEffect(() => {
@@ -163,7 +168,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
       aria-modal="false"
       aria-label="Card details"
       onKeyDown={d.onKeyDown}
-      className="absolute inset-y-0 right-0 z-20 flex w-120 max-w-full flex-col border-l border-border bg-surface shadow-lg"
+      className="absolute inset-y-0 right-0 z-20 flex w-155 max-w-full flex-col border-l border-border bg-surface shadow-lg"
     >
       <DrawerHeader
         title={d.title}
@@ -177,6 +182,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         status={status}
         primary={primary !== null ? <DrawerPrimaryAction action={primary} busy={d.busy} words={words} handlers={handlers} /> : null}
         goal={live?.parentId !== undefined ? <GoalLink projectId={projectId} goalId={live.parentId} /> : null}
+        place={project !== undefined ? `${project.name} · ${COPY.board}` : null}
+        agent={live !== undefined ? <AgentOwner card={live} agents={agents} accounts={accounts} /> : null}
       >
         {d.loadError !== null && detail === null ? (
           <p role="alert" className="text-ui-base text-status-danger">
@@ -198,18 +205,18 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         onValueChange={(v) => setPicked(v as DrawerTab)}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="shrink-0 border-b border-border px-4 pb-3">
-          <TabsList aria-label={COPY.tabs} className="w-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <div className="shrink-0 px-6">
+          <TabsList variant="underline" aria-label={COPY.tabs} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
               const count = t === "review" ? findings : t === "tests" ? failed : 0;
               return (
-                <TabsTrigger key={t} value={t} data-testid="drawer-tab" data-tab={t} className="px-2">
+                <TabsTrigger key={t} variant="underline" value={t} data-testid="drawer-tab" data-tab={t}>
                   {DRAWER_TAB_LABEL[t]}
                   {count > 0 ? (
                     <span
                       data-testid="drawer-tab-count"
                       data-tone={t === "tests" ? "danger" : reviewTone}
-                      className={cn("rounded-full px-1.5 text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
+                      className={cn("inline-flex h-4.5 items-center rounded-full px-1.5 font-mono text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
                     >
                       {count}
                     </span>
@@ -223,7 +230,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
-          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
             <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}
@@ -304,7 +311,11 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             {detail !== null ? <ProgressSection progress={detail.progress} /> : null}
           </TabsContent>
 
-          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
+            <EmptyState icon="chat" title={COPY.noComments} description={COPY.noCommentsHint} />
+          </TabsContent>
+
+          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
             {/* Nothing until the detail is read: a reviewed card never flashes "No review yet". */}
             {detail === null ? null : detail.review !== null && live !== undefined ? (
               <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} />
@@ -313,7 +324,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             )}
           </TabsContent>
 
-          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
             {detail !== null && live !== undefined ? (
               <CardTests
                 card={live}
@@ -328,7 +339,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             ) : null}
           </TabsContent>
 
-          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
             {detail !== null ? <RunsSection runs={detail.runs} /> : null}
             {detail !== null ? <ActivitySection activity={activity} /> : null}
             {detail !== null && detail.runs.length === 0 && activity.length === 0 ? (
