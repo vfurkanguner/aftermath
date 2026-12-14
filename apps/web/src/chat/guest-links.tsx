@@ -4,6 +4,8 @@ import {
   GUEST_LINK_HOURS,
   GUEST_PATH_PREFIX,
   type GuestLink,
+  type GuestUnreachable,
+  guestUnreachableCopy,
   type HeldGuestMessage,
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
@@ -58,7 +60,9 @@ const thisMacUrl = (token: string): string | null => {
 interface Made {
   /** The host's URLs a guest on another device opens (LAN, then tailnet), from `CreateGuestLink`. */
   readonly urls: ReadonlyArray<string>;
-  /** Only when `urls` is empty: this Mac's own link. */
+  /** Why `urls` is empty (null when it is not). */
+  readonly unreachable: GuestUnreachable | null;
+  /** Only when `urls` is empty and the chat's host is this Mac: this Mac's own link. */
   readonly local: string | null;
 }
 
@@ -112,8 +116,10 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
     const r = await call((c) => c.CreateGuestLink({ threadId, hours }));
     setBusy(false);
     if (!r.ok) return setError(actionErrorCopy(r.error));
-    const urls = r.value.urls;
-    setMade({ urls, local: urls.length === 0 ? thisMacUrl(r.value.token) : null });
+    const { urls, unreachable } = r.value;
+    // A direct (cloud/server) host's chat is not on this Mac: its loopback link would not open it.
+    const local = urls.length === 0 && unreachable !== "host" ? thisMacUrl(r.value.token) : null;
+    setMade({ urls, unreachable, local });
     void reload();
   };
 
@@ -158,7 +164,7 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
               {made.urls.length === 0 ? (
                 <>
                   <span role="status" data-testid="guest-link-unreachable" className="text-ui-sm text-warn">
-                    {GUEST_COPY.unreachable}
+                    {guestUnreachableCopy(made.unreachable ?? "remote-off")}
                   </span>
                   {made.local === null ? null : <UrlRow url={made.local} testId="guest-link-url-local" label={GUEST_COPY.thisMacOnly} />}
                 </>

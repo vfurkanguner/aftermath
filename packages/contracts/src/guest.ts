@@ -51,6 +51,9 @@ export const GUEST_COPY = {
   otherBrowser: "This guest link is already open in another browser.",
   waiting: "Sent to the owner. It is posted when they accept it.",
   unreachable: "No other device can reach this Mac yet. Turn on Remote access in Settings to share this link.",
+  unreachableSameUser:
+    "Guests can reach this Mac only over Tailscale, where \"Only my Tailscale devices\" refuses them. Turn that off, or reach the local network too, in Settings › Remote access to share this link.",
+  unreachableHost: "Guest links are not available on this host yet.",
   thisMacOnly: "This Mac only",
 } as const;
 export const guestAttribution = (owner: string): string => GUEST_COPY.attribution.replace("{owner}", owner);
@@ -67,15 +70,26 @@ export const GuestLink = Schema.Struct({
 export type GuestLink = typeof GuestLink.Type;
 
 /**
+ * Why a new guest link has no URL another device opens: remote access is off (no route at all),
+ * the only routes are tailnet ones that "Only my Tailscale devices" refuses a guest on, or the host
+ * (a cloud or own server) serves no route a guest's browser reaches.
+ */
+export const GUEST_UNREACHABLE = ["remote-off", "same-user-only", "host"] as const;
+export type GuestUnreachable = (typeof GUEST_UNREACHABLE)[number];
+export const guestUnreachableCopy = (reason: GuestUnreachable): string =>
+  reason === "host" ? GUEST_COPY.unreachableHost : reason === "same-user-only" ? GUEST_COPY.unreachableSameUser : GUEST_COPY.unreachable;
+
+/**
  * What `CreateGuestLink` answers: the link, its secret token (shown once; the host keeps a hash),
  * and the URLs a guest on another device opens it at, built by the host that owns the chat from
  * the addresses its listener answers on (LAN, then tailnet). Empty when none is reachable (remote
- * access off): the owner is told to turn it on.
+ * access off, ...): `unreachable` says why, so the owner is told what to do.
  */
 export const CreatedGuestLink = Schema.Struct({
   link: GuestLink,
   token: Schema.String,
   urls: Schema.Array(Schema.String),
+  unreachable: Schema.NullOr(Schema.Literals(GUEST_UNREACHABLE)),
 });
 export type CreatedGuestLink = typeof CreatedGuestLink.Type;
 
