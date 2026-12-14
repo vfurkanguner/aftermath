@@ -1,6 +1,7 @@
 import { type NewChatMode, newChatMode, type SandboxPrefs } from "@aftermath/contracts";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { call } from "@/data/connection";
+import { ManagedLabel, useLocked } from "./managed";
 
 /*
  * Approvals: the mode a chat the owner opens starts in (`sandbox.newChatMode`). One control for
@@ -27,6 +28,7 @@ export function ApprovalsControl({
   readonly onSaved?: (ok: boolean) => void;
 }) {
   const mode = newChatMode(sandbox);
+  const locked = useLocked("sandbox.newChatMode");
   return (
     <SegmentedControl
       data-testid="approvals-mode"
@@ -38,7 +40,7 @@ export function ApprovalsControl({
       }}
     >
       {ORDER.map((m) => (
-        <SegmentedControlItem key={m} value={m} data-testid={`approvals-mode-${m}`}>
+        <SegmentedControlItem key={m} value={m} disabled={locked} data-testid={`approvals-mode-${m}`}>
           {MODE_LABEL[m]}
         </SegmentedControlItem>
       ))}

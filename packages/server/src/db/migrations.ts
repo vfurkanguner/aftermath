@@ -6,6 +6,7 @@ import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { cardCommentsMigration } from "./card-comments.js";
+import { grantPermissionsMigration } from "./remote-grants.js";
 import { testQuarantineMigration } from "./test-quarantine.js";
 import { mainTestResultsMigration } from "./main-test-results.js";
 import { boardReportsMigration } from "./board-reports.js";
@@ -13,6 +14,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { accountApiKeysMigration } from "./account-api-keys.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -261,6 +263,20 @@ const accounts = Effect.gen(function* () {
     ORDER BY observed_at`;
   yield* sql`DROP TABLE rate_limits`;
   yield* sql`ALTER TABLE rate_limits_new RENAME TO rate_limits`;
+});
+
+/**
+ * Codex as a second agent: the seeded default Codex account, as `claude-default` is Claude's.
+ * Config dir `NULL`: the CLI's own home (`~/.codex`) and the owner's own `codex login`, which
+ * Aftermath only runs and never reads.
+ */
+const codexDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('codex-default', 'codex', 'Codex (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.codex', 'codex-default')
+    ON CONFLICT(key) DO NOTHING`;
 });
 
 /**
@@ -773,6 +789,18 @@ const cardSourceMigration = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "source_key")) yield* sql`ALTER TABLE cards ADD COLUMN source_key TEXT`;
   if (!columns.some((c) => c.name === "source_url")) yield* sql`ALTER TABLE cards ADD COLUMN source_url TEXT`;
   yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS cards_source_key ON cards (project_id, source, source_key) WHERE source_key IS NOT NULL`;
+});
+
+/**
+ * 0076 (Cloud 4b, attribution): on `cards`, the paired account that made the card over a remote
+ * link (`created_by_account_id`, and its name as this host stored it then), shown as "by {name}".
+ * NULL: this Mac's own window (the host owner), an agent or a scheduled task. Idempotent.
+ */
+const cardAccountAttributionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "created_by_account_id")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_id TEXT`;
+  if (!columns.some((c) => c.name === "created_by_account_name")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_name TEXT`;
 });
 
 /**
@@ -1373,4 +1401,8 @@ export const migrations = {
   "0070_test_quarantine": testQuarantineMigration,
   "0071_card_source": cardSourceMigration,
   "0072_problem_report_stale": problemReportStaleMigration,
+  "0073_grant_permissions": grantPermissionsMigration,
+  "0074_codex_default": codexDefaultAccountMigration,
+  "0075_account_api_keys": accountApiKeysMigration,
+  "0076_card_account_attribution": cardAccountAttributionMigration,
 };

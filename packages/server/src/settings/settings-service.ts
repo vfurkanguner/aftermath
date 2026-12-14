@@ -36,6 +36,12 @@ import {
   SelfUpdatePrefs,
   SettingsInvalid,
   parseAllowlistEntry,
+  lockedSettingChanged,
+  type LockableSetting,
+  parsePolicyFields,
+  type TeamPolicy,
+  type TeamPolicyView,
+  withLockedValues,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -85,7 +91,50 @@ export interface SettingsServiceShape {
   readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
   /** The self-update loop's state line, published with the settings. Not stored. */
   readonly setSelfUpdateStatus: (status: string) => Effect.Effect<void>;
+  /**
+   * Cloud 4d: the team policy in force (its signature already checked), or null. Its locked
+   * settings take their locked values (published, and in force for every reader of `get`), an
+   * update that would change one is refused (`SettingsInvalid` `locked`), and the settings carry
+   * the policy's view for the apps. Lifting a lock brings back the stored value.
+   */
+  readonly setPolicy: (policy: TeamPolicy | null) => Effect.Effect<void>;
+  /** Cloud 4d: the policy in force (the one restored at boot until the control plane sends one). */
+  readonly currentPolicy: () => TeamPolicy | null;
 }
+
+/** Cloud 4d: where the last checked team policy is kept (`TeamPolicy` as JSON). */
+export const TEAM_POLICY_SETTINGS_KEY = "teamPolicy";
+
+/** What the apps see of a policy. */
+export const policyView = (policy: TeamPolicy): TeamPolicyView => ({
+  teamId: policy.teamId,
+  version: policy.version,
+  locked: Object.keys(policy.locked),
+  allowedModels: policy.allowedModels,
+  minAppVersion: policy.minAppVersion,
+});
+
+/** `next` with each field `policy` locks set back to its value in `stored` (never the locked value). */
+export const keepStoredLocked = (next: AppSettings, stored: AppSettings, policy: TeamPolicy | null): AppSettings => {
+  if (policy === null) return next;
+  const out: Record<string, unknown> = { ...next };
+  for (const key of Object.keys(policy.locked) as LockableSetting[]) {
+    const [section, field] = key.split(".") as [string, string];
+    const was = stored[section as keyof AppSettings] as Record<string, unknown> | undefined;
+    const now = out[section] as Record<string, unknown> | undefined;
+    if (was === undefined || now === undefined || was === now) continue;
+    const { [field]: _locked, ...rest } = now;
+    out[section] = field in was ? { ...rest, [field]: was[field] } : rest;
+  }
+  return out as AppSettings;
+};
+
+/** `base` (the stored settings) as in force under `policy`: locked values in place, the view added. */
+export const effectiveSettings = (base: AppSettings, policy: TeamPolicy | null): AppSettings => {
+  const { policy: _old, ...rest } = base;
+  if (policy === null) return rest;
+  return { ...withLockedValues(rest, policy), policy: policyView(policy) };
+};
 
 /** DB failures surface as defects; the RPC layer maps them. */
 export class SettingsService extends Context.Service<SettingsService, SettingsServiceShape>()(
@@ -176,6 +225,8 @@ export const settingsServiceLayer = (
      * place of `ONBOARDING_DEFAULTS` (`done`: specs written before onboarding never see it).
      */
     readonly onboardingDefault?: OnboardingPrefs | undefined;
+    /** E2E only (`ServerConfig.testTeamPolicy`): a team policy in force from boot. */
+    readonly policy?: TeamPolicy | undefined;
   } = {},
 ) =>
   Layer.effect(
@@ -194,6 +245,20 @@ export const settingsServiceLayer = (
           yield* log(`settings: stored ${key} unreadable, using defaults`);
           return fallback;
         });
+
+      const loadPolicy = Effect.gen(function* () {
+        const raw = yield* Settings.get(TEAM_POLICY_SETTINGS_KEY).pipe(withDb);
+        if (Option.isNone(raw)) return null;
+        try {
+          const v = JSON.parse(raw.value) as Record<string, unknown>;
+          const fields = parsePolicyFields(v);
+          if (typeof v.teamId !== "string" || typeof v.version !== "number" || typeof fields === "string") throw new Error("unreadable");
+          return { teamId: v.teamId, version: v.version, ...fields } satisfies TeamPolicy;
+        } catch {
+          yield* log("settings: stored team policy unreadable, none in force");
+          return null;
+        }
+      });
 
       const initial: AppSettings = {
         notify: yield* load(NOTIFY_SETTINGS_KEY, decodeNotify, NOTIFY_DEFAULTS),
@@ -216,8 +281,18 @@ export const settingsServiceLayer = (
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
-      const ref = yield* SubscriptionRef.make(initial);
+      /** The stored settings (and the not-stored lines); `ref` holds them as in force under `policy`. */
+      let base: AppSettings = initial;
+      // Cloud 4d: the last policy whose signature checked out, kept in the host's own database so a
+      // restart (or a control plane that does not answer) keeps it in force until a newer one comes.
+      let policy: TeamPolicy | null = opts.policy ?? (yield* loadPolicy);
+      const ref = yield* SubscriptionRef.make(effectiveSettings(initial, policy));
       const writes = yield* Semaphore.make(1);
+      /** Sets `base` and publishes it as in force. */
+      const publish = (next: AppSettings) => {
+        base = next;
+        return SubscriptionRef.set(ref, effectiveSettings(next, policy));
+      };
 
       /** Each stored path's issue now, `null` when valid (R9-7c reads the merged login PATH). */
       const issuesOf = (paths: ReadonlyArray<string>): ReadonlyArray<SandboxPathIssue | null> =>
@@ -234,10 +309,10 @@ export const settingsServiceLayer = (
             Semaphore.withPermit(
               writes,
               Effect.gen(function* () {
-                const current = SubscriptionRef.getUnsafe(ref);
+                const current = base;
                 const issues = issuesOf(current.sandbox.extraWritePaths);
                 if (!sameIssues(current.sandboxPathIssues, issues)) {
-                  yield* SubscriptionRef.set(ref, { ...current, sandboxPathIssues: issues });
+                  yield* publish({ ...current, sandboxPathIssues: issues });
                   if (issues.some((x) => x !== null)) yield* log("settings: a stored sandbox path is no longer valid");
                 }
                 return issues;
@@ -254,6 +329,9 @@ export const settingsServiceLayer = (
         Effect.promise(loginPathReady).pipe(Effect.andThen(Semaphore.withPermit(
           writes,
           Effect.gen(function* () {
+            // Cloud 4d: a setting the team locked keeps its locked value.
+            const locked = lockedSettingChanged(patch as Readonly<Record<string, unknown>>, policy);
+            if (locked !== undefined) return yield* Effect.fail(new SettingsInvalid({ reason: "locked", key: locked }));
             if (patch.sandbox !== undefined) {
               const invalid = firstInvalidPath(patch.sandbox.extraWritePaths, validatePath);
               if (invalid !== undefined) return yield* Effect.fail(invalid);
@@ -262,8 +340,8 @@ export const settingsServiceLayer = (
             if (patch.selfUpdate !== undefined && patch.selfUpdate.repoPath !== null && !isAbsolute(patch.selfUpdate.repoPath)) {
               return yield* Effect.fail(new SettingsInvalid({ reason: "relative" }));
             }
-            const current = SubscriptionRef.getUnsafe(ref);
-            const next: AppSettings = {
+            const current = base;
+            const patched: AppSettings = {
               notify: patch.notify ?? current.notify,
               // A sandbox patch without `newChats` or `newChatMode` (a client from before it) keeps
               // the current choice.
@@ -294,6 +372,9 @@ export const settingsServiceLayer = (
                   ? {}
                   : { sandboxPathIssues: current.sandboxPathIssues }),
             };
+            // A locked field keeps the person's own stored value (the patch carries the locked one,
+            // read off the effective settings): lifting the lock brings it back.
+            const next = keepStoredLocked(patched, current, policy);
             // Both rows in one transaction, and memory set only after it committed; the pair is
             // uninterruptible, so a client leaving mid-write never splits memory from disk. A
             // failed write (a defect) leaves the old settings in force.
@@ -332,11 +413,11 @@ export const settingsServiceLayer = (
                   }),
                 )
                 .pipe(Effect.orDie);
-              yield* SubscriptionRef.set(ref, next);
+              yield* publish(next);
               setSandboxExtraWriteRoots(next.sandbox.extraWritePaths);
             }).pipe(withDb, Effect.uninterruptible);
             yield* write;
-            return next;
+            return SubscriptionRef.getUnsafe(ref);
           }),
         )));
 
@@ -348,19 +429,25 @@ export const settingsServiceLayer = (
         setKeepingAwake: (on) =>
           Semaphore.withPermit(
             writes,
-            Effect.suspend(() => {
-              const current = SubscriptionRef.getUnsafe(ref);
-              return current.keepingAwake === on ? Effect.void : SubscriptionRef.set(ref, { ...current, keepingAwake: on });
-            }),
+            Effect.suspend(() => (base.keepingAwake === on ? Effect.void : publish({ ...base, keepingAwake: on }))),
           ),
         setSelfUpdateStatus: (status) =>
           Semaphore.withPermit(
             writes,
-            Effect.suspend(() => {
-              const current = SubscriptionRef.getUnsafe(ref);
-              return current.selfUpdateStatus === status ? Effect.void : SubscriptionRef.set(ref, { ...current, selfUpdateStatus: status });
+            Effect.suspend(() => (base.selfUpdateStatus === status ? Effect.void : publish({ ...base, selfUpdateStatus: status }))),
+          ),
+        setPolicy: (next) =>
+          Semaphore.withPermit(
+            writes,
+            Effect.gen(function* () {
+              if (JSON.stringify(next) !== JSON.stringify(policy)) {
+                yield* (next === null ? Settings.remove(TEAM_POLICY_SETTINGS_KEY) : Settings.set(TEAM_POLICY_SETTINGS_KEY, encodeJson(next))).pipe(withDb);
+              }
+              policy = next;
+              yield* publish(base);
             }),
           ),
+        currentPolicy: () => policy,
       };
     }),
   );

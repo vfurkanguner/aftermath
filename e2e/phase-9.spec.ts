@@ -12,7 +12,6 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
@@ -192,7 +191,7 @@ async function setup(env: Record<string, string> = {}, h: ScratchHome = home()):
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 
@@ -272,8 +271,10 @@ test("accounts-default-seeded", async () => {
 
   const launched = await launch(h);
   const { page } = launched;
-  const list = await accounts(page);
-  expect(list.map((a) => a.id)).toEqual([DEFAULT_ACCOUNT_ID]);
+  const all = await accounts(page);
+  // Beside Claude's default, the seeded default Codex account (0074); this test is about Claude's.
+  expect(all.map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
+  const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
   expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);
   expect(list[0]!.isDefault).toBe(true);
   expect(list[0]!.configDir).toBeNull();
@@ -713,7 +714,7 @@ test("accounts-live-second-account-flow", async () => {
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(page, repo);
-  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
 
   const second = await createAccount(page, "Second (live)", { shareSetup: false, configDir: live.secondAccountDir! });
   const onDefault = await createThread(page, projectId, "Default stays untouched");
@@ -821,10 +822,11 @@ test("accounts-add-opens-login", async () => {
   const t = "accounts-add-opens-login";
   const { page } = await setup();
   const settings = await openSettings(page, "accounts");
-  // UI 13: one flow, no name: pick the agent (Codex and Antigravity are listed as coming soon),
-  // pick how it signs in, then its login opens on a new Claude account.
+  // UI 13: one flow, no name: pick the agent (Codex is live, Antigravity is listed as coming
+  // soon), pick how it signs in, then its login opens on a new Claude account (the first agent).
   await settings.getByTestId("account-add").click();
-  await expect(settings.getByTestId("account-upcoming-codex")).toContainText("Coming soon");
+  await expect(settings.getByTestId("account-provider-codex")).toBeEnabled();
+  await expect(settings.getByTestId("account-upcoming-antigravity")).toContainText("Coming soon");
   await expect(settings.getByTestId("account-upcoming-antigravity")).toBeDisabled();
   await settings.getByTestId("account-add-next").click();
   await expect(settings.getByTestId("account-add-start")).toBeDisabled();
@@ -959,7 +961,8 @@ test("accounts-remove", async () => {
   expect(refused.ok).toBe(false);
   expect(refused.ok ? null : refused.tag).toBe("AccountInvalid");
   expect(refused.ok ? null : refused.error?.reason).toBe("in-use");
-  expect((await accounts(page)).map((a) => a.id)).toEqual([DEFAULT_ACCOUNT_ID]);
+  // The default Claude account stays, beside the seeded default Codex account.
+  expect((await accounts(page)).map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
   evidence(t, { historyRowsKept: before, sendReason: end.body.reason, removeDefault: { refused: true, reason: "in-use" } });
 });
 
@@ -988,12 +991,10 @@ test("accounts-credential-warning", async () => {
 test("accounts-rpc-limits", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-rpc-limits";
-  const { h, page, projectId, dataDir } = await setup();
+  const { page, projectId } = await setup();
   const outcomes: Record<string, string> = {};
-  // The app is relaunched below: refusals go to the live page.
-  let rpcPage = page;
   const expectRefused = async (label: string, tag: string, payload: unknown, reason?: string) => {
-    const exit = await rpcDetailed(rpcPage, tag, payload);
+    const exit = await rpcDetailed(page, tag, payload);
     outcomes[label] = exit.ok ? "accepted" : `${exit.tag}${exit.error?.reason === undefined ? "" : `:${String(exit.error.reason)}`}`;
     expect(exit.ok, `${label} was accepted`).toBe(false);
     if (reason !== undefined) expect(exit.ok ? null : exit.error?.reason, label).toBe(reason);
@@ -1001,8 +1002,23 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("name-41", "CreateAccount", { kind: "claude", name: "x".repeat(ACCOUNT_NAME_MAX + 1), shareSetup: false }, "name");
   const first = await createAccount(page, "A1", { shareSetup: false });
   // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
-  for (let i = 2; i < ACCOUNTS_MAX; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  // Claude's seeded default counts; the seeded Codex default (`codex-default`, added by an
+  // update) does not, so an owner keeps every place they had: ACCOUNTS_MAX counted, plus it.
+  for (let i = 2; i < ACCOUNTS_MAX - 1; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  // ACCOUNTS_MAX listed, one of them `codex-default`: Settings still offers Add, with no limit note.
   expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
+  let settings = await openSettings(page, "accounts");
+  await expect(settings.getByTestId("account-row-codex-default")).toBeVisible();
+  await expect(settings.getByTestId("account-add")).toBeVisible();
+  await expect(settings.getByTestId("account-limit")).toHaveCount(0);
+  await closeSettings(page);
+  await createAccount(page, `A${ACCOUNTS_MAX - 1}`, { shareSetup: false });
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 1);
+  // Now full: the limit note names ACCOUNTS_MAX and Add is gone.
+  settings = await openSettings(page, "accounts");
+  await expect(settings.getByTestId("account-limit")).toContainText(`(${ACCOUNTS_MAX})`);
+  await expect(settings.getByTestId("account-add")).toHaveCount(0);
+  await closeSettings(page);
   await expectRefused("ninth-account", "CreateAccount", { kind: "claude", name: "A9", shareSetup: false }, "limit");
   await rpcValue(page, "RemoveAccount", { accountId: first.id });
   await expectRefused("thread-removed-account", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: first.id }, "removed");
@@ -1014,20 +1030,9 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("card-account-after-thread", "UpdateCard", { cardId: c.id, accountId: DEFAULT_ACCOUNT_ID }, "in-use");
   await shot(page, t, "refusals");
 
-  // An account of another kind: only claude exists, so the row is planted while the app is closed.
-  const running = apps.at(-1)!;
-  await running.app.close();
-  apps = apps.filter((a) => a !== running);
-  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
-  try {
-    db.prepare("INSERT INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at) VALUES ('other-kind', 'codex', 'Other kind', NULL, 0, 0, ?)").run(new Date().toISOString());
-  } finally {
-    db.close();
-  }
-  const third = await launch(h);
-  rpcPage = third.page;
-  await expectRefused("thread-other-kind", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: "other-kind" });
-  await shot(third.page, t, "other-kind");
+  // An account of another kind: the seeded Codex account (`codex-default`) under a Claude thread.
+  await expectRefused("thread-other-kind", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: "codex-default" }, "kind");
+  await shot(page, t, "other-kind");
   evidence(t, { outcomes });
 });
 
@@ -1839,7 +1844,8 @@ test("plan-card-approve-and-revise", async () => {
 
 /**
  * Settings › Power: the Mac is kept awake while Claude works (a turn running), a grace after it
- * stops, never under "Never", always under "Always"; the sidebar's cup says so.
+ * stops, never under "Never", always under "Always". (The sidebar's cup left with Sidebar panel
+ * v2, 2026-12-13: the design's footer has no keep-awake mark; Settings › Power holds it.)
  */
 test("keep-awake-modes", async () => {
   test.setTimeout(TEST_MS);
@@ -1847,16 +1853,12 @@ test("keep-awake-modes", async () => {
   const { page, projectId, dataDir } = await setup();
   const settings = await openSettings(page);
   const now = settings.getByTestId("keep-awake-now");
-  const mark = page.getByTestId("keep-awake-mark");
   await expect(settings.getByTestId("keep-awake-mode")).toHaveText("While Claude is working");
   await expect(now).toHaveText("Not keeping the Mac awake now");
-  // The cup is always there: dim while the Mac may sleep, lit while it is kept awake.
-  await expect(mark).toHaveAttribute("data-awake", "false");
   // A turn runs: awake.
   const thread = await createThread(page, projectId, "Awake chat");
   const turnId = await sendRpc(page, thread.id, "hang");
   await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toHaveAttribute("data-awake", "true");
   await shot(page, t, "working");
   // It stops: still awake for the grace (two minutes), so a queued turn does not find it asleep.
   await rawRpc(page, "InterruptTurn", { threadId: thread.id });
@@ -1867,19 +1869,13 @@ test("keep-awake-modes", async () => {
   await settings.getByTestId("keep-awake-mode").click();
   await page.getByTestId("keep-awake-off").click();
   await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toHaveAttribute("data-awake", "false");
-  // Settings is a modal now (Escape closes it); there is no Settings dock tab to close.
-  await closeSettings(page);
-  await expect(settings).toBeHidden();
-  // The cup changes the setting itself, from its menu (owner request 2026-12-05): no Settings.
-  await mark.click();
-  await expect(page.getByTestId("keep-awake-menu-off")).toHaveAttribute("data-state", "checked");
-  await shot(page, t, "cup-menu");
-  await page.getByTestId("keep-awake-menu-always").click();
-  await expect(mark).toHaveAttribute("data-awake", "true", { timeout: UI_MS });
-  await expect(settings).toBeHidden();
+  await settings.getByTestId("keep-awake-mode").click();
+  await page.getByTestId("keep-awake-always").click();
+  await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
   await shot(page, t, "always");
-  evidence(t, { whileWorking: true, grace: true, off: true, always: true, cupMenuSetsIt: true });
+  // The design's sidebar footer has no keep-awake mark.
+  await expect(page.getByTestId("keep-awake-mark")).toHaveCount(0);
+  evidence(t, { whileWorking: true, grace: true, off: true, always: true });
 });
 
 test("notify-approval-by-toolcall", async () => {
@@ -2355,13 +2351,12 @@ test("usage-per-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
-  // The sidebar chip shows the SELECTED account (the default, which ran no turn here): "—", never
-  // A's or B's numbers. Selecting B shows B's (no weekly window: the 5-hour one).
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("—");
-  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", DEFAULT_ACCOUNT_ID);
+  // The sidebar's 5-hour bar shows the SELECTED account (the default, which ran no turn here):
+  // "—", never A's or B's numbers. Selecting B shows B's.
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("5-hour 13% left", { timeout: UI_MS });
-  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", b.id);
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("87% used", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-account-name")).toHaveText("B");
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();
   await page.getByRole("option", { name: "B" }).click();

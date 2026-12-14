@@ -1,3 +1,5 @@
+import { normalizePermissions, type Permission } from "@aftermath/contracts";
+
 /*
  * Cloud 3: a cloud host's side of its control plane (the auth Worker's `POST /cloud/host/heartbeat`).
  * Only on a managed host (`AFTERMATH_CONTROL_TOKEN` set by the control plane as a provider secret).
@@ -40,8 +42,31 @@ export interface LimitReached {
 
 export interface ControlAnswer {
   readonly idleMinutes: number;
-  readonly members: readonly { readonly accountId: string; readonly role: string }[];
+  /**
+   * The accounts this host admits. Cloud 4: each with its permissions and its projects here
+   * (`null`: every project, an owner); an older control plane sends neither (`permissions` empty,
+   * `projects` null).
+   */
+  readonly members: readonly {
+    readonly accountId: string;
+    readonly role: string;
+    readonly permissions: readonly Permission[];
+    readonly projects: readonly string[] | null;
+  }[];
   readonly limitsReached: readonly LimitReached[];
+  /**
+   * Cloud 4: the control plane sent a roster (every member carries `permissions` and `projects`,
+   * possibly empty). False for an older control plane: the host then leaves its access table alone.
+   */
+  readonly hasRoster: boolean;
+  /**
+   * Cloud 4d: the team's policy as the control plane signed it (a `team-policy+jwt`, checked by the
+   * host before use); null when the team set none; undefined on a personal host or from an older
+   * control plane.
+   */
+  readonly policy?: string | null | undefined;
+  /** The team that owns this host (undefined: a personal host, or an older control plane). */
+  readonly teamId?: string | undefined;
 }
 
 export interface Activity {
@@ -80,7 +105,10 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const members = Array.isArray(b.members)
     ? b.members.flatMap((m) => {
         const v = m as Record<string, unknown> | null;
-        return v !== null && typeof v.accountId === "string" && typeof v.role === "string" ? [{ accountId: v.accountId, role: v.role }] : [];
+        if (v === null || typeof v.accountId !== "string" || typeof v.role !== "string") return [];
+        const permissions = Array.isArray(v.permissions) ? normalizePermissions(v.permissions) : [];
+        const projects = Array.isArray(v.projects) ? v.projects.filter((p): p is string => typeof p === "string") : null;
+        return [{ accountId: v.accountId, role: v.role, permissions, projects }];
       })
     : [];
   const limitsReached = Array.isArray(b.limitsReached)
@@ -91,7 +119,14 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
         return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as LimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
       })
     : [];
-  return { idleMinutes: b.idleMinutes, members, limitsReached };
+  const hasRoster =
+    Array.isArray(b.members) &&
+    b.members.length > 0 &&
+    b.members.every((m) => m !== null && typeof m === "object" && Array.isArray((m as Record<string, unknown>).permissions) && "projects" in (m as object));
+  const owner = b.owner as Record<string, unknown> | null | undefined;
+  const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
+  const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId };
 };
 
 export const makeControlClient = (opts: {
@@ -104,6 +139,8 @@ export const makeControlClient = (opts: {
   readonly fetch?: ControlFetch;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /** Cloud 4: each answer (the team's roster), after it was taken. */
+  readonly onAnswer?: (answer: ControlAnswer) => void;
 }): ControlClient => {
   const doFetch: ControlFetch = opts.fetch ?? ((input, init) => fetch(input, init));
   const now = opts.now ?? Date.now;
@@ -179,7 +216,15 @@ export const makeControlClient = (opts: {
       return false;
     }
     pending = undefined;
-    answer = answerOf(await response.json().catch(() => null)) ?? answer;
+    const answered = answerOf(await response.json().catch(() => null));
+    answer = answered ?? answer;
+    if (answered !== undefined) {
+      try {
+        opts.onAnswer?.(answered);
+      } catch {
+        opts.log?.("[cloud] the team's roster could not be applied");
+      }
+    }
     // Spend from before the first answer: the owner is known now.
     if (waiting.length > 0) waiting = waiting.filter((e) => !add(e));
     return true;

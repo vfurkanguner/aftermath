@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BOARD_E2E_COMMAND_KEY_PREFIX,
@@ -17,7 +17,7 @@ import * as Settings from "../db/settings.js";
 import { mainSuiteResultOf } from "../scheduled/main-e2e.js";
 import { SuiteRuns } from "../test-support/fake-suite.js";
 import { projectKey, SUITE_UNSANDBOXED_ON } from "./e2e-config.js";
-import { KanbanEngine, kanbanEngineLayer, MAIN_REPORT_PREFIX, MAIN_SUITE_SANDBOXED_COPY } from "./engine.js";
+import { KanbanEngine, kanbanEngineLayer, MAIN_PROBE_REPORT_PREFIX, MAIN_REPORT_PREFIX, MAIN_SUITE_SANDBOXED_COPY } from "./engine.js";
 import { failingSpecs, mainRedDescription, mainRedTitle } from "./main-red.js";
 
 /*
@@ -161,6 +161,55 @@ test("the nightly's suites hold test slots like card runs: with one slot the sec
       expect(starts.map((e) => e.nightly)).toEqual(["1", "1"]);
       expect(events().filter((e) => e.ev === "go").map((e) => e.slot)).toEqual(["whole-suite", "whole-suite"]);
       expect(existsSync(join(root, "test-reports", `${MAIN_REPORT_PREFIX}two`))).toBe(true);
+    }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
+  );
+});
+
+// Review 2026-12-14: a long bisection (7+ probes) evicted the batch's own whole-suite report, which
+// the "main is red" card links to: probe reports are kept apart and pruned on their own.
+test("a bisection's probe reports never evict the whole-suite reports on main", { timeout: 60_000 }, async () => {
+  const root = runs.root("main-probe-");
+  const script = join(root, "fake-suite.cjs");
+  writeFileSync(script, FAKE_SUITE);
+  const log = join(root, "events.jsonl");
+  writeFileSync(log, "");
+  const gate = join(root, "gate");
+  mkdirSync(gate);
+  mkdirSync(join(root, "proj"));
+  const ids = Array.from({ length: 8 }, (_, i) => `batch-bisect-${i + 1}`);
+  for (const id of ids) writeFileSync(join(gate, id), "");
+  // The batch's whole-suite report, written before its probes (older).
+  const reports = join(root, "test-reports");
+  const batchReport = join(reports, `${MAIN_REPORT_PREFIX}batch`);
+  mkdirSync(batchReport, { recursive: true });
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(batchReport, old, old);
+
+  await runs.run(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: join(root, "proj") });
+      yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, project.id), `FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`);
+      yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, project.id), SUITE_UNSANDBOXED_ON);
+      const engine = Context.get(
+        yield* Layer.build(kanbanEngineLayer({ dataDir: root, pipelineDefault: false }).pipe(Layer.provide(services))),
+        KanbanEngine,
+      );
+      for (const id of ids) {
+        const dir = join(root, id);
+        mkdirSync(dir);
+        const outcome = yield* engine.runMainSuite({
+          projectId: project.id,
+          id,
+          dir,
+          onWaiting: () => Effect.void,
+          probe: { base: "0".repeat(40), specs: ["e2e/x.spec.ts"] },
+        });
+        expect(outcome.kind).toBe("passed");
+      }
+      expect(existsSync(batchReport)).toBe(true);
+      const names = readdirSync(reports);
+      expect(names.filter((n) => n.startsWith(MAIN_REPORT_PREFIX))).toEqual([`${MAIN_REPORT_PREFIX}batch`]);
+      expect(names.filter((n) => n.startsWith(MAIN_PROBE_REPORT_PREFIX))).toHaveLength(ids.length);
     }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
   );
 });

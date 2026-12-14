@@ -2,10 +2,22 @@ import type { Ctx } from "../context.js";
 import type { D1Database } from "../env.js";
 import { json } from "../http.js";
 
+import {
+  decodePermissions,
+  expandRole,
+  type Permission,
+  presetOf,
+  type RolePreset,
+  ROLE_PRESETS,
+} from "../../../../packages/contracts/src/team-permissions.js";
+
 /*
- * Who may do what with a cloud host, a team's usage or its limits. A personal host's account is its
- * owner. In a team, roles are presets: owner and admin manage (create, remove, update, snapshot,
- * limits, members), a member also opens (wakes) and puts to sleep, a viewer only sees.
+ * Who may do what with a cloud host, a team's usage, its limits or its members (Cloud 4: permissions
+ * with meanings, `team-permissions.ts`). A personal host's account holds every permission. In a team
+ * each member holds the permissions stored for them; Owner, Admin, Member and Viewer are presets the
+ * client expands, never stored. Seeing the team's hosts and usage needs only membership; opening
+ * (waking) and putting a host to sleep needs `project.write`; creating, removing, updating and
+ * snapshotting hosts `machines.manage`; members `members.manage`; spend limits `billing`.
  */
 
 export type OwnerKind = "account" | "team";
@@ -13,20 +25,42 @@ export interface Owner {
   kind: OwnerKind;
   id: string;
 }
-export type Role = "owner" | "admin" | "member" | "viewer";
-export const ROLES: readonly Role[] = ["owner", "admin", "member", "viewer"];
-export type Action = "view" | "use" | "manage";
+/** A preset's name, or "custom": only ever derived from permissions, for display and old clients. */
+export type Role = RolePreset | "custom";
+export const ROLES: readonly RolePreset[] = ROLE_PRESETS;
+export type Action = "view" | "use" | "manage" | "members" | "billing";
 
-const RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2, owner: 3 };
-const NEEDS: Record<Action, number> = { view: 0, use: 1, manage: 2 };
-
-export const roleIn = async (db: D1Database, accountId: string, owner: Owner): Promise<Role | null> => {
-  if (owner.kind === "account") return owner.id === accountId ? "owner" : null;
-  const row = await db.prepare("SELECT role FROM team_members WHERE team_id = ? AND account_id = ?").bind(owner.id, accountId).first<{ role: Role }>();
-  return row?.role ?? null;
+const NEEDS: Record<Action, Permission | null> = {
+  view: null,
+  use: "project.write",
+  manage: "machines.manage",
+  members: "members.manage",
+  billing: "billing",
 };
 
-export const allows = (role: Role | null, action: Action): boolean => role !== null && RANK[role] >= NEEDS[action];
+export const ALL_PERMISSIONS: readonly Permission[] = expandRole("owner");
+
+/** The permissions `accountId` holds for `owner`, or null when it is not a member. */
+export const permissionsIn = async (db: D1Database, accountId: string, owner: Owner): Promise<Permission[] | null> => {
+  if (owner.kind === "account") return owner.id === accountId ? [...ALL_PERMISSIONS] : null;
+  const row = await db
+    .prepare("SELECT permissions FROM team_members WHERE team_id = ? AND account_id = ?")
+    .bind(owner.id, accountId)
+    .first<{ permissions: string }>();
+  return row === null ? null : decodePermissions(row.permissions);
+};
+
+export const allows = (permissions: readonly Permission[] | null, action: Action): boolean => {
+  if (permissions === null) return false;
+  const need = NEEDS[action];
+  return need === null || permissions.includes(need);
+};
+
+/** Holds every permission: an owner (a team keeps at least one). */
+export const isFullOwner = (permissions: readonly Permission[] | null): boolean =>
+  permissions !== null && ALL_PERMISSIONS.every((p) => permissions.includes(p));
+
+export const roleOf = (permissions: readonly Permission[]): Role => presetOf(permissions);
 
 /** The owner a request names: `teamId` (a team the caller is in) or else the caller's own account. */
 export const ownerFor = (accountId: string, teamId: unknown): Owner | null => {
@@ -34,11 +68,24 @@ export const ownerFor = (accountId: string, teamId: unknown): Owner | null => {
   return typeof teamId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(teamId) ? { kind: "team", id: teamId } : null;
 };
 
-/** The accounts a host admits, with their roles: the account itself, or every member of the team. */
-export const membersOf = async (db: D1Database, owner: Owner): Promise<{ accountId: string; role: Role }[]> => {
-  if (owner.kind === "account") return [{ accountId: owner.id, role: "owner" }];
-  const { results } = await db.prepare("SELECT account_id, role FROM team_members WHERE team_id = ? ORDER BY created_at, rowid").bind(owner.id).all<{ account_id: string; role: Role }>();
-  return results.map((r) => ({ accountId: r.account_id, role: r.role }));
+export interface MemberGrant {
+  accountId: string;
+  /** Derived from `permissions` (old hosts read it). */
+  role: Role;
+  permissions: Permission[];
+}
+
+/** The accounts a host admits, with their permissions: the account itself, or every member of the team. */
+export const membersOf = async (db: D1Database, owner: Owner): Promise<MemberGrant[]> => {
+  if (owner.kind === "account") return [{ accountId: owner.id, role: "owner", permissions: [...ALL_PERMISSIONS] }];
+  const { results } = await db
+    .prepare("SELECT account_id, permissions FROM team_members WHERE team_id = ? ORDER BY created_at, rowid")
+    .bind(owner.id)
+    .all<{ account_id: string; permissions: string }>();
+  return results.map((r) => {
+    const permissions = decodePermissions(r.permissions);
+    return { accountId: r.account_id, role: roleOf(permissions), permissions };
+  });
 };
 
 const BODY_MAX = 32_768;

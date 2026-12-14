@@ -540,6 +540,77 @@ test("access-c-does-everything-in-alpha", async () => {
   });
 });
 
+/**
+ * Cloud 4 (teams): a grant carries permissions. A Viewer's grant (project.read) reads the project
+ * and nothing more: every write answers the very NotFound a missing id gets. A Member's grant also
+ * writes, but board management (deleting a card) stays refused until the grant holds board.manage.
+ * Changing what a grant allows never ungrants the project.
+ */
+test("access-grant-permissions-viewer-member-board", async () => {
+  const t = "access-grant-permissions-viewer-member-board";
+  const r = await rig();
+  const ownerCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "owner's card" });
+  const ownerThread = await createThread(r.a.page, r.alpha, "owner's chat");
+  const missingThread = randomBytes(12).toString("hex");
+  const missingCard = randomBytes(12).toString("hex");
+
+  // Viewer.
+  await localValue(r.a.page, "SetGrants", { accountId: r.c.accountId, projectIds: [r.alpha], permissions: ["project.read"] });
+  const c = await connect(r, r.c);
+  const viewerWorkspace = ok<WorkspaceView>(await c.call("WatchWorkspace", {}), "viewer WatchWorkspace");
+  expect(projectIdsOf(viewerWorkspace)).toEqual([r.alpha]);
+  const viewerBoard = ok<{ cards: { title: string }[] }>(await c.call("WatchBoard", { projectId: r.alpha }), "viewer WatchBoard");
+  expect(viewerBoard.cards.map((x) => x.title)).toContain("owner's card");
+  ok(await c.call("GetCard", { cardId: ownerCard.id }), "viewer GetCard");
+  ok(await c.call("GetProjectHead", { projectId: r.alpha }), "viewer GetProjectHead");
+
+  const viewerWrites: { tag: string; payload: unknown; missing: unknown }[] = [
+    { tag: "SendMessage", payload: { threadId: ownerThread.id, text: "x" }, missing: { threadId: missingThread, text: "x" } },
+    { tag: "RenameThread", payload: { threadId: ownerThread.id, title: "x" }, missing: { threadId: missingThread, title: "x" } },
+    { tag: "MoveCard", payload: { cardId: ownerCard.id, toColumn: "todo", toIndex: 0 }, missing: { cardId: missingCard, toColumn: "todo", toIndex: 0 } },
+    { tag: "DeleteCard", payload: { cardId: ownerCard.id }, missing: { cardId: missingCard } },
+  ];
+  const refusals: unknown[] = [];
+  for (const w of viewerWrites) {
+    const refused = expectNotFound(await c.call(w.tag, w.payload), `viewer ${w.tag}`);
+    const ofMissing = expectNotFound(await c.call(w.tag, w.missing), `viewer ${w.tag} (missing id)`);
+    // A refusal for want of permission looks exactly like an id that does not exist.
+    expect({ ...refused, id: "<id>" }, `${w.tag}: same NotFound as a missing id`).toEqual({ ...ofMissing, id: "<id>" });
+    refusals.push({ tag: w.tag, refused });
+  }
+  const viewerCreate = await c.call("CreateCard", { projectId: r.alpha, column: "backlog", title: "viewer's card" });
+  expectNotFound(viewerCreate, "viewer CreateCard");
+  // Nothing was written by the viewer.
+  expect(sqlite<{ n: number }>(r, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?", ownerThread.id)[0]!.n).toBe(0);
+  expect(sqlite<{ title: string }>(r, "SELECT title FROM cards WHERE project_id = ? ORDER BY title", r.alpha).map((x) => x.title)).toEqual(["owner's card"]);
+  expect(sqlite<{ title: string }>(r, "SELECT title FROM threads WHERE id = ?", ownerThread.id)[0]!.title).toBe("owner's chat");
+
+  // Member: the same grant, now writing; the board's management stays refused.
+  const toMember = await localValue<{ granted: string[]; removed: string[] }>(r.a.page, "SetGrants", {
+    accountId: r.c.accountId,
+    projectIds: [r.alpha],
+    permissions: ["project.read", "project.write"],
+  });
+  expect(toMember).toEqual({ granted: [], removed: [] });
+  const memberCard = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "backlog", title: "member's card" }), "member CreateCard");
+  ok(await c.call("RenameThread", { threadId: ownerThread.id, title: "renamed by member" }), "member RenameThread");
+  expect(sqlite<{ title: string }>(r, "SELECT title FROM threads WHERE id = ?", ownerThread.id)[0]!.title).toBe("renamed by member");
+  expectNotFound(await c.call("DeleteCard", { cardId: memberCard.id }), "member DeleteCard");
+  expect(sqlite<{ n: number }>(r, "SELECT COUNT(*) AS n FROM cards WHERE id = ?", memberCard.id)[0]!.n).toBe(1);
+
+  // Board management: now the card can be deleted.
+  await localValue(r.a.page, "SetGrants", { accountId: r.c.accountId, projectIds: [r.alpha], permissions: ["board.manage"] });
+  ok(await c.call("DeleteCard", { cardId: memberCard.id }), "board manager DeleteCard");
+  await expect.poll(() => sqlite<{ n: number }>(r, "SELECT COUNT(*) AS n FROM cards WHERE id = ?", memberCard.id)[0]!.n, { timeout: UI_MS }).toBe(0);
+  // Every grant change kept the project: C still sees exactly alpha.
+  expect(projectIdsOf(ok<WorkspaceView>(await c.call("WatchWorkspace", {}), "WatchWorkspace after"))).toEqual([r.alpha]);
+  const stored = sqlite<{ permissions: string }>(r, "SELECT permissions FROM remote_grants WHERE account_id = ? AND project_id = ?", r.c.accountId, r.alpha);
+  expect(stored).toEqual([{ permissions: "project.read project.write board.manage" }]);
+
+  await screenshot(r.a.page, t, "host");
+  evidence(t, { viewerRefusals: refusals, viewerCreate, memberCard: memberCard.id, stored });
+});
+
 test("access-host-only-from-b-and-c", async () => {
   const t = "access-host-only-from-b-and-c";
   const r = await rig();
@@ -638,7 +709,7 @@ test("access-add-project-host-picker", async () => {
   const bWorkspace = ok<WorkspaceView>(await b.call("WatchWorkspace", {}), "B workspace");
   expect(projectIdsOf(bWorkspace)).toContain(added.id);
   // A shows it too.
-  await expect(r.a.page.getByTestId("project-row")).toHaveCount(3, { timeout: UI_MS });
+  await expect(r.a.page.getByTestId("rail-project")).toHaveCount(3, { timeout: UI_MS });
   // C may not browse or add.
   const cList = expectNotFound(await c.call("ListHostDirectory", {}), "C ListHostDirectory");
   const cAdd = expectNotFound(await c.call("AddProject", { path: realpathSync(newRepo) }), "C AddProject");

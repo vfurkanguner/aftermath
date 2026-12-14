@@ -457,6 +457,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
         ),
+      // Codex as a second agent: the project's card agent and reviewer (setting it: the owner's).
+      GetBoardAgents: ({ projectId }) => board.boardAgents(projectId).pipe(dbBoundary("GetBoardAgents")),
+      SetBoardAgents: (p) => board.setBoardAgents(p).pipe(dbBoundary("SetBoardAgents")),
       // Goals 3 (owner-only by access class): the planning run and its plan.
       PlanGoal: ({ goalId }) =>
         starter.pipe(

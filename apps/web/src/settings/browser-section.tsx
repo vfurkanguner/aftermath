@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 /** Spec copy (2026-12-07 §1). */
 const LABEL = "Let Claude use the browser";
@@ -39,6 +40,7 @@ const linesOf = (text: string): string[] =>
 
 /** Browser: the switch for Claude's browser tools, and the agent allowlist under Advanced. */
 export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) {
+  const browserLocked = useLocked("browser.claudeUsesBrowser");
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState(() => browser.agentAllowlist.join("\n"));
   const stored = browser.agentAllowlist.join("\n");
@@ -82,8 +84,9 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
   return (
     <>
       <Section data-testid="settings-browser" title="Browser">
-        <SettingRow label={LABEL} hint={HINT}>
+        <SettingRow label={<ManagedLabel setting="browser.claudeUsesBrowser">{LABEL}</ManagedLabel>} hint={HINT}>
           <Switch
+            disabled={browserLocked}
             data-testid="browser-toggle-claude"
             data-checked={browser.claudeUsesBrowser ? "true" : "false"}
             checked={browser.claudeUsesBrowser}

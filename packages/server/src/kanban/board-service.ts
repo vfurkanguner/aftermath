@@ -13,6 +13,8 @@ import {
   actorActivityLine,
   AttachmentRejected,
   type AgentId,
+  type BoardAgentSettings,
+  type ReviewAgentMode,
   BOARD_CARDS_MAX,
   MERGE_AUTO_KEY_PREFIX,
   MERGE_PAUSED_KEY_PREFIX,
@@ -71,6 +73,7 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
+import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
@@ -125,6 +128,7 @@ import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js"
 import { goalStatusOf, placementRefusal } from "./goals.js";
 import { cardRiskOfRow } from "./risk-policy.js";
 import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+import * as ScheduledStore from "../scheduled/store.js";
 
 /** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
 const ANCHOR_LOOKBACK = 20;
@@ -385,6 +389,14 @@ export interface BoardServiceShape {
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
+  /** Codex as a second agent: the project's default card agent and who reviews. */
+  readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
+  /** Writes the fields given; an unregistered agent fails `NotFound("agent")`. */
+  readonly setBoardAgents: (p: {
+    readonly projectId: string;
+    readonly defaultAgent?: AgentId;
+    readonly reviewAgent?: ReviewAgentMode;
+  }) => Effect.Effect<BoardAgentSettings, NotFound>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
 }
@@ -561,6 +573,9 @@ export const boardServiceLayer = (
           : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
+        ...(card.createdByAccountId === null
+          ? {}
+          : { createdByAccount: { accountId: card.createdByAccountId, name: card.createdByAccountName ?? "", remote: true as const } }),
         dependsOn: card.dependsOn,
         todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id)),
         merge:
@@ -941,6 +956,7 @@ export const boardServiceLayer = (
         const images = yield* Cards.images(cardId).pipe(withDb);
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
+        const starters = yield* CardRuns.startersOf(runs.map((r) => r.id)).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const comments = yield* CardComments.list(cardId).pipe(withDb);
@@ -970,6 +986,7 @@ export const boardServiceLayer = (
             requestedAt: r.requestedAt,
             startedAt: r.startedAt,
             endedAt: r.endedAt,
+            ...(starters.has(r.id) ? { startedBy: { ...starters.get(r.id)!, remote: true as const } } : {}),
           })),
           lastError: card.lastError,
           progress: yield* Cards.progress(cardId).pipe(withDb),
@@ -1012,7 +1029,8 @@ export const boardServiceLayer = (
           if ((yield* Cards.countByProject(p.projectId).pipe(withDb)) >= BOARD_CARDS_MAX) {
             return yield* Effect.fail(new CardInvalid({ reason: "too-many-cards" }));
           }
-          const agent = p.agent ?? registry.list()[0]?.id ?? "claude";
+          // The project's default card agent (`board.defaultAgent`), else the first registered.
+          const agent = p.agent ?? (yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb)).defaultAgent;
           const model = p.model ?? DEFAULT_MODEL_ID;
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
@@ -1072,6 +1090,8 @@ export const boardServiceLayer = (
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
                   ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
+                  // Cloud 4b: a paired account's card records who made it ("by {name}").
+                  ...(p.actor === undefined ? {} : { createdByAccount: { accountId: p.actor.accountId, name: p.actor.name } }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -1129,10 +1149,12 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
             }
             const nextAgent = p.agent ?? card.agent;
-            // A new account, or a new agent under the kept one: the pair is checked again.
+            // A new account, or a new agent under the kept one: the pair is checked again. A new
+            // agent with no account named moves to that agent's default (the kept account is of
+            // the other kind: Claude → Codex).
             const accountId =
               accountChanges || nextAgent !== card.agent
-                ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
+                ? yield* cardAccount(nextAgent, p.accountId ?? (nextAgent === card.agent ? card.accountId : undefined))
                 : undefined;
             // The same list again (order aside) changes nothing: no write, no dispatch (as agent-tools).
             const dependsOn = p.dependsOn !== undefined && !sameIds(p.dependsOn, card.dependsOn) ? p.dependsOn : undefined;
@@ -1716,6 +1738,19 @@ export const boardServiceLayer = (
         yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
       });
 
+    const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);
+    const boardAgents: BoardServiceShape["boardAgents"] = (projectId) =>
+      requireProject(projectId).pipe(Effect.andThen(readBoardAgents(projectId, registeredAgents()).pipe(withDb)));
+    const setBoardAgents: BoardServiceShape["setBoardAgents"] = (p) =>
+      Effect.gen(function* () {
+        yield* requireProject(p.projectId);
+        if (p.defaultAgent !== undefined && !registeredAgents().includes(p.defaultAgent)) {
+          return yield* Effect.fail(new NotFound({ what: "agent", id: p.defaultAgent }));
+        }
+        yield* writeBoardAgents(p.projectId, p).pipe(withDb);
+        return yield* boardAgents(p.projectId);
+      });
+
     const testSettings: BoardServiceShape["testSettings"] = (projectId) =>
       Effect.gen(function* () {
         yield* requireProject(projectId);
@@ -1724,8 +1759,11 @@ export const boardServiceLayer = (
         const values = yield* readTestSettings(projectId).pipe(withDb);
         const folder = safeProjectFolder(values.projectFolder) ?? "";
         const dir = folder === "" ? root : join(root, folder);
+        // Review 2026-12-14: the main batch runs only as a run of an enabled nightly task.
+        const nightlyOn = yield* ScheduledStore.hasEnabledActionTask(projectId, "main-e2e").pipe(withDb);
         return {
           ...values,
+          mainBatchOn: values.suiteUnsandboxed && nightlyOn,
           detected: yield* detectConfig(dir),
           defaultCommand: yield* defaultSuiteCommand(dir),
         };
@@ -1874,6 +1912,8 @@ export const boardServiceLayer = (
       recreateForThread,
       testSettings,
       setTestSettings,
+      boardAgents,
+      setBoardAgents,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });
   }),

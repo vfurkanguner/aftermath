@@ -2,8 +2,9 @@
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
 //  - rail-v2-layout: top to bottom the logo, the workspace tile (caret badge), All, a tile per
-//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, Machines, the bell and
-//    Settings. Hovering the workspace tile opens its menu with "Create an organization" and
+//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, From terminal,
+//    Machines, the bell and Settings. Scheduled and From terminal live in the rail only: the sidebar
+//    panel has no rows for them (Sidebar panel v2). Hovering the workspace tile opens its menu with "Create an organization" and
 //    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
 //    every project back.
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
@@ -71,6 +72,7 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
     rail.getByTestId("open-scheduled"),
+    rail.getByTestId("open-from-terminal"),
     rail.getByTestId("open-machines"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
@@ -85,6 +87,13 @@ test("rail-v2-layout", async () => {
   const projects = Object.values(seed.projectIds);
   await expect(rail.getByTestId("rail-project")).toHaveCount(projects.length);
   await expect(rail.getByTestId("rail-workspace-caret")).toBeVisible();
+  // Scheduled and From terminal are rail entries only; the panel has no rows for them.
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
+  await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
+  await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
+  await expect(rail.getByTestId("open-from-terminal")).toHaveAttribute("aria-label", /^From terminal/);
   await screenshot(page, "rail-v2-layout", "rail");
 
   // Hover opens the workspace menu.
@@ -96,8 +105,8 @@ test("rail-v2-layout", async () => {
   await expect(menu.getByTestId("rail-workspace-item").first()).toHaveAttribute("aria-current", "true");
   await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
-  // Organizations come with Goal 5: both entries are shown, not yet usable.
-  await expect(menu.getByTestId("rail-create-organization")).toHaveAttribute("data-disabled", "");
+  // Creating an organization works (ui-v2-workspaces covers it); its settings are not usable yet.
+  await expect(menu.getByTestId("rail-create-organization")).not.toHaveAttribute("data-disabled", "");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveAttribute("data-disabled", "");
   // Beside the rail, to its right. A menu opening to the right slides in from the left
   // (styles.css, am-slide-from-left), so the position is read once the slide has settled.
@@ -112,12 +121,13 @@ test("rail-v2-layout", async () => {
   // A project tile narrows the panel to that project; All brings every project back.
   const comet = seed.projectIds.comet!;
   await rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
-  await expect(page.getByTestId("project-group")).toHaveCount(1, { timeout: UI_MS });
-  await expect(page.getByTestId("project-group")).toHaveAttribute("data-project-id", comet);
+  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", comet);
   await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, "rail-v2-layout", "one-project");
   await rail.getByTestId("rail-all").click();
-  await expect(page.getByTestId("project-group")).toHaveCount(projects.length, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-all-count")).toHaveText(new RegExp(`^${projects.length} projects?( ·|$)`));
   evidence("rail-v2-layout", { projects: projects.length, order: order.length });
 });
 
@@ -135,7 +145,7 @@ test("rail-v2-bell", async () => {
     const other = Object.values(seed.projectIds).find((id) => id !== comet)!;
     const tile = (id: string) => page.locator(`[data-testid="rail-project"][data-project-id="${id}"]`);
     await tile(other).click();
-    await expect(page.getByTestId("project-group")).toHaveCount(1, { timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", other, { timeout: UI_MS });
     await expect(row(page, waitingId!)).toHaveCount(0);
     await bell.click();
     const pop = page.getByTestId("rail-needs-you-popover");

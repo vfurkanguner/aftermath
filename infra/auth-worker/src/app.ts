@@ -1,7 +1,8 @@
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
 import type { CloudProvider } from "./cloud/provider.js";
+import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
-import { createTeam, joinRoute, listTeams, memberRoute } from "./cloud/teams.js";
+import { createTeam, joinRoute, listTeams, memberRoute, myInviteRoute, teamInviteRoute } from "./cloud/teams.js";
 import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
@@ -67,7 +68,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/limits" && method === "PUT") return putLimit(ctx);
     if (pathname === "/cloud/teams" && get) return listTeams(ctx);
     if (pathname === "/cloud/teams" && method === "POST") return createTeam(ctx);
-    return (await hostRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? notFound();
+    return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
   }
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);

@@ -258,7 +258,8 @@ export const parseDirectoryRoute = (text: string): { readonly address: string; r
  * `invalid-link` (not a pair link), `asleep` (a cloud host that is not awake: wake it first; nothing
  * dials a sleeping host).
  */
-export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep"] as const;
+/** `update-required` (Cloud 4d): a team's host refused this app, below the team's minimum version. */
+export const MACHINE_CONNECT_FAILURES = ["not-signed-in", "unreachable", "refused", "identity-changed", "invalid-link", "asleep", "update-required"] as const;
 export class MachineConnectFailed extends Schema.TaggedError<MachineConnectFailed>()("MachineConnectFailed", {
   reason: Schema.Literals(MACHINE_CONNECT_FAILURES),
 }) {}
@@ -377,6 +378,7 @@ export const MACHINES_COPY = {
     "identity-changed": "Its identity changed. Compare the fingerprints before trusting it again.",
     "invalid-link": "That isn't a server pair link.",
     asleep: "It's asleep. Wake it first.",
+    "update-required": "Your team needs a newer Aftermath. Update Aftermath to use the team's machines.",
   },
   cloud: {
     wake: "Wake",

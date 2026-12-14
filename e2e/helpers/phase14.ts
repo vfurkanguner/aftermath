@@ -127,9 +127,9 @@ export async function relaunchInstance(
   // switches for the next launch only (a fresh LAN tap file).
   await opts.beforeLaunch?.();
   const next = await launchOn(inst.name, paths, { ...paths.env, ...(opts.env ?? {}) }, paths.preload);
-  // The app is up (workspace loaded, shortcuts live) once its project row shows again. `ready:
+  // The app is up (workspace loaded, shortcuts live) once its project's rail tile shows again. `ready:
   // false` is for a launch expected to stop at the boot-failure page.
-  if (opts.ready !== false) await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  if (opts.ready !== false) await expect(next.page.getByTestId("rail-project").first()).toBeVisible({ timeout: UI_MS });
   return next;
 }
 

@@ -1,4 +1,4 @@
-import { NotFound, type ResolverId } from "@aftermath/contracts";
+import { NotFound, type ProjectPermission, projectPermissionFor, type ResolverId } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { attachmentOwner, projectExists, projectOfCard, projectOfThread, projectOfWorktree } from "../db/remote-grants.js";
@@ -36,7 +36,7 @@ export interface ResolverDeps {
   /** Task 12 fix round 1: the paired account a live session's current capability was granted to. */
   readonly deviceSessionGrantee: (deviceSessionId: string) => string | undefined;
   /** Task 12: is `projectId` granted to `caller` now (a second project a payload names)? */
-  readonly granted: (caller: RemoteCaller, projectId: string) => Effect.Effect<boolean>;
+  readonly granted: (caller: RemoteCaller, projectId: string, need?: ProjectPermission) => Effect.Effect<boolean>;
 }
 
 type Payload = Readonly<Record<string, unknown>>;
@@ -166,11 +166,12 @@ export const resolveProject = (
     case "device-take-over":
       return Effect.gen(function* () {
         const resolution = yield* session(field(payload, "deviceSessionId"));
-        // Where it goes must be one of the caller's projects too (checked once the session's is).
+        // Where it goes must be one of the caller's projects too (checked once the session's is),
+        // with the permission the take-over needs there (Cloud 4: driving a device is writing).
         const key = field(payload, "chatKey");
         const target = chat(key).pipe(
           // `chat` resolves to a project or fails: there is always one to check.
-          Effect.flatMap((to) => Effect.flatMap(deps.granted(caller, to.projectId ?? ""), (ok) => (ok ? Effect.void : Effect.fail(to.denial)))),
+          Effect.flatMap((to) => Effect.flatMap(deps.granted(caller, to.projectId ?? "", projectPermissionFor("TakeOverDevice")), (ok) => (ok ? Effect.void : Effect.fail(to.denial)))),
         );
         return { ...resolution, secondary: target };
       });
