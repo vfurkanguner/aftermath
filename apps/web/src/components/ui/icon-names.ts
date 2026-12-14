@@ -193,8 +193,7 @@ export const ICON_NAMES = [
   "notifications",
   "skills",
   "plugins",
-  // Plugins (UI v2): the real marks of the plugins that have one.
-  "github",
+  // Plugins (UI v2): the real marks of the plugins that have one (GitHub's is above).
   "figma",
 ] as const;
 

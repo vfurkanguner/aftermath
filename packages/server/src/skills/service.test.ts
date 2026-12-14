@@ -120,6 +120,14 @@ describe("listSkills", () => {
     expect(skills.map((s) => s.name)).not.toContain("Release Check");
   });
 
+  it("refuses a permissions.deny or enabledPlugins of another shape instead of replacing it", async () => {
+    const odd = JSON.stringify({ permissions: { deny: "Bash(rm)" }, enabledPlugins: ["x"] });
+    await writeFile(join(config, "settings.json"), odd);
+    await expect(setSkillEnabled(config, "x", false)).rejects.toBeInstanceOf(SettingsFileError);
+    await expect(setPluginEnabled(config, "sentry@sentry", true)).rejects.toBeInstanceOf(SettingsFileError);
+    expect(await readFile(join(config, "settings.json"), "utf8")).toBe(odd);
+  });
+
   it("refuses a settings.json that is not a JSON object", async () => {
     await writeFile(join(config, "settings.json"), "[1,");
     await expect(setSkillEnabled(config, "x", false)).rejects.toBeInstanceOf(SettingsFileError);

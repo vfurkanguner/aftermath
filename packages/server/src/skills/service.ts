@@ -263,6 +263,8 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
 
 export class SettingsFileError extends Error {}
 
+const NOT_EDITABLE = "~/.claude/settings.json is not a JSON object Aftermath can edit. Fix it by hand first.";
+
 /** The edits of `settings.json`, one after another: two quick switches must not both read the old file. */
 let settingsQueue: Promise<unknown> = Promise.resolve();
 
@@ -283,7 +285,7 @@ export const editSettings = (configDir: string, edit: (settings: Record<string, 
 const editSettingsNow = async (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
   const link = join(configDir, "settings.json");
   const settings = await readSettings(configDir);
-  if (settings === null) throw new SettingsFileError("~/.claude/settings.json is not a JSON object Aftermath can edit. Fix it by hand first.");
+  if (settings === null) throw new SettingsFileError(NOT_EDITABLE);
   edit(settings);
   const file = await realpath(link).catch(() => link);
   const mode = await stat(file).then(
@@ -305,7 +307,10 @@ const editSettingsNow = async (configDir: string, edit: (settings: Record<string
 export const setSkillEnabled = (configDir: string, name: string, enabled: boolean): Promise<void> =>
   editSettings(configDir, (settings) => {
     const rule = skillDenyRule(name);
+    // A `permissions` or `deny` of another shape is the owner's: refused, never replaced.
+    if (settings["permissions"] !== undefined && !isRecord(settings["permissions"])) throw new SettingsFileError(NOT_EDITABLE);
     const perms = isRecord(settings["permissions"]) ? settings["permissions"] : {};
+    if (perms["deny"] !== undefined && !Array.isArray(perms["deny"])) throw new SettingsFileError(NOT_EDITABLE);
     const deny = Array.isArray(perms["deny"]) ? perms["deny"].filter((r) => r !== rule) : [];
     if (!enabled) deny.push(rule);
     settings["permissions"] = { ...perms, deny };
@@ -314,6 +319,7 @@ export const setSkillEnabled = (configDir: string, name: string, enabled: boolea
 /** Sets the plugin's `enabledPlugins` entry. */
 export const setPluginEnabled = (configDir: string, key: string, enabled: boolean): Promise<void> =>
   editSettings(configDir, (settings) => {
+    if (settings["enabledPlugins"] !== undefined && !isRecord(settings["enabledPlugins"])) throw new SettingsFileError(NOT_EDITABLE);
     settings["enabledPlugins"] = { ...enabledPlugins(settings), [key]: enabled };
   });
 

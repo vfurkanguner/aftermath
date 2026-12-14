@@ -12,7 +12,7 @@ import { DISCOVER_PREVIEW, filterPlugins, pluginMark, pluginTitle } from "./skil
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
- * UI v2 Plugins (docs/design/ui-v2/Plugins.dc.html): the plugins the agent's CLI has installed,
+ * UI v2 Plugins (docs/design/ui-v2/V2Plugins.dc.html, its component Plugins.dc.html): the plugins the agent's CLI has installed,
  * each with what it adds and a switch (`enabledPlugins` in `~/.claude/settings.json`, as `/plugin`
  * does), and the ones its marketplaces offer (Discover). Installing runs in a chat: Install copies
  * the `/plugin install` command for one.
