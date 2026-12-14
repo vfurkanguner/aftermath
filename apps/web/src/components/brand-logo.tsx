@@ -143,6 +143,17 @@ export function BrandLogo({ id, size = "md", className }: { readonly id: BrandLo
           <path className="fill-brand-google-green" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
         </Svg>
       );
+    case "chrome":
+      // Google Chrome's mark: three segments around the blue centre, in the Google brand tokens.
+      return (
+        <Svg id={id} viewBox="0 0 48 48" className={cls}>
+          <path className="fill-brand-google-green" d="M44 24c0 11.04-8.96 20-20 20S4 35.04 4 24 12.96 4 24 4s20 8.96 20 20z" />
+          <path className="fill-brand-google-yellow" d="M24 4v20l8 4-8.84 16H24c11.05 0 20-8.95 20-20S35.05 4 24 4z" />
+          <path className="fill-brand-google-red" d="M41.84 15H24v13l-3-1L7.16 13.26C10.68 7.69 16.91 4 24 4c7.8 0 14.55 4.48 17.84 11z" />
+          <path className="fill-white" d="M33 24a9 9 0 1 1-18 0 9 9 0 0 1 18 0z" />
+          <path className="fill-brand-google-blue" d="M31 24a7 7 0 1 1-14 0 7 7 0 0 1 14 0z" />
+        </Svg>
+      );
     case "figma":
       return (
         <Svg id={id} viewBox="0 0 16 24" className={cls}>
