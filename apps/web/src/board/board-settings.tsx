@@ -22,6 +22,8 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   MAIN_BATCH_COPY,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
   MAX_TEST_RUNS_DEFAULT,
   MAX_TEST_RUNS_MAX,
   MAX_TEST_RUNS_MIN,
@@ -125,6 +127,9 @@ const TEST_COPY = {
   quarantineRelease: "Leave quarantine after (passes on main)",
   quarantineReleaseHint: "A quarantined flaky test is released after this many passes in a row on main (nightly run).",
   quarantineRange: `Leave quarantine after must be ${QUARANTINE_RELEASE_AFTER_MIN} to ${QUARANTINE_RELEASE_AFTER_MAX} passes.`,
+  mainBatchHours: "Whole suite on main at least every (hours)",
+  mainBatchHoursHint: "While the test queue is busy. With no test run queued, it runs at once after a merge.",
+  mainBatchRange: `The whole suite on main must run every ${MAIN_BATCH_HOURS_MIN} to ${MAIN_BATCH_HOURS_MAX} hours.`,
   found: "Found",
   missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
   e2eCommandSet: "No e2e config found; the E2E command runs the suite.",
@@ -142,6 +147,7 @@ type TestForm = {
   appUrl: string;
   timeoutMin: string;
   quarantineReleaseAfter: string;
+  mainBatchHours: string;
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
 };
@@ -199,6 +205,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
         quarantineReleaseAfter: String(r.value.quarantineReleaseAfter),
+        mainBatchHours: String(r.value.mainBatchHours),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
       });
@@ -224,6 +231,11 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
       setError(TEST_COPY.quarantineRange);
       return;
     }
+    const mainBatchHours = Number.parseInt(form.mainBatchHours, 10);
+    if (!Number.isInteger(mainBatchHours) || mainBatchHours < MAIN_BATCH_HOURS_MIN || mainBatchHours > MAIN_BATCH_HOURS_MAX) {
+      setError(TEST_COPY.mainBatchRange);
+      return;
+    }
     if ((form.appStartCommand.trim() === "") !== (form.appUrl.trim() === "")) {
       setError(TEST_COPY.appBoth);
       return;
@@ -238,6 +250,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appUrl: form.appUrl,
         timeoutMin,
         quarantineReleaseAfter,
+        mainBatchHours,
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
       }),
@@ -259,7 +272,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         className={FIELD_CLASS}
         value={form?.[key] ?? ""}
         placeholder={placeholder}
-        inputMode={key === "timeoutMin" || key === "quarantineReleaseAfter" ? "numeric" : undefined}
+        inputMode={key === "timeoutMin" || key === "quarantineReleaseAfter" || key === "mainBatchHours" ? "numeric" : undefined}
         disabled={form === null || busy}
         onChange={(e) => setForm((f) => (f === null ? f : { ...f, [key]: e.target.value }))}
       />
@@ -335,6 +348,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
             <p data-testid="test-settings-main-batch" className="text-ui-xs text-text-muted">
               {MAIN_BATCH_COPY}
             </p>
+            {field("mainBatchHours", TEST_COPY.mainBatchHours, "test-settings-main-batch-hours", TEST_COPY.mainBatchHoursHint)}
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"

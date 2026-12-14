@@ -180,6 +180,31 @@ export const outcomeWithBaseline = (outcome: SuiteOutcome, verdicts: ReadonlyArr
     : { ...outcome, report };
 };
 
+/**
+ * Harness 2026-12-14 (step 3): a run's failures that are main's, each with main's sha: those the
+ * baseline found red on main, and those the adapter's main check marked pre-existing (a run whose
+ * every failure was main's passed: they are only in `preExisting`).
+ */
+export const redOnMainFailures = (
+  outcome: Extract<SuiteOutcome, { readonly kind: "passed" | "failed" }>,
+  verdicts: ReadonlyArray<FailureVerdict>,
+): ReadonlyArray<{ readonly failure: TestFailure; readonly mainSha: string }> => {
+  const out = new Map<string, { readonly failure: TestFailure; readonly mainSha: string }>();
+  for (const v of verdicts) {
+    if (v.kind !== "red-on-main") continue;
+    const failure = outcome.report.failures.find((f) => f.name === v.name);
+    if (failure !== undefined) out.set(v.name, { failure, mainSha: v.mainSha });
+  }
+  const checked = outcome.mainCheck;
+  if (checked !== undefined) {
+    const failedOnMain = new Set(checked.failed);
+    for (const f of outcome.report.preExisting ?? []) {
+      if (failedOnMain.has(f.name) && !out.has(f.name)) out.set(f.name, { failure: f, mainSha: checked.sha });
+    }
+  }
+  return [...out.values()];
+};
+
 /** The adapter's re-run instruction (`E2E_RERUN_ENV`): the failed tests, and the merge base they failed on. */
 export const E2E_RERUN_ENV = "E2E_RERUN";
 export interface RerunSpec {

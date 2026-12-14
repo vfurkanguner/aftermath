@@ -86,6 +86,7 @@ import {
   abandonMainCheck,
   failuresOnMain,
   MAIN_CHECK_MIN_MS,
+  mainCheckApplies,
   mainCheckStep,
   rerunPlan,
   sweepMainChecks,
@@ -625,9 +626,10 @@ if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
 // The board's slot (scripts/board-e2e/slot.mjs): a whole-suite run waits for the one whole-suite
 // slot before it installs, builds or runs anything; the go says its workers and its deadline.
 const wholeSuite = selection.whole.length > 0;
-// The main check (main's failures) is the whole suite's; the main check is off for the nightly (it
-// runs at main). A selection over 60 % of the suite loads the Mac like one: it takes that slot too.
-const mainCheck = wholeSuite && opts.mainCheck && !opts.nightly;
+// The main check (main's failures): any card run's, affected or whole (2026-12-14: it feeds main's
+// baseline); off for the nightly and a probe (they run at main). A selection over 60 % of the suite
+// loads the Mac like one: it takes that slot too.
+const mainCheck = mainCheckApplies({ wholeSuite, enabled: opts.mainCheck, nightly: opts.nightly, probe: opts.probe });
 // Reserved by the board up front: the retry of the failures on this branch (any run that retries),
 // and the main check after it (a failed whole-suite run re-runs what failed twice at main's head).
 // The tests stop starting before it (`stopAt`), so the checks after them keep their time.

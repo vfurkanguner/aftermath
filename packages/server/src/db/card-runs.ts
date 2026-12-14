@@ -472,6 +472,40 @@ export const wholeSuiteReports = (projectId: string, limit: number) =>
     return out;
   }).pipe(Effect.orDie);
 
+/** A failure's message without the baseline's prefix (`Also fails on main at …. `), first line only. */
+const bareMessage = (message: string): string =>
+  (message.replace(/^(?:Also fails|Passes) on main at [0-9a-f]+\. /, "").split("\n")[0] ?? "").trim();
+
+/**
+ * Harness 2026-12-14: the other cards of the project whose test run that ended since `sinceIso`
+ * listed `name` failing (or pre-existing on main) with the same message, newest first, each once.
+ */
+export const cardsWithSameFailure = (p: {
+  readonly projectId: string;
+  readonly exceptCardId: string;
+  readonly name: string;
+  readonly message: string;
+  readonly sinceIso: string;
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly cardId: string; readonly title: string; readonly report: string }>`
+      SELECT r.card_id AS cardId, c.title AS title, r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
+      WHERE c.project_id = ${p.projectId} AND r.card_id <> ${p.exceptCardId} AND r.kind = 'test'
+        AND r.test_report IS NOT NULL AND r.ended_at >= ${p.sinceIso}
+      ORDER BY r.ended_at DESC LIMIT 200`;
+    const want = bareMessage(p.message);
+    const out: Array<{ readonly cardId: string; readonly title: string }> = [];
+    for (const row of rows) {
+      if (out.some((c) => c.cardId === row.cardId)) continue;
+      const report = decodeReport(row.report);
+      if (Option.isNone(report)) continue;
+      const listed = [...report.value.failures, ...(report.value.preExisting ?? [])];
+      if (listed.some((f) => f.name === p.name && bareMessage(f.message) === want)) out.push({ cardId: row.cardId, title: row.title });
+    }
+    return out as ReadonlyArray<{ readonly cardId: string; readonly title: string }>;
+  }).pipe(Effect.orDie);
+
 /**
  * The report of the card's newest test run that has one (a passed or failed suite), or none. A
  * row that does not decode (written by a newer build) reads as none.
