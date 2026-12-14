@@ -36,6 +36,7 @@ import {
 } from "./goal-plan.js";
 import { GoalPlanner, goalPlannerLayer, PLAN_BUSY, PLANNER_DISALLOWED_TOOLS } from "./goal-planner.js";
 import { GOAL_OWNER_ONLY } from "./goals.js";
+import { TICKET_ARGS_COPY } from "./ticket-import.js";
 
 /*
  * Goals 3 (owner decision 2026-12-11): the planning run, with a scripted agent. The tests stand in
@@ -729,6 +730,15 @@ describe("ticket import through the board tools", () => {
         // Never straight into a run column; a bad key is refused.
         expect((yield* call(tools, "board_create_card", { title: "X", column: "in_progress", source: "jira", sourceKey: "ATT-9" })).isError).toBe(true);
         expect((yield* call(tools, "board_create_card", { title: "X", source: "jira", sourceKey: "nope" })).isError).toBe(true);
+
+        // A goal or dependencies are refused with the ticket fields, never dropped in silence.
+        const goal = yield* makeGoal(h);
+        const underGoal = yield* call(tools, "board_create_card", { title: "X", source: "jira", sourceKey: "ATT-11", parentId: goal.id });
+        expect(underGoal).toMatchObject({ isError: true, text: TICKET_ARGS_COPY.placement });
+        const behind = yield* call(tools, "board_create_card", { title: "X", source: "jira", sourceKey: "ATT-12", dependsOn: row.id });
+        expect(behind).toMatchObject({ isError: true, text: TICKET_ARGS_COPY.placement });
+        expect(yield* Cards.byTicket(h.projectId, "jira", "ATT-11")).toBeNull();
+        expect(yield* Cards.byTicket(h.projectId, "jira", "ATT-12")).toBeNull();
 
         // board_update_card links an existing card to a ticket, once per ticket.
         const plain = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Plain" });
