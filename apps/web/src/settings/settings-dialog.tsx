@@ -147,11 +147,8 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         <AccountsSection accounts={accounts} />
       </>
     ),
-<<<<<<< HEAD
     org: () => <OrganizationSection policy={settings?.policy} />,
-=======
     agent: () => <AgentAccountSection />,
->>>>>>> db5bb5d8ac2ac72f4f718c1663424f545ef21ad8
     machines: () => <MachinesSection />,
     remote: () => (
       <>
