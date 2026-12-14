@@ -4,7 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import {
   ACCOUNT_DESKTOP_CLIENT,
   ACCOUNT_DIRECTORY_REFRESH_MS,
+  ACCOUNT_LOGIN_HINT_PARAM,
   ACCOUNT_PROVIDER_ID,
+  ACCOUNT_PROVIDER_PARAM,
+  ACCOUNT_PROVIDERS,
+  type AccountProvider,
   ACCOUNT_SCOPES,
   AUTH_ATTEMPT_PARAM,
   AUTH_BEGIN_PATH,
@@ -38,7 +42,7 @@ import {
   makeBetterAuth,
   type PasskeyTarget,
 } from "./better-auth.js";
-import { type Attempt, type AttemptPurpose, makeAttemptMap } from "./attempts.js";
+import { type Attempt, type AttemptHint, type AttemptPurpose, makeAttemptMap } from "./attempts.js";
 import {
   CEREMONY_HEADERS,
   ceremonyPage,
@@ -214,7 +218,8 @@ export interface AuthServiceShape {
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<Awaited<ReturnType<AccountClient["setCloudLimit"]>> | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
-  readonly start: (method: AuthMethod, purpose: AuthPurpose) => Effect.Effect<{ url: string }, AuthUnavailable>;
+  /** `hint`: account sign-in's way in (and an email link's address), from the app's sign-in screens. */
+  readonly start: (method: AuthMethod, purpose: AuthPurpose, hint?: AttemptHint) => Effect.Effect<{ url: string }, AuthUnavailable>;
   readonly cancel: Effect.Effect<void>;
   readonly options: Effect.Effect<SignInOptions>;
   readonly signOut: Effect.Effect<void>;
@@ -565,9 +570,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         if (pairWaiter !== undefined && pairWaiter.attempt.status !== "pending") settlePairWaiter(undefined);
       });
       /** Every new attempt ends the pairing round in progress (the map keeps only the newest). */
-      const openAttempt = (method: AuthMethod, purpose: AttemptPurpose): Attempt => {
+      const openAttempt = (method: AuthMethod, purpose: AttemptPurpose, hint?: AttemptHint): Attempt => {
         settlePairWaiter(undefined);
-        return attempts.open(method, purpose);
+        return attempts.open(method, purpose, hint);
       };
 
       // Review I1: a callback counts only with the attempt's cookie AND that attempt's own flow
@@ -711,6 +716,37 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return response;
       };
 
+      /**
+       * The ways in the Worker offers (its discovery's `aftermath_providers`), read once in the
+       * background; `undefined` until then or when it could not be read (the screens show them all).
+       */
+      let offeredProviders: readonly AccountProvider[] | undefined;
+      /** `idle` (read it on the next options call), `reading`, or `read` (a document came back: never again). */
+      let providersRead: "idle" | "reading" | "read" = "idle";
+      const readProviders = (): void => {
+        if (providersRead !== "idle" || discoveryUrl === undefined) return;
+        providersRead = "reading";
+        void fetch(discoveryUrl, { signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS) })
+          .then((response) => (response.ok ? (response.json() as Promise<{ aftermath_providers?: unknown }>) : null))
+          .then((doc) => {
+            const listed = doc?.aftermath_providers;
+            if (Array.isArray(listed)) offeredProviders = ACCOUNT_PROVIDERS.filter((p) => listed.includes(p));
+            // A Worker that does not list them is asked once; an unreachable one again later.
+            providersRead = doc === null ? "idle" : "read";
+          })
+          .catch(() => {
+            providersRead = "idle";
+          });
+      };
+      /** The Worker's `/authorize` URL with the attempt's hints: straight to Apple or Google, or the link sent at once. */
+      const withHints = (location: string, hint: AttemptHint): string => {
+        if (hint.provider === undefined) return location;
+        const url = new URL(location);
+        url.searchParams.set(ACCOUNT_PROVIDER_PARAM, hint.provider);
+        if (hint.provider === "email" && hint.email !== undefined) url.searchParams.set(ACCOUNT_LOGIN_HINT_PARAM, hint.email);
+        return url.toString();
+      };
+
       const pairRedirectUri = (): string => `http://localhost:${port}${ACCOUNT_CALLBACK_PATH}`;
       /** The Worker's authorize and token endpoints (its discovery document). */
       const pairEndpoints = async (): Promise<{ authorize: string; token: string } | null> => {
@@ -845,7 +881,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         // The flow this attempt began: its callback must carry exactly this state.
         attempts.setState(attempt.id, state);
         const headers = new Headers(CEREMONY_HEADERS);
-        headers.set("location", location);
+        headers.set("location", attempt.purpose === "sign-in" ? withHints(location, attempt.hint) : location);
         for (const cookie of started.headers.getSetCookie()) headers.append("set-cookie", cookie);
         // The Worker's redirect back is a cross-site top-level navigation: `Lax` lets it carry the cookie.
         for (const [name, value] of attemptCookies(attempt, "Lax")) headers.append(name, value);
@@ -1015,7 +1051,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         onSignOut: Stream.fromPubSub(signOuts),
-        start: (method, purpose) =>
+        start: (method, purpose, hint = {}) =>
           Effect.suspend(() => {
             const unavailable = (reason: AuthUnavailable["reason"]) => Effect.fail(new AuthUnavailable({ reason }));
             if (method === "account") {
@@ -1033,14 +1069,23 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             }
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
-            const attempt = openAttempt(method, purpose);
+            // Hints only steer account sign-in; an email hint only with the email way in.
+            const kept: AttemptHint =
+              method !== "account" || purpose !== "sign-in" || hint.provider === undefined
+                ? {}
+                : hint.provider === "email" && hint.email !== undefined && hint.email.trim() !== ""
+                  ? { provider: "email", email: hint.email.trim() }
+                  : { provider: hint.provider };
+            const attempt = openAttempt(method, purpose, kept);
             return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}` });
           }),
         cancel: Effect.sync(() => attempts.cancel()),
         options: Effect.sync(() => {
           const me = readSignedInUser();
           const owner = readOwner();
+          readProviders();
           return {
+            ...(offeredProviders === undefined ? {} : { providers: offeredProviders }),
             account: authUrl !== undefined,
             ownerExists: owner !== undefined,
             accountLinked: me !== undefined && accountSubOf(me.userId) !== undefined,

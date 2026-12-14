@@ -10,7 +10,7 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
+import { OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
@@ -167,6 +167,21 @@ const installLocalNetworkSettingsIpc = (win: BrowserWindow): void => {
   });
 };
 
+/** macOS Mail's URL scheme: opens the app (the default mail app is not asked for). */
+const MAIL_APP_URL = "message://";
+
+/** "Open Mail" in `win` (sign-in, "Check your email"). */
+const installMailAppIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(OPEN_MAIL_APP_CHANNEL, async (event): Promise<boolean> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    return shell.openExternal(MAIL_APP_URL).then(
+      () => true,
+      () => false,
+    );
+  });
+};
+
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
 
@@ -201,6 +216,7 @@ const installWindow = (opened: BrowserWindow): void => {
   installAuthUrlIpc(opened);
   installRemoteWindowIpc(opened);
   installLocalNetworkSettingsIpc(opened);
+  installMailAppIpc(opened);
   installDictationIpc(opened);
   browserPanes = installBrowserIpc(opened);
   opened.on("closed", () => {

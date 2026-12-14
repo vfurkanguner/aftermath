@@ -285,7 +285,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
     ) : step === "project" ? (
       <ProjectStep beforeContinue={beforeContinue} />
     ) : step === "sign-in" ? (
-      <SignInStep />
+      <SignInStep options={options} />
     ) : step === "prefs" ? (
       settings === null ? null : <PrefsStep settings={settings} />
     ) : (
@@ -326,10 +326,19 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
         <div className="flex min-w-0 flex-1 flex-col">
           {/* `key`: each step starts scrolled to the top, with its own state. */}
           <div key={step} data-testid="onboarding-body" className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-10 pt-9 pb-6">
-            <header className="flex flex-col gap-1.5">
-              <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
-              <DialogDescription className="max-w-140 text-ui-base text-text-muted">{copy.description}</DialogDescription>
-            </header>
+            {/* UI v2 Goal 6: the sign-in screen brings its own headline (SignIn.dc.html); the
+                frame's title stays for screen readers only. */}
+            {step === "sign-in" ? (
+              <div className="sr-only">
+                <DialogTitle>{copy.title}</DialogTitle>
+                <DialogDescription>{copy.description}</DialogDescription>
+              </div>
+            ) : (
+              <header className="flex flex-col gap-1.5">
+                <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
+                <DialogDescription className="max-w-140 text-ui-base text-text-muted">{copy.description}</DialogDescription>
+              </header>
+            )}
             {body}
           </div>
           <footer data-testid="onboarding-footer" className="flex shrink-0 items-center gap-2 border-t border-border py-3.5 pr-5 pl-10">
