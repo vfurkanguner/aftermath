@@ -28,7 +28,8 @@ import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js"
  *      has dropped. Workspace packages (`@aftermath/*`: main's entry links into the checkout,
  *      outside any `node_modules`) stay LOCAL: a relative link to the worktree's own package.
  *      Dot entries other than `.bin` and `.pnpm` (`.cache`, `.vite`, the stamp) are the
- *      worktree's own and never touched.
+ *      worktree's own and never touched, except pnpm's workspace state (`PNPM_WORKSPACE_STATE`),
+ *      written from main's for the worktree.
  *    - the card changes its dependencies: the harness installs for that worktree (unsandboxed,
  *      `INSTALL_COMMAND`: no lifecycle scripts, no pnpmfile), only with main's pnpm config and no
  *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
@@ -43,6 +44,14 @@ import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js"
 
 /** The stamp in a worktree's root `node_modules` (a dot entry: never mirrored, never dropped). */
 export const MODULES_STAMP = ".aftermath-modules";
+/**
+ * Harness 2026-12-14: pnpm's record of the workspace it last installed (`verify-deps-before-run`
+ * reads it before `pnpm exec` / `pnpm run`). Its projects are absolute paths, so main's cannot be
+ * linked: without one, every `pnpm exec` in a mirrored worktree took the install as stale and
+ * reinstalled, through the mirror into main's read-only store ("Failed to write shim file …:
+ * Operation not permitted"). A mirror gets its own copy, main's projects moved to the worktree.
+ */
+export const PNPM_WORKSPACE_STATE = ".pnpm-workspace-state-v1.json";
 /** The dot entries a mirror links (pnpm's shims and virtual store); every other dot entry is local. */
 const MIRRORED_DOT_ENTRIES: ReadonlySet<string> = new Set([".bin", ".pnpm"]);
 /** The main checkout's install after a merge (the owner's own command; scripts run as when the owner installs). */
@@ -350,9 +359,57 @@ const readStamp = async (worktree: string): Promise<Stamp | null> => {
   }
 };
 
-const writeStamp = async (worktree: string, stamp: Stamp) => {
-  await mkdir(join(worktree, "node_modules"), { recursive: true });
-  await writeFile(join(worktree, "node_modules", MODULES_STAMP), `${JSON.stringify(stamp)}\n`);
+/**
+ * A file of the harness's own in the worktree's root `node_modules`, a folder the sandboxed agent
+ * writes in (this runs unsandboxed): never written through a link. A link (or anything) at the
+ * path is removed unfollowed and the file created exclusively; a `node_modules` that is no real
+ * folder (a link out of the worktree) is refused.
+ */
+const writeOwnFile = async (worktree: string, name: string, content: string) => {
+  const nm = join(worktree, "node_modules");
+  await mkdir(nm, { recursive: true });
+  if (!(await isRealDir(nm))) throw new Error(`${nm} is not a folder`);
+  const target = join(nm, name);
+  await clear(target);
+  await writeFile(target, content, { flag: "wx" });
+};
+
+const writeStamp = (worktree: string, stamp: Stamp) => writeOwnFile(worktree, MODULES_STAMP, `${JSON.stringify(stamp)}\n`);
+
+/**
+ * The mirror's `PNPM_WORKSPACE_STATE`: main's, with each project path under main moved to the
+ * worktree (a project the worktree lacks is left out) and validated now. Rewritten on every sync
+ * (one small file). Main without one, or an unreadable one: the worktree's is removed.
+ */
+const writeWorkspaceState = async (root: string, worktree: string, wtDirs: ReadonlyArray<string>) => {
+  const target = join(worktree, "node_modules", PNPM_WORKSPACE_STATE);
+  const text = await readFile(join(root, "node_modules", PNPM_WORKSPACE_STATE), "utf8").catch(() => null);
+  let state: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = text === null ? null : JSON.parse(text);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) state = parsed as Record<string, unknown>;
+  } catch {
+    state = null;
+  }
+  const projects = state?.["projects"];
+  if (state === null || typeof projects !== "object" || projects === null) {
+    // Never through a linked `node_modules` (it would remove the link target's file).
+    if (await isRealDir(join(worktree, "node_modules"))) await clear(target);
+    return;
+  }
+  const wtSet = new Set(wtDirs);
+  const moved: Record<string, unknown> = {};
+  for (const [path, value] of Object.entries(projects)) {
+    if (!within(root, path)) continue;
+    const rel = relative(root, path);
+    if (!wtSet.has(rel)) continue;
+    moved[rel === "" ? worktree : join(worktree, rel)] = value;
+  }
+  await writeOwnFile(
+    worktree,
+    PNPM_WORKSPACE_STATE,
+    `${JSON.stringify({ ...state, lastValidatedTimestamp: Date.now(), projects: moved }, null, 2)}\n`,
+  );
 };
 
 const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
@@ -420,7 +477,8 @@ const prepareModules = async (
     const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
     const key = sha([mainLock, installed]);
     const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
-    if (stamp?.mode === "mirror" && stamp.key === key) {
+    // A root `node_modules` that is a link (not the mirror's real folder) is mirrored again.
+    if (stamp?.mode === "mirror" && stamp.key === key && (await isRealDir(join(worktree, "node_modules")))) {
       let whole = true;
       for (const dir of nms) {
         if (!(await isRealDir(join(root, dir, "node_modules")))) continue;
@@ -429,7 +487,10 @@ const prepareModules = async (
           break;
         }
       }
-      if (whole) return { kind: "current" };
+      if (whole) {
+        await writeWorkspaceState(root, worktree, wtDirs);
+        return { kind: "current" };
+      }
     }
     const counts: Counts = { added: 0, replaced: 0, removed: 0 };
     for (const dir of nms) {
@@ -437,6 +498,7 @@ const prepareModules = async (
       if (!(await isRealDir(mainNm))) continue;
       await syncMirror(root, worktree, mainNm, join(worktree, dir, "node_modules"), counts);
     }
+    await writeWorkspaceState(root, worktree, wtDirs);
     await writeStamp(worktree, { mode: "mirror", key });
     return { kind: "mirrored", ...counts };
   }
