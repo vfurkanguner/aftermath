@@ -23,7 +23,7 @@ export interface WatchdogLimitsMs {
   readonly implementMs: number;
   readonly reviewMs: number;
   readonly testMs: number;
-  /** Harness 2026-12-13: a suite runner with no output and no child process this long is hung. */
+  /** Harness 2026-12-13: a suite runner with no output and no CPU use this long is hung. */
   readonly suiteIdleMs: number;
 }
 
