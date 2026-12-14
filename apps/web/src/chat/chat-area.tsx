@@ -92,6 +92,7 @@ export function ChatArea({
         // into the thread, which shows its conversation below.
         <HomeScreen
           testId="draft-thread"
+          fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
           target={{
             kind: "draft",
             projectId,

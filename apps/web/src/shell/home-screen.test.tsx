@@ -22,12 +22,13 @@ vi.mock("@/dock/dock-store", () => ({ addProjectAndOpen: vi.fn(), openFromTermin
 vi.mock("@/spotlight/spotlight-host", () => ({ openSpotlight: vi.fn() }));
 // The real composer needs the whole app; the stub shows what it was given.
 vi.mock("@/chat/composer", () => ({
-  Composer: ({ target, blockedHint }: { target: HomeDraftTarget; blockedHint?: string }) => (
+  Composer: ({ target, blockedHint, fold }: { target: HomeDraftTarget; blockedHint?: string; fold?: { hidden: boolean } }) => (
     <div
       data-testid="composer-stub"
       data-project={target.projectId ?? "none"}
       data-worktree={String(target.worktree)}
       data-blocked={blockedHint ?? ""}
+      data-fold={fold === undefined ? "none" : String(fold.hidden)}
     />
   ),
 }));
@@ -112,6 +113,12 @@ describe("HomeScreen", () => {
     expect(html).toContain('data-project="p9"');
     expect(html).toContain('data-worktree="true"');
     expect(html).toContain('data-blocked=""');
+  });
+
+  test("a draft tab's composer keeps its fold; Home's has none", () => {
+    expect(render()).toContain('data-fold="none"');
+    const html = renderToStaticMarkup(<HomeScreen testId="draft-thread" target={target()} fold={{ hidden: true, set: () => {} }} />);
+    expect(html).toContain('data-fold="true"');
   });
 
   test("no project: the composer is blocked and the screen offers to add one", () => {

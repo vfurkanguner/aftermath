@@ -4,7 +4,7 @@ import { RunIcon, threadLampState } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { AftermathMark } from "@/chat/aftermath-mark";
-import { Composer, type ComposerTarget } from "@/chat/composer";
+import { Composer, type ComposerFold, type ComposerTarget } from "@/chat/composer";
 import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
 import { addProjectAndOpen, openFromTerminal, openThread } from "@/dock/dock-store";
 import { useIsHostOwner } from "@/remote/remote-config";
@@ -56,7 +56,16 @@ const newestOutside = (lists: ProjectLists<OutsideSession>): number | null => {
  * chats to pick up again and the Claude Code sessions found in the terminal. It sizes itself to
  * its own width (a container), not the window's: a narrow split panel gets the narrow layout.
  */
-export function HomeScreen({ testId, target }: { testId: string; target: HomeDraftTarget }) {
+export function HomeScreen({
+  testId,
+  target,
+  fold,
+}: {
+  testId: string;
+  target: HomeDraftTarget;
+  /** A draft chat tab's fold (its panel's params); Home, outside any panel, has none. */
+  fold?: ComposerFold | undefined;
+}) {
   const hasProjects = useHasProjects();
   const workspace = useWorkspace();
   const hostOwner = useIsHostOwner();
@@ -134,6 +143,7 @@ export function HomeScreen({ testId, target }: { testId: string; target: HomeDra
             // No project yet: nothing to start a chat in, and the composer says so.
             blockedHint={target.projectId === null ? NO_PROJECT_HINT : undefined}
             className="mt-8 max-w-none px-0 pb-0"
+            fold={fold}
             target={target}
           />
 
