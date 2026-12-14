@@ -224,6 +224,74 @@ test("cloud4-invite-emails-limited-per-team-and-sender-not-per-address", async (
   expect(w.mail.filter((m) => m.to === "dee@example.com")).toHaveLength(6);
 });
 
+// Follow-ups (review of Cloud 4): an invite gives only what its inviter may still give when it is
+// accepted, and a team host's creator keeps every project of it while they manage machines.
+//
+// How this can fail (written before the test):
+// - an inviter lowered or removed since sending still hands out their old permissions or projects;
+// - a project on a host that left the team is still granted;
+// - an admin who created a host is admitted to none of its projects (roster `projects: []`).
+
+const joinTeam = async (by: ReturnType<World["account"]>, teamId: string, who: ReturnType<World["account"]>, body: Record<string, unknown>) => {
+  expect((await by.api(`/cloud/teams/${teamId}/invites`, "POST", { email: who.email, ...body })).status).toBe(201);
+  const invite = ((await (await who.api("/cloud/teams")).json()) as { invites: Received[] }).invites.find((i) => i.teamId === teamId)!;
+  return who.api(`/cloud/invites/${invite.inviteId}/accept`, "POST");
+};
+
+test("cloud4-invite-rechecked-against-the-inviter-at-accept", async () => {
+  const w = (world = await startWorker());
+  const ada = w.account("ada@example.com");
+  const ann = w.account("ann@example.com");
+  const bob = w.account("bob@example.com");
+  const cy = w.account("cy@example.com");
+  const teamId = ((await (await ada.api("/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team.teamId;
+  const hostId = ((await (await ada.api("/cloud/hosts", "POST", { name: "Team box", teamId })).json()) as { host: { hostId: string } }).host.hostId;
+  await w.settle();
+  const p = (projectId: string) => ({ hostId, projectId, name: projectId });
+
+  // Ann, an Admin of web and api, invites bob as an Admin of both, and cy as a Member of web.
+  expect((await joinTeam(ada, teamId, ann, { role: "admin", projects: [p("web"), p("api")] })).status).toBe(200);
+  expect((await ann.api(`/cloud/teams/${teamId}/invites`, "POST", { email: bob.email, role: "admin", projects: [p("web"), p("api")] })).status).toBe(201);
+  expect((await ann.api(`/cloud/teams/${teamId}/invites`, "POST", { email: cy.email, role: "member", projects: [p("web")] })).status).toBe(201);
+
+  // The owner lowers ann (no machines, no board) and takes api from her before bob accepts.
+  const lowered = ["project.read", "project.write", "members.manage"];
+  expect((await ada.api(`/cloud/teams/${teamId}/members/${ann.id}`, "PUT", { permissions: lowered, projects: [p("web")] })).status).toBe(200);
+  const bobsInvite = ((await (await bob.api("/cloud/teams")).json()) as { invites: Received[] }).invites[0]!;
+  const accepted = await bob.api(`/cloud/invites/${bobsInvite.inviteId}/accept`, "POST");
+  expect(accepted.status).toBe(200);
+  expect(((await accepted.json()) as { member: { permissions: string[] } }).member.permissions).toEqual(lowered);
+  // The host admits bob with what ann could still give: web only, without machines or board.
+  expect((await w.roster()).find((m) => m.accountId === bob.id)).toEqual({ accountId: bob.id, role: "custom", permissions: lowered, projects: ["web"] });
+
+  // Ann is removed from the team: her invite to cy gives nothing and is withdrawn.
+  expect((await ada.api(`/cloud/teams/${teamId}/members/${ann.id}`, "DELETE")).status).toBe(204);
+  const cysInvite = ((await (await cy.api("/cloud/teams")).json()) as { invites: Received[] }).invites[0]!;
+  const stale = await cy.api(`/cloud/invites/${cysInvite.inviteId}/accept`, "POST");
+  expect(stale.status).toBe(409);
+  expect(((await stale.json()) as { error: string; error_description: string }).error).toBe("invite_stale");
+  expect((await w.roster()).map((m) => m.accountId)).not.toContain(cy.id);
+  expect(((await (await cy.api("/cloud/teams")).json()) as { invites: Received[] }).invites).toEqual([]);
+  const adasTeams = (await (await ada.api("/cloud/teams")).json()) as { teams: { invites: Sent[] }[] };
+  expect(adasTeams.teams[0]!.invites.map((i) => `${i.email} ${i.status}`).sort()).toEqual(["ann@example.com accepted", "bob@example.com accepted"]);
+});
+
+test("cloud4-host-creator-keeps-every-project-while-managing-machines", async () => {
+  const w = (world = await startWorker());
+  const ada = w.account("ada@example.com");
+  const ann = w.account("ann@example.com");
+  const teamId = ((await (await ada.api("/cloud/teams", "POST", { name: "Lab" })).json()) as { team: { teamId: string } }).team.teamId;
+  // Ann, an Admin with no project grants, creates the team's host.
+  expect((await joinTeam(ada, teamId, ann, { role: "admin" })).status).toBe(200);
+  expect((await ann.api("/cloud/hosts", "POST", { name: "Ann's box", teamId })).status).toBe(202);
+  await w.settle();
+  // Her own host admits her to every project (as its owner), not to none.
+  expect((await w.roster()).find((m) => m.accountId === ann.id)).toMatchObject({ role: "admin", projects: null });
+  // Lowered to a Member (no machines.manage): by her grants only (none).
+  expect((await ada.api(`/cloud/teams/${teamId}/members/${ann.id}`, "PUT", { role: "member" })).status).toBe(200);
+  expect((await w.roster()).find((m) => m.accountId === ann.id)).toMatchObject({ role: "member", projects: [] });
+});
+
 /**
  * The review asked for these unit suites to run in the Test stage (the reviewer's sandbox could not):
  * the Worker's teams suite and the host's account admission (team members, the roster governing the
@@ -233,7 +301,7 @@ test("cloud4-unit-suites-teams-and-admission", async () => {
   test.setTimeout(200_000);
   const run = spawnSync(
     join(ROOT, "node_modules", ".bin", "vp"),
-    ["test", "run", "infra/auth-worker/test/teams.test.ts", "packages/server/src/remote/account-admission.test.ts", "--reporter=verbose"],
+    ["test", "run", "infra/auth-worker/test/teams.test.ts", "packages/server/src/remote/account-admission.test.ts", "packages/server/src/cloud-host/team-roster.test.ts", "--reporter=verbose"],
     { cwd: ROOT, encoding: "utf8", timeout: 170_000, env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" } },
   );
   // eslint-disable-next-line no-control-regex
@@ -252,6 +320,12 @@ test("cloud4-unit-suites-teams-and-admission", async () => {
     "with a roster, the host's own account removed from the team is refused",
     "before the roster loads, the host's own account that a roster demoted stays a person with its grants",
     "before the roster loads, the host's own account that a roster removed is refused (no fresh owner row)",
+    // Follow-ups.
+    "an inviter lowered since sending gives only what they still hold; one removed (or no longer a manager) gives nothing",
+    "a project whose host is no longer the team's is not given; an owner's invite is otherwise given as sent",
+    "an admin who creates a team host is admitted there as its owner; once they no longer manage machines, by their grants",
+    "a member removed from the team and invited back is admitted again from the same device; a device removed on its own is not",
+    "a member lowered on the same projects is told: its sessions end, the access log records it, its app hears the change",
   ]) {
     expect(out, `unit test ran and passed: ${name}`).toContain(`✓ `);
     expect(out.split("\n").some((line) => line.includes("✓") && line.includes(name)), `passed: ${name}`).toBe(true);
