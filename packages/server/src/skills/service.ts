@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { PluginItem, PluginParts, PluginsList, SkillItem } from "@aftermath/contracts";
-import { newSkillFile, skillDenyRule } from "@aftermath/contracts";
+import { newSkillFile, SKILL_NAME_RE, skillDenyRule } from "@aftermath/contracts";
 
 /*
  * Skills and Plugins (UI v2): what the agent's CLI loads, read from disk on every list. The
@@ -95,7 +95,9 @@ const skillsIn = async (dir: string): Promise<Array<{ name: string; description:
     const text = await readText(path);
     if (text === null) continue;
     const fm = parseSkillFrontmatter(text);
-    out.push({ name: fm.name.trim() || sub, description: clip(fm.description.trim()), path });
+    // A frontmatter name the CLI could not be told to deny (a space, say) falls back to the folder's.
+    const named = fm.name.trim();
+    out.push({ name: SKILL_NAME_RE.test(named) ? named : sub, description: clip(fm.description.trim()), path });
   }
   return out;
 };
@@ -261,11 +263,24 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
 
 export class SettingsFileError extends Error {}
 
+/** The edits of `settings.json`, one after another: two quick switches must not both read the old file. */
+let settingsQueue: Promise<unknown> = Promise.resolve();
+
 /**
  * Applies `edit` to `settings.json` and writes it back: the real file behind a link is replaced
- * (temp file + rename beside it, its mode kept), so a linked `settings.json` stays linked.
+ * (temp file + rename beside it, its mode kept), so a linked `settings.json` stays linked. Edits
+ * run one at a time, each reading what the one before it wrote.
  */
-export const editSettings = async (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
+export const editSettings = (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
+  const run = settingsQueue.then(
+    () => editSettingsNow(configDir, edit),
+    () => editSettingsNow(configDir, edit),
+  );
+  settingsQueue = run.catch(() => undefined);
+  return run;
+};
+
+const editSettingsNow = async (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
   const link = join(configDir, "settings.json");
   const settings = await readSettings(configDir);
   if (settings === null) throw new SettingsFileError("~/.claude/settings.json is not a JSON object Aftermath can edit. Fix it by hand first.");

@@ -106,6 +106,20 @@ describe("listSkills", () => {
     expect(JSON.parse(await readFile(real, "utf8"))).toEqual({ keep: 1, permissions: { deny: ["Skill(x)"] } });
   });
 
+  it("keeps both of two overlapping switches", async () => {
+    await Promise.all([setSkillEnabled(config, "a", false), setSkillEnabled(config, "b", false), setPluginEnabled(config, "sentry@sentry", true)]);
+    const s = await settings();
+    expect(s["permissions"]).toEqual({ allow: ["Bash(ls)"], deny: ["Skill(a)", "Skill(b)"] });
+    expect(s["enabledPlugins"]).toEqual({ "design-kit@team": true, "sentry@sentry": true });
+  });
+
+  it("names a skill by its folder when its frontmatter name could not be switched", async () => {
+    await put(join(config, "skills", "release-check", "SKILL.md"), skillMd("Release Check", "Check a release"));
+    const skills = await listSkills({ configDir: config, projects: [] });
+    expect(skills.map((s) => s.name)).toContain("release-check");
+    expect(skills.map((s) => s.name)).not.toContain("Release Check");
+  });
+
   it("refuses a settings.json that is not a JSON object", async () => {
     await writeFile(join(config, "settings.json"), "[1,");
     await expect(setSkillEnabled(config, "x", false)).rejects.toBeInstanceOf(SettingsFileError);
