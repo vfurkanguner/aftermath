@@ -375,6 +375,10 @@ test("dictation-auto-send-escape", async () => {
 
 test("composer-hide-in-input", async () => {
   const { page, draft } = await withDraft();
+  // The draft is the Home v2 screen (new chat screen card): its title, and the composer inside it.
+  const home = draft.getByTestId("draft-thread");
+  await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible({ timeout: UI_MS });
+  await expect(home.getByTestId("composer")).toBeVisible();
   const input = draft.getByTestId("composer-input");
   const hide = draft.getByTestId("composer-hide");
   await expect(hide).toHaveAttribute("aria-label", "Hide composer");
@@ -396,10 +400,16 @@ test("composer-hide-in-input", async () => {
   await expect(show).toBeVisible();
   // Focus moved to the floating button, not to the page.
   await expect(show).toBeFocused();
+  // Folded, the rest of the Home v2 screen stays.
+  await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
   await screenshot(page, "composer-hide-in-input", "folded");
   await show.click();
   await expect(input).toBeVisible({ timeout: UI_MS });
   await expect(show).toBeHidden();
+  // Unfolded, back in place on the Home v2 screen, with its controls row and the hide button again.
+  await expect(home.getByTestId("composer")).toBeVisible();
+  await expect(home.getByTestId("composer-controls").getByTestId("composer-project")).toBeVisible();
+  await expect(hide).toBeVisible();
 });
 
 test("voice-command-send-undo", async () => {
