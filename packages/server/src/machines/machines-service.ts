@@ -251,7 +251,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         const control = cloud.get(d.hostId);
         return {
           id: d.hostId,
-          kind: direct === undefined ? "mac" : direct.kind,
+          // The route names its kind (`?kind=`); one the control plane lists is a cloud host whatever its route says.
+          kind: control !== undefined ? "cloud" : direct === undefined ? "mac" : direct.kind,
           name: d.name,
           state: control !== undefined && control.state !== "running" ? "asleep" : "unknown",
           route: null,
