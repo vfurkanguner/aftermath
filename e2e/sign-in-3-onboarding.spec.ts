@@ -403,10 +403,44 @@ test("onboarding-sign-in-fake-worker", async () => {
 
   // Sign in: optional ("Skip for now"), and through the Worker in the browser.
   await expect(page.getByTestId("onboarding-skip")).toHaveText("Skip for now");
-  await expect(page.getByTestId("onboarding-sign-in-state")).toHaveAttribute("data-signed-in", "false");
+  // The sign-in screens: Apple, Google and an email link (the fake Worker lists no ways in: all show).
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start", { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-apple")).toHaveText("Continue with Apple");
+  await expect(page.getByTestId("sign-in-google")).toHaveText("Continue with Google");
+  await expect(page.getByTestId("sign-in-email")).toHaveText("Continue with email");
   await shot(page, "sign-in-step");
+
+  // Email: the address (checked here first), then "Check your email" for it; back out again.
+  await expect(page.getByTestId("sign-in-skip-note")).toBeVisible();
+  await page.getByTestId("sign-in-email-input").fill("not-an-address");
+  await page.getByTestId("sign-in-email").click();
+  await expect(page.getByTestId("sign-in-email-input")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByTestId("sign-in-email-invalid")).toBeVisible();
+  await shot(page, "sign-in-email-invalid");
+  const beforeEmail = (await capturedUrls(a)).length;
+  await page.getByTestId("sign-in-email-input").fill("ada@example.com");
+  await page.getByTestId("sign-in-email").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "check", { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-check-email")).toHaveText("ada@example.com");
+  await expect(page.getByTestId("sign-in-check-waiting")).toHaveText("Waiting for the link", { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-resend")).toBeDisabled();
+  await expect(page.getByTestId("sign-in-resend")).toHaveText(/^Resend in \d:\d\d$/);
+  await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(beforeEmail);
+  await shot(page, "sign-in-check-email");
+  await page.getByTestId("sign-in-other-email").click();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
+  // Back on start: the link's attempt is cancelled (nothing waits), the address is kept to edit.
+  await expect(page.getByTestId("sign-in-email-input")).toHaveValue("ada@example.com");
+  await expect(page.getByTestId("onboarding-sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("sign-in-google")).toBeEnabled();
+  // The cancelled link's sign-in, opened late, signs no one in.
+  const lateLink = await browser.follow((await capturedUrls(a)).at(-1)!);
+  await expect(lateLink.getByTestId("auth-result")).toHaveText("This sign-in didn't finish", { timeout: UI_MS });
+  await lateLink.close();
+  await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start");
+
   const before = (await capturedUrls(a)).length;
-  await page.getByTestId("onboarding-sign-in").click();
+  await page.getByTestId("sign-in-google").click();
   await expect.poll(() => capturedUrls(a).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   await expect(page.getByTestId("onboarding-sign-in-pending")).toBeVisible({ timeout: UI_MS });
   issuer.setNextLogin("owner");
@@ -421,6 +455,10 @@ test("onboarding-sign-in-fake-worker", async () => {
   await expect(signedInRow).toContainText("Signed in");
   await expect(signedInRow).toContainText(owner.email);
   expect(issuer.requests().some((p) => p === "/auth" || p === "/authorize"), "the browser went to the Worker").toBe(true);
+  // Continue with Google told the Worker which way in (its provider hint), and no address.
+  const authorize = issuer.authorizeQueries().at(-1);
+  expect(authorize?.get("provider"), "the Worker got the Google hint").toBe("google");
+  expect(authorize?.has("login_hint"), "no email hint on a Google sign-in").toBe(false);
   await shot(page, "sign-in-step-signed-in");
 
   // Workspace, signed in: the email's domain is checked; no host knows organizations yet, so no

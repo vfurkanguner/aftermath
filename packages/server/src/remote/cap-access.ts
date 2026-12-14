@@ -74,6 +74,8 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
         // A route mounted without a caller is a wiring defect: fail closed.
         if (Option.isNone(who)) return false;
         if (who.value._tag === "Local") return true;
+        // Cloud 4c: a guest reaches no capability route (files, devices, reports).
+        if (who.value._tag === "Guest") return false;
         const remote = who.value.remote;
         if (remote.isOwner) return true;
         if (cap === null) return false;
@@ -84,7 +86,7 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
     const hold: CapAccessShape["hold"] = (cap, onRemoved) =>
       Effect.gen(function* () {
         const who = yield* caller;
-        if (Option.isNone(who) || who.value._tag === "Local") return NOTHING;
+        if (Option.isNone(who) || who.value._tag !== "Remote") return NOTHING;
         const remote = who.value.remote;
         const project = !remote.isOwner && cap !== null && cap.kind === "project" ? cap.projectId : APP_SCOPE;
         const scope = yield* Scope.make();
@@ -106,7 +108,7 @@ export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
     const seesChat: CapAccessShape["seesChat"] = (chatKey) =>
       Effect.gen(function* () {
         const who = yield* caller;
-        if (Option.isNone(who)) return false;
+        if (Option.isNone(who) || who.value._tag === "Guest") return false;
         if (who.value._tag === "Local" || who.value.remote.isOwner) return true;
         const projectId = yield* withSql(projectOfThread(chatKey));
         return projectId !== undefined && (yield* registry.isGranted(who.value.remote.accountId, false, projectId));

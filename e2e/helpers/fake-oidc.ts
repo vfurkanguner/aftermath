@@ -86,6 +86,8 @@ export type FakeIssuer = {
   macs(): FakeMac[];
   /** Every request this issuer got (path only), for the "no network when off" check. */
   requests(): string[];
+  /** The query of every authorize request (`/auth`, `/authorize`), in order: the app's hints (`provider`, `login_hint`). */
+  authorizeQueries(): URLSearchParams[];
   /** Cloud 3: sets (or adds) one of `account`'s cloud hosts as the control plane reports it. */
   setCloudHost(account: FakeAccountName, host: FakeCloudHost): void;
   /** The cloud hosts now (the app's Create and Remove included). */
@@ -121,6 +123,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   const lookups: string[] = [];
   let made = 0;
   const seen: string[] = [];
+  const authorizeQueries: URLSearchParams[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
 
   const provider = new Provider(issuer, {
@@ -299,6 +302,8 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
 
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     seen.push((req.url ?? "").split("?")[0] ?? "");
+    const [reqPath = "", query = ""] = (req.url ?? "").split("?");
+    if (reqPath === "/auth" || reqPath === "/authorize") authorizeQueries.push(new URLSearchParams(query));
     const path = (req.url ?? "").split("?")[0] ?? "";
     if (path.startsWith(CLOUD_PREFIX)) {
       controlPlane(req, res, path).catch(() => {
@@ -350,6 +355,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     revoked: () => [...revoked],
     macs: () => [...macs.values()],
     requests: () => [...seen],
+    authorizeQueries: () => [...authorizeQueries],
     setCloudHost: (account, host) => {
       cloud.set(host.hostId, { ...host, sub: FAKE_ACCOUNTS[account].sub });
     },

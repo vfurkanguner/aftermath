@@ -140,6 +140,9 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2: a full-screen moment's headline (sign-in). */
+  --font-size-ui-display: 26px;
+  --line-height-ui-display: 32px;
 
   /*
    * The categorical palette (UI 8): eight hues for things that are told apart by colour, not
@@ -232,6 +235,11 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The Google "G" (Continue with Google): its own four colours, the same on every theme. */
+  --brand-google-blue: #4285f4;
+  --brand-google-green: #34a853;
+  --brand-google-yellow: #fbbc05;
+  --brand-google-red: #ea4335;
   /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
   --workspace-tile-from: #3b3e45;
   --workspace-tile-to: #141518;
@@ -570,6 +578,8 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-display: var(--font-size-ui-display);
+  --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
   --color-status-info-bg: var(--status-info-bg);
   --color-status-info-border: var(--status-info-border);
@@ -611,6 +621,10 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-brand-google-blue: var(--brand-google-blue);
+  --color-brand-google-green: var(--brand-google-green);
+  --color-brand-google-yellow: var(--brand-google-yellow);
+  --color-brand-google-red: var(--brand-google-red);
   --color-workspace-tile-from: var(--workspace-tile-from);
   --color-workspace-tile-to: var(--workspace-tile-to);
   --color-workspace-tile-fg: var(--workspace-tile-fg);
