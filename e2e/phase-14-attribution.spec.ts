@@ -477,6 +477,40 @@ test("cloud4b-presence-and-by-label", async () => {
   evidence(t, { card: made.id, actor: ayse, viewers: last });
 });
 
+// Cloud 4b follow-up (review finding fbaecb1ab): an ungrant ends a person's presence in that project
+// at once. C (Ayşe) looks at an alpha card and stays connected, sending no new report; the owner
+// takes alpha away. How this can fail: presence is narrowed only when C reports again, so A keeps
+// showing Ayşe on the card until her layout changes or she disconnects.
+test("cloud4b-presence-ends-on-ungrant", async () => {
+  test.setTimeout(RIG_MS + TEST_MS);
+  const t = "cloud4b-presence-ends-on-ungrant";
+  const r = await rig();
+  const ayse = actorOf(r, r.cDevice);
+  const c = await connect(r, r.cDevice);
+  const title = "cloud4b ungrant presence card";
+  const made = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title }), "CreateCard");
+
+  await openBoardViaKey(r.a.page, r.alpha);
+  const viewedCard = card(r.a.page, title);
+  ok(await c.call("ReportPresence", { visibleThreadIds: [], visibleCardIds: [made.id], visibleBoardProjectIds: [r.alpha] }), "ReportPresence");
+  await expect(viewedCard.getByTestId("card-viewers")).toHaveAttribute("data-viewers", new RegExp(`account:${ayse.accountId}`), { timeout: UI_MS });
+  await expect(viewedCard.getByTestId("card-viewers")).toHaveAttribute("aria-label", new RegExp(ayse.name), { timeout: UI_MS });
+  await screenshot(r.a.page, t, "a-board-ayse-viewing");
+
+  try {
+    // The owner ungrants alpha; C's connection stays open and sends nothing.
+    ok(await rawRpc(r.a.page, "SetGrants", { accountId: ayse.accountId, projectIds: [] }), "SetGrants ungrant");
+    await expect(viewedCard.getByTestId("card-viewers")).toHaveCount(0, { timeout: UI_MS });
+    // The card itself stays (only Ayşe's presence on it went).
+    await expect(viewedCard).toBeVisible();
+    await screenshot(r.a.page, t, "a-board-ayse-gone-after-ungrant");
+    evidence(t, { card: made.id, actor: ayse, afterUngrant: { cardViewers: 0, connectionOpen: true } });
+  } finally {
+    // Restore the rig's grant for the other tests of this worker.
+    ok(await rawRpc(r.a.page, "SetGrants", { accountId: ayse.accountId, projectIds: [r.alpha] }), "SetGrants restore");
+  }
+});
+
 test("attribution-terminal", async () => {
   // Asserted through data only: no terminal UI shows the actor (the brief lists none).
   test.setTimeout(RIG_MS + TEST_MS);

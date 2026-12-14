@@ -60,7 +60,7 @@ import {
   type UserInput,
 } from "./protocol.js";
 import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
-import { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner } from "./mcp-proxy.js";
+import { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
 import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
 
 export * from "./map.js";
@@ -68,7 +68,7 @@ export * from "./protocol.js";
 export { RpcClient, RpcError, type Transport } from "./rpc.js";
 // The loopback MCP bridge and Aftermath's proxied servers, shared with the ACP client.
 export { type BridgeGate, startToolBridge, type ToolBridge } from "./tool-bridge.js";
-export { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner } from "./mcp-proxy.js";
+export { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
 
 export const CODEX_HOME_ENV = "CODEX_HOME";
 /**
@@ -195,6 +195,14 @@ export const USAGE_CHILD_PREFIX = "codex-usage:";
 export const PLAN_USAGE_TIMEOUT_MS = 30_000;
 export const CODEX_MCP_UNREADABLE_MESSAGE =
   "Codex's MCP servers could not be read, so they could not be turned off for this turn. The turn was not started.";
+/**
+ * An owner chat's note: the account's own Codex MCP servers (its config.toml) stay on, and Codex
+ * calls them without asking, whatever the chat's permission mode. Aftermath's own servers are gated.
+ */
+export const ungatedOwnServersNotice = (servers: ReadonlyArray<string>): string =>
+  `Codex's own MCP servers from its config.toml (${servers.join(", ")}) run without Aftermath asking, whatever this chat's permission mode. Turn them off there (enabled = false) to keep every call behind approval.`;
+export const CODEX_OWN_MCP_UNKNOWN_NOTICE =
+  "Codex's own MCP servers could not be read. Any in its config.toml run without Aftermath asking, whatever this chat's permission mode.";
 /** The backstop's failure: Codex called an MCP server the approval gate never sees. */
 export const ungatedMcpMessage = (server: string): string =>
   `Codex called the MCP server "${server}", which is not one of Aftermath's for this turn; the turn was stopped.`;
@@ -263,6 +271,8 @@ interface Session {
   readonly disabledServers: ReadonlyArray<string>;
   /** A restricted session (card, remote non-owner): any other MCP server's call fails the turn. */
   readonly restricted: boolean;
+  /** An owner session's note that the account's own Codex MCP servers run unasked; null once shown. */
+  ownServersNotice: string | null;
 }
 
 interface ActiveTurn {
@@ -410,6 +420,10 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const sessions = new Map<string, Session>();
   const spawnServer = opts.spawnServer ?? defaultSpawn;
   const baseEnv = opts.baseEnv ?? process.env;
+  const upstreamChildren = (threadId: string): UpstreamChildHooks => ({
+    onSpawned: (pid) => opts.onChildSpawned?.(pid, threadId),
+    onExited: (pid) => opts.onChildExited?.(pid),
+  });
 
   const connect = async (cwd: string, env: Record<string, string>, threadId: string | null) => {
     const child = spawnServer({ cwd, env });
@@ -577,23 +591,37 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         const { upstreams } = aftermathUpstreams(
           { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
           { env: codexEnv(ctx, baseEnv), cwd: ctx.cwd },
-          { ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }), ...(opts.mcpFetch === undefined ? {} : { fetcher: opts.mcpFetch }) },
+          {
+            ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }),
+            ...(opts.mcpFetch === undefined ? {} : { fetcher: opts.mcpFetch }),
+            // Their processes are the thread's children too: swept with it, at boot or a failed card.
+            children: upstreamChildren(ctx.threadId),
+          },
         );
         const bridgedNames = new Set([...(ctx.turnToolServers ?? []).map((t) => t.name), ...upstreams.map((u) => u.name)]);
         // A turn no owner watches: the account's own Codex servers are read (names only, from
         // Codex's own config/read: nothing started, no file read here) and turned off. A read that
         // fails refuses the turn rather than leave them on.
         let disabledServers: ReadonlyArray<string> = [];
-        if (restricted) {
-          try {
-            const read = await client.request<{ config?: { mcp_servers?: unknown } }>("config/read", { cwd: ctx.cwd });
-            const servers = read?.config?.mcp_servers;
-            disabledServers = isRecord(servers) ? Object.keys(servers).filter((name) => !bridgedNames.has(name)) : [];
-          } catch {
+        // An owner chat keeps them, but their calls never reach the gate (Codex asks for none): the
+        // owner is told so in the chat, once per session, so an ask mode is not read as covering them.
+        let ownServersNotice: string | null = null;
+        try {
+          const read = await client.request<{ config?: { mcp_servers?: unknown } }>("config/read", { cwd: ctx.cwd });
+          const servers = read?.config?.mcp_servers;
+          const own = isRecord(servers) ? Object.keys(servers).filter((name) => !bridgedNames.has(name)) : [];
+          if (restricted) disabledServers = own;
+          else {
+            const enabled = own.filter((name) => !(isRecord(servers) && isRecord(servers[name]) && servers[name]["enabled"] === false));
+            if (enabled.length > 0) ownServersNotice = ungatedOwnServersNotice(enabled);
+          }
+        } catch {
+          if (restricted) {
             client.close();
             for (const upstream of upstreams) upstream.close();
             throw new AgentError({ message: CODEX_MCP_UNREADABLE_MESSAGE, reason: "sandbox-unavailable" });
           }
+          ownServersNotice = CODEX_OWN_MCP_UNKNOWN_NOTICE;
         }
         // Every call runs the running turn's tool, after that turn's gate allowed it.
         let holder: Session | undefined;
@@ -618,6 +646,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           bridgedNames,
           disabledServers,
           restricted,
+          ownServersNotice,
         };
         holder = session;
         sessions.set(ctx.threadId, session);
@@ -669,6 +698,10 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       }
       const codexThreadId = s.codexThreadId;
       feed.push({ type: "session", sessionId: codexThreadId });
+      if (s.ownServersNotice !== null) {
+        feed.push({ type: "notice", text: s.ownServersNotice });
+        s.ownServersNotice = null;
+      }
       const mapper = new TurnMapper(codexThreadId, ctx.model);
       const turn: ActiveTurn = {
         ctx,

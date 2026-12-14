@@ -1,5 +1,7 @@
-import { OWNER_VIEWER, PRESENCE_THREADS_MAX, type ProjectViewers, type Viewer, viewerKey } from "@aftermath/contracts";
-import { Context, Effect, Layer, PubSub, Stream } from "effect";
+import { type GrantChange, OWNER_VIEWER, PRESENCE_THREADS_MAX, type ProjectViewers, type Viewer, viewerKey } from "@aftermath/contracts";
+import { Cause, Context, Effect, Layer, PubSub, Stream } from "effect";
+import type { SqlClient } from "effect/sql";
+import { projectsOfCards, projectsOfThreads } from "../db/remote-grants.js";
 
 /*
  * Which thread panels are visible, per RPC connection (`ReportPresence`). A connection's report
@@ -46,8 +48,20 @@ export interface PresenceShape {
    * made while a listener reads the first state is never lost.
    */
   readonly ticks: Stream.Stream<void>;
+  /**
+   * Cloud 4b: narrows every held report of the paired account `accountId` (never the owner's) to the
+   * ids `keep` accepts, as if that person had reported again; an entry left empty is freed.
+   */
+  readonly narrowAccount: (accountId: string, keep: PresenceKeep) => Effect.Effect<void>;
   /** Diagnostics: connections holding a report. */
   readonly stats: () => { readonly connections: number };
+}
+
+/** Which held ids stay (`narrowAccount`). */
+export interface PresenceKeep {
+  readonly thread: (threadId: string) => boolean;
+  readonly card: (cardId: string) => boolean;
+  readonly board: (projectId: string) => boolean;
 }
 
 export class Presence extends Context.Service<Presence, PresenceShape>()("aftermath/Presence") {}
@@ -100,6 +114,25 @@ export const presenceLayer = Layer.effect(
     const drop: PresenceShape["drop"] = (connectionId) =>
       Effect.suspend(() => (byConnection.delete(connectionId) ? changed : Effect.void));
 
+    const narrowAccount: PresenceShape["narrowAccount"] = (accountId, keep) =>
+      Effect.suspend(() => {
+        let any = false;
+        for (const [connectionId, e] of byConnection) {
+          if (e.viewer.isOwner || e.viewer.accountId !== accountId) continue;
+          const next: PresenceEntry = {
+            viewer: e.viewer,
+            threadIds: new Set([...e.threadIds].filter(keep.thread)),
+            cardIds: new Set([...e.cardIds].filter(keep.card)),
+            boardProjectIds: new Set([...e.boardProjectIds].filter(keep.board)),
+          };
+          if (sameEntry(e, next)) continue;
+          any = true;
+          if (next.threadIds.size === 0 && next.cardIds.size === 0 && next.boardProjectIds.size === 0) byConnection.delete(connectionId);
+          else byConnection.set(connectionId, next);
+        }
+        return any ? changed : Effect.void;
+      });
+
     const isVisible: PresenceShape["isVisible"] = (threadId) => {
       for (const e of byConnection.values()) if (e.threadIds.has(threadId)) return true;
       return false;
@@ -109,6 +142,7 @@ export const presenceLayer = Layer.effect(
       report,
       drop,
       isVisible,
+      narrowAccount,
       snapshot: () => [...byConnection.values()],
       changes: Stream.fromPubSub(changesHub),
       ticks: Stream.unwrap(
@@ -171,6 +205,45 @@ export const viewersOf = (
     cards: [...cards.keys()].sort(byId).map((cardId) => ({ cardId, viewers: sortedViewers(cards.get(cardId)!) })),
   };
 };
+
+/**
+ * Cloud 4b (review follow-up): a grant taken away narrows the person's held presence at once. The
+ * access filter narrows a report only when it is sent, and a person whose layout does not change
+ * sends none, so without this an ungranted project's board, cards and chats would keep showing
+ * them as a viewer until their next report. Ids whose project is unknown (deleted rows, or a report
+ * that raced this read) stay: `viewersOf` never counts an unknown id, and the access filter already
+ * narrowed every report against the grants it saw.
+ */
+export const followUngrants = (
+  presence: PresenceShape,
+  changes: Stream.Stream<{ readonly accountId: string; readonly change: GrantChange }>,
+  grantsOf: (accountId: string) => Effect.Effect<ReadonlySet<string>>,
+): Effect.Effect<void, never, SqlClient.SqlClient> =>
+  changes.pipe(
+    Stream.filter(({ change }) => change.removed.length > 0),
+    Stream.runForEach(({ accountId }) =>
+      Effect.gen(function* () {
+        const mine = presence.snapshot().filter((e) => !e.viewer.isOwner && e.viewer.accountId === accountId);
+        if (mine.length === 0) return;
+        const granted = yield* grantsOf(accountId);
+        const threadProject = yield* projectsOfThreads([...new Set(mine.flatMap((e) => [...e.threadIds]))]);
+        const cardProject = yield* projectsOfCards([...new Set(mine.flatMap((e) => [...e.cardIds]))]);
+        const inGranted = (projects: ReadonlyMap<string, string>) => (id: string) => {
+          const p = projects.get(id);
+          return p === undefined || granted.has(p);
+        };
+        yield* presence.narrowAccount(accountId, {
+          thread: inGranted(threadProject),
+          card: inGranted(cardProject),
+          board: (projectId) => granted.has(projectId),
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.sync(() => console.error("[presence] narrowing after an ungrant failed", Cause.pretty(cause))),
+        ),
+      ),
+    ),
+  );
 
 /** Structural equality of two `ProjectViewers` (the stream re-sends only a change). */
 export const sameViewers = (a: ProjectViewers, b: ProjectViewers): boolean => JSON.stringify(a) === JSON.stringify(b);

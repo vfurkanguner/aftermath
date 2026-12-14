@@ -92,6 +92,14 @@ const HangStep = Schema.Struct({
   type: Schema.Literal("hang"),
 });
 /**
+ * An adapter's `notice` (a note the owner must see in the chat), as the Codex adapter sends when
+ * the account's own Codex MCP servers run without the gate asking.
+ */
+const NoticeStep = Schema.Struct({
+  type: Schema.Literal("notice"),
+  text: Schema.String,
+});
+/**
  * Phase 13: starts the turn's own MCP server `server` (`TurnContext.turnMcpServers`) the way the
  * agent CLI does (stdio, the turn's cwd, the server's env without `AFTERMATH_*` plus the server's
  * `env`), runs the MCP handshake, lists its tools and calls `call` (no arguments) when given,
@@ -189,6 +197,7 @@ export const Step = Schema.Union([
   FailStep,
   CrashStep,
   HangStep,
+  NoticeStep,
   McpProbeStep,
   McpAppStep,
   BashEnvStep,

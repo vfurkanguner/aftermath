@@ -99,6 +99,41 @@ test("codex-chat-runs-on-codex", async () => {
   evidence("codex-chat-runs-on-codex", { threadId: thread.id, account: thread.accountId, agent: "codex" });
 });
 
+// Follow-up (review finding fcc93608a): an owner Codex chat whose account keeps its own Codex MCP
+// servers on is told, in the chat, that their calls run without Aftermath asking. The adapter's
+// `notice` (scripted here as the Codex adapter sends it) must be stored with the turn and shown in
+// its place, beside the agent's reply. How this can fail: an adapter `notice` is dropped by the
+// server (only server notices stored), stored outside the turn, or not rendered in the chat.
+test("codex-chat-shows-own-mcp-servers-notice", async () => {
+  test.setTimeout(TURN_MS * 3);
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+  const thread = await rpcValue<{ id: string }>(e.page, "CreateThread", {
+    projectId: e.projectId,
+    agent: "codex",
+    model: "default",
+    permissionMode: "ask",
+    title: "codex own mcp",
+  });
+  const turn = await sendRpc(e.page, thread.id, "codex-own-mcp-notice");
+  const end = await waitTurnEnd(e.dataDir, thread.id, turn, TURN_MS);
+  expect(end.type).toBe("turn-completed");
+
+  const notices = storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "notice");
+  expect(notices).toHaveLength(1);
+  expect(String((notices[0]?.body as { text?: unknown }).text)).toContain("run without Aftermath asking");
+
+  await e.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).click();
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`);
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  const notice = panel.getByTestId("turn-notice");
+  await expect(notice).toHaveCount(1, { timeout: UI_MS });
+  await expect(notice).toContainText("Codex's own MCP servers from its config.toml (github) run without Aftermath asking");
+  await expect(panel).toContainText("Done with the Codex MCP servers on.");
+  await screenshot(e.page, "codex-chat-shows-own-mcp-servers-notice", "chat");
+  evidence("codex-chat-shows-own-mcp-servers-notice", { threadId: thread.id, notices: notices.length });
+});
+
 test("codex-card-runs-on-codex", async () => {
   test.setTimeout(TURN_MS * 4);
   const e = await setup();
