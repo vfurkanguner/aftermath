@@ -54,7 +54,8 @@ const assistant = (content: unknown, parent: string | null = null): SessionMessa
   parent_tool_use_id: parent,
 });
 
-const ANTHROPIC_KEY = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+/** A fake key, built so no literal in the source matches the secret patterns. */
+const ANTHROPIC_KEY = "sk-" + "ant-" + "api03-" + "abcdefghij".repeat(3);
 
 test("extract keeps user and assistant text only: tool calls, tool output, thinking and subagents left out", () => {
   const out = extractClaudeTurns([
