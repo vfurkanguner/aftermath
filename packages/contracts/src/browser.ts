@@ -93,6 +93,12 @@ export const clampBrowserTabCap = (n: unknown): number =>
     ? Math.min(BROWSER_TAB_CAP_MAX, Math.max(BROWSER_TAB_CAP_MIN, Math.round(n)))
     : BROWSER_TAB_CAP_DEFAULT;
 
+/** The ask-once dialog "Use your Chrome sign-ins here?": not yet shown, Not now, Don't ask again, or Import. */
+export const ChromeImportPrompt = Schema.Literals(["unasked", "not-now", "never", "accepted"]);
+export type ChromeImportPrompt = typeof ChromeImportPrompt.Type;
+/** The most projects the Chrome import names one by one. */
+export const CHROME_IMPORT_PROJECTS_MAX = 500;
+
 /**
  * "Let Claude use the browser" (default on) and the agent's optional origin allowlist (Settings ›
  * Browser › Advanced). An empty list allows every http(s) URL (decision 2026-12-06, as Cursor).
@@ -102,9 +108,27 @@ export const BrowserPrefs = Schema.Struct({
   agentAllowlist: Schema.Array(Schema.String).check(Schema.isMaxLength(BROWSER_ALLOWLIST_MAX)),
   /** The most browser tabs one chat holds (stored before it existed: the default). */
   tabCap: Schema.Number.pipe(Schema.withDecodingDefaultKey(Effect.succeed(BROWSER_TAB_CAP_DEFAULT))),
+  /**
+   * Chrome session import (card 2026-12-14; Settings › Browser › Browser sessions): the feature's
+   * switch (a team may lock it off). Off: the imported cookies are removed and nothing asks.
+   */
+  chromeImport: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+  /** The ask-once dialog's answer: once it is not `unasked`, nothing asks again by itself. */
+  chromeImportPrompt: ChromeImportPrompt.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ChromeImportPrompt>("unasked"))),
+  /** The projects whose browser gets the imported sessions; `null`: every project. */
+  chromeImportProjects: Schema.NullOr(Schema.Array(Schema.String).check(Schema.isMaxLength(CHROME_IMPORT_PROJECTS_MAX))).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed<ReadonlyArray<string> | null>(null)),
+  ),
 });
 export type BrowserPrefs = typeof BrowserPrefs.Type;
-export const BROWSER_DEFAULTS: BrowserPrefs = { claudeUsesBrowser: true, agentAllowlist: [], tabCap: BROWSER_TAB_CAP_DEFAULT };
+export const BROWSER_DEFAULTS: BrowserPrefs = {
+  claudeUsesBrowser: true,
+  agentAllowlist: [],
+  tabCap: BROWSER_TAB_CAP_DEFAULT,
+  chromeImport: true,
+  chromeImportPrompt: "unasked",
+  chromeImportProjects: null,
+};
 
 const WEB_PROTOCOLS = new Set(["http:", "https:"]);
 /** A host label run: letters, digits and hyphens, dot-separated (an IPv4 address included). */

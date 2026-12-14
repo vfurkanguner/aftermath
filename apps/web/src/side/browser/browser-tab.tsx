@@ -6,6 +6,8 @@ import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
 import { bridge, refreshBrowserState, useBrowserState } from "./browser-store";
+import { CHROME_IMPORT_COPY, maybeAskChromeImport, useChromeImportStatus } from "./chrome-import-store";
+import { BrandLogo } from "@/components/brand-logo";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -78,6 +80,11 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const [refused, setRefused] = useState(false);
 
   useEffect(() => refreshBrowserState(chat.key, tab.id), [chat.key, tab.id]);
+  // Chrome session import: the first browser pane asks once (never again once answered).
+  useEffect(() => {
+    if (b !== undefined) maybeAskChromeImport();
+  }, [b]);
+  const signedIn = useChromeImportStatus().projects.includes(chat.projectId);
   // The field follows the page unless the owner is typing in it.
   useEffect(() => {
     if (!editing) setAddress(hasPage(state?.url) ? (state?.url ?? "") : "");
@@ -207,6 +214,17 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           }}
           className="h-6 min-w-0 flex-1 rounded-md border border-border bg-surface px-2 text-xs text-text outline-none placeholder:text-text-muted focus-visible:ring-1 focus-visible:ring-ring"
         />
+        {signedIn ? (
+          <span
+            data-testid="browser-chrome-marker"
+            title={CHROME_IMPORT_COPY.markerTitle}
+            aria-label={CHROME_IMPORT_COPY.marker}
+            role="img"
+            className="inline-flex size-6 shrink-0 items-center justify-center"
+          >
+            <BrandLogo id="chrome" size="sm" />
+          </span>
+        ) : null}
         <Button
           type="button"
           data-testid="browser-devtools"

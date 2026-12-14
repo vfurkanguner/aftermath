@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { RowNote } from "./row-note";
 import { ManagedLabel, useLocked } from "./managed";
+import { BrowserSessionsSection } from "./browser-sessions-section";
 
 /** Spec copy (2026-12-07 §1). */
 const LABEL = "Let Claude use the browser";
@@ -114,6 +115,7 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
           </RowNote>
         )}
       </Section>
+      <BrowserSessionsSection browser={browser} />
       <Section title="Advanced">
         <details data-testid="browser-advanced" className="group">
           <summary className="flex min-h-12 cursor-pointer items-center px-4 py-2.5 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">

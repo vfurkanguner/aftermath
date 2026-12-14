@@ -79,6 +79,8 @@
    * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
    */
   --signal: var(--tint);
+  /* The signal's light chip: the update count (status bar) and the self-update tile (rail). */
+  --signal-wash: color-mix(in srgb, var(--signal) 16%, transparent);
   /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
   --selected-row: linear-gradient(
     90deg,
@@ -583,6 +585,7 @@
   --color-tint: var(--tint);
   --color-tint-foreground: var(--tint-foreground);
   --color-tint-fill: var(--tint-fill);
+  --color-signal-wash: var(--signal-wash);
   --color-control: var(--control);
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);

@@ -205,3 +205,68 @@ export type BrowserEvent =
   | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
   /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
   | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };
+
+/*
+ * Chrome session import (card 2026-12-14): Settings › Browser › Browser sessions and the ask-once
+ * dialog. Renderer → main invokes, app page only. Cookie values and the Chrome key never cross IPC:
+ * the renderer sees profile names, site names with counts, and the import's status.
+ */
+
+/** Invoke: no payload → `ChromeImportStatus`. */
+export const CHROME_IMPORT_STATUS_CHANNEL = "aftermath:chrome-import-status";
+/** Invoke: no payload → `ChromeProfilesResult` (Chrome's `Local State` profiles). */
+export const CHROME_IMPORT_PROFILES_CHANNEL = "aftermath:chrome-import-profiles";
+/** Invoke: `{ profileDir }` → `ChromeSitesResult` (sites with cookie counts; no Keychain). */
+export const CHROME_IMPORT_SITES_CHANNEL = "aftermath:chrome-import-sites";
+/** Invoke: `{ profileDir, profileName, sites (null: all), projectIds }` → `ChromeImportResult` (the Keychain asks). */
+export const CHROME_IMPORT_RUN_CHANNEL = "aftermath:chrome-import-run";
+/** Invoke: no payload → `ChromeImportStatus` after the imported cookies are removed everywhere. */
+export const CHROME_IMPORT_REMOVE_CHANNEL = "aftermath:chrome-import-remove";
+
+export type ChromeImportFailure =
+  | "no-chrome"
+  | "no-profile"
+  | "locked"
+  | "no-cookies"
+  | "bad-db"
+  | "no-key"
+  | "keychain-denied"
+  | "failed";
+
+export interface ChromeImportStatus {
+  readonly lastImport: {
+    /** Unix ms. */
+    readonly at: number;
+    readonly profileDir: string;
+    readonly profileName: string;
+    /** `null`: every site. */
+    readonly sites: readonly string[] | null;
+    readonly cookies: number;
+  } | null;
+  /** The projects whose browser holds the imported cookies. */
+  readonly projects: readonly string[];
+}
+
+export interface ChromeProfileView {
+  readonly dir: string;
+  readonly name: string;
+  readonly email: string | null;
+  readonly avatar: string | null;
+}
+
+export type ChromeProfilesResult =
+  | { readonly ok: true; readonly profiles: readonly ChromeProfileView[] }
+  | { readonly ok: false; readonly reason: ChromeImportFailure };
+
+export type ChromeSitesResult =
+  | { readonly ok: true; readonly sites: readonly { readonly site: string; readonly cookies: number }[] }
+  | { readonly ok: false; readonly reason: ChromeImportFailure };
+
+export type ChromeImportResult =
+  | {
+      readonly ok: true;
+      readonly status: ChromeImportStatus;
+      readonly imported: number;
+      readonly skipped: { readonly partitioned: number; readonly expired: number; readonly unreadable: number; readonly refused: number };
+    }
+  | { readonly ok: false; readonly reason: ChromeImportFailure };
