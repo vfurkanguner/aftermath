@@ -386,7 +386,7 @@ export function CommentsSection({ post, agent, comments, ownerName, viewerName, 
         ) : null}
         <div className="flex items-start gap-3">
           <Avatar name={viewerName} size="md" className="size-7" />
-          <div className="relative flex min-w-0 flex-1 flex-col gap-2 rounded-xl bg-bg px-3 py-2.5 ring-1 ring-border ring-inset focus-within:ring-ring">
+          <div className="relative flex min-w-0 flex-1 flex-col gap-2 rounded-card bg-bg px-3 py-2.5 ring-1 ring-border ring-inset focus-within:ring-ring">
             {menuOpen && mention !== null ? (
               <MentionMenu id={menuId} items={matches} active={mention.active} onChoose={choose} onHover={(i) => setMention({ ...mention, active: i })} />
             ) : null}
