@@ -191,7 +191,11 @@ test("antigravity-account-signs-in-three-ways", async () => {
   await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
   await expect(signIn).toContainText("never reads agy's credentials");
   // agy's own rules apply before Aftermath's approvals: cards and reviews need the sandbox.
-  await expect(signIn.getByTestId(`account-agy-rules-${ACCOUNT}`)).toContainText("only with the sandbox on");
+  await expect(signIn.getByTestId(`account-agy-rules-${ACCOUNT}`)).toHaveText(
+    "Antigravity applies its own permission rules and MCP servers (~/.gemini/config) before Aftermath's approvals, so it runs cards and reviews only with the sandbox on.",
+  );
+  // Only an Antigravity account says so: Claude's and Codex's go through the gate whole.
+  await expect(settings.locator('[data-testid^="account-agy-rules-"]')).toHaveCount(1);
 
   // A Gemini API key: write-only.
   await signIn.getByTestId(`account-agy-method-${ACCOUNT}-gemini-api-key`).click();
