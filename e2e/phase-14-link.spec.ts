@@ -970,7 +970,6 @@ const RSS_GROWTH_MAX_BYTES = 64 * 1024 * 1024;
 const LARGE_READ_MS = 8_000;
 const READ_THROTTLE_MS = 50;
 const RSS_SAMPLE_MS = 200;
-const TAP_POLL_MS = 50;
 const SKEW_WATCH_MS = 12_000;
 const SPOOF_WATCH_MS = 8_000;
 /** The scripted run that streams for ~30 s (`e2e/fixtures/agent/stream-freeze.json`) and its last words. */
@@ -1131,8 +1130,6 @@ const rssBytes = (pid: number): number => Number(execFileSync("/bin/ps", ["-o", 
 
 /** The `Aftermath-Ts` a captured request head carries. */
 const capturedTs = (head: Buffer): number => Number(/\r\naftermath-ts: *(\d+)/i.exec(head.toString("latin1"))?.[1] ?? Number.NaN);
-
-const hellosOnTap = (tap: string): number => tapRequestHeads(tap).filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`)).length;
 
 /**
  * A thread's events through B's proxy, as the renderer reads them: `SubscribeThread` from the last
@@ -1450,15 +1447,16 @@ test("remote-clock-skew", async () => {
   await expect(remote.getByTestId("link-overlay")).toContainText(COPY_CLOCK(r.host.hostName), { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "clock-skew");
   await screenshot(remote, t, "b-clock-skew");
-  // Every `/hello` A sees, timed as it shows on the tap.
-  const arrivals: number[] = [];
-  while (Date.now() - clickedAt < SKEW_WATCH_MS) {
-    const n = hellosOnTap(r.tap);
-    while (arrivals.length < n) arrivals.push(Date.now());
-    await sleep(TAP_POLL_MS);
-  }
+  // Every `/hello` A saw in the watch window, timed as A's tap stamped it when it crossed: polling the
+  // tap stamped each hello when this test first read it, so the hellos sent while the overlay and the
+  // screenshot were awaited all got one time (gaps of 0 ms).
+  await sleep(clickedAt + SKEW_WATCH_MS - Date.now());
+  const arrivals = tapRequestHeads(r.tap)
+    .filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`) && h.at >= clickedAt && h.at < clickedAt + SKEW_WATCH_MS)
+    .map((h) => h.at);
+  expect(arrivals.length, "hellos in the watch window").toBeGreaterThan(1);
   const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i]!);
-  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! * (1 - BACKOFF_JITTER) - 2 * TAP_POLL_MS));
+  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! * (1 - BACKOFF_JITTER)));
   // Nothing signed ever left B: the proof's `Date` stopped it.
   expect(tapRequestHeads(r.tap).filter((h) => h.signed)).toEqual([]);
   // The clocks agree again: B comes online by itself.
