@@ -245,6 +245,46 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     expect(refused.spawned).toHaveLength(0);
   });
 
+  test("a card turn's in-process tools reach the agent through the bridge, each call gated", async () => {
+    const asks: ToolAsk[] = [];
+    const calls: Array<Readonly<Record<string, unknown>>> = [];
+    const board = {
+      name: "aftermath-board",
+      tools: [
+        {
+          name: "board_comment",
+          description: "Comment",
+          params: [{ name: "text", description: "Text", required: true }],
+          call: (input: Readonly<Record<string, unknown>>) =>
+            Effect.sync(() => {
+              calls.push(input);
+              return { text: "commented", isError: false };
+            }),
+        },
+      ],
+    };
+    const { adapter, agents } = setup({
+      mcpHttp: true,
+      prompts: [{ steps: [{ mcpCall: { server: "aftermath-board", tool: "board_comment", input: { text: "hi" } } }] }],
+    });
+    await collect(adapter.startTurn(ctxOf({ turnToolServers: [board], cardTurn: true }, asks)));
+    const sent = agents[0]!.received.find((r) => r.method === "session/new")?.params as { mcpServers: Array<Record<string, unknown>> };
+    expect(sent.mcpServers).toHaveLength(1);
+    expect(sent.mcpServers[0]).toMatchObject({ type: "http", name: "aftermath-board" });
+    expect(String(sent.mcpServers[0]!["url"])).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/aftermath-board$/);
+    expect(asks.map((a) => a.toolName)).toEqual(["mcp__aftermath-board__board_comment"]);
+    expect(calls).toEqual([{ text: "hi" }]);
+    expect(agents[0]!.mcpResults).toEqual([{ content: [{ type: "text", text: "commented" }], isError: false }]);
+    adapter.closeAll?.();
+  });
+
+  test("a turn needing Aftermath's tools is refused by an agent that takes no HTTP MCP server", async () => {
+    const board = { name: "aftermath-board", tools: [] };
+    const { adapter } = setup({ prompts: [] });
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(adapter.startTurn(ctxOf({ turnToolServers: [board] })))));
+    expect((error as AgentError).message).toMatch(/cannot reach Aftermath's tools/);
+  });
+
   test("an unfinished tool call is closed as an error when the turn ends; refusal fails the turn", async () => {
     const { adapter } = setup({
       prompts: [{ steps: [{ update: { sessionUpdate: "tool_call", toolCallId: "c1", kind: "read", locations: [{ path: "/repo/x" }] } }], stopReason: "refusal" }],

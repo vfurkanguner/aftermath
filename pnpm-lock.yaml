@@ -392,6 +392,9 @@ importers:
 
   packages/agent-acp:
     dependencies:
+      '@aftermath/agent-codex':
+        specifier: workspace:*
+        version: link:../agent-codex
       '@aftermath/contracts':
         specifier: workspace:*
         version: link:../contracts

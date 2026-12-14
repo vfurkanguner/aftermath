@@ -10,6 +10,12 @@
  * standing allow that would skip the gate. The client offers no file system or terminal
  * capability: the agent's own tools do the work, under its permission requests.
  *
+ * Tools: the turn's in-process tool servers (`aftermath-board`, the review verdict) and Aftermath's
+ * own MCP servers reach the agent through one loopback MCP bridge per session (agent-codex's), given
+ * to the session as `http` MCP servers with a per-session bearer header (never in the env); each
+ * call goes through the gate as Claude's `mcp__<server>__<tool>`. An agent that takes no HTTP MCP
+ * server cannot run a turn that needs the in-process tools (a card's): refused.
+ *
  * Sandbox: ACP has no way to hand an agent a write/read policy, so a sandboxed turn runs the whole
  * agent child confined (`spec.confine`: seatbelt or bubblewrap, from the server). An agent with no
  * confinement refuses a sandboxed turn; it never runs one unconfined.
@@ -30,13 +36,15 @@ import {
   type SandboxPolicy,
   type TurnContext,
 } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { aftermathUpstreams, type BridgeUpstream, startToolBridge, type ToolBridge } from "@aftermath/agent-codex";
+import { Effect, type Schema, Stream } from "effect";
 import { isAllowed, permissionAsks, permissionOutcome, UpdateMapper, usageEvent } from "./map.js";
 import {
   ACP_PROTOCOL_VERSION,
   AUTH_REQUIRED_CODE,
   type ContentBlock,
   type InitializeResult,
+  type McpServer,
   type LoadSessionResult,
   METHODS,
   type NewSessionResult,
@@ -107,6 +115,9 @@ const WRITE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 /** A plan-mode or review turn: only reads are ever allowed, whatever the gate's mode. */
 export const readOnlyTurn = (ctx: Pick<TurnContext, "planMode" | "disallowedTools">): boolean =>
   ctx.planMode === true || (ctx.disallowedTools !== undefined && ctx.disallowedTools.some((tool) => WRITE_TOOLS.includes(tool)));
+
+export const NO_HTTP_MCP_MESSAGE = (label: string): string =>
+  `${label} cannot reach Aftermath's tools (it takes no HTTP MCP server), so it cannot run this turn.`;
 
 export const SANDBOX_UNAVAILABLE_MESSAGE = (label: string): string =>
   `${label} cannot run a sandboxed turn on this computer (its process could not be confined). Turn the sandbox off for this chat, or use another agent.`;
@@ -196,6 +207,11 @@ interface Session {
   /** The session offers `model` as a config option (else `session/set_model` when it listed models). */
   modelOption: boolean;
   modes: ReadonlyArray<string>;
+  /** The loopback bridge carrying the turns' tools and Aftermath's MCP servers; null: none. */
+  readonly bridge: ToolBridge | null;
+  readonly upstreams: ReadonlyArray<BridgeUpstream>;
+  /** The session's MCP servers (`session/new` and `session/load` take them). */
+  readonly mcpServers: ReadonlyArray<McpServer>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -250,6 +266,23 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     if (session === undefined) return;
     sessions.delete(threadId);
     session.client.close();
+    session.bridge?.close();
+    for (const upstream of session.upstreams) upstream.close();
+  };
+
+  /** A bridged call as the gate reads it (`mcp__<server>__<tool>`): allowed, or refused with the owner's words. */
+  const bridgeGate = async (
+    session: Session | undefined,
+    call: { readonly server: string; readonly tool: string; readonly input: Record<string, unknown> },
+  ): Promise<{ readonly allow: true } | { readonly allow: false; readonly message: string }> => {
+    const turn = session?.turn;
+    if (turn === null || turn === undefined) return { allow: false, message: "No turn is running." };
+    const toolName = `mcp__${call.server}__${call.tool}`;
+    const outcome = await Effect.runPromise(
+      turn.ctx.approve({ toolCallId: `bridge-${call.server}-${Date.now()}`, toolName, input: call.input as Schema.Json }),
+    );
+    if (isAllowed(outcome)) return { allow: true };
+    return { allow: false, message: typeof outcome === "object" && "denyMessage" in outcome ? outcome.denyMessage : "The user denied this tool call." };
   };
 
   const onPermission = async (session: Session, params: unknown): Promise<RequestPermissionResult> => {
@@ -289,6 +322,8 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     });
     session.client.onClose(() => {
       if (sessions.get(threadId) === session) sessions.delete(threadId);
+      session.bridge?.close();
+      for (const upstream of session.upstreams) upstream.close();
     });
   };
 
@@ -347,7 +382,12 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     void (async () => {
       const env = await spec.env(ctx);
       // What the child reads only at start: its env (a digest: it may hold a key) and the sandbox.
-      const envKey = createHash("sha256").update(JSON.stringify({ env, sandbox: ctx.sandbox })).digest("hex");
+      // And the session's MCP servers: the tool servers' names, Aftermath's servers (a digest:
+      // their configs may hold secrets). A change starts a fresh child, which reloads the session.
+      const toolNames = (ctx.turnToolServers ?? []).map((t) => t.name).sort();
+      const envKey = createHash("sha256")
+        .update(JSON.stringify({ env, sandbox: ctx.sandbox, tools: toolNames, mcp: { turn: ctx.turnMcpServers ?? {}, project: ctx.projectMcpServers ?? {} } }))
+        .digest("hex");
       let session = sessions.get(ctx.threadId);
       if (session !== undefined && (session.accountId !== ctx.account.id || session.envKey !== envKey || session.client.closed)) {
         closeSession(ctx.threadId);
@@ -355,6 +395,35 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       }
       if (session === undefined) {
         const { client, init } = await connect(ctx, env);
+        const http = init.agentCapabilities?.mcpCapabilities?.http === true;
+        if (toolNames.length > 0 && !http) {
+          client.close();
+          throw new AgentError({ message: NO_HTTP_MCP_MESSAGE(spec.info.label) });
+        }
+        // Aftermath's own MCP servers: proxied through the bridge, so each call reaches the gate.
+        const { upstreams } = http
+          ? aftermathUpstreams(
+              { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
+              { env, cwd: ctx.cwd },
+            )
+          : { upstreams: [] as ReadonlyArray<BridgeUpstream> };
+        const names = [...new Set([...toolNames, ...upstreams.map((u) => u.name)])];
+        let holder: Session | undefined;
+        const bridge =
+          names.length === 0
+            ? null
+            : await startToolBridge(
+                () => holder?.turn?.ctx.turnToolServers,
+                (call) => bridgeGate(holder, call),
+                () => holder?.upstreams ?? [],
+              );
+        const mcpServers: McpServer[] =
+          bridge === null
+            ? []
+            : Object.entries(bridge.config(names)).map(([name, entry]) => {
+                const e = entry as { url: string; http_headers: Record<string, string> };
+                return { type: "http" as const, name, url: e.url, headers: Object.entries(e.http_headers).map(([n, value]) => ({ name: n, value })) };
+              });
         session = {
           client,
           accountId: ctx.account.id,
@@ -367,13 +436,17 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
           currentMode: null,
           modelOption: false,
           modes: [],
+          bridge,
+          upstreams,
+          mcpServers,
         };
+        holder = session;
         sessions.set(ctx.threadId, session);
         wire(ctx.threadId, session);
       }
       const s = session;
       if (s.acpSessionId === null) {
-        const base = { cwd: ctx.cwd, mcpServers: [] };
+        const base = { cwd: ctx.cwd, mcpServers: s.mcpServers };
         if (ctx.resumeSessionId !== null && s.init.agentCapabilities?.loadSession === true) {
           s.loading = true;
           try {

@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@aftermath/agent-codex": "workspace:*",
     "@aftermath/contracts": "workspace:*",
     "effect": "4.1.6"
   },

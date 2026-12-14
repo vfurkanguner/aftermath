@@ -9,13 +9,17 @@ export type FakeStep =
   /** Asks for permission; the selected option id (or "cancelled") is recorded in `decisions`. */
   | { readonly permission: { readonly toolCall: Record<string, unknown>; readonly options?: ReadonlyArray<Record<string, unknown>> } }
   /** Waits for a `session/cancel`. */
-  | { readonly waitCancel: true };
+  | { readonly waitCancel: true }
+  /** Calls a tool on one of the session's HTTP MCP servers; the answer is recorded in `mcpResults`. */
+  | { readonly mcpCall: { readonly server: string; readonly tool: string; readonly input: Record<string, unknown> } };
 
 export interface FakeAgentOptions {
   readonly authMethods?: ReadonlyArray<{ id: string; name: string }>;
   /** Session calls answer `-32000` until one of these methods is authenticated. */
   readonly requireAuth?: ReadonlyArray<string>;
   readonly loadSession?: boolean;
+  /** Advertises `mcpCapabilities.http`. */
+  readonly mcpHttp?: boolean;
   readonly models?: ReadonlyArray<{ value: string; name: string }>;
   readonly modes?: ReadonlyArray<string>;
   /** The script of each prompt, in order. */
@@ -33,6 +37,7 @@ export interface FakeAgent {
   /** Every request the client sent, by method. */
   readonly received: Array<{ method: string; params: unknown }>;
   readonly decisions: string[];
+  readonly mcpResults: unknown[];
   closed: boolean;
 }
 
@@ -41,6 +46,8 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
   const closeListeners: Array<(why: string) => void> = [];
   const received: Array<{ method: string; params: unknown }> = [];
   const decisions: string[] = [];
+  const mcpResults: unknown[] = [];
+  let mcpServers: ReadonlyArray<Record<string, unknown>> = [];
   let authed = (opts.requireAuth ?? []).length === 0;
   let nextId = 1000;
   const pending = new Map<number, (result: unknown) => void>();
@@ -50,6 +57,7 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
   const agent: FakeAgent = {
     received,
     decisions,
+    mcpResults,
     closed: false,
     transport: {
       send: (line) => void handle(JSON.parse(line) as Record<string, unknown>),
@@ -91,7 +99,11 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
       case "initialize":
         return reply({
           protocolVersion: 1,
-          agentCapabilities: { loadSession: opts.loadSession === true, promptCapabilities: { image: true } },
+          agentCapabilities: {
+            loadSession: opts.loadSession === true,
+            promptCapabilities: { image: true },
+            mcpCapabilities: { http: opts.mcpHttp === true },
+          },
           authMethods: opts.authMethods ?? [],
         });
       case "authenticate":
@@ -99,6 +111,7 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
         return reply({});
       case "session/new":
         if (!authed) return fail(-32000, "Authentication required");
+        mcpServers = Array.isArray(params?.["mcpServers"]) ? (params["mcpServers"] as Array<Record<string, unknown>>) : [];
         return reply({ sessionId: `sess-${++sessionCount}`, ...sessionState() });
       case "session/load":
         if (!authed) return fail(-32000, "Authentication required");
@@ -126,6 +139,21 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
               options: step.permission.options ?? DEFAULT_OPTIONS,
             })) as { outcome?: { outcome?: string; optionId?: string } };
             decisions.push(result?.outcome?.outcome === "selected" ? String(result.outcome.optionId) : "cancelled");
+          } else if ("mcpCall" in step) {
+            const server = mcpServers.find((s) => s["name"] === step.mcpCall.server);
+            if (server === undefined) {
+              mcpResults.push("no such server");
+            } else {
+              const headers = Object.fromEntries(
+                (server["headers"] as Array<{ name: string; value: string }>).map((h) => [h.name, h.value]),
+              );
+              const response = await fetch(String(server["url"]), {
+                method: "POST",
+                headers: { ...headers, "content-type": "application/json" },
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: step.mcpCall.tool, arguments: step.mcpCall.input } }),
+              });
+              mcpResults.push(((await response.json()) as { result?: unknown }).result);
+            }
           } else {
             await new Promise<void>((resolve) => {
               cancelWaiter = resolve;
