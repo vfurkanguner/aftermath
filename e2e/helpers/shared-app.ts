@@ -159,6 +159,18 @@ export async function closeAndVerify(launched: Launched): Promise<{ pids: number
 /** One worker teardown's close, as `test-results/shared-app-teardowns.jsonl` records it. */
 export type TeardownRecord = { workerIndex: number; pids: number; left: number[]; forced: boolean };
 
+/** One worker launch, as `test-results/shared-app-launches.jsonl` records it. */
+export type LaunchRecord = { workerIndex: number; launchMs: number };
+
+/** Every shared-app launch of this run so far (global setup empties the file at the run's start). */
+export function launchRecords(): LaunchRecord[] {
+  if (!existsSync(LAUNCHES_FILE)) return [];
+  return readFileSync(LAUNCHES_FILE, "utf8")
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => JSON.parse(l) as LaunchRecord);
+}
+
 /** Every shared-app close of this run so far (global setup empties the file at the run's start). */
 export function teardownRecords(): TeardownRecord[] {
   if (!existsSync(TEARDOWNS_FILE)) return [];
@@ -188,6 +200,23 @@ async function resetPage(page: Page, start: StartState): Promise<void> {
     await page.goto(start.url);
     await connected(page);
   }
+}
+
+/**
+ * Runs a test's `shared.afterTest` cleanups, last registered first. Every one runs even when an
+ * earlier one throws; what they threw comes back as one error (undefined: all of them succeeded),
+ * which the fixture throws after its reset so the teardown fails.
+ */
+export async function runAfterTest(fns: readonly (() => void | Promise<void>)[]): Promise<AggregateError | undefined> {
+  const failed: unknown[] = [];
+  for (const fn of [...fns].reverse()) {
+    try {
+      await fn();
+    } catch (error) {
+      failed.push(error);
+    }
+  }
+  return failed.length > 0 ? new AggregateError(failed, `shared.afterTest: ${failed.length} cleanup(s) failed`) : undefined;
 }
 
 export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>({
@@ -231,16 +260,9 @@ export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>
     } finally {
       // Every cleanup runs, then the reset; a cleanup that threw fails the teardown, so Playwright
       // replaces the worker and no later test starts on an app holding what was not removed.
-      const failed: unknown[] = [];
-      for (const fn of own.reverse()) {
-        try {
-          await fn();
-        } catch (error) {
-          failed.push(error);
-        }
-      }
+      const failure = await runAfterTest(own);
       await resetPage(launched.page, start);
-      if (failed.length > 0) throw new AggregateError(failed, `shared.afterTest: ${failed.length} cleanup(s) failed`);
+      if (failure !== undefined) throw failure;
     }
   },
 });
