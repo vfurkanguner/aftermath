@@ -1,5 +1,5 @@
 import type { Thread } from "@aftermath/contracts";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useWorkspace } from "@/data/store";
 import { openFromTerminal, openPlugins, openScheduled, openSettings, openSkills, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
@@ -10,14 +10,6 @@ import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { getSideLayout, toggleLeft } from "@/side/side-layout-store";
 import { AftermathMark } from "@/chat/aftermath-mark";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -52,10 +44,11 @@ import { UPDATE_HINT, UPDATE_LABEL, idleHint, updateAvailable } from "./rail-upd
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
  * docs/design/ui-v2/Sidebar.dc.html, shown by V2HomeWorkspaces and V2HomeBell). The 56 px column
- * left of the sidebar panel, top to bottom: the Aftermath mark, the workspace tile and its menu,
- * All, a tile per project, Add project; at the bottom Machines, Search, Skills, Plugins, then
- * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the
- * self-update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
+ * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
+ * the "+" that creates an organization, All, a tile per project, Add project; at the bottom
+ * Machines, Search, Skills, Plugins, then Scheduled, the needs-you bell (its popover grows upward
+ * from the bell), Settings and the self-update tile (design sync 2026-12-14). It stays on screen
+ * while the panel is folded away.
  */
 
 /** Every rail entry: a 36 px square with the same radius, so the column lines up. */
@@ -76,6 +69,7 @@ function RailButton({
   disabled = false,
   testId,
   className,
+  iconSize = "lg",
   children,
 }: {
   readonly label: string;
@@ -86,6 +80,7 @@ function RailButton({
   readonly disabled?: boolean;
   readonly testId: string;
   readonly className?: string;
+  readonly iconSize?: "md" | "lg";
   readonly children?: ReactNode;
 }) {
   return (
@@ -104,38 +99,12 @@ function RailButton({
             className,
           )}
         >
-          <Icon name={icon} size="lg" />
+          <Icon name={icon} size={iconSize} />
           {children}
         </Button>
       </TooltipTrigger>
       <TooltipContent side="right">{hint ?? label}</TooltipContent>
     </Tooltip>
-  );
-}
-
-/** A workspace's letter tile: an organization on the app icon's black-grey, Personal on a surface. */
-function WorkspaceMark({
-  workspace,
-  personalName,
-  className,
-}: {
-  readonly workspace: Workspace;
-  readonly personalName: string | null;
-  readonly className?: string;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "flex shrink-0 items-center justify-center font-semibold",
-        workspace.organization
-          ? "bg-linear-to-b from-workspace-tile-from to-workspace-tile-to text-workspace-tile-fg"
-          : "bg-surface-2 text-text",
-        className,
-      )}
-    >
-      {workspaceLetter(workspace, personalName)}
-    </span>
   );
 }
 
@@ -145,14 +114,78 @@ const switchWorkspace = (id: string): void => {
   selectRailProject(null);
 };
 
-/**
- * The workspace tile (Workspaces: Personal and organizations; design V2HomeWorkspaces), a caret
- * badge at its corner. Hover or a click opens its menu to the right: each organization with its
- * members and shared boards, then Personal, where local boards live; a check on the current one,
- * and picking one switches. Then "Create an organization" (its four-step dialog, `CreateOrgDialog`)
- * and "Organization settings", a card of its own (shown disabled until it lands).
+/*
+ * A workspace's picker tile (Sidebar.dc.html): its letter on the app icon's black-grey for an
+ * organization, on a surface for Personal; a faint inner hairline. The current one has a ring
+ * (sidebar gap, then the muted text colour) and a bar at the rail's left edge; the others a hairline.
  */
-function WorkspaceTile({
+const PICKER_TILE = "relative flex size-9 shrink-0 items-center justify-center rounded-lg p-0 text-ui-md font-semibold";
+const PICKER_ON = "shadow-workspace-on";
+const PICKER_OFF = "shadow-workspace-off";
+
+function WorkspacePickerTile({
+  workspace,
+  current,
+  personalName,
+  detail,
+}: {
+  readonly workspace: Workspace;
+  readonly current: boolean;
+  readonly personalName: string | null;
+  /** "5 members · 1 shared board", "Only you · local boards": the tooltip's second line. */
+  readonly detail: string;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid="rail-workspace"
+          data-workspace-id={workspace.id}
+          data-organization={workspace.organization ? "true" : "false"}
+          data-current={current ? "true" : "false"}
+          aria-label={workspace.name}
+          aria-pressed={current}
+          onClick={() => {
+            if (!current) switchWorkspace(workspace.id);
+          }}
+          className={cn(
+            PICKER_TILE,
+            workspace.organization
+              ? "bg-linear-to-b from-workspace-tile-from to-workspace-tile-to text-workspace-tile-fg"
+              : "bg-surface-2 text-text",
+            current ? PICKER_ON : PICKER_OFF,
+            FOCUS,
+          )}
+        >
+          {workspaceLetter(workspace, personalName)}
+          <span
+            aria-hidden="true"
+            data-testid="rail-workspace-bar"
+            className={cn(
+              "absolute top-2 -left-2.5 h-5 w-1 rounded-r-xs bg-text",
+              current ? "opacity-100" : "opacity-0",
+            )}
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">
+        <div className="font-medium">{workspace.name}</div>
+        <div data-testid="rail-workspace-detail" className="text-text-muted">
+          {detail}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * The workspace picker (Workspaces design sync, Sidebar.dc.html): one tile per organization, then
+ * Personal, where local boards live; a click on a tile switches, which changes the panel's
+ * projects, Pinned and Recents. Then a small "+" that opens "Create an organization" (its
+ * four-step dialog, `CreateOrgDialog`). There is no workspace menu.
+ */
+function WorkspacePicker({
   projects,
   personalName,
   email = null,
@@ -168,134 +201,29 @@ function WorkspaceTile({
   const current = currentWorkspaceOf(state);
   const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   const counts = boardCounts(state, projectIds);
-  const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   // The boards that can move into a new organization: the local ones, in Personal.
   const localBoards = useMemo(() => projects.filter((p) => boardWorkspaceOf(state, p.id).id === PERSONAL_WORKSPACE.id), [projects, state]);
-  const closeTimer = useRef<number | null>(null);
-  /*
-   * The menu was opened by the pointer passing over the tile: it leaves the focus where it was
-   * (someone typing in the composer keeps typing there) and closes when the pointer leaves. A
-   * click on the tile then keeps it open; a click or a key that opens it works as any menu.
-   */
-  const byHover = useRef(false);
-  const tileRef = useRef<HTMLButtonElement>(null);
-  const hold = () => {
-    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
-    closeTimer.current = null;
-  };
-  // Leaving the tile for the menu crosses a gap: the close waits a moment so the menu can be reached.
-  const leave = () => {
-    hold();
-    if (byHover.current) closeTimer.current = window.setTimeout(() => setOpen(false), 150);
-  };
   return (
     <>
-    <DropdownMenu
-      modal={false}
-      open={open}
-      onOpenChange={(next) => {
-        // Radix opens it only from a click or a key: not a hover menu.
-        if (next) byHover.current = false;
-        setOpen(next);
-      }}
-    >
-      <DropdownMenuTrigger asChild>
-        <button
-          ref={tileRef}
-          type="button"
-          data-testid="rail-workspace"
-          data-workspace-id={current.id}
-          data-organization={current.organization ? "true" : "false"}
-          aria-label={`Workspace: ${current.name}`}
-          onPointerEnter={(e) => {
-            if (e.pointerType !== "mouse") return;
-            hold();
-            if (open) return;
-            byHover.current = true;
-            setOpen(true);
-          }}
-          onPointerDown={(e) => {
-            // The hover opened it: the click that follows keeps it open (Radix would toggle it shut).
-            if (e.button !== 0 || !open || !byHover.current) return;
-            e.preventDefault();
-            byHover.current = false;
-            hold();
-          }}
-          onPointerLeave={(e) => {
-            if (e.pointerType === "mouse") leave();
-          }}
-          className={cn(TILE, "ring-1 ring-border", FOCUS)}
-        >
-          <WorkspaceMark workspace={current} personalName={personalName} className="size-9 rounded-lg text-ui-md" />
-          <span
-            aria-hidden="true"
-            data-testid="rail-workspace-caret"
-            className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-sm bg-sidebar text-text-muted ring-1 ring-border"
-          >
-            <Icon name="chevronUpDown" size="auto" className="size-2.5" />
-          </span>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        side="right"
-        align="start"
-        sideOffset={10}
-        data-testid="rail-workspace-menu"
-        className="w-70 rounded-xl p-1.5"
-        onPointerEnter={hold}
-        onPointerLeave={leave}
-        // A press on the tile is the tile's own (it toggles, or keeps a hover menu open), not a dismiss.
-        onInteractOutside={(e) => {
-          if (e.target instanceof Node && tileRef.current?.contains(e.target)) e.preventDefault();
-        }}
-        // A hover menu takes no focus on open and gives none back on close.
-        onCloseAutoFocus={(e) => {
-          if (byHover.current) e.preventDefault();
-          byHover.current = false;
-        }}
-        // Radix's MenuContent takes `onOpenAutoFocus` (it reaches the FocusScope) but leaves it out of its type.
-        {...({ onOpenAutoFocus: (e: Event) => byHover.current && e.preventDefault() } as object)}
-      >
-        <DropdownMenuLabel className="text-ui-sm font-medium text-text">Workspaces</DropdownMenuLabel>
-        {workspaces.map((w) => {
-          const isCurrent = w.id === current.id;
-          return (
-            <DropdownMenuItem
-              key={w.id}
-              data-testid="rail-workspace-item"
-              data-workspace-id={w.id}
-              data-current={isCurrent ? "true" : "false"}
-              aria-current={isCurrent ? "true" : undefined}
-              onSelect={() => switchWorkspace(w.id)}
-              className={cn("gap-2.5 py-1.5", isCurrent && "bg-surface-2")}
-            >
-              <WorkspaceMark workspace={w} personalName={personalName} className="size-7 rounded-md text-ui-sm" />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-ui-base text-text">{w.name}</span>
-                <span data-testid="rail-workspace-detail" className="truncate text-ui-sm text-text-muted">
-                  {workspaceDetail(w, counts.get(w.id) ?? 0)}
-                </span>
-              </span>
-              <Icon name="check" size="sm" className={isCurrent ? "" : "invisible"} />
-            </DropdownMenuItem>
-          );
-        })}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem data-testid="rail-create-organization" onSelect={() => setCreating(true)} className="gap-2.5">
-          <span className="flex w-7 justify-center text-text-muted">
-            <Icon name="organization" size="sm" />
-          </span>
-          Create an organization
-        </DropdownMenuItem>
-        <DropdownMenuItem data-testid="rail-organization-settings" disabled className="gap-2.5 text-text-muted">
-          <span className="flex w-7 justify-center">
-            <Icon name="settings" size="sm" />
-          </span>
-          Organization settings
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div data-testid="rail-workspaces" role="group" aria-label="Workspaces" className="flex flex-col items-center gap-2">
+      {workspaces.map((w) => (
+        <WorkspacePickerTile
+          key={w.id}
+          workspace={w}
+          current={w.id === current.id}
+          personalName={personalName}
+          detail={workspaceDetail(w, counts.get(w.id) ?? 0)}
+        />
+      ))}
+    </div>
+    <RailButton
+      testId="rail-create-organization"
+      label="Create an organization"
+      icon="add"
+      onClick={() => setCreating(true)}
+      iconSize="md"
+    />
     <CreateOrgDialog
       open={creating}
       onOpenChange={setCreating}
@@ -310,10 +238,10 @@ function WorkspaceTile({
   );
 }
 
-/** The owner's tile: Personal shows the signed-in name's initial (AuthState is the owner's). */
-function SignedInWorkspaceTile({ projects }: { readonly projects: ReadonlyArray<OrgBoard> }) {
+/** The owner's picker: Personal shows the signed-in name's initial (AuthState is the owner's). */
+function SignedInWorkspacePicker({ projects }: { readonly projects: ReadonlyArray<OrgBoard> }) {
   const { state } = useSignIn();
-  return <WorkspaceTile projects={projects} personalName={state.signedIn ? state.name : null} email={state.signedIn ? state.email : null} />;
+  return <WorkspacePicker projects={projects} personalName={state.signedIn ? state.name : null} email={state.signedIn ? state.email : null} />;
 }
 
 /** Picking a project or All also brings the panel back when it was folded away. */
@@ -585,9 +513,9 @@ export function Rail() {
           <AftermathMark className="w-6.5" />
         </span>
         {hostOwner && !isRemoteWindow() ? (
-          <SignedInWorkspaceTile projects={boards} />
+          <SignedInWorkspacePicker projects={boards} />
         ) : (
-          <WorkspaceTile projects={boards} personalName={null} />
+          <WorkspacePicker projects={boards} personalName={null} />
         )}
         <Tooltip>
           <TooltipTrigger asChild>
