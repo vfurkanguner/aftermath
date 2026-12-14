@@ -101,8 +101,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0075_account_api_keys`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 75;
+/** The newest migration this helper undoes (`0076_antigravity_default`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 76;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -125,6 +125,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0076: nothing (its account row and setting are inserted only where missing on its re-run).
   // 0075: its table.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
     db.exec("DROP TABLE account_api_keys");
