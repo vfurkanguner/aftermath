@@ -18,7 +18,15 @@ import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, column, git, rpcCard, rpcMove } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
-import { PIPELINE_FIXTURES_DIR, PIPELINE_TURN_MS, runsOf } from "./helpers/pipeline";
+import {
+  PIPELINE_ENV,
+  PIPELINE_FIXTURES_DIR,
+  PIPELINE_TURN_MS,
+  pipelineDetail,
+  runsOf,
+  setBoardSettings,
+  waitRuns,
+} from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -122,6 +130,72 @@ test("worktree-modules-a-card-run-mirrors-main-and-repairs-a-broken-link", async
     repaired: "@lezer/highlight",
     added: "@codemirror/view",
     dropped: "dep",
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Harness 2026-12-14: a mirror had no `.pnpm-workspace-state-v1.json`, so pnpm's
+// verify-deps-before-run made every `pnpm exec` in a card worktree reinstall into main's
+// read-only store; and a review run never synced at all. Now every sync (a review's included)
+// writes the worktree its own state file (main's projects moved to the worktree), never through
+// a link the sandboxed agent planted there.
+//
+// How this can fail (written before the test):
+// - the worktree has no state file, or a link to main's (whose projects are main's paths);
+// - the projects still name main's checkout;
+// - a review run leaves a removed or planted state file as it was (it did not sync);
+// - the sync writes through a planted link and overwrites main's own state file.
+// ---------------------------------------------------------------------------------------------
+
+const PNPM_STATE = ".pnpm-workspace-state-v1.json";
+
+test("worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 8);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  await closeP13(tr, e);
+  // node_modules ignored, as in a real project: the review's diff gates see only the card's change.
+  const repo = makePnpmCheckout(e, { ".gitignore": "node_modules/\n" });
+  addMainPackage(repo, "dep");
+  const mainStatePath = join(repo, "node_modules", PNPM_STATE);
+  const mainState = `${JSON.stringify({ lastValidatedTimestamp: 1, projects: { [repo]: { name: "p13-modules" } }, settings: { dev: true } }, null, 2)}\n`;
+  writeFileSync(mainStatePath, mainState);
+  e = await relaunchP13(tr, e);
+  await setBoardSettings(e.page, { autoPipeline: false });
+
+  // An implement run (the pipeline off: the card parks in Review, no review starts).
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve modules state");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  const wt = realpathSync(worktreeOf(e.dataDir, c.id)!);
+  const statePath = join(wt, "node_modules", PNPM_STATE);
+  expect(lstatSync(statePath).isFile()).toBe(true);
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as { lastValidatedTimestamp: number; projects: Record<string, unknown>; settings: unknown };
+  expect(state.projects).toEqual({ [wt]: { name: "p13-modules" } });
+  expect(state.settings).toEqual({ dev: true });
+  expect(state.lastValidatedTimestamp).toBeGreaterThan(1);
+
+  // Between runs: the worktree's state file replaced by a link to main's (the stamp stays current).
+  rmSync(statePath);
+  symlinkSync(mainStatePath, statePath);
+
+  // A review run (the pipeline on, the card moved back into Review) syncs before its turn.
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "backlog", 0, true);
+  await rpcMove(e.page, c.id, "review", 0, true);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).some((r) => r.startsWith("review:")), { timeout: PIPELINE_TURN_MS * 3, ...POLL })
+    .toBe(true);
+  await expect.poll(() => lstatSync(statePath, { throwIfNoEntry: false })?.isFile() ?? false, { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toBe(true);
+  // Written in the worktree, not through the link: main's own state file is untouched.
+  expect(readFileSync(mainStatePath, "utf8")).toBe(mainState);
+  expect((JSON.parse(readFileSync(statePath, "utf8")) as { projects: Record<string, unknown> }).projects).toEqual({ [wt]: { name: "p13-modules" } });
+  await screenshot(e.page, "worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", "review-synced");
+  evidence("worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    worktreeState: "own file, projects moved to the worktree",
+    plantedLink: "replaced by a file; main's state untouched",
   });
 });
 
