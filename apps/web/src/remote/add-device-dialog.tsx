@@ -24,7 +24,7 @@ import { call, onConnected } from "@/data/connection";
 import { CreateCloudHost } from "@/machines/machines-section";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
-import { announcePairedHostsChanged, DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, type StepState, stepAt, timeLeft } from "./add-device-model";
+import { announcePairedHostsChanged, DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, phoneWindowBusy, type StepState, stepAt, timeLeft } from "./add-device-model";
 import { formatCode, PairingScreen } from "./pairing-screen";
 
 /*
@@ -81,12 +81,13 @@ function ChoosePath({ onPick }: { readonly onPick: (path: DevicePath) => void })
 
 const phoneDevices = (accounts: readonly RemoteAccountView[]): number => accounts.reduce((n, a) => n + a.devices.filter((d) => d.kind === "phone").length, 0);
 
-function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
+/** `atScan`: opened to show an already-open phone window's code, so it starts at "Scan or sign in". */
+function PhoneFlow({ onStep, atScan }: { readonly onStep: (s: StepState) => void; readonly atScan: boolean }) {
   const [host, setHost] = useState<RemoteHostState | null>(null);
   const [signedIn, setSignedIn] = useState(false);
   const [email, setEmail] = useState<string | null>(null);
   const [accountSignIn, setAccountSignIn] = useState(false);
-  const [openSeen, setOpenSeen] = useState(false);
+  const [openSeen, setOpenSeen] = useState(atScan);
   const [phones, setPhones] = useState<number | null>(null);
   const baseline = useRef<number | null>(null);
   const opened = useRef(false);
@@ -117,16 +118,17 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
   if (phones !== null && baseline.current === null) baseline.current = phones;
   const paired = phones !== null && baseline.current !== null && phones > baseline.current;
 
-  // The host's phone window opens once remote access is on (the QR code carries its one-time token),
-  // and only when no window is open: opening replaces the window, which would drop another device's
-  // pairing in flight (that one is shown as busy, with Review and Stop).
+  // The host's phone window opens once remote access is on and the owner moved on to "Scan or sign
+  // in" (the QR code carries its one-time token; just looking at the path opens nothing), and only
+  // when no window is open: opening replaces the window, which would drop another device's pairing
+  // in flight (that one is shown as busy, with Review and Stop).
   const on = host?.on === true;
   const noWindow = host !== null && host.pairing === null;
   useEffect(() => {
-    if (!on || opened.current || !noWindow) return;
+    if (!on || !openSeen || opened.current || !noWindow) return;
     opened.current = true;
     void call((c) => c.OpenPairingWindow({ phone: true }));
-  }, [on, noWindow]);
+  }, [on, openSeen, noWindow]);
   const windowOpen = host?.pairing != null;
   const phoneUrlNow = host?.pairing?.phoneUrl;
   /** A phone window was shown in this dialog: once it closes without a pairing, say why and offer Try again. */
@@ -134,7 +136,7 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
   useEffect(() => {
     if (phoneUrlNow !== undefined) setSawWindow(true);
   }, [phoneUrlNow]);
-  const busy = windowOpen && phoneUrlNow === undefined && opened.current === false;
+  const busy = phoneWindowBusy(host);
   useEffect(() => {
     if (!windowOpen) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -145,7 +147,7 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
     if (pending !== null) setSawRequest(true);
   }, [pending]);
 
-  // Another device's window is not this phone's: its pending request never moves these steps.
+  // Another device's window or request is not this phone's: it never moves these steps.
   const step = phoneStep(openSeen, busy ? null : host, paired);
   useEffect(() => onStep(step), [step.current, onStep]);
 
@@ -188,7 +190,7 @@ function PhoneFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
       </StepPanel>
     );
   }
-  if (step.current === "confirm" && pending !== null) {
+  if (step.current === "confirm" && pending !== null && pending.deviceKind === "phone") {
     return (
       <StepPanel testId="add-device-step-confirm" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.confirmTitle} body={ADD_DEVICE_COPY.phone.confirmBody}>
         <p data-testid="add-device-code" className="font-mono text-3xl tracking-widest text-text tabular-nums">
@@ -449,11 +451,14 @@ export function AddDeviceDialog({
   open,
   onClose,
   initial = null,
+  phoneAtScan = false,
   onPaired,
 }: {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly initial?: DevicePath | null;
+  /** Opened to show an open phone window's code ("Scan the code"): the phone path starts at its scan step. */
+  readonly phoneAtScan?: boolean;
   readonly onPaired?: () => void;
 }) {
   const [path, setPath] = useState<DevicePath | null>(initial);
@@ -475,7 +480,7 @@ export function AddDeviceDialog({
         </DialogHeader>
         {path === null ? null : <Stepper data-testid="add-device-stepper" steps={PATH_STEPS[path]} current={step?.current ?? PATH_STEPS[path][0]!.id} done={step?.done ?? []} />}
         {path === null ? <ChoosePath onPick={pick} /> : null}
-        {path === "phone" ? <PhoneFlow onStep={setStep} /> : null}
+        {path === "phone" ? <PhoneFlow onStep={setStep} atScan={phoneAtScan && path === initial} /> : null}
         {path === "mac" ? <MacFlow onStep={setStep} onPaired={onPaired} /> : null}
         {path === "server" ? <ServerFlow onStep={setStep} /> : null}
         <DialogFooter>

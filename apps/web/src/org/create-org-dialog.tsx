@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { RoleSelect } from "@/board/share/share-board-dialog";
 import { addInvites, type InviteRole, ORG_NAME_MAX, removeInvite, ROLE_COPY, setInviteRole, type ShareInvite } from "@/board/share/share-plan";
 import { SourceLogo } from "@/components/source-logos";
@@ -98,11 +98,20 @@ export interface CreateOrgDialogProps {
 }
 
 export function CreateOrgDialog({ open, onOpenChange, ...props }: CreateOrgDialogProps) {
+  // At the last step ("<name> is ready") Escape or a click outside is the same as Open: the
+  // organization the step just announced is made, not dropped.
+  const dismiss = useRef<(() => void) | null>(null);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && dismiss.current !== null) dismiss.current();
+        else onOpenChange(next);
+      }}
+    >
       {/* The content unmounts when the dialog closes, so each opening starts over at step 1. */}
       <DialogContent data-testid="create-org-dialog" showCloseButton={false} className="flex max-h-5/6 flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
-        <CreateOrgSteps {...props} close={() => onOpenChange(false)} />
+        <CreateOrgSteps {...props} close={() => onOpenChange(false)} dismiss={dismiss} />
       </DialogContent>
     </Dialog>
   );
@@ -150,7 +159,13 @@ function ToolLogo({ tool }: { readonly tool: OrgTool }) {
   );
 }
 
-function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogProps, "open" | "onOpenChange"> & { readonly close: () => void }) {
+function CreateOrgSteps({
+  me,
+  boards,
+  onCreate,
+  close,
+  dismiss,
+}: Omit<CreateOrgDialogProps, "open" | "onOpenChange"> & { readonly close: () => void; readonly dismiss: RefObject<(() => void) | null> }) {
   const [step, setStep] = useState<Step>("name");
   const [name, setName] = useState("");
   const [typedAddress, setTypedAddress] = useState<string | null>(null);
@@ -208,6 +223,13 @@ function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogPro
     );
     close();
   };
+
+  useEffect(() => {
+    dismiss.current = step === "done" ? create : null;
+    return () => {
+      dismiss.current = null;
+    };
+  });
 
   const header = (title: string, intro: string) => (
     <header className="flex shrink-0 items-start gap-3 pt-5 pr-4 pb-4 pl-6">

@@ -28,7 +28,6 @@ import {
   SKILLS_COMPONENT,
   PLUGINS_COMPONENT,
   activeProjectId,
-  addProjectAndOpen,
   boardShortcut,
   closeActivePanel,
   openDraft,
@@ -38,6 +37,7 @@ import {
   setDockApi,
   terminalShortcut,
 } from "./dock-store";
+import { addLocalProject } from "@/shell/add-local-project";
 import { GroupActions, GroupNewChat } from "./group-actions";
 import { type RestoreResult, dropOwnerOnlyPanels, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
 import { useHostOwner } from "@/remote/remote-config";
@@ -228,7 +228,7 @@ export function DockArea() {
       const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;
       // With no project yet, every new-chat key does what the sidebar's New chat does.
       if (projectId === undefined) {
-        void addProjectAndOpen(true);
+        addLocalProject(true);
         return;
       }
       if (id === "split-right") openDraft(projectId, { split: "right", focusComposer: true });
