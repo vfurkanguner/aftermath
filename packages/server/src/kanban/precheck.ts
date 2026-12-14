@@ -1,4 +1,10 @@
-import { type CardRunKind, PRECHECK_RUNS_PER_ROUND, type TestReport } from "@aftermath/contracts";
+import {
+  type CardRunKind,
+  type CardType,
+  PRECHECK_BUG_RUNS_PER_ROUND,
+  PRECHECK_RUNS_PER_ROUND,
+  type TestReport,
+} from "@aftermath/contracts";
 import type { PrecheckOutcome } from "../db/card-prechecks.js";
 import type { GateOutcome } from "./pipeline.js";
 import type { SuiteOutcome } from "./test-run.js";
@@ -32,9 +38,38 @@ export const precheckGateCopy = (message: string): string =>
   `The card's changes did not pass the diff gates, so its e2e tests did not run outside the sandbox: ${message}`;
 
 /**
+ * Harness 2026-12-14 (agents reported `board_run_e2e` "never returned": the turn's watchdog stopped
+ * it first, so the run's result was lost). A pre-review run, its wait for a test slot included,
+ * ends this long before its turn's watchdog limit at the latest: the agent gets its answer and
+ * still has time to act on it and hand the card in.
+ */
+export const PRECHECK_TURN_MARGIN_MS = 5 * 60_000;
+/** With less than this for the run itself (the margin taken off), it is refused before it starts. */
+export const PRECHECK_MIN_RUN_MS = 10 * 60_000;
+
+/** The round's cap for a card of this type: a bug gets one more (its regression test runs failing, then passing). */
+export const precheckCapOf = (cardType: CardType | null): number =>
+  cardType === "bug" ? PRECHECK_BUG_RUNS_PER_ROUND : PRECHECK_RUNS_PER_ROUND;
+
+/**
+ * How long the run may take, its wait for a slot included: the turn's time left before its
+ * watchdog limit, less the margin. Null: the turn has no limit (an owner's reply), so no deadline.
+ */
+export const precheckDeadlineMs = (turnLeftMs: number | null, marginMs: number = PRECHECK_TURN_MARGIN_MS): number | null =>
+  turnLeftMs === null ? null : Math.max(0, turnLeftMs - marginMs);
+
+const minutesOf = (ms: number): number => Math.max(0, Math.floor(ms / 60_000));
+
+export const precheckNoTimeCopy = (deadlineMs: number, minRunMs: number = PRECHECK_MIN_RUN_MS): string =>
+  `This turn has too little time left for an e2e run (${minutesOf(deadlineMs)} min before it must end; a run needs at least ${minutesOf(minRunMs)}). Hand the card in: the Test stage runs them after review.`;
+export const precheckTimedOutCopy = (deadlineMs: number): string =>
+  `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed. It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
+
+/**
  * Why a turn's `board_run_e2e` is refused before anything runs, or null: it runs. In order: the
  * caller is the card's live implement or fix turn; the card has no pre-review run going; the round
- * has runs left; the owner let the project's suite run outside the sandbox.
+ * has runs left; the turn has time left for a run; the owner let the project's suite run outside
+ * the sandbox.
  */
 export const precheckRefusal = (p: {
   /** The card run whose running turn called (null: no such run, e.g. a chat or a review thread). */
@@ -44,6 +79,10 @@ export const precheckRefusal = (p: {
   /** Pre-review runs this round (the card run) already started. */
   readonly used: number;
   readonly cap?: number;
+  /** `precheckDeadlineMs` of the calling turn (null or absent: no deadline). */
+  readonly deadlineMs?: number | null;
+  /** Replaces `PRECHECK_MIN_RUN_MS` (tests). */
+  readonly minRunMs?: number;
   /** The project's "Run the test suite outside the sandbox". */
   readonly unsandboxed: boolean;
 }): string | null => {
@@ -51,6 +90,8 @@ export const precheckRefusal = (p: {
   if (p.busy) return PRECHECK_BUSY;
   const cap = p.cap ?? PRECHECK_RUNS_PER_ROUND;
   if (p.used >= cap) return precheckCapCopy(cap);
+  const minRunMs = p.minRunMs ?? PRECHECK_MIN_RUN_MS;
+  if (p.deadlineMs !== undefined && p.deadlineMs !== null && p.deadlineMs < minRunMs) return precheckNoTimeCopy(p.deadlineMs, minRunMs);
   if (!p.unsandboxed) return PRECHECK_SANDBOXED;
   return null;
 };
@@ -80,7 +121,7 @@ export const PRECHECK_FAILURES_SHOWN = 20;
 
 /** What the agent reads back: pass or fail, the failing tests with their messages, and where the report is. */
 export interface PrecheckResult {
-  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped";
+  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out";
   readonly summary: string;
   readonly passed?: number;
   readonly failed?: number;
@@ -140,6 +181,14 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
     ...base,
   };
 };
+
+/** The tool's answer for a run stopped at its deadline (`precheckDeadlineMs`). */
+export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number): PrecheckResult => ({
+  result: "timed-out",
+  summary: precheckTimedOutCopy(deadlineMs),
+  runsLeftThisRound: Math.max(0, runsLeft),
+  note: NOTE,
+});
 
 /** The card's activity line for a pre-review run's end. */
 export const precheckActivityLine = (agentLabel: string, result: PrecheckResult): string =>

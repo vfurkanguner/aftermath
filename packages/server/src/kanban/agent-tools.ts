@@ -10,6 +10,7 @@ import {
   parseGoalChildrenMax,
   CARD_PROGRESS_MAX,
   GOAL_PLAN_CARDS_MAX,
+  PRECHECK_BUG_RUNS_PER_ROUND,
   PRECHECK_RUNS_PER_ROUND,
   PRECHECK_TOOL_NAME,
   PROGRESS_TOOL_NAME,
@@ -34,6 +35,9 @@ import {
   type TurnToolServer,
   ticketPlainText,
 } from "@aftermath/contracts";
+import { PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
+
+const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
@@ -1419,7 +1423,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: PRECHECK_TOOL_NAME,
-          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review; skip it for changes no e2e test covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). At most ${PRECHECK_RUNS_PER_ROUND} runs per round, one at a time. It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
+          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review; skip it for changes no e2e test covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out, and it is refused when too little time is left. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that errored, timed out or was stopped does not count. It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
           params: [],
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
