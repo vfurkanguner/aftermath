@@ -95,18 +95,15 @@ export type FakeIssuer = {
   cloudHosts(): FakeCloudHost[];
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
-<<<<<<< HEAD
   /**
    * Settings › Organization: the real Worker's teams routes (`/cloud/teams…`, `/cloud/invites…`),
    * present when started with `{ teams: true }` (`fake-teams.ts`).
    */
   teams: FakeTeams | undefined;
-=======
   /** Shared boards (UI v2, Goal 5): an organization board `account` is a member of, for the normalized `remote`. */
   setSharedBoard(account: FakeAccountName, remote: string, board: FakeSharedBoard): void;
   /** Every `remote` the app looked up with `GET /cloud/boards?remote=…`, in order. */
   boardLookups(): string[];
->>>>>>> bc77e7dc94e557f0bbc4fc6ab5cfa8db495f6028
   close(): Promise<void>;
 };
 
@@ -389,14 +386,11 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
     cloudWakes: () => [...wakes],
-<<<<<<< HEAD
     teams,
-=======
     setSharedBoard: (account, remote, board) => {
       boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });
     },
     boardLookups: () => [...lookups],
->>>>>>> bc77e7dc94e557f0bbc4fc6ab5cfa8db495f6028
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
