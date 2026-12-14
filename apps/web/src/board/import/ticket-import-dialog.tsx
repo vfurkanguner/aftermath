@@ -1,4 +1,4 @@
-import { IMPORT_MAX, type ImportColumn, type ImportSummary, importSummaryText } from "@aftermath/contracts";
+import { IMPORT_MAX, type ImportColumn, type ImportSummary, importSummaryText, type TrackerSource } from "@aftermath/contracts";
 import { type DragEvent, useCallback, useState } from "react";
 import { BOARD_SOURCE_NAME, SourceGlyph } from "@/components/source-logos";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { importTickets } from "@/data/board";
 import { cn } from "@/lib/utils";
-import { closeTicketImport, useTicketImportOpen } from "../board-ui-store";
+import { closeTicketImport, useTicketImport } from "../board-ui-store";
 import { CSV_COPY, CSV_MAX_BYTES, type ParsedTickets, parseTicketCsv } from "./ticket-csv";
 
 /*
@@ -15,12 +15,29 @@ import { CSV_COPY, CSV_MAX_BYTES, type ParsedTickets, parseTicketCsv } from "./t
  * or Linear; the tracker is told from its header row, the rows are previewed (key, title, type,
  * priority) with a checkbox each, and the checked ones are imported into Backlog or To do. The
  * file is read here once: nothing connects to Jira or Linear, no token is asked for or kept.
+ *
+ * Since the 2026-12-14 design sync the board's Import button asks first which tracker: the dialog
+ * then names it, and a CSV from the other tracker is refused (it says which one it is). The other
+ * way in is an agent: asked in a chat, it reads tickets with the owner's own Atlassian or Linear
+ * connector and puts them on the board (`board_create_card` with `source`).
  */
 
+/** Where each tracker's CSV export is. */
+const EXPORT_PATH: Readonly<Record<TrackerSource, string>> = {
+  jira: "Jira (Issues → Export → CSV)",
+  linear: "Linear (Export → CSV)",
+};
+
 export const IMPORT_COPY = {
-  title: "Import tickets",
-  description:
-    "Drop a CSV exported from Jira (Issues → Export → CSV) or Linear (Export → CSV). Aftermath reads the file once and never connects to Jira or Linear.",
+  title: (tracker: TrackerSource | null) => (tracker === null ? "Import tickets" : `Import from ${BOARD_SOURCE_NAME[tracker]}`),
+  description: (tracker: TrackerSource | null) =>
+    tracker === null
+      ? `Drop a CSV exported from ${EXPORT_PATH.jira} or ${EXPORT_PATH.linear}. Aftermath reads the file once and never connects to Jira or Linear.`
+      : `Drop a CSV exported from ${EXPORT_PATH[tracker]}. Aftermath reads the file once and never connects to ${BOARD_SOURCE_NAME[tracker]}.`,
+  agent: (tracker: TrackerSource | null) =>
+    `Or ask an agent in a chat: it reads the tickets with your ${tracker === null ? "Atlassian or Linear" : tracker === "jira" ? "Atlassian" : "Linear"} connector and adds them to the board.`,
+  otherTracker: (found: TrackerSource, asked: TrackerSource) =>
+    `This is a ${BOARD_SOURCE_NAME[found]} export, not a ${BOARD_SOURCE_NAME[asked]} one. Choose ${BOARD_SOURCE_NAME[found]} under Import, or drop a ${BOARD_SOURCE_NAME[asked]} CSV.`,
   drop: "Drop a CSV file here, or choose one",
   choose: "Choose file",
   into: "Add new cards to",
@@ -44,8 +61,12 @@ const COLUMNS: ReadonlyArray<{ readonly value: ImportColumn; readonly label: str
 const initialChecks = (parsed: ParsedTickets): Set<number> =>
   parsed.ok ? new Set(parsed.rows.flatMap((r, i) => (r.key === null ? [] : [i])).slice(0, IMPORT_MAX)) : new Set();
 
+/** The file as read, refused when it comes from the other tracker than the one asked for. */
+export const forTracker = (parsed: ParsedTickets, tracker: TrackerSource | null): ParsedTickets =>
+  parsed.ok && tracker !== null && parsed.source !== tracker ? { ok: false, error: IMPORT_COPY.otherTracker(parsed.source, tracker) } : parsed;
+
 export function TicketImportDialog({ projectId }: { projectId: string }) {
-  const open = useTicketImportOpen(projectId);
+  const { open, tracker } = useTicketImport(projectId);
   const [parsed, setParsed] = useState<ParsedTickets | null>(null);
   const [fileName, setFileName] = useState("");
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -66,20 +87,23 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
     reset();
   }, [projectId, reset]);
 
-  const read = useCallback((file: File | undefined) => {
-    if (file === undefined) return;
-    setFileName(file.name);
-    setSummary(null);
-    if (file.size > CSV_MAX_BYTES) {
-      setParsed({ ok: false, error: CSV_COPY.tooLarge });
-      return;
-    }
-    void file.text().then((text) => {
-      const next = parseTicketCsv(text);
-      setParsed(next);
-      setChecked(initialChecks(next));
-    });
-  }, []);
+  const read = useCallback(
+    (file: File | undefined) => {
+      if (file === undefined) return;
+      setFileName(file.name);
+      setSummary(null);
+      if (file.size > CSV_MAX_BYTES) {
+        setParsed({ ok: false, error: CSV_COPY.tooLarge });
+        return;
+      }
+      void file.text().then((text) => {
+        const next = forTracker(parseTicketCsv(text), tracker);
+        setParsed(next);
+        setChecked(initialChecks(next));
+      });
+    },
+    [tracker],
+  );
 
   const onDrop = (e: DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
@@ -111,10 +135,13 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
-      <DialogContent data-testid="ticket-import" className="max-w-2xl">
+      <DialogContent data-testid="ticket-import" data-tracker={tracker ?? undefined} className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{IMPORT_COPY.title}</DialogTitle>
-          <DialogDescription>{IMPORT_COPY.description}</DialogDescription>
+          <DialogTitle className="flex items-center gap-2">
+            {tracker !== null ? <SourceGlyph source={tracker} /> : null}
+            {IMPORT_COPY.title(tracker)}
+          </DialogTitle>
+          <DialogDescription>{IMPORT_COPY.description(tracker)}</DialogDescription>
         </DialogHeader>
 
         {summary !== null ? (
@@ -220,6 +247,9 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
                 </div>
               </div>
             ) : null}
+            <p data-testid="ticket-import-agent" className="text-ui-sm text-text-muted">
+              {IMPORT_COPY.agent(tracker)}
+            </p>
           </>
         )}
 

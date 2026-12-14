@@ -671,6 +671,12 @@ const lastEnteredAt = (ids: ReadonlyArray<string>, column: string) =>
     return out;
   });
 
+/**
+ * Owner 2026-12-14: when each of `ids` last moved into Done (ISO, its last `column` → `done`
+ * transition; a merged card enters Done when it merges). A card with none is absent.
+ */
+export const doneSince = (ids: ReadonlyArray<string>) => lastEnteredAt(ids, "done").pipe(Effect.orDie);
+
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
   write((sql, now) => sql`UPDATE cards SET auto_rounds = ${n}, updated_at = ${now} WHERE id = ${id}`);

@@ -1,6 +1,6 @@
 import mermaid from "mermaid";
 import type { DiagramPlugin } from "streamdown";
-import { MERMAID_IDLE_TIMEOUT_MS, MERMAID_SVG_CACHE_MAX, MERMAID_THEME_VARIABLES } from "./constants";
+import { MERMAID_IDLE_TIMEOUT_MS, MERMAID_SVG_CACHE_MAX, mermaidThemeVariables } from "./constants";
 import { countMermaidRender } from "./diagnostics";
 
 /*
@@ -114,17 +114,24 @@ const fnv1a = (text: string): string => {
   return (hash >>> 0).toString(HEX);
 };
 
-let initialized = false;
+/** The theme Mermaid was last set up for (`<html data-theme>`): a theme switch sets it up again. */
+let initializedTheme: string | null = null;
+const currentTheme = (): string => document.documentElement.dataset.theme ?? "";
+
+/** A diagram's cache key: its source in the current theme (each theme draws its own colours). */
+const keyOf = (source: string): string => fnv1a(`${currentTheme()}\n${source}`);
 
 const initialize = (): void => {
-  if (initialized) return;
-  initialized = true;
+  const theme = currentTheme();
+  if (initializedTheme === theme) return;
+  initializedTheme = theme;
+  const root = getComputedStyle(document.documentElement);
   const defaults = mermaid.mermaidAPI.defaultConfig.secure ?? [];
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: "strict",
     theme: "base",
-    themeVariables: { ...MERMAID_THEME_VARIABLES },
+    themeVariables: mermaidThemeVariables((token) => root.getPropertyValue(token)),
     // §7.8 has no font token; the body's computed family is the app's UI font (F29).
     fontFamily: getComputedStyle(document.body).fontFamily,
     // A parse error rejects the render; mermaid must not draw its own error SVG into the page.
@@ -278,7 +285,7 @@ const runRender = async (source: string, key: string, request: RenderRequest): P
 
 const renderQueued = (source: string, request: RenderRequest): Promise<MermaidOutcome> => {
   if (refused(source)) return Promise.resolve({ kind: "error", message: REFUSED_SOURCE_COPY });
-  const key = fnv1a(source);
+  const key = keyOf(source);
   const hit = cacheGet(key, source);
   if (hit !== undefined) return Promise.resolve({ kind: "rendered", ...hit });
   const job = tail.then(() => runRender(source, key, request));
@@ -303,6 +310,6 @@ export const mermaidPlugin: AftermathDiagramPlugin = {
       },
     };
   },
-  cached: (source) => (refused(source) ? undefined : cacheGet(fnv1a(source), source)),
+  cached: (source) => (refused(source) ? undefined : cacheGet(keyOf(source), source)),
   renderQueued,
 };

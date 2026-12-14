@@ -390,6 +390,12 @@ export const SUITE_QUEUE_MAX_MS_DEFAULT = 240 * 60_000;
 /** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
 const IDLE_POLL_MS = 5_000;
 /**
+ * Harness 2026-12-14: once the suite runner has exited, how long its output may still drain before
+ * the run is judged on its exit code. A process it left behind (an app, a server) can hold its
+ * stdout open for ever, so `close` alone never ends such a run.
+ */
+const SUITE_EXIT_DRAIN_MS = 2_000;
+/**
  * Harness follow-up 2026-12-14: the share of the idle limit the suite's process tree must spend on
  * CPU to count as working (1%: 6 s of CPU in the default 10 min). A live process alone is not
  * progress: behind a wrapper (`pnpm e2e`), the runner itself is a live child, and the Codex card's
@@ -1495,6 +1501,13 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
       child.on("close", (code) => {
         if (!settled) settle(judge(code, tail()));
+      });
+      // Harness 2026-12-14: the runner's own exit ends the run even when a process it left behind
+      // still holds its output (no `close`); the leftover's tree is killed in the clean-up.
+      child.on("exit", (code) => {
+        setTimeout(() => {
+          if (!settled) settle(judge(code, tail()));
+        }, SUITE_EXIT_DRAIN_MS).unref();
       });
     };
 
