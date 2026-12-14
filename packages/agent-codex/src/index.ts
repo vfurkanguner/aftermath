@@ -25,7 +25,10 @@ import {
   type AgentInfo,
   DEFAULT_MODEL_ID,
   type ApproveOutcome,
+  isAccountStrippedEnvKey,
+  isAgentChildDeniedEnvKey,
   type PlanUsageReport,
+  PRIVATE_ENV_PREFIX,
   SANDBOX_ENV_KEYS,
   type TurnContext,
 } from "@aftermath/contracts";
@@ -121,8 +124,11 @@ const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "
 
 /**
  * The child's env: the denylist path (the owner's env) on an owner chat; on a sandboxed card or
- * review turn (`agentEnvAllow` present) an allowlist, as for Claude (C0 trust §2). The account's
- * `CODEX_HOME` and the turn's `agentEnv` go on top either way.
+ * review turn (`agentEnvAllow` present) an allowlist, as for Claude (C0 trust §2). On both, the
+ * names no agent child inherits are dropped, as from Claude's (`isAgentChildDeniedEnvKey`: every
+ * `AFTERMATH_*` setting, every stripped credential and routing key, every inherited `GIT_*` but
+ * `GIT_EXEC_PATH`), and Codex's own credential names. The account's `CODEX_HOME` and the turn's
+ * `agentEnv` go on top either way. The proxied MCP servers get this env too.
  */
 export const codexEnv = (
   ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow" | "projectEnv">,
@@ -133,15 +139,22 @@ export const codexEnv = (
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
     if (allow !== null && !allow.has(key)) continue;
+    // Aftermath's settings, other agents' credentials and routing, inherited git redirections.
+    if (isAgentChildDeniedEnvKey(key)) continue;
     // The account decides the credential: an inherited key or home never leaks in.
     if ((CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)) continue;
     env[key] = value;
   }
   // Project environments: the owner's own vars and secrets for the project, past the allowlist
-  // or denylist (as for Claude), minus any name that would pick Codex's credential or Aftermath's.
+  // or denylist (as for Claude), minus any name that would pick Codex's credential, an
+  // `AFTERMATH_*` setting, or a stripped credential or routing name (as Claude's `projectEnvFor`;
+  // Claude's BYOK key is Claude's, never Codex's).
   const project = Object.fromEntries(
     Object.entries(ctx.projectEnv ?? {}).filter(
-      ([key]) => !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) && !key.startsWith("AFTERMATH_"),
+      ([key]) =>
+        !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
+        !key.startsWith(PRIVATE_ENV_PREFIX) &&
+        !isAccountStrippedEnvKey(key),
     ),
   );
   return { ...env, ...codexAccountRecipe.env(ctx.account), ...project, ...ctx.agentEnv };

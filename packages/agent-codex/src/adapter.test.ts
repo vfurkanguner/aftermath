@@ -553,4 +553,40 @@ describe("codexEnv", () => {
     const env = codexEnv({ account, agentEnv: {}, agentEnvAllow: [] }, base);
     expect(env).toEqual({ PATH: "/bin", HOME: "/h" });
   });
+
+  // As Claude's child env (`childEnvFor`): no AFTERMATH_* setting, no other agent's credential or
+  // cloud routing, no inherited git redirection, on either path; GIT_EXEC_PATH and the
+  // pass-through privacy switches still pass.
+  const leaky = {
+    PATH: "/bin",
+    AFTERMATH_DATA_DIR: "/data",
+    AFTERMATH_TEST_SWITCH: "1",
+    ANTHROPIC_API_KEY: "sk-ant",
+    CLAUDE_CODE_OAUTH_TOKEN: "tok",
+    AWS_SECRET_ACCESS_KEY: "aws",
+    NODE_OPTIONS: "--require /evil.js",
+    SSL_CERT_FILE: "/evil.pem",
+    GIT_DIR: "/other/.git",
+    GIT_INDEX_FILE: "/other/index",
+    GIT_EXEC_PATH: "/git/libexec",
+    DISABLE_TELEMETRY: "1",
+  };
+
+  test("owner chat: Aftermath's settings, other agents' credentials and inherited GIT_* never pass", () => {
+    const env = codexEnv({ account, agentEnv: {} }, leaky);
+    expect(env).toEqual({ PATH: "/bin", GIT_EXEC_PATH: "/git/libexec", DISABLE_TELEMETRY: "1" });
+  });
+
+  test("sandboxed turn: a project's agentEnvAllow cannot let a denied name back in", () => {
+    const env = codexEnv({ account, agentEnv: {}, agentEnvAllow: ["ANTHROPIC_API_KEY", "GIT_DIR", "AFTERMATH_DATA_DIR"] }, leaky);
+    expect(env).toEqual({ PATH: "/bin" });
+  });
+
+  test("project env: stripped credential and routing names are dropped too", () => {
+    const env = codexEnv(
+      { account, agentEnv: {}, projectEnv: { DATABASE_URL: "pg://x", ANTHROPIC_API_KEY: "sk-ant", AWS_PROFILE: "prod", NODE_OPTIONS: "-r x", AFTERMATH_X: "1" } },
+      { PATH: "/bin" },
+    );
+    expect(env).toEqual({ PATH: "/bin", DATABASE_URL: "pg://x" });
+  });
 });
