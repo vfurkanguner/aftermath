@@ -125,7 +125,7 @@ import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js"
 import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.js";
 import { makeReport } from "./db/board-reports.js";
 import { stuckOf } from "./kanban/board-report.js";
-import { Presence, presenceLayer } from "./notify/presence.js";
+import { followUngrants, Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
@@ -803,6 +803,8 @@ export const startServer = (
     ).pipe(Effect.onError(() => close));
     const registry = Context.get(access, RemoteAccessRegistry);
     const withDb = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideContext(effect, db);
+    // Cloud 4b: an ungrant narrows the person's held presence at once (not at their next report).
+    yield* withDb(followUngrants(presence, registry.allChanges, (accountId) => registry.grants(accountId, false))).pipe(Effect.forkIn(scope));
     const projectOfThread = (threadId: string) =>
       withDb(Threads.get(threadId)).pipe(Effect.map((t) => (Option.isSome(t) ? t.value.projectId : undefined)));
 
