@@ -2,6 +2,7 @@ import type { AccountKind } from "@aftermath/contracts";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/ui/icon";
 import { initialsOf } from "@/components/ui/avatar";
+import { AgentLogoMark } from "@/components/agent-logo";
 
 /*
  * The marks the composer shows instead of names: the agent's logo, and the account's avatar
@@ -9,7 +10,7 @@ import { initialsOf } from "@/components/ui/avatar";
  * holds one carries the name in its accessible text and tooltip.
  */
 
-/** An agent's logo in a round chip. */
+/** An agent's logo in a round chip: Claude's on its brand tint, Codex's (OpenAI) and Antigravity's (Google AI) on `surface-2`. */
 export function AgentMark({
   kind,
   className,
@@ -31,7 +32,7 @@ export function AgentMark({
       data-agent-mark={kind}
       className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2", className)}
     >
-      <Icon name="code" size="sm" className="text-text-muted" />
+      <AgentLogoMark agent={kind} size="sm" />
     </span>
   );
 }

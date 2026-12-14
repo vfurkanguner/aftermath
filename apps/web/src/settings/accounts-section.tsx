@@ -91,7 +91,8 @@ export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray
               data-agent={p.id}
               label={
                 <span className="inline-flex items-center gap-2">
-                  <AgentLogoMark agent={p.id} size="sm" />
+                  {/* As SettingsModal.dc.html: Claude's mark at 14 px, OpenAI's and Google's logos at 16. */}
+                  <AgentLogoMark agent={p.id} size={p.id === "claude" ? "sm" : "md"} />
                   {p.label}
                 </span>
               }

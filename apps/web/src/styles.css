@@ -240,6 +240,10 @@
   --brand-google-green: #34a853;
   --brand-google-yellow: #fbbc05;
   --brand-google-red: #ea4335;
+  /* The Google AI mark (Gemini CLI, Antigravity): its blue-to-violet gradient, the same on every theme. */
+  --brand-google-ai-from: #1c7dff;
+  --brand-google-ai-via: #4c8df6;
+  --brand-google-ai-to: #a07ad8;
   /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
   --workspace-tile-from: #3b3e45;
   --workspace-tile-to: #141518;
