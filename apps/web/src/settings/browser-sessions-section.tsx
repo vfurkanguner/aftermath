@@ -28,6 +28,7 @@ import { RowNote } from "./row-note";
  * Chrome); elsewhere the section says so.
  */
 
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 const dateOf = (ms: number): string => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function BrowserSessionsSection({ browser }: { readonly browser: BrowserPrefs }) {
@@ -83,7 +84,7 @@ export function BrowserSessionsSection({ browser }: { readonly browser: BrowserP
   const summary =
     last === null
       ? COPY.never
-      : `${last.profileName} · ${last.sites === null ? COPY.allSites.toLowerCase() : `${last.sites.length} sites`} · ${last.cookies} cookies · ${dateOf(last.at)}`;
+      : `${last.profileName} · ${last.sites === null ? COPY.allSites.toLowerCase() : plural(last.sites.length, "site")} · ${plural(last.cookies, "cookie")} · ${dateOf(last.at)}`;
 
   return (
     <Section data-testid="settings-browser-sessions" title={COPY.sectionTitle}>
