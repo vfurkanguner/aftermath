@@ -6,21 +6,24 @@
 //    hidden from assistive tech, on its hue's tint. One screenshot of the palette and one of the
 //    illustrations. Every theme is measured by apps/web/src/design/theme-gallery.test.tsx (vitest,
 //    the gallery rendered and its tokens resolved per theme of THEMES).
+//  - theme-reset-leaves-another-theme / theme-reset-next-test-has-the-launch-theme (E2E speed 2, in
+//    order on one worker): a theme of the other scheme left on the shared app is gone for the next
+//    test: the launch theme and scheme are on the root and its tokens resolve as at launch.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test } from "@playwright/test";
-import { closeGallery, DS_HUES, DS_ILLUSTRATIONS, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): the tests only read the gallery's colour section,
+// put themes on the root without storing them and write nothing to the data dir; the shared
+// fixture's reset closes the gallery and puts the launch theme back.
+import { applyTheme, closeGallery, DS_HUES, DS_ILLUSTRATIONS, DS_THEMES, openGallery } from "./helpers/design-system";
+import { p10 } from "./helpers/phase10";
+import { expect, test } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
@@ -52,8 +55,8 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-test("ds-color-smoke", async () => {
-  const { page } = await launchTracked(tr, homeOf(tr));
+test("ds-color-smoke", async ({ shared }) => {
+  const { page } = shared;
   const gallery = await openGallery(page);
   const minimum: Record<string, number> = {};
   const backdrops: Record<string, string> = {};
@@ -134,4 +137,54 @@ test("ds-color-smoke", async () => {
   }
   evidence("ds-color-smoke", { minTextContrast: minimum, welcomeBackdrop: backdrops });
   await closeGallery(page);
+});
+
+// The shared app's theme reset (helpers/shared-app.ts), two tests in order on one worker: the first
+// leaves a theme of the other scheme on the root (as ds-color-every-theme leaves its last theme),
+// the second finds the launch theme back, in the root's attributes and in what the tokens resolve to.
+test.describe("shared-app-theme-reset", () => {
+  test.describe.configure({ mode: "serial" });
+  type Look = { theme: string | null; scheme: string | null; body: string; hueBlueBg: string };
+  const lookOf = (page: import("@playwright/test").Page): Promise<Look> =>
+    page.evaluate(() => {
+      const root = document.documentElement;
+      return {
+        theme: root.getAttribute("data-theme"),
+        scheme: root.getAttribute("data-scheme"),
+        body: getComputedStyle(document.body).backgroundColor,
+        // A probe resolves the token (the custom property itself reads as its unresolved text).
+        hueBlueBg: (() => {
+          const probe = document.createElement("span");
+          probe.style.cssText = "position:absolute;visibility:hidden;transition:none;background-color:var(--hue-blue-bg)";
+          document.body.append(probe);
+          const value = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return value;
+        })(),
+      };
+    });
+  let launchLook: Look | undefined;
+  let dirtyPid: number | undefined;
+
+  test("theme-reset-leaves-another-theme", async ({ shared }) => {
+    const { page, start } = shared;
+    dirtyPid = shared.app.process().pid;
+    launchLook = await lookOf(page);
+    const other = DS_THEMES.find((t) => t.scheme !== start.scheme && t.id !== start.theme) ?? DS_THEMES.find((t) => t.id !== start.theme)!;
+    await openGallery(page);
+    await applyTheme(page, other);
+    const dirty = await lookOf(page);
+    expect(dirty.theme).toBe(other.id);
+    expect(dirty.hueBlueBg, `${other.id} resolves its own tokens`).not.toBe(launchLook.hueBlueBg);
+    evidence("theme-reset-leaves-another-theme", { launch: launchLook, left: dirty });
+  });
+
+  test("theme-reset-next-test-has-the-launch-theme", async ({ shared }) => {
+    const { page } = shared;
+    expect(shared.app.process().pid, "the same app, not a new launch").toBe(dirtyPid);
+    await expect(page.getByTestId("design-gallery")).toHaveCount(0);
+    // Polled: a colour transition started by the reset may still be easing.
+    await expect.poll(() => lookOf(page), { message: "the launch theme, scheme and colours are back", timeout: 5_000 }).toEqual(launchLook);
+    evidence("theme-reset-next-test-has-the-launch-theme", { now: await lookOf(page) });
+  });
 });

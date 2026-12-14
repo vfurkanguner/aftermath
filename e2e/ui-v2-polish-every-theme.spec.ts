@@ -8,21 +8,23 @@
 //    `--fail` case), apart from the ones set at run time, and the polish's own tokens are set.
 //    Every theme is measured by apps/web/src/design/theme-gallery.test.tsx and token-check.test.ts
 //    (vitest, per theme of THEMES).
+//  - shared-app-close-leaves-no-process (E2E speed 2): the shared app's close leaves none of the
+//    app's processes running, without killing any.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test, type Page } from "@playwright/test";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): the smoke only reads the gallery and the root's
+// computed styles and writes nothing to the data dir; the shared fixture's reset closes the gallery.
+import { type Page } from "@playwright/test";
 import { closeGallery, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+import { connected, launchP10, p10, seedP10Home } from "./helpers/phase10";
+import { closeAndVerify, expect, test } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
@@ -82,8 +84,8 @@ const polish = (page: Page) =>
  */
 const RUNTIME = String.raw`^--(?:radix-|tw-|tw$|shiki-|dv-|sdm-|streamdown-|spread$|side-dock-inset$)`;
 
-test("ui-v2-polish-smoke", async () => {
-  const { page } = await launchTracked(tr, homeOf(tr));
+test("ui-v2-polish-smoke", async ({ shared }) => {
+  const { page } = shared;
   await openGallery(page);
   const gallery = page.getByTestId("design-gallery");
   const lit = gallery.getByTestId("ds-primary-lit");
@@ -149,4 +151,30 @@ test("ui-v2-polish-smoke", async () => {
   evidence("ui-v2-polish-smoke", { lit: p.litBg.join(","), words: Math.round(contrast(p.litFg, p.litBg) * 10) / 10, missing });
   expect(missing).toEqual({});
   await closeGallery(page);
+});
+
+// The shared app's close (helpers/shared-app.ts `closeAndVerify`, what every worker's teardown runs):
+// on an app of its own, every process the app had (main, renderer, GPU, utility, server) is gone
+// once it returns, nothing had to be killed. The worker's own teardown fails the run when its
+// shared app leaves anything (test-results/shared-app-teardowns.jsonl lists each close).
+test("shared-app-close-leaves-no-process", async () => {
+  test.setTimeout(90_000);
+  const home = seedP10Home();
+  try {
+    const launched = await launchP10(home);
+    try {
+      await connected(launched.page);
+    } catch (error) {
+      await closeAndVerify(launched);
+      throw error;
+    }
+    const { pids, left, forced } = await closeAndVerify(launched);
+    expect(pids.length, "the app runs more than its main process").toBeGreaterThan(1);
+    // Nothing killed: the app quit on its own in time, and none of its processes outlived it.
+    expect(forced, "the app quit by itself, its main process was not killed").toBe(false);
+    expect(left, "no process of the app is left after its close").toEqual([]);
+    evidence("shared-app-close-leaves-no-process", { processes: pids.length, left: left.length, forced });
+  } finally {
+    home.cleanup();
+  }
 });
