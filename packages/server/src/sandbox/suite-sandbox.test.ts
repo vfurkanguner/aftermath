@@ -103,6 +103,20 @@ describe("bwrapArgs", () => {
     expect(lastDeny).toBeGreaterThan(reopened);
   });
 
+  test("a write root inside a read-only re-opened path is bound writable again, after the re-open", () => {
+    const p: SandboxPolicy = {
+      allowWrite: ["/w", "/home/u/.gemini/agy/log"],
+      denyWrite: [],
+      denyRead: ["/home/u/.gemini"],
+      allowRead: ["/home/u/.gemini/agy"],
+    };
+    const a = bwrapArgs(p, () => "dir");
+    const reopened = indexOf(a, ["--ro-bind-try", "/home/u/.gemini/agy", "/home/u/.gemini/agy"]);
+    expect(reopened).toBeGreaterThan(indexOf(a, ["--tmpfs", "/home/u/.gemini"]));
+    const binds = groups(a).map((g, i) => (g[0] === "--bind-try" && g[1] === "/home/u/.gemini/agy/log" ? i : -1)).filter((i) => i >= 0);
+    expect(binds.at(-1)).toBeGreaterThan(reopened);
+  });
+
   test("a write denial inside a denied folder that is not re-opened is not bound again (it would show its contents)", () => {
     const p: SandboxPolicy = { allowWrite: ["/w"], denyWrite: ["/data"], denyRead: ["/data"], allowRead: [] };
     const a = bwrapArgs(p, () => "dir");

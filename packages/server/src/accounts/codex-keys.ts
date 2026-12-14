@@ -114,7 +114,12 @@ export const codexKeysLayer = (sealer: Sealer | undefined) =>
               yield* sql`DELETE FROM account_api_keys WHERE account_id = ${accountId}`.pipe(Effect.mapError(dbError));
               return stateOf(null);
             }
-            const key = signIn.apiKey.trim();
+            const given = signIn.apiKey.trim();
+            // A save of the same method with no new key keeps the stored one (Settings never sees a
+            // key, so changing a Vertex project or location sends none).
+            const stored = given === "" ? opened(yield* read(accountId).pipe(Effect.mapError(dbError))) : null;
+            const kept = stored?.["method"] === signIn.method && typeof stored["apiKey"] === "string" ? stored["apiKey"] : "";
+            const key = given === "" ? kept : given;
             const project = signIn.project.trim();
             const location = signIn.location.trim();
             if (sealer === undefined || /\s/.test(key)) return yield* Effect.fail(new AccountInvalid({ reason: "api-key" }));
