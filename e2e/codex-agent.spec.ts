@@ -19,7 +19,8 @@
 // - on a Codex card, the comments' @ menu offers Claude (not the card's agent), picking it does not
 //   put `@Codex` in the text, or the server does not read `@Codex` as the card's agent;
 // - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
-//   with an API key); the sidebar chip's tooltip leaves the Codex account out.
+//   with an API key); the sidebar's 5-hour bar reads a Codex account's numbers (it reads the
+//   selected Claude account's only: the plan chip left the sidebar with Sidebar panel v2).
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
@@ -272,20 +273,10 @@ test("codex-account-in-settings-and-usage", async () => {
   );
   await screenshot(e.page, "codex-account-in-settings-and-usage", "usage");
 
-  // The sidebar chip reads the selected Claude account; its tooltip adds the Codex account and
-  // why it has no reading yet (and that a key has none).
-  await e.page.mouse.move(0, 0);
-  await e.page.getByTestId("usage-plan-chip").hover();
-  const tip = e.page.locator('[data-slot="tooltip-content"]').getByTestId("usage-plan-chip-tooltip");
-  await expect(tip).toBeVisible({ timeout: UI_MS });
-  await expect(tip.getByTestId("usage-plan-chip-agent")).toContainText("Claude");
-  // One line per other agent's account (Codex's, Antigravity's): Codex's by its account.
-  const codexLine = tip.locator('[data-testid="usage-plan-chip-other"][data-account-id="codex-default"]');
-  await expect(codexLine).toHaveAttribute("data-account-id", "codex-default");
-  await expect(codexLine).toHaveAttribute("data-has-data", "false");
-  await expect(codexLine).toContainText("Codex");
-  await expect(codexLine).toContainText("Not available with an API key.");
-  await screenshot(e.page, "codex-account-in-settings-and-usage", "chip");
+  // The sidebar's 5-hour bar reads the selected Claude account (no reading yet), never Codex's.
+  await expect(e.page.getByTestId("usage-five-hour-text")).toHaveText("—");
+  await expect(e.page.getByTestId("sidebar-account-name")).not.toContainText("Codex");
+  await screenshot(e.page, "codex-account-in-settings-and-usage", "sidebar-bar");
   evidence("codex-account-in-settings-and-usage", { keySet: false, codexProviderLive: true });
 });
 

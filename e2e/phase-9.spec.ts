@@ -191,7 +191,7 @@ async function setup(env: Record<string, string> = {}, h: ScratchHome = home()):
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 
@@ -715,7 +715,7 @@ test("accounts-live-second-account-flow", async () => {
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(page, repo);
-  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
 
   const second = await createAccount(page, "Second (live)", { shareSetup: false, configDir: live.secondAccountDir! });
   const onDefault = await createThread(page, projectId, "Default stays untouched");
@@ -1847,7 +1847,8 @@ test("plan-card-approve-and-revise", async () => {
 
 /**
  * Settings › Power: the Mac is kept awake while Claude works (a turn running), a grace after it
- * stops, never under "Never", always under "Always"; the sidebar's cup says so.
+ * stops, never under "Never", always under "Always". (The sidebar's cup left with Sidebar panel
+ * v2, 2026-12-13: the design's footer has no keep-awake mark; Settings › Power holds it.)
  */
 test("keep-awake-modes", async () => {
   test.setTimeout(TEST_MS);
@@ -1855,16 +1856,12 @@ test("keep-awake-modes", async () => {
   const { page, projectId, dataDir } = await setup();
   const settings = await openSettings(page);
   const now = settings.getByTestId("keep-awake-now");
-  const mark = page.getByTestId("keep-awake-mark");
   await expect(settings.getByTestId("keep-awake-mode")).toHaveText("While Claude is working");
   await expect(now).toHaveText("Not keeping the Mac awake now");
-  // The cup is always there: dim while the Mac may sleep, lit while it is kept awake.
-  await expect(mark).toHaveAttribute("data-awake", "false");
   // A turn runs: awake.
   const thread = await createThread(page, projectId, "Awake chat");
   const turnId = await sendRpc(page, thread.id, "hang");
   await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toHaveAttribute("data-awake", "true");
   await shot(page, t, "working");
   // It stops: still awake for the grace (two minutes), so a queued turn does not find it asleep.
   await rawRpc(page, "InterruptTurn", { threadId: thread.id });
@@ -1875,19 +1872,13 @@ test("keep-awake-modes", async () => {
   await settings.getByTestId("keep-awake-mode").click();
   await page.getByTestId("keep-awake-off").click();
   await expect(now).toHaveText("Not keeping the Mac awake now", { timeout: UI_MS });
-  await expect(mark).toHaveAttribute("data-awake", "false");
-  // Settings is a modal now (Escape closes it); there is no Settings dock tab to close.
-  await closeSettings(page);
-  await expect(settings).toBeHidden();
-  // The cup changes the setting itself, from its menu (owner request 2026-12-05): no Settings.
-  await mark.click();
-  await expect(page.getByTestId("keep-awake-menu-off")).toHaveAttribute("data-state", "checked");
-  await shot(page, t, "cup-menu");
-  await page.getByTestId("keep-awake-menu-always").click();
-  await expect(mark).toHaveAttribute("data-awake", "true", { timeout: UI_MS });
-  await expect(settings).toBeHidden();
+  await settings.getByTestId("keep-awake-mode").click();
+  await page.getByTestId("keep-awake-always").click();
+  await expect(now).toHaveText("Keeping the Mac awake now", { timeout: UI_MS });
   await shot(page, t, "always");
-  evidence(t, { whileWorking: true, grace: true, off: true, always: true, cupMenuSetsIt: true });
+  // The design's sidebar footer has no keep-awake mark.
+  await expect(page.getByTestId("keep-awake-mark")).toHaveCount(0);
+  evidence(t, { whileWorking: true, grace: true, off: true, always: true });
 });
 
 test("notify-approval-by-toolcall", async () => {
@@ -2363,13 +2354,12 @@ test("usage-per-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
-  // The sidebar chip shows the SELECTED account (the default, which ran no turn here): "—", never
-  // A's or B's numbers. Selecting B shows B's (no weekly window: the 5-hour one).
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("—");
-  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", DEFAULT_ACCOUNT_ID);
+  // The sidebar's 5-hour bar shows the SELECTED account (the default, which ran no turn here):
+  // "—", never A's or B's numbers. Selecting B shows B's.
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
-  await expect(page.getByTestId("usage-plan-chip")).toHaveText("5-hour 13% left", { timeout: UI_MS });
-  await expect(page.getByTestId("usage-plan-chip")).toHaveAttribute("data-account-id", b.id);
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("87% used", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-account-name")).toHaveText("B");
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();
   await page.getByRole("option", { name: "B" }).click();

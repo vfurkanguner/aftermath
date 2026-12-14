@@ -1,8 +1,9 @@
 import { getSideLayout, toggleLeft } from "@/side/side-layout-store";
 
 /*
- * UI 6: a dock tab's "Reveal in sidebar": the sidebar opens if it was hidden, unfolds what hides
- * the entry (the project, a card chat's parent), scrolls it into view and focuses it.
+ * UI 6: a dock tab's "Reveal in sidebar": the sidebar opens if it was hidden, shows the entry's
+ * project when the rail picked another (a card chat's parent opens too), scrolls it into view and
+ * focuses it.
  */
 
 export type SidebarRevealTarget =
@@ -11,7 +12,7 @@ export type SidebarRevealTarget =
   | { readonly kind: "project"; readonly projectId: string }
   | { readonly kind: "usage" };
 
-/** Sent on `window`; the mounted sidebar unfolds the entry's project and parent. */
+/** Sent on `window`; the mounted sidebar shows the entry's project and opens its parent. */
 export const SIDEBAR_REVEAL_EVENT = "am:sidebar-reveal";
 /** Set on the revealed entry for a moment, so the eye finds it (and a test can see it). */
 export const REVEALED_ATTR = "data-revealed";
@@ -24,9 +25,10 @@ const selectorOf = (t: SidebarRevealTarget): string => {
     case "thread":
       return `[data-testid="thread-row"][data-thread-id="${CSS.escape(t.threadId)}"]`;
     case "board":
-      return `[data-testid="project-board"][data-project-id="${CSS.escape(t.projectId)}"]`;
+      return `[data-testid="sidebar-board"][data-project-id="${CSS.escape(t.projectId)}"]`;
     case "project":
-      return `[data-testid="project-row"][data-project-id="${CSS.escape(t.projectId)}"]`;
+      // A project is its rail tile (the panel lists chats, not projects).
+      return `[data-testid="rail-project"][data-project-id="${CSS.escape(t.projectId)}"]`;
     case "usage":
       return '[data-testid="open-usage"]';
   }

@@ -18,6 +18,7 @@ import { rawRpc } from "./helpers/observe";
 import { sendAndWait } from "./helpers/phase10";
 import { disposeTracker, newTracker, openColumn, openThreadPanel, p11, setupP10, setWindowSize, threadOf, UI_MS, WIDE_WINDOW, type P10Env } from "./helpers/phase11";
 import { createWorktreeChatRpc, worktreeOfThread } from "./helpers/worktree-chat";
+import { openBoardIn } from "./helpers/project";
 
 const { screenshot, record, writeReport } = p11;
 const tr = newTracker();
@@ -189,7 +190,7 @@ test("changes-read-only-in-running-card-worktree", async () => {
 
   // The card's chat, from its drawer.
   const page = e.page;
-  await page.locator(`[data-testid="project-board"][data-project-id="${e.projectId}"]`).click();
+  await openBoardIn(page, e.projectId);
   await card(page, "hang changes card").getByTestId("board-card-handle").click();
   const drawer = page.getByTestId("card-drawer");
   await expect(drawer).toBeVisible({ timeout: UI_MS });
