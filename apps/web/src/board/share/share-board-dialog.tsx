@@ -18,6 +18,7 @@ import {
   finishPlan,
   INVITE_ROLES,
   type InviteRole,
+  invitesToShare,
   MERGE_APPROVERS,
   MERGE_APPROVERS_LABEL,
   type MergeApprovers,
@@ -68,6 +69,7 @@ export const SHARE_COPY = {
   invite: "Invite",
   invalid: (list: readonly string[]) => `Not an email: ${list.join(", ")}`,
   full: "That is as many invites as one share takes. Invite more from the organization's settings.",
+  failed: "Couldn't share the board. Try again.",
   you: "you",
   removeChip: (email: string) => `Don't invite ${email}`,
   remove: (email: string) => `Remove ${email}`,
@@ -301,12 +303,28 @@ function ShareBoardSteps({
   };
   const share = async (): Promise<void> => {
     if (onShare === undefined || problem !== null) return;
+    // Addresses typed or made chips but never confirmed with Invite are invited too.
+    const pending = personal ? { invites: [], invalid: [], full: false, blocked: false } : invitesToShare(invites, chips, draft, draftRole, me?.email);
+    if (!personal && pending.invites !== invites) {
+      setInvites(pending.invites);
+      setChips([]);
+      setDraft(pending.invalid.join(", "));
+    }
+    if (pending.blocked) {
+      setInviteNote(pending.full ? SHARE_COPY.full : SHARE_COPY.invalid(pending.invalid));
+      return;
+    }
     setBusy(true);
     setError(null);
-    const r = await onShare(finishPlan({ where: chosen, invites: personal ? [] : invites, openToOrg, agentPickup, mergeApprovers }));
-    setBusy(false);
-    if (r.ok) close();
-    else setError(r.error);
+    try {
+      const r = await onShare(finishPlan({ where: chosen, invites: pending.invites, openToOrg, agentPickup, mergeApprovers }));
+      if (r.ok) close();
+      else setError(r.error);
+    } catch {
+      setError(SHARE_COPY.failed);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const header = (title: string, intro: string) => (

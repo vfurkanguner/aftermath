@@ -12,7 +12,8 @@
 //    local board, so the rail switches to Personal and the new project shows there.
 //  - workspaces-create-organization: "Create an organization" in the menu walks its four steps
 //    (design V2CreateOrgName/Invite/Connect/Done): name and address, invites, tools (not
-//    connectable yet), the local boards to move in; "Open" makes it current with the board moved.
+//    connectable yet), the local boards to move in; closing the last step (Escape) makes it, as
+//    "Open" does, and it is current with the board moved.
 //  - workspaces-themes: the tile and its menu in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -218,9 +219,11 @@ test("workspaces-create-organization", async () => {
   await expect(ticked).toHaveCount(1);
   const moved = await ticked.getAttribute("data-board-id");
   await screenshot(page, "workspaces-create-organization", "done");
-  await dialog.getByTestId("create-org-open").click();
+  await expect(dialog.getByTestId("create-org-open")).toBeVisible();
+  // Step 4 says "Initech Labs is ready": closing it with Escape is the same as Open (nothing dropped).
+  await page.keyboard.press("Escape");
 
-  // Open Initech Labs: it is the current workspace and holds the one board moved in.
+  // Initech Labs is the current workspace and holds the one board moved in.
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   await expect(tile).toHaveAttribute("data-organization", "true", { timeout: UI_MS });
   await expect(tile).toHaveText("I");
