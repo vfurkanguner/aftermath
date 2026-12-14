@@ -91,7 +91,8 @@ export function DrawerPrimaryAction({
   return (
     <Button
       type="button"
-      size="sm"
+      size="compact"
+      className="px-3.5 has-[>svg]:px-3.5"
       variant={view.go ? "default" : "outline"}
       data-testid={view.testId}
       data-primary="true"

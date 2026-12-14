@@ -19,7 +19,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { applyTheme, DS_THEMES, expectCssInEveryTheme } from "./helpers/design-system";
 import { disposeTracker, homeOf, launchTracked, newTracker, p10, relaunchP10, setupP10, UI_MS } from "./helpers/phase10";
 import { createAccount, DEFAULT_ACCOUNT_NAME } from "./helpers/phase9";
 // The scripted agent's per-account plan windows: used % per window, in this file of a config dir.
@@ -105,6 +105,11 @@ test("plan-left-every-theme", async () => {
   const t = "plan-left-every-theme";
   const { page } = await launchTracked(tr, homeOf(tr));
   const card = await openUsageAndCheck(page);
+  // UI v2 audit detail pass (Usage.dc.html): the cards have 16 px corners, in every theme.
+  await expectCssInEveryTheme(page, [
+    [card, "border-top-left-radius", "16px"],
+    [page.getByTestId("usage-chart"), "border-top-left-radius", "16px"],
+  ]);
   const minContrast: Record<string, number> = {};
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);

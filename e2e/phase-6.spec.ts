@@ -2,6 +2,7 @@
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { activeTab, panelOf, press, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
 import { type Launched, makeTempRoot, removeTempRoot } from "./helpers/launch";
 import { rawRpc, rpcSession } from "./helpers/observe";
@@ -898,6 +899,15 @@ test("reentry-continues", async () => {
   await drawer.getByTestId("drawer-description").fill("Also add a README line");
   await drawer.getByTestId("drawer-image-input").setInputFiles(media("red.png"));
   await expect(drawer.getByTestId("drawer-image")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  // UI v2 audit detail pass (CardDrawer.dc.html): an image is a 120 by 76 tile with 8 px corners, and
+  // its wrapper is the tile's size (it was 80 square), in every theme.
+  const image = drawer.getByTestId("drawer-image");
+  await expect(image.getByTestId("drawer-image-img")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expectCssInEveryTheme(page, [
+    [image, "width", "120px"],
+    [image, "height", "76px"],
+    [image.getByTestId("drawer-image-img"), "border-top-left-radius", "8px"],
+  ]);
   await closeDrawer(page);
   await waitDetail(page, id, (d) => d.description === "Also add a README line" && d.editedSinceLastRun);
   await screenshot(page, "reentry-continues", "edited");

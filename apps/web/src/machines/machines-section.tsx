@@ -98,7 +98,7 @@ export function MachinesSection() {
               data-state={m.state}
               data-cloud-state={m.cloud?.state ?? "none"}
               data-route={m.route ?? "none"}
-              className="min-h-17 rounded-none px-4 py-2.5"
+              className="min-h-17 gap-3 rounded-none px-4 py-2.5 *:data-[slot=list-item-text]:gap-1"
               icon={
                 // UI v2: the machine's kind in a 36 px tile.
                 <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-hover">
@@ -149,27 +149,27 @@ export function MachinesSection() {
               trailing={
                 <>
                   {action === "open" ? (
-                    <Button data-testid="machine-open" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => void window.aftermathShell?.openRemoteWindow?.(m.id)}>
+                    <Button data-testid="machine-open" variant="ghost" size="row" className="font-normal text-text-muted" onClick={() => void window.aftermathShell?.openRemoteWindow?.(m.id)}>
                       {MACHINES_COPY.open}
                     </Button>
                   ) : null}
                   {action === "connect" ? (
-                    <Button data-testid="machine-connect" variant="ghost" size="sm" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => connect(m)}>
+                    <Button data-testid="machine-connect" variant="ghost" size="row" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => connect(m)}>
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
                   {action === "wake" || action === "retry" ? (
-                    <Button data-testid="machine-wake" variant="ghost" size="sm" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => wake(m)}>
+                    <Button data-testid="machine-wake" variant="ghost" size="row" className="font-normal text-text-muted" disabled={busy === m.id} onClick={() => wake(m)}>
                       {action === "wake" ? MACHINES_COPY.cloud.wake : MACHINES_COPY.cloud.retry}
                     </Button>
                   ) : null}
                   {action === "pair" ? (
-                    <Button data-testid="machine-pair" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => setAdding({ initial: "mac" })}>
+                    <Button data-testid="machine-pair" variant="ghost" size="row" className="font-normal text-text-muted" onClick={() => setAdding({ initial: "mac" })}>
                       {MACHINES_COPY.connect}
                     </Button>
                   ) : null}
                   {m.kind === "this-mac" ? null : (
-                    <Button data-testid="machine-diagnose" variant="ghost" size="sm" className="font-normal text-text-muted" onClick={() => setDiagnosing(m)}>
+                    <Button data-testid="machine-diagnose" variant="ghost" size="row" className="font-normal text-text-muted" onClick={() => setDiagnosing(m)}>
                       {MACHINES_COPY.diagnose}
                     </Button>
                   )}

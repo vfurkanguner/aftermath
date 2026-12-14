@@ -1,0 +1,94 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, test } from "vite-plus/test";
+import { Button } from "../components/ui/button";
+import { ListItem } from "../components/ui/list-item";
+import { Select, SelectTrigger, SelectValue } from "../components/ui/select";
+import { DETAIL_TRIGGER, DetailRow } from "../board/card-drawer/detail-row";
+
+/*
+ * UI v2 audit detail pass (docs/notes/ui-v2-design-audit-2026-12-14.md, §3 "Onboarding, Usage, Docs,
+ * Machines and the card drawer"): the shared pieces and the tokens the screens take their sizes
+ * from. The screens themselves are measured with computed styles, in every theme, by their e2e specs
+ * (sign-in-3-onboarding, ui-3-usage-plan-left, docs-panel, cloud-2-machines, phase-14-appearance,
+ * phase-14-git-panel-2, ui-5-card-drawer, side-changes, phase-6).
+ */
+
+type Fs = { readFileSync: (path: URL, encoding: "utf8") => string };
+const fs = (globalThis as unknown as { process: { getBuiltinModule: (id: "node:fs") => Fs } }).process.getBuiltinModule("node:fs");
+const css = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+
+/** A token's value in px: a `px`/`rem` literal, or `calc(var(--x) ± Npx)` of one. */
+function px(name: string): number {
+  const m = new RegExp(`^\\s*${name}:\\s*([^;]+);`, "m").exec(css);
+  if (m === null) throw new Error(`${name} is not declared in styles.css`);
+  const value = m[1]!.trim();
+  const literal = /^([\d.]+)(px|rem)$/.exec(value);
+  if (literal !== null) return Number(literal[1]) * (literal[2] === "rem" ? 16 : 1);
+  const viaVar = /^var\((--[\w-]+)\)$/.exec(value);
+  if (viaVar !== null) return px(viaVar[1]!);
+  const calc = /^calc\(var\((--[\w-]+)\)\s*([+-])\s*([\d.]+)px\)$/.exec(value);
+  if (calc !== null) return px(calc[1]!) + (calc[2] === "+" ? 1 : -1) * Number(calc[3]);
+  throw new Error(`${name}: cannot read ${value}`);
+}
+
+/** The class list of the first element with `data-slot` = slot in the markup. */
+function classesOf(html: string, slot: string): string[] {
+  const tag = new RegExp(`<[^>]*data-slot="${slot}"[^>]*>`).exec(html)?.[0] ?? "";
+  return (/class="([^"]*)"/.exec(tag)?.[1] ?? "").split(/\s+/);
+}
+
+describe("ui v2 detail pass: tokens", () => {
+  test("the frame radius is 20 px (onboarding), next to the card's 12", () => {
+    expect(px("--radius-frame")).toBe(20);
+    expect(px("--radius-card")).toBe(12);
+    expect(px("--radius-tile")).toBe(9);
+  });
+
+  test("a headline is 22 px (onboarding Done, the drawer's test count); reading is 14/23 (Docs)", () => {
+    expect(px("--font-size-ui-headline")).toBe(22);
+    expect(px("--font-size-ui-reading")).toBe(14);
+    expect(px("--line-height-ui-reading")).toBe(23);
+    // Each is mapped to a `text-ui-*` utility, with its line height.
+    for (const name of ["headline", "reading"]) {
+      expect(css).toContain(`--text-ui-${name}: var(--font-size-ui-${name});`);
+      expect(css).toContain(`--text-ui-${name}--line-height: var(--line-height-ui-${name});`);
+    }
+  });
+});
+
+describe("ui v2 detail pass: shared pieces", () => {
+  test("Button `row` is 28 high at 12 px (Machines, Open thread); `compact` 30 high at 12 px", () => {
+    const row = classesOf(renderToStaticMarkup(<Button size="row">Open</Button>), "button");
+    expect(row).toEqual(expect.arrayContaining(["h-7", "text-ui-sm", "px-2", "rounded-md"]));
+    const compact = classesOf(renderToStaticMarkup(<Button size="compact">Merge</Button>), "button");
+    expect(compact).toEqual(expect.arrayContaining(["h-7.5", "text-ui-sm", "px-3", "rounded-md"]));
+  });
+
+  test("SelectTrigger `xs` is 30 high, padded 10, at 12 px (Usage account, Appearance fonts)", () => {
+    const html = renderToStaticMarkup(
+      <Select value="a">
+        <SelectTrigger size="xs" aria-label="Font">
+          <SelectValue />
+        </SelectTrigger>
+      </Select>,
+    );
+    expect(html).toContain('data-size="xs"');
+    expect(classesOf(html, "select-trigger")).toEqual(
+      expect.arrayContaining(["data-[size=xs]:h-7.5", "data-[size=xs]:px-2.5", "data-[size=xs]:text-ui-sm"]),
+    );
+  });
+
+  test("ListItem names its title/meta stack, so a row can space it (Machines: 4 apart)", () => {
+    const html = renderToStaticMarkup(<ListItem title="Studio" meta="Mac" />);
+    expect(classesOf(html, "list-item-text")).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+  });
+
+  test("a detail row is one 18 px line; its picker keeps 28 px and overhangs by 5 each way", () => {
+    const html = renderToStaticMarkup(<DetailRow label="Machine">This Mac</DetailRow>);
+    const row = classesOf(html, "detail-row");
+    expect(row).toContain("min-h-4.5");
+    expect(row).not.toContain("min-h-7");
+    expect(html).not.toContain("min-h-7");
+    expect(DETAIL_TRIGGER.split(" ")).toEqual(expect.arrayContaining(["h-7", "-my-1.25"]));
+  });
+});

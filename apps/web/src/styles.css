@@ -161,6 +161,12 @@
   /* UI v2: a page's title (Skills, Plugins, Usage…; design h2 20/26). */
   --font-size-ui-page: 20px;
   --line-height-ui-page: 26px;
+  /* UI v2: a moment's headline inside a frame (onboarding Done, the drawer's test count; design 22/600). */
+  --font-size-ui-headline: 22px;
+  --line-height-ui-headline: 28px;
+  /* UI v2: long-form reading (a Docs page body; design 14/23). */
+  --font-size-ui-reading: 14px;
+  --line-height-ui-reading: 23px;
   /* UI v2: a full-screen moment's headline (sign-in). */
   --font-size-ui-display: 26px;
   --line-height-ui-display: 32px;
@@ -606,6 +612,8 @@
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
   --radius-card: calc(var(--radius) + 2px);
+  /* UI v2: a full frame (the onboarding dialog, 20 px). */
+  --radius-frame: calc(var(--radius) + 10px);
 
   /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
   --spacing: var(--space-1);
@@ -626,6 +634,10 @@
   --text-ui-title--line-height: var(--line-height-ui-title);
   --text-ui-page: var(--font-size-ui-page);
   --text-ui-page--line-height: var(--line-height-ui-page);
+  --text-ui-headline: var(--font-size-ui-headline);
+  --text-ui-headline--line-height: var(--line-height-ui-headline);
+  --text-ui-reading: var(--font-size-ui-reading);
+  --text-ui-reading--line-height: var(--line-height-ui-reading);
   --text-ui-display: var(--font-size-ui-display);
   --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);

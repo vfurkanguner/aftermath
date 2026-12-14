@@ -303,7 +303,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
         data-testid="onboarding"
         data-step={step}
         showCloseButton={false}
-        className="flex h-160 max-h-[90dvh] w-250 max-w-[94vw] flex-row gap-0 overflow-hidden rounded-2xl border-border bg-surface p-0 sm:max-w-[94vw]"
+        className="flex h-160 max-h-[90dvh] w-250 max-w-[94vw] flex-row gap-0 overflow-hidden rounded-frame border-border bg-surface p-0 sm:max-w-[94vw]"
       >
         <nav data-testid="onboarding-stepper" aria-label="Setup steps" className="flex w-58 shrink-0 flex-col gap-0.5 border-r border-border px-3 py-6 max-sm:hidden">
           <div className="flex items-center gap-2.5 px-2 pb-5">
@@ -342,7 +342,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
             ) : (
               <header className="flex flex-col gap-1.5">
                 <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
-                <DialogDescription className="max-w-140 text-ui-base text-text-muted">{copy.description}</DialogDescription>
+                <DialogDescription className="max-w-140 text-ui-base leading-5 text-text-muted">{copy.description}</DialogDescription>
               </header>
             )}
             {body}
@@ -352,11 +352,11 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
               {counted < 0 ? "" : COPY_PROGRESS(counted + 1, listed.length)}
             </span>
             {step === "welcome" ? null : (
-              <Button data-testid="onboarding-skip" variant="ghost" size="sm" className="text-text-muted" disabled={leaving} onClick={() => leave(false)}>
+              <Button data-testid="onboarding-skip" variant="ghost" size="sm" className="h-8.5 px-3 text-text-muted" disabled={leaving} onClick={() => leave(false)}>
                 {step === "sign-in" ? COPY_SKIP_FOR_NOW : step === "phone" ? COPY_LATER : COPY_SKIP}
               </Button>
             )}
-            <Button data-testid="onboarding-continue" variant="default" size="sm" disabled={leaving} onClick={() => void onContinue()}>
+            <Button data-testid="onboarding-continue" variant="default" size="sm" className="h-8.5 rounded-tile px-4.5" disabled={leaving} onClick={() => void onContinue()}>
               {step === "welcome" ? COPY_GET_STARTED : last ? COPY_FINISH : COPY_CONTINUE}
             </Button>
           </footer>

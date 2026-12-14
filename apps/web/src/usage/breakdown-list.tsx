@@ -44,7 +44,7 @@ export function BreakdownList({
       data-testid={testId}
       role="region"
       aria-label={title}
-      className={cn("min-w-0 px-2 pt-4 pb-2", wide && "col-span-full")}
+      className={cn("min-w-0 rounded-2xl px-2 pt-4 pb-2", wide && "col-span-full")}
     >
       <h3 className="mb-2 px-2 text-ui-sm font-medium text-text-muted">{title}</h3>
       {rows.length === 0 ? (

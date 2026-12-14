@@ -83,12 +83,12 @@ export function DrawerHeader({
         {onOpenThread !== null ? (
           <Button
             type="button"
-            size="sm"
+            size="row"
             variant="outline"
             data-testid="drawer-open-thread"
             title={OPEN_THREAD}
             onClick={onOpenThread}
-            className="shrink-0"
+            className="shrink-0 px-2.5 has-[>svg]:px-2.5"
           >
             <Icon name="chat" size="sm" aria-hidden="true" />
             {OPEN_THREAD}

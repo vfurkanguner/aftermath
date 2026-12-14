@@ -73,7 +73,7 @@ function ThemeChoices() {
             >
               <span
                 aria-hidden="true"
-                className={cn("relative flex h-12 w-18 overflow-hidden rounded-lg", checked ? "ring-2 ring-tint" : "ring-1 ring-border")}
+                className={cn("relative flex h-12.5 w-18 overflow-hidden rounded-lg", checked ? "ring-2 ring-tint" : "ring-1 ring-border")}
                 style={{ background: t.swatch[0] }}
               >
                 <span className="absolute top-2 bottom-2 left-2 w-4 rounded-sm" style={{ background: t.swatch[1] }} />
@@ -155,8 +155,8 @@ const COPY_QR_FAILED = "Could not open pairing. Try again.";
 /** One numbered instruction beside the code, with what to do about it under its words. */
 function PhoneLine({ n, children, action, ...props }: { readonly n: number; readonly children: ReactNode; readonly action?: ReactNode } & { readonly "data-testid"?: string; readonly "data-ready"?: string }) {
   return (
-    <div className="flex items-start gap-3" {...props}>
-      <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-2 font-mono text-ui-xs text-text">
+    <div className="flex items-start gap-2.5" {...props}>
+      <span aria-hidden="true" className="flex size-5.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 font-mono text-ui-xs text-text">
         {n}
       </span>
       <div className="flex min-w-0 flex-col items-start gap-2 pt-0.5">
@@ -361,21 +361,21 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
       >
         <Illustration name="allDone" size="sm" />
         <div className="flex flex-col gap-2">
-          <DialogTitle className="text-ui-title font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
+          <DialogTitle className="text-ui-headline font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
           <DialogDescription className="text-ui-base text-text-muted">{firstName === null ? lead : `${firstName}, ${lead.charAt(0).toLowerCase()}${lead.slice(1)}`}</DialogDescription>
         </div>
-        <div data-testid="onboarding-summary" className="flex flex-col items-start gap-3 rounded-xl bg-surface px-5 py-4 text-left ring-1 ring-border">
+        <div data-testid="onboarding-summary" className="flex flex-col items-start gap-2.5 rounded-card bg-surface px-5 py-4 text-left ring-1 ring-border">
           {prefs.workspace === undefined ? null : <SummaryLine ok>{WORKSPACE_LINE[prefs.workspace]}</SummaryLine>}
           <SummaryLine ok={claudeReady}>{claudeReady ? COPY_CLAUDE_READY : COPY_CLAUDE_NOT_READY}</SummaryLine>
           <SummaryLine ok>{COPY_THIS_MAC}</SummaryLine>
           <SummaryLine ok={projects.length > 0}>{COPY_PROJECTS(projects.length)}</SummaryLine>
         </div>
         {first === null ? null : (
-          <div className="flex flex-col items-center gap-3">
+          <div className="flex flex-col items-center gap-2.5">
             <span className="text-ui-sm text-text-muted">{COPY_START_WITH}</span>
             <div className="flex flex-wrap justify-center gap-2">
               {STARTERS(first.name).map((text) => (
-                <Button key={text} data-testid="onboarding-starter" variant="outline" size="sm" className="rounded-full" onClick={() => chat(text)}>
+                <Button key={text} data-testid="onboarding-starter" variant="outline" size="compact" className="rounded-full" onClick={() => chat(text)}>
                   {text}
                 </Button>
               ))}
