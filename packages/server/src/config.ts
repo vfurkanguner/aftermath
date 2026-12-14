@@ -152,7 +152,9 @@ export interface ServerConfig {
   readonly testAccountCli: string | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_ANTHROPIC_URL`): a loopback stand-in the agent-account key Test asks
-   * instead of `https://api.anthropic.com`. Always `undefined` when packaged.
+   * instead of `https://api.anthropic.com`; it also stands in for AWS STS (`/aws-sts/<region>/`)
+   * and Google's token endpoint (`/google-token`), the Bedrock and Vertex Tests. Always `undefined`
+   * when packaged.
    */
   readonly testAnthropicUrl: string | undefined;
   /**

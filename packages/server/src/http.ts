@@ -749,7 +749,16 @@ export const startServer = (
           if (command === null) return yield* new TerminalUnavailable({ reason: "spawn-failed" });
           return yield* terminalService.openAccountTerminal(account, command, size);
         }),
-      tester: makeKeyTester({ anthropicUrl: opts.testAnthropicUrl ?? "https://api.anthropic.com" }),
+      // E2E: the one loopback stand-in answers the Bedrock (STS) and Vertex (token) checks too.
+      tester: makeKeyTester(
+        opts.testAnthropicUrl === undefined
+          ? { anthropicUrl: "https://api.anthropic.com" }
+          : {
+              anthropicUrl: opts.testAnthropicUrl,
+              stsUrl: (region) => `${opts.testAnthropicUrl}/aws-sts/${region}/`,
+              googleTokenUrl: `${opts.testAnthropicUrl}/google-token`,
+            },
+      ),
       dataDir: opts.dataDir,
     });
     chatService.setAgentCredentialEnv(agentCredentials.turnEnv, agentCredentials.turnHold);
