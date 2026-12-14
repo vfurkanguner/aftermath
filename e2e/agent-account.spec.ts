@@ -72,6 +72,9 @@ test("agent-account-api-key-sealed-test-replace-remove", async () => {
   await expect(section).toBeVisible({ timeout: UI_MS });
   const key = section.getByTestId("agent-account-key");
   await expect(key).toContainText("never sent to Aftermath's servers");
+  // Which chats it covers: the default agent account; other accounts and a project's own key win.
+  await expect(key).toContainText("Used by chats on the default agent account");
+  await expect(key).toContainText("a project's own API key (its Environment) wins");
 
   // A refused key: saved (sealed), Test says so, and the status asks for a fix.
   await key.getByTestId("agent-key-provider-anthropic").click();
