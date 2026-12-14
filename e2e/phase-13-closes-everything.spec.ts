@@ -7,7 +7,8 @@
 //   the suite's config (the e2e CLI, its workers) is gone and the dev server's port is free (the
 //   timeout and the stop cases are `test-run-timeout-kills-tree` and `test-run-cancelled-by-move`
 //   in phase-13-test-runs.spec.ts);
-// - harness 2026-12-13: a suite runner that hangs (prints nothing, starts no process) is stopped
+// - harness 2026-12-13: a suite runner that hangs (prints nothing, uses no CPU; follow-up
+//   2026-12-14: even behind a wrapper, where the hung runner is itself a live child) is stopped
 //   as hung within its silence limit (`AFTERMATH_TEST_SUITE_IDLE_MS` here; `board.watchdog`'s
 //   `suiteIdleMin`, 10 min, otherwise), is gone, and its run is tried once more by itself; the
 //   second hang stops the card with its "Harness: …" card for the owner (no round spent);
@@ -183,10 +184,12 @@ test("idle-simulator-in-aftermaths-set-shut-down", async () => {
 
 /**
  * A stand-in suite runner that hangs as the Codex card's did (2026-12-13): it notes its pid, says
- * one line, then waits forever with no child process and no output. Guarded: it exits by itself
- * after 5 min, so a failed run never leaks it.
+ * one line, then waits forever with no child process, no output and no CPU use. Harness follow-up
+ * 2026-12-14: it runs behind a wrapper (as `pnpm e2e` runs `node scripts/board-e2e.mjs`), so the
+ * hung runner is itself a live child: a live process alone must not count as progress. Guarded:
+ * both exit by themselves after 5 min, so a failed run never leaks them.
  */
-function hungRunner(dir: string): { command: string; pids: () => number[] } {
+function hungRunner(dir: string): { command: string; pids: () => number[]; wrappers: () => number[] } {
   const script = join(dir, "hung-runner.cjs");
   writeFileSync(
     script,
@@ -197,12 +200,24 @@ setInterval(() => {}, 1_000);
 setTimeout(() => process.exit(9), 300_000).unref();
 `,
   );
+  const wrapper = join(dir, "wrap-runner.cjs");
+  writeFileSync(
+    wrapper,
+    `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(dir)} + "/wrap-" + process.pid, "");
+const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(script)}], { stdio: "inherit" });
+child.on("exit", (code) => process.exit(code ?? 1));
+setTimeout(() => process.exit(9), 300_000).unref();
+`,
+  );
+  const pidsOf = (prefix: string) =>
+    readdirSync(dir)
+      .filter((n) => n.startsWith(prefix) && !n.endsWith(".cjs"))
+      .map((n) => Number(n.slice(prefix.length)));
   return {
-    command: `node '${script}'`,
-    pids: () =>
-      readdirSync(dir)
-        .filter((n) => n.startsWith("hung-") && !n.endsWith(".cjs"))
-        .map((n) => Number(n.slice("hung-".length))),
+    command: `node '${wrapper}'`,
+    pids: () => pidsOf("hung-"),
+    wrappers: () => pidsOf("wrap-"),
   };
 }
 
@@ -228,6 +243,9 @@ test("hung-runner-stopped-retried-once-then-owner", async () => {
   // Both runners started, and both are gone (the board killed them; their guard is 5 min away).
   await expect.poll(() => runner.pids().length, { timeout: GONE_MS, ...POLL }).toBe(2);
   await expect.poll(() => runner.pids().filter(alive), { timeout: GONE_MS, ...POLL }).toEqual([]);
+  // Their wrappers too (each one's live, idle runner child never counted as progress).
+  expect(runner.wrappers().length).toBe(2);
+  await expect.poll(() => runner.wrappers().filter(alive), { timeout: GONE_MS, ...POLL }).toEqual([]);
   // The card stays in Test for the owner: a harness error, no round spent, its Harness card opened.
   await expect(card(e.page, title)).toHaveAttribute("data-badge", "harness-error", { timeout: UI_MS });
   const d = await detailOf(e, c.id);
@@ -243,6 +261,8 @@ test("hung-runner-stopped-retried-once-then-owner", async () => {
     runs: d.runs.map((r) => `${r.kind}:${r.state}`),
     runnersSeen: runner.pids().length,
     runnersAlive: runner.pids().filter(alive).length,
+    wrappersAlive: runner.wrappers().filter(alive).length,
+    harnessCard: "Harness: Test run — the test runner hung (no output, no CPU use)",
     stoppedWithinMs,
     badge: "harness-error",
   });
