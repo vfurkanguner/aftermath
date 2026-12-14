@@ -46,13 +46,26 @@ export const macStep = (picked: boolean, readySeen: boolean, phase: PairingPhase
 
 /**
  * A phone: "open" until the owner moves on; then "scan" while the window waits, "confirm" once the
- * phone shows its code (the request is pending), "done" once a new phone device was listed.
+ * phone shows its code (a phone's request is pending), "done" once a new phone device was listed.
+ * A Mac's request (it can reach a phone window too) never moves these steps.
  */
 export const phoneStep = (openSeen: boolean, host: RemoteHostState | null, paired: boolean): StepState => {
   if (paired) return { current: "done", done: ["open", "scan", "confirm", "done"] };
   if (!openSeen) return stepAt("phone", "open");
-  if (host?.pairing?.pending != null) return stepAt("phone", "confirm");
+  if (host?.pairing?.pending?.deviceKind === "phone") return stepAt("phone", "confirm");
   return stepAt("phone", "scan");
+};
+
+/**
+ * The host's open window is another device's pairing, not this phone's: a window without a phone
+ * code ("Pair a device" for a Mac), or a Mac's request pending in the phone window. Decided from the
+ * current window alone, whoever opened it.
+ */
+export const phoneWindowBusy = (host: RemoteHostState | null): boolean => {
+  const pairing = host?.pairing ?? null;
+  if (pairing === null) return false;
+  if (pairing.phoneUrl === undefined) return true;
+  return pairing.pending !== null && pairing.pending.deviceKind !== "phone";
 };
 
 /** The host's own "Pair a device" window: waiting, a device connecting, the code to confirm. */
@@ -84,11 +97,6 @@ export const unreachableChecks = (error: ConnectError, localNetwork: LocalNetwor
   if (error === "timeout") return [firewall, wifi, ln, remoteOn, tailscale];
   return [ln, firewall, wifi, remoteOn, tailscale];
 };
-
-/** A fingerprint's first two groups ("ABCD EFGH"): enough to compare by eye in a prompt. */
-const SHORT_GROUPS = 2;
-export const shortFingerprint = (fingerprint: string | undefined): string | null =>
-  fingerprint === undefined || fingerprint === "" ? null : fingerprint.split(" ").slice(0, SHORT_GROUPS).join(" ");
 
 const MS_PER_SECOND = 1000;
 const SECONDS_PER_MINUTE = 60;

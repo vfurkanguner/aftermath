@@ -7,7 +7,7 @@ import { TintedIcon } from "@/components/ui/tinted-icon";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { PATH_STEPS, shortFingerprint, stepAt, timeLeft } from "@/remote/add-device-model";
+import { PATH_STEPS, stepAt, timeLeft } from "@/remote/add-device-model";
 import { formatCode } from "@/remote/pairing-screen";
 
 /** The window event that brings a dismissed prompt back ("Review" in Settings → Remote access). */
@@ -82,7 +82,6 @@ export function PairingPrompt() {
 
   if (pending === null || dismissed === pending.requestId) return null;
   const person = pending.kind === "person";
-  const fingerprint = shortFingerprint(pending.deviceFingerprint);
   const matched = pending.matchedAccountId === null ? undefined : pending.accounts.find((a) => a.accountId === pending.matchedAccountId);
   const choosing = person && matched === undefined && pending.accounts.length > 0;
   const target = matched ?? (sameAs === null ? undefined : pending.accounts.find((a) => a.accountId === sameAs));
@@ -129,11 +128,6 @@ export function PairingPrompt() {
               {SEP}
               <span data-testid="pairing-prompt-kind">{kindCopy(pending)}</span>
             </DialogDescription>
-            {fingerprint === null ? null : (
-              <span data-testid="pairing-prompt-fingerprint" className="font-mono text-ui-sm text-text-muted">
-                {pairingCopy(ADD_DEVICE_COPY.fingerprint, { fingerprint })}
-              </span>
-            )}
           </span>
         </div>
         <div className="flex flex-col gap-1 text-ui-sm">

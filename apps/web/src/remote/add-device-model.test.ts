@@ -1,6 +1,6 @@
 import type { RemoteHostState } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { hostStep, macStep, PATH_STEPS, phoneStep, shortFingerprint, stepAt, timeLeft, unreachableChecks } from "./add-device-model";
+import { hostStep, macStep, PATH_STEPS, phoneStep, phoneWindowBusy, stepAt, timeLeft, unreachableChecks } from "./add-device-model";
 
 const pairing = (pending: boolean): RemoteHostState["pairing"] => ({
   closesAt: 0,
@@ -63,8 +63,28 @@ describe("add a device steps", () => {
   it("follows a phone pairing from the host's window", () => {
     expect(phoneStep(false, host(pairing(false)), false).current).toBe("open");
     expect(phoneStep(true, host(pairing(false)), false).current).toBe("scan");
-    expect(phoneStep(true, host(pairing(true)), false).current).toBe("confirm");
     expect(phoneStep(true, host(null), true).current).toBe("done");
+  });
+
+  it("moves to Confirm only for a phone's request, and treats another device's window as busy", () => {
+    const phoneWindow = (pending: "phone" | "mac" | null): RemoteHostState["pairing"] => {
+      const p = pairing(pending !== null)!;
+      return {
+        ...p,
+        phoneUrl: "aftermath://pair?t=x",
+        pending: p.pending === null ? null : pending === "phone" ? { ...p.pending, deviceKind: "phone" } : p.pending,
+      };
+    };
+    // A Mac that reached the phone window: its code is not the phone's, and the window is busy.
+    expect(phoneStep(true, host(phoneWindow("mac")), false).current).toBe("scan");
+    expect(phoneWindowBusy(host(phoneWindow("mac")))).toBe(true);
+    // The phone's own request.
+    expect(phoneStep(true, host(phoneWindow("phone")), false).current).toBe("confirm");
+    expect(phoneWindowBusy(host(phoneWindow("phone")))).toBe(false);
+    expect(phoneWindowBusy(host(phoneWindow(null)))).toBe(false);
+    // A "Pair a device" window (no phone code) is busy whoever opened it; no window is not.
+    expect(phoneWindowBusy(host(pairing(false)))).toBe(true);
+    expect(phoneWindowBusy(host(null))).toBe(false);
   });
 
   it("shows the host's own window at the same steps", () => {
@@ -101,11 +121,6 @@ describe("unreachable checks", () => {
 });
 
 describe("prompt helpers", () => {
-  it("shortens a fingerprint to its first two groups", () => {
-    expect(shortFingerprint("ABCD EFGH IJKL MNOP")).toBe("ABCD EFGH");
-    expect(shortFingerprint(undefined)).toBeNull();
-  });
-
   it("counts down as m:ss, never below zero", () => {
     expect(timeLeft(125_000, 0)).toBe("2:05");
     expect(timeLeft(0, 5_000)).toBe("0:00");

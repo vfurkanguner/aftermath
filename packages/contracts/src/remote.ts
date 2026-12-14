@@ -336,7 +336,6 @@ export const ADD_DEVICE_COPY = {
   hostWaiting: "Waiting for the other device · closes in {time}",
   hostWaitingBody: "On the other device, choose Add a device › Another Mac (or scan the phone code) and pick {hostName}.",
   whoAsking: "Who is asking",
-  fingerprint: "Key {fingerprint}",
   remove: "Remove",
   lastSeen: "Last seen {date}",
   route: { lan: "LAN", tailnet: "Tailscale", direct: "Direct" },
@@ -471,8 +470,6 @@ export const PairingRequest = Schema.Struct({
   /** A revoked account holds this verified `sub`: an approval makes a new account (a revoked one stays revoked). */
   previouslyRevoked: Schema.Boolean,
   deviceName: Schema.String,
-  /** UI 14: the requesting device key's fingerprint (`fingerprintOf`, groups of 4); the prompt shows its first two groups. */
-  deviceFingerprint: Schema.optionalKey(Schema.String),
   code: Schema.String,
   /** The client's user said "Codes match": only then can the owner approve. */
   clientConfirmed: Schema.Boolean,

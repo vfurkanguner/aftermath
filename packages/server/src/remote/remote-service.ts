@@ -70,6 +70,7 @@ import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
+import { type GuestReach, guestReach } from "./guest-links.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
@@ -219,10 +220,11 @@ export interface RemoteServiceShape {
   readonly hostRoutes: Effect.Effect<readonly HostRoute[]>;
   /**
    * Cloud 4c: the `address:port` routes a browser on another device reaches this host's LAN
-   * listener on (its LAN, then tailnet addresses; none while remote access is off). Guest links
-   * are built from them (`guestLinkUrls`), never from a window's loopback address.
+   * listener on (its LAN, then tailnet addresses unless the same-user check refuses guests there),
+   * or why there is none (`guestReach`). Guest links are built from them (`guestLinkUrls`), never
+   * from a window's loopback address.
    */
-  readonly guestRoutes: Effect.Effect<readonly string[]>;
+  readonly guestReach: Effect.Effect<GuestReach>;
   /** The name this host goes by (`GetHostInfo`, the pairing `hostName`, Bonjour). */
   readonly hostName: Effect.Effect<string>;
 }
@@ -966,9 +968,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
        * The `address:port` routes a phone's QR code lists (iPhone spec §5.1): the LAN IPv4 addresses
        * the listener answers on (a specific bind: itself), then the tailnet routes.
        */
-      const phoneRoutes = (): readonly string[] => {
+      const listenerRoutes = (): { readonly lan: readonly string[]; readonly tailnet: readonly string[] } => {
         const listening = boundHost;
-        if (running === null || listening === null || port === null) return [];
+        if (running === null || listening === null || port === null) return { lan: [], tailnet: [] };
         const tailnetV4 = new Set(tailscale.addresses());
         const lan =
           reach === "tailscale-only"
@@ -980,7 +982,12 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
                   .map((i) => i.address)
               : [listening];
         const tail = Effect.runSync(hostRoutes).map((r) => r.address);
-        return [...new Set([...lan, ...tail])].map((address) => `${address}:${port}`);
+        const at = (address: string) => `${address}:${port}`;
+        return { lan: lan.map(at), tailnet: tail.map(at) };
+      };
+      const phoneRoutes = (): readonly string[] => {
+        const { lan, tailnet } = listenerRoutes();
+        return [...new Set([...lan, ...tailnet])];
       };
 
       const dismissNotice = Effect.gen(function* () {
@@ -1095,8 +1102,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         setOn,
         setReach,
         hostRoutes,
-        // A direct (cloud/server) host binds its LAN listener on loopback: no route a guest reaches.
-        guestRoutes: Effect.sync(() => (config.direct === undefined ? phoneRoutes() : [])),
+        guestReach: Effect.sync(() => guestReach({ direct: config.direct !== undefined, sameUserCheck, ...listenerRoutes() })),
         hostName: Effect.sync(() => hostName),
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),

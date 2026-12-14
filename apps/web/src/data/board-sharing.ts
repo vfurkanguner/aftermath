@@ -1,13 +1,16 @@
-import { BOARD_JOIN_COPY, type BoardSharing } from "@aftermath/contracts";
+import { type AuthState, BOARD_JOIN_COPY, type BoardSharing } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
 import { useCallback, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
-import { call } from "./connection";
+import { call, onConnected } from "./connection";
 
 /*
  * A project's board sharing in the renderer (UI v2, Goal 5: "Join a shared board from the repo").
- * Read once per project when a board first shows it (the server matches the project's git remote
- * against the account's organizations' boards); Join board and Keep local write it back. Keep local
- * hides the offer at once; a failed write puts it back with a toast.
+ * Read when a board shows the project (the server matches the project's git remote against the
+ * account's organizations' boards), again each time a board shows it anew, and again for every
+ * shown project when the signed-in account changes (sign-in, sign-out, another account): an answer
+ * read signed out, or for another account, is never kept. Join board and Keep local write it back.
+ * Keep local hides the offer at once; a failed write puts it back with a toast.
  */
 
 interface Entry {
@@ -33,31 +36,77 @@ const write = (projectId: string, state: BoardSharing | undefined): void => {
   for (const listener of entry.listeners) listener();
 };
 
+/** Bumped on every account change: a read begun before it is stale and dropped. */
+let generation = 0;
+
 const load = (projectId: string): void => {
   const entry = entryOf(projectId);
-  if (entry.load !== "idle") return;
+  if (entry.load === "loading") return;
   entry.load = "loading";
+  const asked = generation;
   void call((client) => client.GetBoardSharing({ projectId })).then((result) => {
+    if (asked !== generation) return;
     // A failed read is tried again by the next board that shows this project.
     entry.load = result.ok ? "done" : "idle";
     if (result.ok) write(projectId, result.value);
   });
 };
 
+/** Who is signed in, as far as sharing goes (undefined until the first answer). */
+let accountKey: string | undefined;
+
+/**
+ * The signed-in account is now `key` (its email; "" signed out). On a change every project's answer
+ * is dropped, and the projects a board shows are read again: what was offered (or not) belonged to
+ * the account before.
+ */
+export const boardSharingAccountIs = (key: string): void => {
+  const before = accountKey;
+  accountKey = key;
+  if (before === undefined || before === key) return;
+  generation += 1;
+  for (const [projectId, entry] of entries) {
+    entry.load = "idle";
+    if (entry.listeners.size === 0) {
+      entry.state = undefined;
+      continue;
+    }
+    write(projectId, undefined);
+    load(projectId);
+  }
+};
+
+const accountKeyOf = (state: AuthState): string => (state.signedIn ? (state.email ?? "signed-in") : "");
+
+/** Follows the sign-in once a board first shows sharing; re-subscribed on every reconnect. */
+let watching = false;
+const watchAccount = (): void => {
+  if (watching) return;
+  watching = true;
+  onConnected((client) =>
+    Stream.runForEach(client.AuthState({}), (next) => Effect.sync(() => boardSharingAccountIs(accountKeyOf(next)))).pipe(Effect.ignore),
+  );
+};
+
+/** Follows a project's sharing (reading it); returns the unsubscriber. The hook's store. */
+export const subscribeBoardSharing = (projectId: string, listener: () => void): (() => void) => {
+  const entry = entryOf(projectId);
+  // A board showing the project anew reads it again (an organization may have shared one since).
+  const fresh = entry.listeners.size === 0;
+  entry.listeners.add(listener);
+  watchAccount();
+  if (fresh || entry.load === "idle") load(projectId);
+  return () => {
+    entry.listeners.delete(listener);
+  };
+};
+
+export const boardSharingNow = (projectId: string): BoardSharing | undefined => entries.get(projectId)?.state;
+
 /** The project's board sharing; undefined until read (or when it could not be). */
 export const useBoardSharing = (projectId: string): BoardSharing | undefined => {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const entry = entryOf(projectId);
-      entry.listeners.add(listener);
-      load(projectId);
-      return () => {
-        entry.listeners.delete(listener);
-      };
-    },
-    [projectId],
-  );
-  const read = useCallback(() => entries.get(projectId)?.state, [projectId]);
+  const subscribe = useCallback((listener: () => void) => subscribeBoardSharing(projectId, listener), [projectId]);
+  const read = useCallback(() => boardSharingNow(projectId), [projectId]);
   return useSyncExternalStore(subscribe, read);
 };
 
@@ -87,4 +136,8 @@ export const keepBoardLocal = async (projectId: string, boardId: string): Promis
 };
 
 /** Tests only: forget every project's state. */
-export const resetBoardSharingForTests = (): void => entries.clear();
+export const resetBoardSharingForTests = (): void => {
+  entries.clear();
+  accountKey = undefined;
+  generation += 1;
+};

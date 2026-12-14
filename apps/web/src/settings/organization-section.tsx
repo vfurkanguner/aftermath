@@ -85,6 +85,12 @@ export function OrganizationSection({ policy }: { readonly policy: TeamPolicyVie
   const team = view.teams.find((t) => t.teamId === picked) ?? view.teams[0];
   return (
     <div data-testid="settings-org" className="flex flex-col gap-7">
+      {loadError === null ? null : (
+        // A reload failed: what shows may be out of date.
+        <RowNote data-testid="org-error" tone="danger">
+          {loadError}
+        </RowNote>
+      )}
       {view.invites.map((invite) => (
         <InviteConsent key={invite.inviteId} invite={invite} onAnswered={load} />
       ))}
@@ -180,6 +186,8 @@ function TeamView({
   const manage = canManageMembers(team);
   const [inviting, setInviting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<Confirm | null>(null);
   const workspaces = useWorkspaceState();
   const projects = useWorkspace()?.projects ?? [];
   // The organization as this Mac's workspace menu knows it (same id, else same name).
@@ -188,6 +196,7 @@ function TeamView({
   const pending = team.invites.filter((i) => i.status === "pending");
   const act = (run: Promise<{ readonly ok: boolean; readonly error?: unknown }>) => {
     setError(null);
+    setNotice(null);
     void run.then((r) => {
       if (r.ok) onChanged();
       else setError(errorOf(r.error));
@@ -249,11 +258,12 @@ function TeamView({
         }
       >
         {team.members.map((m) => (
-          <MemberRow key={m.accountId} team={team} member={m} me={isMe(m, myEmail)} myEmail={myEmail} manage={manage} act={act} />
+          <MemberRow key={m.accountId} team={team} member={m} me={isMe(m, myEmail)} myEmail={myEmail} manage={manage} act={act} confirm={setConfirming} />
         ))}
         {pending.map((i) => (
-          <InvitedRow key={i.inviteId} team={team} invite={i} manage={manage} act={act} />
+          <InvitedRow key={i.inviteId} team={team} invite={i} manage={manage} act={act} confirm={setConfirming} />
         ))}
+        {notice === null ? null : <RowNote data-testid="org-notice">{notice}</RowNote>}
         {error === null ? null : (
           <RowNote data-testid="org-error" tone="danger">
             {error}
@@ -287,12 +297,64 @@ function TeamView({
         )}
       </Section>
 
-      {inviting ? <InviteDialog team={team} onClose={() => setInviting(false)} onSent={onChanged} /> : null}
+      {inviting ? (
+        <InviteDialog
+          team={team}
+          onClose={() => setInviting(false)}
+          onSent={(email, sent) => {
+            setNotice(sent ? null : notSentNote(email));
+            onChanged();
+          }}
+        />
+      ) : null}
+      {confirming === null ? null : (
+        <ConfirmDialog
+          confirm={confirming}
+          onClose={() => setConfirming(null)}
+          onConfirm={() => {
+            setConfirming(null);
+            act(confirming.run());
+          }}
+        />
+      )}
     </>
   );
 }
 
 type Act = (run: Promise<{ readonly ok: boolean; readonly error?: unknown }>) => void;
+
+/** A step that takes someone's access away: said in words and confirmed before it runs. */
+interface Confirm {
+  readonly title: string;
+  readonly body: string;
+  readonly action: string;
+  readonly run: () => Promise<{ readonly ok: boolean; readonly error?: unknown }>;
+}
+
+/** The invite was saved but no email went out (email not set up, sending failed, or already invited). */
+const notSentNote = (email: string): string =>
+  `Invite saved for ${email}, but no email was sent. Ask them to open Aftermath and sign in with that address to accept it.`;
+
+function ConfirmDialog({ confirm, onClose, onConfirm }: { readonly confirm: Confirm; readonly onClose: () => void; readonly onConfirm: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent data-testid="org-confirm-dialog">
+        <DialogHeader>
+          <DialogTitle>{confirm.title}</DialogTitle>
+          <DialogDescription>{confirm.body}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="secondary" data-testid="org-confirm-cancel" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" variant="danger" data-testid="org-confirm" onClick={onConfirm}>
+            {confirm.action}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function MemberRow({
   team,
@@ -301,6 +363,7 @@ function MemberRow({
   myEmail,
   manage,
   act,
+  confirm,
 }: {
   readonly team: Team;
   readonly member: TeamMember;
@@ -308,6 +371,7 @@ function MemberRow({
   readonly myEmail: string | null;
   readonly manage: boolean;
   readonly act: Act;
+  readonly confirm: (c: Confirm) => void;
 }) {
   const choices = roleChoices(team);
   const editable = manage && !me && (member.role === "custom" || choices.includes(member.role));
@@ -343,7 +407,14 @@ function MemberRow({
               size="sm"
               variant="danger"
               data-testid="org-member-remove"
-              onClick={() => act(call((c) => c.RemoveTeamMember({ teamId: team.teamId, accountId: member.accountId })))}
+              onClick={() =>
+                confirm({
+                  title: `Remove ${memberName(member, myEmail)} from ${team.name}?`,
+                  body: `They lose ${team.name}'s boards and every project they were given. To come back they need a new invite, and to accept it again.`,
+                  action: "Remove",
+                  run: () => call((c) => c.RemoveTeamMember({ teamId: team.teamId, accountId: member.accountId })),
+                })
+              }
             >
               Remove
             </Button>
@@ -356,7 +427,19 @@ function MemberRow({
   );
 }
 
-function InvitedRow({ team, invite, manage, act }: { readonly team: Team; readonly invite: SentTeamInvite; readonly manage: boolean; readonly act: Act }) {
+function InvitedRow({
+  team,
+  invite,
+  manage,
+  act,
+  confirm,
+}: {
+  readonly team: Team;
+  readonly invite: SentTeamInvite;
+  readonly manage: boolean;
+  readonly act: Act;
+  readonly confirm: (c: Confirm) => void;
+}) {
   const who = invite.email ?? invite.accountId ?? "";
   return (
     <ListItem
@@ -380,7 +463,20 @@ function InvitedRow({ team, invite, manage, act }: { readonly team: Team; readon
             </Button>
           ) : null}
           {manage ? (
-            <Button type="button" size="sm" variant="danger" data-testid="org-invite-withdraw" onClick={() => act(call((c) => c.WithdrawTeamInvite({ teamId: team.teamId, inviteId: invite.inviteId })))}>
+            <Button
+              type="button"
+              size="sm"
+              variant="danger"
+              data-testid="org-invite-withdraw"
+              onClick={() =>
+                confirm({
+                  title: `Withdraw the invite to ${who}?`,
+                  body: "They can no longer accept it. To invite them again, send a new invite.",
+                  action: "Withdraw",
+                  run: () => call((c) => c.WithdrawTeamInvite({ teamId: team.teamId, inviteId: invite.inviteId })),
+                })
+              }
+            >
               Withdraw
             </Button>
           ) : null}
@@ -391,7 +487,7 @@ function InvitedRow({ team, invite, manage, act }: { readonly team: Team; readon
 }
 
 /** Invite by email: a role preset and the projects the person may reach. */
-function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly onClose: () => void; readonly onSent: () => void }) {
+function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly onClose: () => void; readonly onSent: (email: string, sent: boolean) => void }) {
   const choices = roleChoices(team);
   // What an invite can give: the projects read from the team's hosts this Mac reaches, and any the
   // team's grants and invites already name (a host asleep now still lists its known projects).
@@ -414,7 +510,7 @@ function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly
     void call((c) => c.InviteToTeam({ teamId: team.teamId, email: email.trim(), role, projects })).then((r) => {
       setBusy(false);
       if (!r.ok) return setError(errorOf(r.error));
-      onSent();
+      onSent(email.trim(), r.value.sent);
       onClose();
     });
   };

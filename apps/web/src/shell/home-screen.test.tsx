@@ -22,13 +22,23 @@ vi.mock("@/dock/dock-store", () => ({ addProjectAndOpen: vi.fn(), openFromTermin
 vi.mock("@/spotlight/spotlight-host", () => ({ openSpotlight: vi.fn() }));
 // The real composer needs the whole app; the stub shows what it was given.
 vi.mock("@/chat/composer", () => ({
-  Composer: ({ target, blockedHint, fold }: { target: HomeDraftTarget; blockedHint?: string; fold?: { hidden: boolean } }) => (
+  Composer: ({
+    target,
+    blockedHint,
+    fold,
+  }: {
+    target: HomeDraftTarget;
+    blockedHint?: string;
+    fold?: { hidden: boolean; anchor?: HTMLElement | null };
+  }) => (
     <div
       data-testid="composer-stub"
       data-project={target.projectId ?? "none"}
       data-worktree={String(target.worktree)}
       data-blocked={blockedHint ?? ""}
       data-fold={fold === undefined ? "none" : String(fold.hidden)}
+      // Where its folded button floats: above the column (no anchor) or in the panel's corner box.
+      data-fold-spot={fold === undefined ? "none" : fold.anchor === undefined ? "column" : "panel"}
     />
   ),
 }));
@@ -119,6 +129,15 @@ describe("HomeScreen", () => {
     expect(render()).toContain('data-fold="none"');
     const html = renderToStaticMarkup(<HomeScreen testId="draft-thread" target={target()} fold={{ hidden: true, set: () => {} }} />);
     expect(html).toContain('data-fold="true"');
+  });
+
+  test("a draft tab's folded button floats at the panel's bottom right, not over the title (the composer is mid-screen)", () => {
+    const html = renderToStaticMarkup(<HomeScreen testId="draft-thread" target={target()} fold={{ hidden: true, set: () => {} }} />);
+    expect(html).toContain('data-fold-spot="panel"');
+    // The corner box sits outside the scrolling view, after it, at the bottom right.
+    expect(html).toMatch(/data-testid="draft-thread"[\s\S]*data-testid="composer-fold-anchor" class="absolute right-0 bottom-0 size-0"/);
+    // Home, outside any panel, has no fold and no corner box.
+    expect(render()).not.toContain("composer-fold-anchor");
   });
 
   test("no project: the composer is blocked and the screen offers to add one", () => {

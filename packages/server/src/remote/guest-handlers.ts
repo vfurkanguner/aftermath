@@ -6,6 +6,7 @@ import { AuthService } from "../auth/auth-service.js";
 import { ChatService } from "../chat/chat-service.js";
 import { currentGuest, currentRemote } from "./caller.js";
 import * as store from "./guest-links.js";
+import type { GuestReach } from "./guest-links.js";
 import { RemoteService } from "./remote-service.js";
 
 /*
@@ -61,7 +62,7 @@ export const guestHandlersLayer = GuestRpcs.toLayer(
       return osUserName();
     });
     /** Where a guest on another device opens a link: this host's own reachable routes. */
-    const guestRoutes = Option.isSome(remoteService) ? remoteService.value.guestRoutes : Effect.succeed<readonly string[]>([]);
+    const reach = Option.isSome(remoteService) ? remoteService.value.guestReach : Effect.succeed<GuestReach>({ routes: [], unreachable: "remote-off" });
     const guestOnly = Effect.flatMap(currentGuest, (guest) => (guest === undefined ? Effect.fail(notFound("rpc", "guest")) : Effect.succeed(guest)));
     /** The bound link of the calling guest, alive (the guard checked; re-read for the row). */
     const guestLink = Effect.gen(function* () {
@@ -77,7 +78,10 @@ export const guestHandlersLayer = GuestRpcs.toLayer(
         Effect.gen(function* () {
           if (!(yield* store.threadExists(threadId))) return yield* Effect.fail(notFound("thread", threadId));
           const created = yield* store.createLink(threadId, hours, yield* Clock.currentTimeMillis);
-          return { ...created, urls: store.guestLinkUrls(yield* guestRoutes, created.token) };
+          const { routes, unreachable } = yield* reach;
+          const urls = store.guestLinkUrls(routes, created.token);
+          // Routes that all turn out unusable (loopback only) leave the owner with remote access to fix.
+          return { ...created, urls, unreachable: urls.length > 0 ? null : (unreachable ?? "remote-off") };
         }).pipe(sqlErr("CreateGuestLink"), provide, boundary("CreateGuestLink")),
       ListGuestLinks: ({ threadId }) =>
         Effect.map(store.linksOfThread(threadId), (rows) => rows.map(store.toGuestLink)).pipe(sqlErr("ListGuestLinks"), provide, boundary("ListGuestLinks")),
