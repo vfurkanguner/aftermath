@@ -47,6 +47,7 @@ import { metricsToolResult, parseSince } from "./metrics.js";
 import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
+import { PRECHECK_SCREENSHOTS_KEPT_MAX } from "./test-run.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
@@ -1418,7 +1419,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: PRECHECK_TOOL_NAME,
-          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review; skip it for changes no e2e test covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, and where the report is (under .aftermath/e2e-precheck in this worktree). At most ${PRECHECK_RUNS_PER_ROUND} runs per round, one at a time. It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
+          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review; skip it for changes no e2e test covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). At most ${PRECHECK_RUNS_PER_ROUND} runs per round, one at a time. It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
           params: [],
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },

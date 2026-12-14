@@ -90,6 +90,12 @@ export interface PrecheckResult {
   readonly flaky?: ReadonlyArray<string>;
   readonly preExistingOnMain?: ReadonlyArray<string>;
   readonly reportPath?: string;
+  /**
+   * 2026-12-14: every screenshot the selected tests saved, passing ones included (at most
+   * `PRECHECK_SCREENSHOTS_KEPT_MAX`), copied under the report's folder: the agent Reads the files.
+   */
+  readonly screenshots?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+  readonly screenshotsNotKept?: number;
   readonly runsLeftThisRound: number;
   readonly note: string;
 }
@@ -108,6 +114,7 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
     return { result: "error", summary: `The e2e run could not judge the change: ${why}`, ...base };
   }
   const r = outcome.report;
+  const shots = outcome.shots;
   const failures = r.failures.slice(0, PRECHECK_FAILURES_SHOWN).map((f) => ({ name: f.name, message: f.message }));
   const notShown = r.failed - failures.length;
   const scope = scopeOf(r);
@@ -128,6 +135,8 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
     ...(r.flaky !== undefined && r.flaky.length > 0 ? { flaky: r.flaky.map((f) => f.name) } : {}),
     ...(r.preExisting !== undefined && r.preExisting.length > 0 ? { preExistingOnMain: r.preExisting.map((f) => f.name) } : {}),
     ...(r.reportPath === undefined ? {} : { reportPath: r.reportPath }),
+    ...(shots !== undefined && shots.screenshots.length > 0 ? { screenshots: shots.screenshots } : {}),
+    ...(shots?.screenshotsOmitted !== undefined && shots.screenshotsOmitted > 0 ? { screenshotsNotKept: shots.screenshotsOmitted } : {}),
     ...base,
   };
 };
