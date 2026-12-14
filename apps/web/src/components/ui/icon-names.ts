@@ -178,6 +178,7 @@ export const ICON_NAMES = [
   "stream",
   "computer",
   "monitor",
+  "server",
   "devices",
   "key",
   "turn",
