@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createVerify, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,13 +6,13 @@ import { type AccountStatus, DATA_KEY_BYTES, TerminalUnavailable } from "@afterm
 import { Effect, Fiber } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
+import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, projectEnvFor, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
 import { makeSealer, type Sealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import { healthNotices } from "../machines/health.js";
 import { CREDENTIAL_TURN_ENV_KEYS, invalidField, summarize } from "./credential.js";
-import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, VERTEX_KEY_FILE } from "./service.js";
+import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, SUBSCRIPTION_HELD_MESSAGE, VERTEX_KEY_FILE } from "./service.js";
 
 /** Settings › Agent account: migration 0079, sealing, the turn env, the managed-host switch, the summary. */
 
@@ -197,6 +197,12 @@ test("the server's credential env names equal the adapter's, and the adapter let
   const bedrock = { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "A", AWS_SECRET_ACCESS_KEY: "S" };
   expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: "project-key" })).toEqual({});
   expect(agentCredentialEnvFor(bedrock, undefined, { LOG_LEVEL: "debug" })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
+  // A blank project key is no key: the host credential stays (dropping it for nothing would send
+  // the turn to the CLI's own login, the owner's subscription), and the blank value is not passed.
+  for (const blank of ["", "   "]) {
+    expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: blank })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
+    expect(projectEnvFor({ ANTHROPIC_API_KEY: blank, LOG_LEVEL: "debug" }, undefined)).toEqual({ LOG_LEVEL: "debug" });
+  }
   // The test-API tier: no real key ever reaches the stand-in.
   expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY }, { url: "http://127.0.0.1:9" })).toEqual({});
 });
@@ -337,4 +343,119 @@ test("the key Test asks the Models API with the key and reads the answer", async
   }) as typeof fetch;
   const unreachable = await makeKeyTester({ anthropicUrl: "http://x", fetch: down })("anthropic", { apiKey: KEY });
   expect(unreachable).toEqual({ ok: false, message: "Could not reach Anthropic" });
+});
+
+test("a managed host with Claude sign-in off holds every turn that has no API key, whatever was chosen while it was on", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  let switchOn = true;
+  const dir = freshDir();
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const svc = makeAgentCredentialsService({
+        sql,
+        sealer: makeSealer(randomBytes(DATA_KEY_BYTES)),
+        managed: true,
+        subscriptionSwitch: () => switchOn,
+        subscriptionStatus: () => Effect.succeed("ok"),
+        checkSubscription: () => Effect.succeed("ok"),
+        openSignInTerminal: () => Effect.fail(new TerminalUnavailable({ reason: "spawn-failed" })),
+        tester: async () => ({ ok: true, message: "The key works" }),
+        dataDir: dir,
+      });
+      const noneYetOn = yield* svc.turnHold;
+      yield* svc.setMethod("subscription");
+      const chosenOn = yield* svc.turnHold;
+      switchOn = false;
+      const chosenThenOff = yield* svc.turnHold;
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      const withKey = yield* svc.turnHold;
+      yield* svc.clearKey;
+      const keyCleared = yield* svc.turnHold;
+      return { noneYetOn, chosenOn, chosenThenOff, withKey, keyCleared };
+    }).pipe(Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+  );
+  expect(result).toEqual({
+    noneYetOn: null,
+    chosenOn: null,
+    chosenThenOff: SUBSCRIPTION_HELD_MESSAGE,
+    withKey: null,
+    keyCleared: SUBSCRIPTION_HELD_MESSAGE,
+  });
+  // A Mac or a self-hosted server: never held (the switch is the control plane's, for managed hosts).
+  expect(await boot({ managed: false }, ({ svc }) => svc.turnHold)).toBeNull();
+  vi.restoreAllMocks();
+});
+
+const recordingFetch = (status: number, seen: { url: string; init: RequestInit | undefined }[]) =>
+  (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(url), init });
+    return new Response("{}", { status });
+  }) as typeof fetch;
+
+test("the Bedrock Test signs STS GetCallerIdentity with the keys and reads AWS's answer", async () => {
+  const seen: { url: string; init: RequestInit | undefined }[] = [];
+  const fields = { region: "eu-west-1", accessKeyId: "AKIDEXAMPLE", secretAccessKey: KEY, sessionToken: "session-token" };
+  const at = Date.UTC(2026, 11, 14, 10, 20, 30);
+  const ok = await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(200, seen), now: () => at })("bedrock", fields);
+  expect(ok.ok).toBe(true);
+  expect(seen[0]?.url).toBe("https://sts.eu-west-1.amazonaws.com/");
+  expect(seen[0]?.init?.body).toBe("Action=GetCallerIdentity&Version=2011-06-15");
+  const headers = seen[0]?.init?.headers as Record<string, string>;
+  expect(headers["x-amz-date"]).toBe("20261214T102030Z");
+  expect(headers["x-amz-security-token"]).toBe("session-token");
+  expect(headers.authorization).toMatch(
+    /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/20261214\/eu-west-1\/sts\/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature=[0-9a-f]{64}$/,
+  );
+  // The secret itself is never sent.
+  expect(JSON.stringify(seen[0])).not.toContain(KEY);
+  expect(await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(403, []) })("bedrock", fields)).toEqual({
+    ok: false,
+    message: "AWS refused the keys (403)",
+  });
+  const down = (async () => {
+    throw new Error("down");
+  }) as typeof fetch;
+  expect(await makeKeyTester({ anthropicUrl: "http://x", fetch: down })("bedrock", fields)).toEqual({ ok: false, message: "Could not reach AWS" });
+  // A region that is not one never becomes a host name.
+  const none: { url: string; init: RequestInit | undefined }[] = [];
+  const bad = await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(200, none) })("bedrock", { ...fields, region: "evil.example.com/x" });
+  expect(bad.ok).toBe(false);
+  expect(none).toEqual([]);
+});
+
+test("the Vertex Test exchanges the service account's signed assertion at Google's token endpoint", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const sa = JSON.stringify({
+    type: "service_account",
+    client_email: "agent@proj.iam.gserviceaccount.com",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    token_uri: "https://attacker.example/token",
+  });
+  const seen: { url: string; init: RequestInit | undefined }[] = [];
+  const fields = { projectId: "proj", region: "us-east5", serviceAccountJson: sa };
+  const ok = await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(200, seen), now: () => 1_000_000 })("vertex", fields);
+  expect(ok.ok).toBe(true);
+  // Always Google's endpoint, never the file's own `token_uri`.
+  expect(seen[0]?.url).toBe("https://oauth2.googleapis.com/token");
+  const body = new URLSearchParams(String(seen[0]?.init?.body));
+  expect(body.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+  const [header, claims, signature] = (body.get("assertion") ?? "").split(".");
+  expect(createVerify("RSA-SHA256").update(`${header}.${claims}`).verify(publicKey, Buffer.from(signature ?? "", "base64url"))).toBe(true);
+  expect(JSON.parse(Buffer.from(claims ?? "", "base64url").toString())).toEqual({
+    iss: "agent@proj.iam.gserviceaccount.com",
+    scope: "https://www.googleapis.com/auth/cloud-platform",
+    aud: "https://oauth2.googleapis.com/token",
+    iat: 1000,
+    exp: 1300,
+  });
+  expect(await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(400, []) })("vertex", fields)).toEqual({
+    ok: false,
+    message: "Google refused the service account (400)",
+  });
+  // A private key that does not sign is refused before anything is sent.
+  const none: { url: string; init: RequestInit | undefined }[] = [];
+  const unsigned = await makeKeyTester({ anthropicUrl: "http://x", fetch: recordingFetch(200, none) })("vertex", { ...fields, serviceAccountJson: SA });
+  expect(unsigned).toEqual({ ok: false, message: "The service account's private key does not sign" });
+  expect(none).toEqual([]);
 });
