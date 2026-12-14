@@ -93,3 +93,24 @@ test("existing cards get Medium (a follow-up card Low) and no type; new cards st
   // Aging: the cards made in To do have entered it (the transitions trigger); one in Backlog has not.
   expect([...out.since.keys()].sort()).toEqual(["h", "plain"]);
 });
+
+test("doneSince: when each card last moved into Done (the Done column sorts by it)", async () => {
+  const out = await boot(
+    freshDir(),
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: "/tmp/p" });
+      yield* Cards.insert(base(project.id, "a"));
+      yield* Cards.insert(base(project.id, "b"));
+      yield* Cards.move("a", "done", "a0");
+      const sql = yield* SqlClient.SqlClient;
+      const first = (yield* sql<{ at: string }>`SELECT MAX(at) AS at FROM card_transitions WHERE card_id = 'a' AND value = 'done'`)[0]!.at;
+      // Out of Done and back: the last move counts.
+      yield* Effect.sleep("5 millis");
+      yield* Cards.move("a", "review", "a0");
+      yield* Cards.move("a", "done", "a0");
+      return { first, since: yield* Cards.doneSince(["a", "b", "missing"]) };
+    }),
+  );
+  expect([...out.since.keys()]).toEqual(["a"]);
+  expect(out.since.get("a")! > out.first).toBe(true);
+});
