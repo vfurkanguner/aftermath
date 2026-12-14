@@ -55,7 +55,7 @@ const seedBaseline = (e: P13Env, name: string, failed: boolean, sha: string) => 
     db.exec("PRAGMA busy_timeout = 5000");
     db.prepare(
       `INSERT INTO main_test_results (project_id, name, failed, sha, source, at) VALUES (?, ?, ?, ?, 'nightly', ?)
-       ON CONFLICT (project_id, name) DO UPDATE SET failed = excluded.failed, sha = excluded.sha, at = excluded.at`,
+       ON CONFLICT (project_id, name) DO UPDATE SET failed = excluded.failed, sha = excluded.sha, source = excluded.source, at = excluded.at`,
     ).run(e.projectId, name, failed ? 1 : 0, sha, new Date().toISOString());
   } finally {
     db.close();
