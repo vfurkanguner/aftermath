@@ -204,7 +204,9 @@ test("main-baseline-fed-by-the-main-check-red-on-main-costs-no-round-green-on-ma
   writeFileSync(join(e.repo, "main-check-suite.mjs"), MAIN_CHECK_SUITE);
   execFileSync("git", ["add", "main-check-suite.mjs"], { cwd: e.repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stand-in suite"], { cwd: e.repo });
-  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: "node main-check-suite.mjs" });
+  // Outside the sandbox, as the other stand-in suites run: it reads main's head with git (the
+  // repo's .git, outside the card's worktree), and a sandboxed read would leave it no sha.
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node main-check-suite.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
   const name = "tests/home.e2e.ts › greets the owner";
   expect(baselineRow(e, name), "the baseline starts empty").toBeNull();
