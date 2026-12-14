@@ -207,8 +207,14 @@ test("workspaces-create-organization", async () => {
   const boards = dialog.getByTestId("create-org-board");
   await expect(boards).toHaveCount(local.length);
   await expect(dialog.locator(`[data-testid="create-org-board"][data-board-id="${comet}"]`)).toHaveCount(0);
-  for (let i = 1; i < local.length; i++) await boards.nth(i).click();
-  const moved = await boards.nth(0).getAttribute("data-board-id");
+  await expect(dialog.locator('[data-testid="create-org-board"][aria-checked="true"]')).toHaveCount(local.length);
+  for (let i = 1; i < local.length; i++) {
+    await boards.nth(i).click();
+    await expect(boards.nth(i)).toHaveAttribute("aria-checked", "false");
+  }
+  const ticked = dialog.locator('[data-testid="create-org-board"][aria-checked="true"]');
+  await expect(ticked).toHaveCount(1);
+  const moved = await ticked.getAttribute("data-board-id");
   await screenshot(page, "workspaces-create-organization", "done");
   await dialog.getByTestId("create-org-open").click();
 

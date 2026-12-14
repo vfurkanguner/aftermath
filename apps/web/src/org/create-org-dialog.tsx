@@ -160,7 +160,8 @@ function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogPro
   const [draft, setDraft] = useState("");
   const [draftRole, setDraftRole] = useState<InviteRole>("member");
   const [inviteNote, setInviteNote] = useState<string | null>(null);
-  const [picked, setPicked] = useState<readonly string[]>(() => boards.map((b) => b.id));
+  // The boards left out: every board starts ticked, whenever the list arrives.
+  const [unpicked, setUnpicked] = useState<readonly string[]>([]);
   const [touched, setTouched] = useState(false);
 
   // The address follows the name until the person edits it.
@@ -202,7 +203,7 @@ function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogPro
         address,
         joinDomain: joinByDomain ? domain : null,
         invites,
-        boards: boards.filter((b) => picked.includes(b.id)).map((b) => b.id),
+        boards: boards.filter((b) => !unpicked.includes(b.id)).map((b) => b.id),
       }),
     );
     close();
@@ -384,7 +385,7 @@ function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogPro
           <>
             <span className="text-ui-sm font-medium text-text">{CREATE_ORG_COPY.moveBoards(shown)}</span>
             {boards.map((b) => {
-              const on = picked.includes(b.id);
+              const on = !unpicked.includes(b.id);
               return (
                 <button
                   key={b.id}
@@ -393,7 +394,7 @@ function CreateOrgSteps({ me, boards, onCreate, close }: Omit<CreateOrgDialogPro
                   aria-checked={on}
                   data-testid="create-org-board"
                   data-board-id={b.id}
-                  onClick={() => setPicked((l) => toggleBoard(l, b.id))}
+                  onClick={() => setUnpicked((l) => toggleBoard(l, b.id))}
                   className="flex min-h-13 w-full items-center gap-3 rounded-xl border border-border bg-bg px-3.5 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
                 >
                   <span
