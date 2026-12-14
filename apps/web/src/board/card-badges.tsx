@@ -445,7 +445,7 @@ function CardMeta({
           className="inline-flex items-center"
         >
           {viewers.slice(0, 3).map((v, i) => (
-            <Avatar key={viewerKey(v)} name={viewerName(v)} seed={viewerKey(v)} size="xs" className={i === 0 ? undefined : "-ml-1.5"} />
+            <Avatar key={viewerKey(v)} name={viewerName(v)} seed={v.accountId ?? viewerKey(v)} size="xs" className={i === 0 ? undefined : "-ml-1.5"} />
           ))}
         </span>
       ) : null}
