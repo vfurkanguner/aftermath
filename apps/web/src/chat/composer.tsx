@@ -372,7 +372,7 @@ export function FoldButtonSpot({ anchor, children }: { anchor: HTMLElement | nul
   }
   if (anchor === null) return null;
   return createPortal(
-    <div data-testid="composer-show-anchored" className="absolute right-6 bottom-6 z-20 @max-[480px]/panel:right-3 @max-[480px]/panel:bottom-3">
+    <div data-testid="composer-show-anchored" className="absolute right-6 bottom-6 z-20 @max-md/panel:right-3 @max-md/panel:bottom-3">
       {children}
     </div>,
     anchor,
