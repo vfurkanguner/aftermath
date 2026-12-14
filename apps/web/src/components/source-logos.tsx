@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
  * The board's card sources as their real marks (UI v2: no letter tiles): Aftermath's own sun over
  * the horizon (the shared `AftermathMark`, in the text colour), Jira's and Linear's logos in their
  * brand colours. Each sits on a small `surface-2` tile (docs/design/ui-v2/Sidebar.dc.html, the
- * Board button), so the three read as one set in every theme. Pictures only: the control that
+ * Board card), so the three read as one set in every theme. Pictures only: the control that
  * holds one names the source.
  */
 
@@ -69,7 +69,7 @@ export function SourceGlyph({ source, className }: { readonly source: BoardSourc
 const FAN = ["relative z-1 -rotate-12", "relative z-3", "relative z-2 rotate-12"] as const;
 
 /**
- * The three sources fanned like a hand of cards (the Board button): each tile overlaps the one
+ * The three sources fanned like a hand of cards (the Board card): each tile overlaps the one
  * before it, ringed in the panel colour with a small shadow so the edges stay crisp in every theme.
  */
 export function SourceFan({

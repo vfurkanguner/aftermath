@@ -4,7 +4,10 @@
 //    hollow dot idle), a short relative time, and a hover line with the agent; the "Needs you"
 //    badge counts the waiting chat and opens it (no running count badge); the chat menu leads with
 //    Open and Open in a split, as the dock tab menu leads with what the tab does. Sidebar panel v2
-//    (2026-12-13): All projects reads "All projects · N projects · N running" with no Board button.
+//    (2026-12-13): All projects reads "All projects · N projects · N running". Design sync
+//    2026-12-14: the Board card (56 px) sits between the header and New chat in both views and
+//    names the selected board; its Boards menu lists one row per project board with its counts,
+//    ticks the selected one and ends with Connect a tracker; picking a board opens it in the dock.
 //    Owner 2026-12-14: no Running section; Recent is the one flat list with the running chats on
 //    top, each a two-line row whose second line is the project then what the chat does (the
 //    activity only in a project's view); idle rows are one 32 px line; a stopped chat goes back
@@ -89,11 +92,17 @@ test("ui10-sidebar-details", async () => {
   try {
     const projects = Object.values(seed.projectIds);
     const cometName = (await page.locator(`[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
-    // All projects: its own header, no Board button, and no project rows: Recent is a flat list.
+    // All projects: its own header, the Board card, and no project rows: Recent is a flat list.
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
     await expect(page.getByTestId("sidebar-all-count")).toHaveText(`${projects.length} projects · 2 running`);
-    await expect(page.getByTestId("sidebar-board")).toHaveCount(0);
+    // The Board card sits between the header and New chat (Sidebar.dc.html, design sync 2026-12-14).
+    await expect(page.getByTestId("sidebar-board")).toHaveCount(1);
+    const order = await page
+      .getByTestId("sidebar-panel-top")
+      .evaluate((top) => [...top.querySelectorAll('[data-testid="sidebar-all-header"], [data-testid="sidebar-board"], [data-testid="new-chat"]')].map((el) => (el as HTMLElement).dataset.testid));
+    expect(order).toEqual(["sidebar-all-header", "sidebar-board", "new-chat"]);
+    expect(Math.round((await page.getByTestId("sidebar-board").boundingBox())!.height)).toBe(56);
     await expect(page.getByTestId("sidebar-project-header")).toHaveCount(0);
     await expect(page.getByTestId("project-row")).toHaveCount(0);
     await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
@@ -129,13 +138,30 @@ test("ui10-sidebar-details", async () => {
     await row(page, running).click();
     await page.getByTestId("sidebar-needs-you").click();
     await expect(row(page, waiting)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
-    // A project's view: its header and Board button, its running rows the activity alone.
-    await page.locator(`[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).click();
+    // A project's view: its header and the Board card naming its board, its running rows the activity alone.
+    const comet = seed.projectIds.comet!;
+    await page.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project");
     await expect(page.getByTestId("sidebar-project-name")).toHaveText(cometName);
-    await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.projectIds.comet!}"]`)).toBeVisible();
+    const boardCard = page.locator(`[data-testid="sidebar-board"][data-project-id="${comet}"]`);
+    await expect(boardCard).toBeVisible();
+    await expect(page.getByTestId("sidebar-board-name")).toHaveText(cometName);
     await expect(row(page, running).getByTestId("thread-row-activity")).toHaveText("Working");
     await screenshot(page, "ui10-sidebar-details", "project-view");
+    // The Boards menu: one row per project board with its counts, the selected one ticked, then Connect a tracker.
+    await boardCard.click();
+    const options = page.getByTestId("sidebar-board-option");
+    await expect(options).toHaveCount(projects.length, { timeout: UI_MS });
+    await expect(page.locator('[data-testid="sidebar-board-option"][aria-checked="true"]')).toHaveCount(1);
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).getByTestId("sidebar-board-option-meta")).toHaveText(/^(No cards|\d+ cards?( · \d+ in progress)?( · \d+ needs? you)?)$/, { timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-board-connect")).toHaveText("Connect a tracker");
+    await screenshot(page, "ui10-sidebar-details", "boards-menu");
+    // Picking a board opens it in the dock, and the card then names it.
+    const other = projects.find((id) => id !== comet)!;
+    await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`).click();
+    await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
     await page.getByTestId("rail-all").click();
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // The chat menu leads with Open / Open in a split.

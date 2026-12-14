@@ -109,11 +109,13 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   const { page, seed } = ctx;
   const board = readyBoard(page, seed.boardProjectId);
   if ((await board.count()) > 0 && (await board.isVisible())) return board;
-  // The project's rail tile, then the panel's Board button, by their click handlers: after the
-  // terminal screen the pointer click on the sidebar timed out at every viewport (seen 2026-12-07,
-  // `reach-failed board-busy`), and the screen under test is the board, not the buttons to it.
+  // The project's rail tile, then the Board card and its Boards menu's row, by their event handlers:
+  // after the terminal screen the pointer click on the sidebar timed out at every viewport (seen
+  // 2026-12-07, `reach-failed board-busy`), and the screen under test is the board, not the way to
+  // it. The card's menu opens on pointerdown (Radix), its row picks on click.
   await page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
-  await page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
+  await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+  await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;
 }
@@ -576,10 +578,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     }),
   ),
   // Sidebar panel v2: the panel (an inset card) in every theme, All projects (its header and count,
-  // the Running rows with their activity, the flat Recent list) and one project's view (its header,
-  // git line and Board). The default viewport only; the theme and the rail's All are put back on leave.
+  // the Board card, the Running rows with their activity, the flat Recent list), one project's view
+  // (its header, git line and Board card) and that view with the Boards menu open (design sync
+  // 2026-12-14). The default viewport only; the theme and the rail's All are put back on leave.
   ...DS_THEMES.flatMap((theme) =>
-    (["all", "project"] as const).map(
+    (["all", "project", "boards"] as const).map(
       (view): AuditScreen => ({
         name: `sidebar-v2-${view}-${theme.id}`,
         viewports: ["default"],
@@ -589,17 +592,25 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           await applyTheme(page, theme);
           const target = view === "all" ? page.getByTestId("rail-all") : page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`);
           await target.first().dispatchEvent("click");
-          await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view, { timeout: UI_MS });
+          await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view === "all" ? "all" : "project", { timeout: UI_MS });
           if (view === "all") {
             await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
-            await expect(page.getByTestId("sidebar-board")).toHaveCount(0);
+            await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
             await expect(page.getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
           } else {
             await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${seed.boardProjectId}"]`)).toBeVisible({ timeout: UI_MS });
-            await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.boardProjectId}"]`)).toBeVisible({ timeout: UI_MS });
+            await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
+          }
+          if (view === "boards") {
+            await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+            await expect(page.getByTestId("sidebar-board-option").first()).toBeVisible({ timeout: UI_MS });
+            await expect(page.getByTestId("sidebar-board-connect")).toBeVisible();
           }
         },
         leave: async ({ page }) => {
+          // The Boards menu closes first (Escape), so the next screen starts with none open.
+          if (await page.getByTestId("sidebar-boards-menu").isVisible().catch(() => false)) await page.keyboard.press("Escape");
+          await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0, { timeout: UI_MS });
           await page.getByTestId("rail-all").dispatchEvent("click");
           const back = dsPrevious.theme;
           dsPrevious.theme = null;
