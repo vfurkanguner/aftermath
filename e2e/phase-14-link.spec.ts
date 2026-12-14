@@ -41,6 +41,7 @@ import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { type MacNames, macNameGuard, macNameGuardFile, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc, rpcSession } from "./helpers/observe";
@@ -2242,5 +2243,13 @@ test("mac-name-guard-survives-worker-restart", () => {
   expect(next.renamed(), "an earlier run's flag does not skip a new run").toBe(false);
   expect(next.checks(), "an earlier run's checks are not in a new run's evidence").toEqual([]);
 
-  evidence(t, { workers: 4, checks: macNameGuard(out, spec, run).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed(), nextRunFlagged: next.renamed() });
+  // This very run: the run-id reporter (playwright.config.ts) gave it an id before this worker
+  // started, and a guard made without an explicit id (as the specs make theirs) names its files with it.
+  const runId = process.env[RUN_ID_ENV];
+  expect(runId, "the run-id reporter set this run's id, and the worker inherited it").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(currentRunId(), "the guard's default id is the reporter's").toBe(runId);
+  macNameGuard(out, `${spec}-default`).baseline();
+  expect(existsSync(join(out, macNameGuardFile(`${spec}-default`, runId!, "names-before.json"))), "a default guard keys its files on this run's id").toBe(true);
+
+  evidence(t, { workers: 4, checks: macNameGuard(out, spec, run).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed(), nextRunFlagged: next.renamed(), runId });
 });
