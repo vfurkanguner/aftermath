@@ -14,10 +14,12 @@ import { cn } from "@/lib/utils";
 import { startAuth, useSignIn } from "@/settings/sign-in-section";
 import {
   checkState,
+  clock,
   emailOffered,
   emailToSend,
   inviteLine,
-  RESEND_COOLDOWN_S,
+  LINK_WINDOW_S,
+  nextLinkIn,
   resendLabel,
   type SignInInvite,
   type SignInScreen,
@@ -53,6 +55,9 @@ const COPY_REFUSED = "Only this Mac's owner can sign in here";
 const COPY_CHECK_TITLE = "Check your email";
 // The link returns to this Mac's own sign-in address, so it has to be opened here.
 const COPY_CHECK_NOTE = "Open it on this Mac, this window continues by itself";
+// The app cannot see the Worker's answer (too many links, not sent): the browser tab shows it.
+const COPY_CHECK_BROWSER = "No email after a minute? The browser tab says if it could not be sent";
+const COPY_TOO_SOON = (wait: string) => `Too many links to this address. Try again in ${wait}`;
 const COPY_CHECK_WAITING = "Waiting for the link";
 const COPY_CHECK_EXPIRED = "The link expired before it was used. Send a new one";
 const COPY_OPEN_MAIL = "Open Mail";
@@ -202,7 +207,7 @@ export function SignInPanel(props: SignInPanelProps) {
           <Icon name="mail" size="auto" className="size-7" />
         </span>
         <ScreenHead title={COPY_CHECK_TITLE}>
-          We sent a sign-in link to{" "}
+          We asked for a sign-in link to{" "}
           <span data-testid="sign-in-check-email" className="text-text">
             {screen.email}
           </span>
@@ -237,6 +242,9 @@ export function SignInPanel(props: SignInPanelProps) {
             {resendLabel(props.resendIn)}
           </Button>
         </div>
+        <span data-testid="sign-in-check-browser" className="text-ui-sm text-text-muted">
+          {COPY_CHECK_BROWSER}
+        </span>
         <Button data-testid="sign-in-other-email" variant="ghost" size="sm" className="text-text-muted" onClick={props.onBack}>
           {COPY_OTHER_EMAIL}
         </Button>
@@ -376,9 +384,11 @@ export function SignInScreens({
   const shownInvite = ownInvite ? invite : null;
   const [draft, setDraft] = useState(invite?.email ?? "");
   const [draftInvalid, setDraftInvalid] = useState(false);
-  const [sentAt, setSentAt] = useState<number | null>(null);
+  // When links went to each address (ms): Resend waits as long as the Worker's limit asks.
+  const [sent, setSent] = useState<Readonly<Record<string, readonly number[]>>>({});
   const [now, setNow] = useState(() => Date.now());
-  const resendIn = sentAt === null ? 0 : Math.max(0, RESEND_COOLDOWN_S - (now - sentAt) / 1000);
+  const waitFor = (email: string, at: number) => nextLinkIn(sent[email.toLowerCase()] ?? [], at);
+  const resendIn = screen.kind === "check" ? waitFor(screen.email, now) : 0;
 
   useEffect(() => {
     if (!state.signedIn) return;
@@ -403,13 +413,19 @@ export function SignInScreens({
       })
       .finally(() => setBusy(false));
   };
-  const sendLink = (email: string) =>
+  const sendLink = (email: string) => {
+    const wait = waitFor(email, Date.now());
+    // Back on the start screen with an address the Worker would refuse now: say so, send nothing.
+    if (wait > 0) return setFailed(COPY_TOO_SOON(clock(wait)));
     void start("email", email).then((ok) => {
       if (!ok) return;
-      setSentAt(Date.now());
-      setNow(Date.now());
+      const at = Date.now();
+      const key = email.toLowerCase();
+      setSent((s) => ({ ...s, [key]: [...(s[key] ?? []).filter((t) => at - t < LINK_WINDOW_S * 1000), at] }));
+      setNow(at);
       setScreen({ kind: "check", email });
     });
+  };
   const send = () => {
     const email = emailToSend(draft);
     setDraftInvalid(email === null);

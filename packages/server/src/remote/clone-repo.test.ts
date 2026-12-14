@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -16,10 +16,11 @@ const scratch = () => {
 };
 
 /** A stand-in for git: records its arguments, makes the destination (its last argument) or fails. */
-const fakeGit = (dir: string, fail = false): { readonly bin: string; readonly args: () => string[] } => {
+const fakeGit = (dir: string, fail: boolean | "partial" = false): { readonly bin: string; readonly args: () => string[] } => {
   const bin = join(dir, "git");
   const log = join(dir, "args");
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\n${fail ? "exit 128" : 'for last; do :; done; mkdir -p "$last/.git"'}\n`);
+  const make = 'for last; do :; done; mkdir -p "$last/.git"';
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\n${fail === "partial" ? `${make}; exit 128` : fail ? "exit 128" : make}\n`);
   chmodSync(bin, 0o755);
   return { bin, args: () => readFileSync(log, "utf8").trim().split("\n") };
 };
@@ -61,5 +62,13 @@ describe("cloneRepo", () => {
     const home = scratch();
     await expect(cloneRepo("not a repo", { home, git: "/nonexistent" })).rejects.toMatchObject({ reason: "invalid" });
     await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin })).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("removes the half-cloned folder a failed clone leaves, so a retry clones again", async () => {
+    const home = scratch();
+    const partial = fakeGit(scratch(), "partial");
+    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
+    expect(existsSync(join(home, "Developer", "big"))).toBe(false);
+    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
   });
 });

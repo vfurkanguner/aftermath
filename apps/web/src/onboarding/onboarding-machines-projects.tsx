@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { call, onConnected } from "@/data/connection";
 import { addProject, useSidebarError, useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { cloudFailureText, machineSubtitle } from "@/machines/machine-words";
+import { cloudFailureText, machineSubtitle, parseLimit } from "@/machines/machine-words";
 import { RowNote } from "@/settings/row-note";
 import { useSignIn } from "@/settings/sign-in-section";
 import { boardWorkspaceOf, currentWorkspaceOf, useWorkspaceState, workspaceLetter } from "@/shell/workspace-store";
@@ -53,7 +53,10 @@ const COPY_CLOUD_TURN_ON = "Turns on a cloud machine for when your Macs are asle
 const COPY_MANAGE = "Manage it in Settings › Machines";
 const COPY_LIMIT = "Monthly cloud limit";
 const COPY_LIMIT_META = "New turns wait when it is reached. Change it in Settings › Machines";
-const COPY_LIMIT_META_ORG = (org: string) => `New turns wait when it is reached. ${org}'s admins can lower it`;
+const COPY_CLOUD_LIMIT_FIRST = "Set one before the cloud machine turns on: new turns wait when it is reached";
+const COPY_CLOUD_TURN_ON_BUTTON = "Turn on";
+const COPY_CANCEL = "Cancel";
+const COPY_LIMIT_META_ORG =(org: string) => `New turns wait when it is reached. ${org}'s admins can lower it`;
 
 const connectFailure = (error: unknown): string => {
   const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
@@ -68,8 +71,9 @@ function useMachines(): readonly Machine[] | null {
 }
 
 /** Aftermath Cloud's usage and limits: `undefined` while asking, `null` when this Mac has no cloud (not signed in). */
-function useCloudUsage(): CloudUsage | null | undefined {
+function useCloudUsage(): readonly [CloudUsage | null | undefined, () => void] {
   const [usage, setUsage] = useState<CloudUsage | null | undefined>(undefined);
+  const [asked, setAsked] = useState(0);
   useEffect(() => {
     let live = true;
     void call((c) => c.GetCloudUsage({})).then((r) => {
@@ -78,8 +82,8 @@ function useCloudUsage(): CloudUsage | null | undefined {
     return () => {
       live = false;
     };
-  }, []);
-  return usage;
+  }, [asked]);
+  return [usage, useCallback(() => setAsked((n) => n + 1), [])];
 }
 
 /** The words after a machine's kind in the Machines view's subtitle ("" when it has none). */
@@ -87,7 +91,7 @@ const subtitleRest = (m: Machine): string => machineSubtitle(m).split(" · ").sl
 
 export function MachinesStep() {
   const machines = useMachines();
-  const usage = useCloudUsage();
+  const [usage, reloadUsage] = useCloudUsage();
   const { state: signIn } = useSignIn();
   const workspace = currentWorkspaceOf(useWorkspaceState());
   const org = workspace.organization ? workspace.name : null;
@@ -104,15 +108,33 @@ export function MachinesStep() {
       if (!r.ok) setError(connectFailure(r.error));
     });
   };
-  const createCloud = () => {
+  const host = cloud[0] ?? null;
+  const limit = usage?.limits.find((l) => l.accountId === null && l.period === "monthly");
+  // A cloud machine is billed: the switch first asks for a monthly limit (and says what it costs),
+  // and only "Turn on" creates it, with that limit in place.
+  const [confirming, setConfirming] = useState(false);
+  const [draft, setDraft] = useState("");
+  const parsedLimit = parseLimit(draft);
+  const askCloud = () => {
+    setError(null);
+    setDraft(limit === undefined ? "" : String(limit.limitUsd));
+    setConfirming(true);
+  };
+  const createCloud = async (usd: number) => {
     setBusy("cloud");
     setError(null);
-    void call((c) => c.CreateCloudHost({ name: MACHINES_COPY.cloudCreate.namePlaceholder })).then((r) => {
+    const set = limit?.limitUsd === usd ? null : await call((c) => c.SetCloudLimit({ period: "monthly", usd }));
+    if (set !== null && !set.ok) {
       setBusy(null);
-      if (!r.ok) setError(cloudFailureText(r.error));
-    });
+      setError(cloudFailureText(set.error));
+      return;
+    }
+    reloadUsage();
+    const r = await call((c) => c.CreateCloudHost({ name: MACHINES_COPY.cloudCreate.namePlaceholder }));
+    setBusy(null);
+    if (!r.ok) setError(cloudFailureText(r.error));
+    else setConfirming(false);
   };
-  const host = cloud[0] ?? null;
   const cloudMeta =
     usage === null
       ? MACHINES_COPY.usage.unavailable
@@ -123,7 +145,6 @@ export function MachinesStep() {
           : org === null
             ? COPY_CLOUD_META
             : COPY_CLOUD_META_ORG(org);
-  const limit = usage?.limits.find((l) => l.accountId === null && l.period === "monthly");
 
   return (
     <div data-testid="onboarding-step-machines" className="flex flex-col gap-6">
@@ -187,13 +208,46 @@ export function MachinesStep() {
               data-testid="onboarding-cloud-switch"
               aria-label={COPY_CLOUD}
               title={host !== null ? COPY_MANAGE : undefined}
-              checked={host !== null}
+              checked={host !== null || confirming}
               disabled={usage == null || host !== null || busy !== null}
-              onCheckedChange={(on) => (on ? createCloud() : undefined)}
+              onCheckedChange={(on) => (on ? askCloud() : setConfirming(false))}
             />
           }
         />
       </SectionGroup>
+      {confirming && host === null && usage != null ? (
+        <div data-testid="onboarding-cloud-confirm" className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5">
+          <span className="text-ui-sm text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
+          <label className="flex items-center gap-4">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-ui-base text-text">{COPY_LIMIT}</span>
+              <span className="text-ui-sm text-text-muted">{COPY_CLOUD_LIMIT_FIRST}</span>
+            </span>
+            <Input
+              data-testid="onboarding-cloud-limit-input"
+              inputMode="decimal"
+              placeholder="$50"
+              className="w-28 font-mono"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button data-testid="onboarding-cloud-cancel" variant="ghost" size="sm" disabled={busy !== null} onClick={() => setConfirming(false)}>
+              {COPY_CANCEL}
+            </Button>
+            <Button
+              data-testid="onboarding-cloud-turn-on"
+              variant="default"
+              size="sm"
+              disabled={busy !== null || typeof parsedLimit !== "number" || parsedLimit <= 0}
+              onClick={() => (typeof parsedLimit === "number" ? void createCloud(parsedLimit) : undefined)}
+            >
+              {busy === "cloud" ? MACHINES_COPY.cloudCreate.creating : COPY_CLOUD_TURN_ON_BUTTON}
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {error === null ? null : (
         <RowNote data-testid="onboarding-machines-error" tone="danger">
           {error}
@@ -222,6 +276,8 @@ export function MachinesStep() {
  * repository not added yet says which board it joins.
  */
 const ORG_BOARDS: ReadonlyArray<OrgBoard> = [];
+// Known gap: an added project on an org board shows its badge without "N cards" — the workspace
+// snapshot carries no per-board card count yet, and `ORG_BOARDS` (above) is the only source.
 
 const COPY_SEARCHING = "Looking for git repositories…";
 const COPY_NO_PROJECT = "No git repositories found. Choose a folder, or clone one from GitHub.";

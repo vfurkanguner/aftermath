@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CloneFailed, type FoundRepo, normalizeGitRemote } from "@aftermath/contracts";
@@ -58,6 +58,11 @@ export const cloneRepo = async (repo: string, options: { readonly home?: string;
       { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
       (error) => (error === null ? resolve() : reject(new CloneFailed({ reason: "failed" }))),
     );
+  }).catch(async (error: unknown) => {
+    // A killed or failed clone can leave a half-made folder: `dest` was not there before (checked
+    // above), so it is this clone's; left behind, every retry would fail as `exists`.
+    await rm(dest, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   });
   const path = await realpath(dest);
   return { name: parsed.name, path, remote: normalizeGitRemote(url), changedAt: Date.now() };
