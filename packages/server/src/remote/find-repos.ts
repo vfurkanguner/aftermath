@@ -1,6 +1,6 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import { FOUND_REPOS_MAX, type FoundRepo, normalizeGitRemote } from "@aftermath/contracts";
 
 /*
@@ -33,6 +33,11 @@ const CODE_FOLDERS = [
   "Documents/Code",
 ];
 const SKIP = new Set(["node_modules", "Library", "Applications", "Pictures", "Music", "Movies", "Downloads"]);
+/**
+ * The home folders macOS guards (TCC): reading them shows "would like to access files in your
+ * Desktop folder" unprompted. Looked in only when an added project already lives in one.
+ */
+const GUARDED = ["Desktop", "Documents"];
 /** Directories read in all (a home with thousands of folders stops here). */
 const MAX_VISITS = 4000;
 const DEFAULT_BUDGET_MS = 3000;
@@ -72,14 +77,20 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
   const home = options.home ?? homedir();
   const deadline = Date.now() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
   const max = options.max ?? FOUND_REPOS_MAX;
-  // [folder, levels still to go down]; the home itself only one level (its direct children), and
-  // last: a code folder seen from the home first would be marked seen at depth 0.
+  const near = (options.near ?? []).filter((p) => isAbsolute(p));
+  const inside = (folder: string, path: string) => path === folder || path.startsWith(`${folder}${sep}`);
+  // A guarded folder the owner already keeps a project in has been allowed (or will be anyway).
+  const allowed = new Set(GUARDED.filter((g) => near.some((p) => inside(join(home, g), p))));
+  const guarded = (name: string) => GUARDED.includes(name) && !allowed.has(name);
+  // [folder, levels still to go down]; the home itself only one level (its direct children).
   const roots: Array<readonly [string, number]> = [
-    ...CODE_FOLDERS.map((f) => [join(home, f), 2] as const),
-    ...(options.near ?? []).filter((p) => isAbsolute(p)).map((p) => [p, 1] as const),
+    ...CODE_FOLDERS.filter((f) => !guarded(f.split("/")[0]!)).map((f) => [join(home, f), 2] as const),
+    ...near.map((p) => [p, 1] as const),
     [home, 1],
   ];
-  const seen = new Set<string>();
+  // The most levels each folder has been walked with: a folder first reached at the bottom of one
+  // root (only probed) is walked again when a later root reaches it with levels to spare.
+  const seen = new Map<string, number>();
   const found = new Map<string, FoundRepo>();
   let visits = 0;
 
@@ -97,10 +108,12 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
   const walk = async (dir: string, depth: number): Promise<void> => {
     if (visits >= MAX_VISITS || Date.now() > deadline) return;
     const real = await realpath(dir).catch(() => null);
-    if (real === null || seen.has(real)) return;
-    seen.add(real);
+    if (real === null) return;
+    const before = seen.get(real);
+    if (before !== undefined && before >= depth) return;
+    seen.set(real, depth);
     visits++;
-    if (await probe(real)) return;
+    if (before === undefined ? await probe(real) : found.has(real)) return;
     if (depth === 0) return;
     const entries = await readdir(real, { withFileTypes: true }).catch(() => []);
     const children = entries.filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith(".") && !SKIP.has(e.name));
@@ -112,10 +125,10 @@ export const findRepos = async (options: FindReposOptions = {}): Promise<FoundRe
     // The home is never a project itself: only its children are looked at.
     const real = await realpath(root).catch(() => root);
     if (real === (await realpath(home).catch(() => home))) {
-      seen.add(real);
+      seen.set(real, depth);
       const entries = await readdir(real, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
-        if ((e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith(".") && !SKIP.has(e.name)) await walk(join(real, e.name), depth - 1);
+        if ((e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith(".") && !SKIP.has(e.name) && !guarded(e.name)) await walk(join(real, e.name), depth - 1);
       }
       continue;
     }

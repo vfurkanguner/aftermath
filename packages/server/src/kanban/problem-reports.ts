@@ -4,7 +4,7 @@ import { HARNESS_REPEAT_LIMIT } from "./harness-failures.js";
 /*
  * 2026-12-12: `board_report_problem`, a card's agent tells the harness its task or its environment
  * is broken. Every report is stored (Metrics' "Harness problems") and adds a line to the card's
- * activity. Environment kinds (every kind but `task`) reported `HARNESS_REPEAT_LIMIT` times within
+ * activity. Environment kinds (every kind but `task`) reported by `HARNESS_REPEAT_LIMIT` distinct cards within
  * `PROBLEM_REPEAT_WINDOW_MS` in one project open the project's one "Harness: agents report …" card
  * (or add this card's evidence to it), as repeated harness failures do. A report never stops or
  * moves the card: the agent decides what it can still do. Pure: no I/O.
@@ -38,8 +38,12 @@ export const parseProblemInput = (
 /** Whether repeated reports of `kind` open a "Harness: …" card (the task's own problems never do). */
 export const isHarnessKind = (kind: ProblemKind): boolean => kind !== "task";
 
-/** Whether `count` reports of `kind` (this one included) in the window open or update the harness card. */
-export const problemRepeated = (kind: ProblemKind, count: number): boolean => isHarnessKind(kind) && count >= HARNESS_REPEAT_LIMIT;
+/**
+ * Whether reports of `kind` from `cards` distinct cards (this one included) in the window open or
+ * update the harness card. Cards, not reports: one agent reporting one flaky connection twice is
+ * not "card agents keep reporting" it.
+ */
+export const problemRepeated = (kind: ProblemKind, cards: number): boolean => isHarnessKind(kind) && cards >= HARNESS_REPEAT_LIMIT;
 
 /**
  * Where the repeat count of a kind starts: the window's start, or the moment the last "Harness:
@@ -87,7 +91,7 @@ export const problemEvidence = (p: {
 export const problemHarnessDescription = (kind: ProblemKind, evidence: string): string =>
   [
     `Card agents keep reporting the same environment problem: ${PROBLEM_KIND_COPY[kind]}.`,
-    `Reported ${HARNESS_REPEAT_LIMIT} or more times within ${PROBLEM_REPEAT_WINDOW_MS / (24 * 60 * 60_000)} days (board_report_problem). Fix the environment (the tool, its setup or the sandbox), then check the cards below: they carried on with what they could.`,
+    `Reported by ${HARNESS_REPEAT_LIMIT} or more cards within ${PROBLEM_REPEAT_WINDOW_MS / (24 * 60 * 60_000)} days (board_report_problem). Fix the environment (the tool, its setup or the sandbox), then check the cards below: they carried on with what they could.`,
     "",
     "Reports:",
     evidence,

@@ -384,6 +384,40 @@ test("onboarding-existing-user-offer", async () => {
   await expect(dialog(later.page)).toHaveCount(0);
 });
 
+test("onboarding-offer-then-run-setup-again-never-comes-back", async () => {
+  // The offer is up and the owner runs setup from Settings instead: once that setup is skipped
+  // (or finished), the one-time offer must not reappear in the same window.
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const before = await launchTracked(tr, h);
+  await addProjectRpc(before.page, repoOf(tr));
+  await before.app.close();
+  tr.apps.splice(tr.apps.indexOf(before), 1);
+
+  const { page } = await launchFresh(h);
+  const offer = page.getByTestId("onboarding-offer");
+  await expect(offer).toBeVisible({ timeout: UI_MS });
+  await storedOnboarding(page, (o) => o.status === "done");
+
+  // Settings → General → Setup: the hint names the current steps.
+  const panel = await openSettings(page, "general");
+  await expect(panel.getByTestId("settings-setup")).toContainText("Sign-in, your workspace, agents, machines, projects, preferences and your phone");
+  await panel.getByTestId("settings-run-setup").click();
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
+  await atStep(page, "welcome");
+  await expect(offer).toHaveCount(0);
+
+  // Skip the whole setup (Escape, then the paused card's Skip setup): no offer afterwards.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("onboarding-paused")).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("onboarding-skip-all").click();
+  await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
+  await storedOnboarding(page, (o) => o.status === "done");
+  await expect(page.getByTestId("onboarding-paused")).toHaveCount(0);
+  await expect(offer).toHaveCount(0);
+  await shot(page, "offer-not-back-after-setup");
+});
+
 test("onboarding-sign-in-fake-worker", async () => {
   test.skip(target() === "packaged", "the packaged app ignores test switches (the fake Worker's URL among them)");
   test.setTimeout(180_000);
@@ -403,6 +437,14 @@ test("onboarding-sign-in-fake-worker", async () => {
 
   // Sign in: optional ("Skip for now"), and through the Worker in the browser.
   await expect(page.getByTestId("onboarding-skip")).toHaveText("Skip for now");
+  // Skipped, the Sign in row is still a step to do: no success check, as if signed in.
+  await page.getByTestId("onboarding-skip").click();
+  await atStep(page, "workspace");
+  const signInRow = dialog(page).locator('[data-slot="stepper-step"][data-step="sign-in"]');
+  await expect(signInRow).toHaveAttribute("data-state", "next");
+  await expect(signInRow).toContainText("Sign in");
+  await signInRow.click();
+  await atStep(page, "sign-in");
   // The sign-in screens: Apple, Google and an email link (the fake Worker lists no ways in: all show).
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "start", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-apple")).toHaveText("Continue with Apple");
@@ -422,6 +464,9 @@ test("onboarding-sign-in-fake-worker", async () => {
   await page.getByTestId("sign-in-email").click();
   await expect(page.getByTestId("sign-in-screen")).toHaveAttribute("data-screen", "check", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-check-email")).toHaveText("ada@example.com");
+  // The app cannot see the Worker's answer: it says a link was asked for and points at the tab.
+  await expect(page.getByTestId("sign-in-screen")).toContainText("We asked for a sign-in link to ada@example.com");
+  await expect(page.getByTestId("sign-in-check-browser")).toHaveText("No email after a minute? The browser tab says if it could not be sent");
   await expect(page.getByTestId("sign-in-check-waiting")).toHaveText("Waiting for the link", { timeout: UI_MS });
   await expect(page.getByTestId("sign-in-resend")).toBeDisabled();
   await expect(page.getByTestId("sign-in-resend")).toHaveText(/^Resend in \d:\d\d$/);

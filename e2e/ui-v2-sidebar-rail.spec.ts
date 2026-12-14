@@ -100,6 +100,12 @@ test("rail-v2-layout", async () => {
   await rail.getByTestId("rail-workspace").hover();
   const menu = page.getByTestId("rail-workspace-menu");
   await expect(menu).toBeVisible({ timeout: UI_MS });
+  // A hover menu takes no focus (typing elsewhere goes on there), and the click that follows the
+  // hover keeps it open instead of toggling it shut.
+  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(false);
+  await rail.getByTestId("rail-workspace").click();
+  await page.waitForTimeout(300);
+  await expect(menu).toBeVisible();
   await expect(menu.getByTestId("rail-workspace-item")).toContainText(["Personal"]);
   await expect(menu.getByTestId("rail-workspace-item").first()).toContainText("Only you · local boards");
   await expect(menu.getByTestId("rail-workspace-item").first()).toHaveAttribute("aria-current", "true");

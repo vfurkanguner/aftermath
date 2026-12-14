@@ -30,6 +30,10 @@ import {
   type RemoteLinkHint,
   type RemoteLinkState,
   type HostHealth,
+  AGENT_AUTH_METHODS,
+  AGENT_SIGN_IN_STATES,
+  type AgentAuthSummary,
+  API_KEY_PROVIDERS,
   type RouteKind,
   RPC_PATH,
   UNPAIR_PATH,
@@ -112,7 +116,28 @@ export const healthOf = (value: unknown): HostHealth | undefined => {
   const numOrNull = (x: unknown): x is number | null => x === null || num(x);
   if (v === null || typeof v !== "object") return undefined;
   if (!num(v.memTotal) || !num(v.memFree) || !numOrNull(v.diskFree) || !numOrNull(v.diskTotal) || !num(v.load1) || !num(v.cores)) return undefined;
-  return { memTotal: v.memTotal, memFree: v.memFree, diskFree: v.diskFree, diskTotal: v.diskTotal, load1: v.load1, cores: v.cores };
+  const agentAuth = agentAuthOf(v.agentAuth);
+  return {
+    memTotal: v.memTotal,
+    memFree: v.memFree,
+    diskFree: v.diskFree,
+    diskTotal: v.diskTotal,
+    load1: v.load1,
+    cores: v.cores,
+    ...(agentAuth === undefined ? {} : { agentAuth }),
+  };
+};
+
+/** A host's agent sign-in summary, checked (anything malformed or missing: none). */
+const agentAuthOf = (value: unknown): AgentAuthSummary | undefined => {
+  if (value === null || typeof value !== "object") return undefined;
+  const a = value as Record<string, unknown>;
+  const method = a.method === null || (AGENT_AUTH_METHODS as ReadonlyArray<unknown>).includes(a.method) ? (a.method as AgentAuthSummary["method"]) : undefined;
+  const provider = a.provider === null || (API_KEY_PROVIDERS as ReadonlyArray<unknown>).includes(a.provider) ? (a.provider as AgentAuthSummary["provider"]) : undefined;
+  const state = (AGENT_SIGN_IN_STATES as ReadonlyArray<unknown>).includes(a.state) ? (a.state as AgentAuthSummary["state"]) : undefined;
+  const fix = a.fix === null ? null : typeof a.fix === "string" ? a.fix.slice(0, 300) : undefined;
+  if (method === undefined || provider === undefined || state === undefined || fix === undefined) return undefined;
+  return { method, provider, state, fix };
 };
 const PORT_MAX = 65535;
 const ADDRESS_MAX = 255;

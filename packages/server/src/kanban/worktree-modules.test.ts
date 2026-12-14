@@ -324,6 +324,20 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
     expect(statSync(outside).mode & 0o777).toBe(0o644);
   });
 
+  test("an install stamped before the helper fix: the current stamp still gives spawn-helper the exec bit", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# pty-old\n`);
+    const helper = join(wt, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
+    const calls: string[] = [];
+    expect(await sync(root, wt, passing(calls))).toEqual({ kind: "installed" });
+    // The old harness's install: the helper left at 0644 under a current stamp.
+    write(helper, "#!/bin/sh\n");
+    chmodSync(helper, 0o644);
+    expect(await sync(root, wt, passing(calls))).toEqual({ kind: "current" });
+    expect(calls).toHaveLength(1);
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+  });
+
   test("a failed install is a clear harness error, never a build failure", async () => {
     const { root, wt } = setup();
     write(join(wt, "pnpm-lock.yaml"), `${LOCK}# zod\n`);

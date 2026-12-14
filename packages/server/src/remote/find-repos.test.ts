@@ -50,6 +50,25 @@ describe("findRepos", () => {
     expect((await findRepos({ home, near: [elsewhere, "relative/path"] })).map((r) => r.name)).toEqual(["one"]);
   });
 
+  it("walks a near folder deeper when a code folder reached it at the bottom first (ghq layout)", async () => {
+    const home = scratch();
+    // ~/code/github.com/acme is depth 0 from ~/code; the added project's parent asks for depth 1.
+    repo(join(home, "code", "github.com", "acme", "api"));
+    repo(join(home, "code", "github.com", "acme", "web"));
+    const found = await findRepos({ home, near: [join(home, "code", "github.com", "acme")] });
+    expect(found.map((r) => r.name).sort()).toEqual(["api", "web"]);
+  });
+
+  it("never looks in Desktop or Documents (macOS asks for access) unless a project is already there", async () => {
+    const home = scratch();
+    repo(join(home, "Desktop", "toy"));
+    repo(join(home, "Documents", "GitHub", "doc"));
+    repo(join(home, "Developer", "api"));
+    expect((await findRepos({ home })).map((r) => r.name)).toEqual(["api"]);
+    const near = [join(home, "Documents", "GitHub")];
+    expect((await findRepos({ home, near })).map((r) => r.name).sort()).toEqual(["api", "doc"]);
+  });
+
   it("stops at `max`", async () => {
     const home = scratch();
     for (let i = 0; i < 5; i++) repo(join(home, "code", `r${i}`));

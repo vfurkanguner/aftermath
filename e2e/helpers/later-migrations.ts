@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0079_agent_credential: `agent_credential`;
  * - 0078_antigravity_default: nothing (its `antigravity-default` account row and setting are
  *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
  * - 0077_guest_links: `guest_messages`, then `guest_links` (their indexes go with them);
@@ -104,8 +105,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0078_antigravity_default`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 78;
+/** The newest migration this helper undoes (`0079_agent_credential`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 79;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -128,6 +129,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0079: the table (Settings › Agent account).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_credential'").get() !== undefined) {
+    db.exec('DROP TABLE "agent_credential"');
+    dropped.push("agent_credential");
+  }
   // 0078: nothing (its account row and setting are inserted only where missing on its re-run).
   // 0077: its two tables (the messages first: they reference the links).
   for (const table of ["guest_messages", "guest_links"]) {

@@ -488,6 +488,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     // Cloud 4d: a team's host gets the team's policy, signed (null: the team set none; absent on a
     // personal host). The host checks the signature before acting on it.
     ...(owner.kind === "team" ? { policy: await signedPolicyOf(ctx, owner.id) } : {}),
+    // The host's agents may use the owner's own Claude subscription (off unless switched on).
+    subscriptionSignIn: ctx.env.CLOUD_SUBSCRIPTION_SIGNIN === "on",
   });
 };
 

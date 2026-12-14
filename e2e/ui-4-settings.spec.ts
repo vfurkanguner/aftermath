@@ -32,6 +32,7 @@ const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["mcp", "MCP servers"],
   ["org", "Organization"],
   ["accounts", "Accounts"],
+  ["agent", "Agent account"],
   ["machines", "Machines"],
   ["remote", "Remote access"],
 ];

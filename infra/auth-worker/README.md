@@ -261,6 +261,7 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | --- | --- | --- |
 | `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. The project is this deployment's alone. |
 | `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
+| `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing; record it in `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`. |
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
 | `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |

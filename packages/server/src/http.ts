@@ -4,7 +4,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkText } from "@aftermath/contracts";
-import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
+import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
@@ -135,6 +135,8 @@ import { guestHandlersLayer } from "./remote/guest-handlers.js";
 import { guestRoutes, isGuestPath } from "./remote/guest-route.js";
 import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
 import { makeEnvironmentsService } from "./environments/service.js";
+import { AgentCredentials, agentCredentialHandlersLayer } from "./agent-credentials/handlers.js";
+import { makeAgentCredentialsService, makeKeyTester } from "./agent-credentials/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
@@ -142,7 +144,7 @@ import { SettingsService, settingsServiceLayer } from "./settings/settings-servi
 import { startSelfUpdate } from "./self-update/self-update-boot.js";
 import type { SelfUpdateLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
-import { terminalServiceLayer } from "./terminal/terminal-service.js";
+import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
@@ -272,6 +274,8 @@ export interface StartServerOptions {
   readonly testClaudeApi: string | undefined;
   /** E2E only: the stand-in account CLI (undefined when packaged). */
   readonly testAccountCli: string | undefined;
+  /** E2E only: the agent-account key Test's stand-in for the Anthropic API (`config.ts`). */
+  readonly testAnthropicUrl?: string | undefined;
   /** The desktop main's channel; `noopShellPort` for the standalone server (nothing notifies). */
   readonly shellPort: ShellPortShape;
 }
@@ -716,6 +720,40 @@ export const startServer = (
     const environments = makeEnvironmentsService({ sql: Context.get(db, SqlClient.SqlClient), sealer: opts.secrets?.sealer });
     chatService.setProjectEnv(environments.turnEnv);
 
+    // Settings › Agent account: the host's API key (data-key-sealed, never leaves the host) or the
+    // owner's own Claude subscription signed in to the official CLI here (its own login, in a
+    // terminal). On a managed host the subscription waits for the control plane's switch.
+    const terminalService = Context.get(terminals, TerminalService);
+    // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
+    let controlAnswer: () => ControlAnswer | undefined = () => undefined;
+    const defaultClaude = accountService.defaultFor("claude");
+    const agentCredentials = makeAgentCredentialsService({
+      sql: Context.get(db, SqlClient.SqlClient),
+      sealer: opts.secrets?.sealer,
+      managed: controlToken() !== undefined,
+      subscriptionSwitch: () => controlAnswer()?.subscriptionSignIn === true,
+      subscriptionStatus: () => Effect.map(defaultClaude, (a) => a.status),
+      checkSubscription: () =>
+        defaultClaude.pipe(
+          Effect.flatMap((a) => accountService.checkLogin(a.id)),
+          Effect.map((a) => a.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        ),
+      openSignInTerminal: (action, size) =>
+        Effect.gen(function* () {
+          const def = yield* defaultClaude;
+          const { account, command } = yield* accountService
+            .terminalCommand(def.id, action)
+            .pipe(Effect.mapError(() => new TerminalUnavailable({ reason: "spawn-failed" })));
+          // A test run without the stand-in CLI: nothing is spawned.
+          if (command === null) return yield* new TerminalUnavailable({ reason: "spawn-failed" });
+          return yield* terminalService.openAccountTerminal(account, command, size);
+        }),
+      tester: makeKeyTester({ anthropicUrl: opts.testAnthropicUrl ?? "https://api.anthropic.com" }),
+      dataDir: opts.dataDir,
+    });
+    chatService.setAgentCredentialEnv(agentCredentials.turnEnv);
+
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(
       mcpAppsLayer({ managed: (projectId, server) => Effect.runPromise(managedMcp.connection(projectId, server)) }).pipe(
@@ -1036,6 +1074,7 @@ export const startServer = (
       // Spend limits: every turn's cost goes to the control plane (for the member who started it,
       // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
       chatService.setCloudSpend(spendHooks(control));
+      controlAnswer = control.last;
       const stopHeartbeat = startHeartbeat(control);
       yield* Scope.addFinalizer(scope, Effect.sync(stopHeartbeat));
     }
@@ -1178,12 +1217,13 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
       environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
+      agentCredentialHandlersLayer.pipe(Layer.provide(Layer.succeed(AgentCredentials, agentCredentials))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
-      machineHandlersLayer(opts.dataDir).pipe(Layer.provide(Layer.succeed(Machines, machines))),
+      machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary)).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(remote)),

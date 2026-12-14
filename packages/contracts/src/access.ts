@@ -542,6 +542,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetEnvironment: OWNER_REMOTE,
   SetEnvironment: OWNER_REMOTE,
   RunSetup: OWNER_REMOTE,
+  // Agent account (Settings): the host owner's own key and CLI sign-in; never a grantee's.
+  GetAgentCredential: OWNER_REMOTE,
+  SetAgentApiKey: OWNER_REMOTE,
+  ClearAgentApiKey: OWNER_REMOTE,
+  SetAgentAuthMethod: OWNER_REMOTE,
+  TestAgentApiKey: OWNER_REMOTE,
+  CheckAgentSignIn: OWNER_REMOTE,
+  OpenAgentSignInTerminal: OWNER_REMOTE,
   // Agent import: the owner's own terminal transcripts (every account's), never a grantee's.
   ListOutsideSessions: OWNER_REMOTE,
   PreviewOutsideSession: OWNER_REMOTE,

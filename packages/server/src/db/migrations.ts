@@ -5,6 +5,7 @@ import { authAccountMigration, authMethodsMigration, authMigration } from "./aut
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
+import { agentCredentialMigration } from "./agent-credential-schema.js";
 import { cardCommentsMigration } from "./card-comments.js";
 import { grantPermissionsMigration } from "./remote-grants.js";
 import { testQuarantineMigration } from "./test-quarantine.js";
@@ -1422,4 +1423,5 @@ export const migrations = {
   "0076_card_account_attribution": cardAccountAttributionMigration,
   "0077_guest_links": guestLinksMigration,
   "0078_antigravity_default": antigravityDefaultAccountMigration,
+  "0079_agent_credential": agentCredentialMigration,
 };
