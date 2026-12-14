@@ -29,16 +29,6 @@ export const skillSourceLabel = (skill: Pick<SkillItem, "scope" | "source">): st
 export const filterPlugins = (plugins: ReadonlyArray<PluginItem>, query: string): PluginItem[] =>
   plugins.filter((p) => matches(query, p.name, p.description, p.author, p.marketplace, p.category));
 
-/** The real mark of a plugin that has one (by its name); null draws the plugin glyph. */
-export type PluginMark = "github" | "figma" | "linear";
-export const pluginMark = (name: string): PluginMark | null => {
-  const n = name.toLowerCase();
-  if (n === "github" || n.startsWith("github-")) return "github";
-  if (n === "figma" || n.startsWith("figma-")) return "figma";
-  if (n === "linear" || n.startsWith("linear-")) return "linear";
-  return null;
-};
-
 /** The few not-installed plugins the Installed view suggests under its own list. */
 export const DISCOVER_PREVIEW = 4;
 
