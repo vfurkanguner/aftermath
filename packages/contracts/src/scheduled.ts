@@ -39,7 +39,10 @@ export const FOLLOW_UPS_TASK_PROMPT =
  * (the suite is told `E2E_NIGHTLY_ENV`). No agent turn. A scheduled slot is skipped when main has
  * not moved since its last green run (`skipped-unchanged`); Run now always runs. Green: main's sha
  * is recorded. Red: one To do card "main is red: <specs>" is opened, or updated (never a second),
- * and it waits in Needs you. Only the owner adds one (one per project).
+ * and it waits in Needs you. One per project. Harness 2026-12-14: none was ever added, so neither the
+ * nightly nor the main batch ever ran and main's baseline stayed empty: it is seeded once for each
+ * project with cards whose suite may run outside the sandbox (`seedMainE2eTasks`); the owner can
+ * turn it off or delete it (deleted, it stays deleted).
  */
 export const MAIN_E2E_TASK_TITLE = "Nightly e2e on main";
 export const MAIN_E2E_TASK_SCHEDULE = "every day at 03:00";

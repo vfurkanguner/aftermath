@@ -7,16 +7,17 @@ const A = "a".repeat(40);
 const H = "f".repeat(40);
 const base = { head: H, lastSha: A, lastAtMs: 0, merges: 2, nowMs: 100 * MIN, testRunsQueued: 0 };
 
-test("the batch interval is 60 min", () => {
-  expect(MAIN_BATCH_INTERVAL_MS).toBe(60 * MIN);
+test("harness 2026-12-14: the busy queue's batch interval is 3 h by default", () => {
+  expect(MAIN_BATCH_INTERVAL_MS).toBe(180 * MIN);
 });
 
-test("a batch is due after a merge, when 60 min passed or no test run is queued", () => {
+test("a batch is due after a merge, when 3 h passed (the queue busy) or no test run is queued", () => {
   // Idle: due at once.
   expect(batchDue({ ...base, lastAtMs: base.nowMs - MIN })).toBe(true);
-  // Busy: only once the interval passed.
-  expect(batchDue({ ...base, lastAtMs: base.nowMs - 59 * MIN, testRunsQueued: 2 })).toBe(false);
-  expect(batchDue({ ...base, lastAtMs: base.nowMs - 60 * MIN, testRunsQueued: 2 })).toBe(true);
+  // Busy (the queue is never idle, harness 2026-12-14): still due once the interval passed.
+  const now = 1_000 * MIN;
+  expect(batchDue({ ...base, nowMs: now, lastAtMs: now - 179 * MIN, testRunsQueued: 2 })).toBe(false);
+  expect(batchDue({ ...base, nowMs: now, lastAtMs: now - 180 * MIN, testRunsQueued: 2 })).toBe(true);
   // Never without a merge, never at the same head, never with no start recorded.
   expect(batchDue({ ...base, merges: 0 })).toBe(false);
   expect(batchDue({ ...base, head: A })).toBe(false);

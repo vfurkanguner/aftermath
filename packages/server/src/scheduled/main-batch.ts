@@ -1,4 +1,4 @@
-import { MAIN_BATCH_INTERVAL_MIN } from "@aftermath/contracts";
+import { MAIN_BATCH_HOURS_DEFAULT } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { MainRedMerge } from "../kanban/main-red.js";
 
@@ -6,13 +6,14 @@ import type { MainRedMerge } from "../kanban/main-red.js";
  * The main batch (2026-12-13, owner): cards run only the e2e tests their change affects, so the whole
  * suite (~850 tests, ~70 min, one slot) runs on main instead, once for several merges, as a merge
  * queue batches them. A batch is every merge into main since the last whole-suite run there. It
- * starts at most every `MAIN_BATCH_INTERVAL_MIN`, or sooner when no test run is queued (the slots
- * are idle). A failed batch is bisected: the failing specs, plus each probed merge's own affected
+ * starts as soon as no test run is queued (the slots are idle), and (harness 2026-12-14: the queue
+ * is never idle, so it never ran) while the queue is busy at least every `mainBatchHours` hours (the
+ * project's test setting, default `MAIN_BATCH_HOURS_DEFAULT`). A failed batch is bisected: the failing specs, plus each probed merge's own affected
  * tests, run at merge commits (oldest first, binary search) to name the merge that broke main.
  * Nothing is reverted; the "main is red" card names the merge and its card.
  */
 
-export const MAIN_BATCH_INTERVAL_MS = MAIN_BATCH_INTERVAL_MIN * 60_000;
+export const MAIN_BATCH_INTERVAL_MS = MAIN_BATCH_HOURS_DEFAULT * 3_600_000;
 
 export interface BatchState {
   /** Main's head now. */
@@ -26,6 +27,7 @@ export interface BatchState {
   readonly nowMs: number;
   /** Test runs waiting for a slot now (`KanbanEngine.testRunsQueued`). */
   readonly testRunsQueued: number;
+  /** The busy queue's interval (the project's `mainBatchHours`); default `MAIN_BATCH_INTERVAL_MS`. */
   readonly intervalMs?: number;
 }
 
