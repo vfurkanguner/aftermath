@@ -97,7 +97,7 @@ export function HomeScreen({
         <div data-testid="home-dots" className="home-dots absolute -top-4 left-1/2 h-110 w-290 -translate-x-1/2" />
         <div data-testid="home-glow" className="home-glow absolute -top-24 left-1/2 h-90 w-155 max-w-[100vw] -translate-x-1/2" />
       </div>
-      <div className="flex w-full justify-center px-10 @max-[480px]/home:px-4">
+      <div className="flex w-full justify-center px-10 @max-md/home:px-4">
         <div className="flex w-full max-w-180 flex-col items-center">
           <div className="relative flex w-full flex-col items-center pt-9 text-center">
             <div data-testid="empty-thread-illustration" className="home-tile relative flex size-21 shrink-0 items-center justify-center rounded-3xl">
@@ -165,7 +165,7 @@ export function HomeScreen({
                       {SEE_ALL}
                     </Button>
                   </div>
-                  <div className="grid grid-cols-1 gap-3 @min-[560px]/home:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 @xl/home:grid-cols-3">
                     {recent.map(({ thread, projectName }) => {
                       const words = recentCardWords(thread, projectName);
                       return (

@@ -136,7 +136,7 @@ describe("HomeScreen", () => {
   test("lays out by its own width, so a narrow split panel falls back like a narrow Home", () => {
     const html = render();
     expect(html).toContain("@container/home");
-    expect(html).toContain("@min-[560px]/home:grid-cols-3");
-    expect(html).toContain("@max-[480px]/home:px-4");
+    expect(html).toContain("@xl/home:grid-cols-3");
+    expect(html).toContain("@max-md/home:px-4");
   });
 });
