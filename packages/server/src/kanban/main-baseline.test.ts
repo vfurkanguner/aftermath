@@ -92,7 +92,7 @@ describe("what a failed suite does", () => {
   });
   test("the machine picker: main moved, one failure red on main, one its own → a fix round now, no old-main retest", () => {
     // Before: `testCatchUpStep` alone said "test again" (main moved, not yet tried on that commit).
-    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind: { main: "main", mainSha: NEW_MAIN }, tried: false })).toBe(true);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind: { main: "main", mainSha: NEW_MAIN }, tried: false, tries: 0 })).toBe(true);
     expect(baselineStep({ verdicts: [red, own], omitted: 0, catchUp: true })).toEqual({ kind: "fix" });
     expect(baselineStep({ verdicts: [own, unknown], omitted: 0, catchUp: true })).toEqual({ kind: "fix" });
   });

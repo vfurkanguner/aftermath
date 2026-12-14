@@ -616,8 +616,14 @@ export const stewardTries = (lines: ReadonlyArray<{ readonly text: string }>, li
   return n;
 };
 
-/** Card activity of a merge-queue conflict sent back with the steward's resolve run (exact copy). */
-export const MERGE_CONFLICT_RESOLVE_LINE = "Merge conflict → automatic run to resolve it, no round spent";
+/**
+ * Card activity of a merge-queue conflict sent back with the steward's resolve run (exact copy).
+ * It names the main commit the merge conflicted with, so the tries (`MAIN_CONFLICT_RESOLVE_TRIES`)
+ * count per main commit like the steward's other resolve runs: a resolve run that worked and a
+ * later conflict on a newer main start fresh (follow-up review 2026-12-14).
+ */
+export const mergeConflictResolveLine = (mainSha: string): string =>
+  `Merge conflict on main ${mainSha.slice(0, 7)} → automatic run to resolve it, no round spent`;
 
 /*
  * Catching up with main: a Test run that failed while the card's branch lacked main's newest
@@ -628,6 +634,26 @@ export const MERGE_CONFLICT_RESOLVE_LINE = "Merge conflict → automatic run to 
 export const testCatchUpLine = (main: string, mainSha: string): string =>
   `Tests failed on an old ${main}; ${main} is now ${mainSha.slice(0, 7)} → updating from ${main} and testing again, no round spent`;
 
+/**
+ * Follow-up review 2026-12-14: catch-up retests in a row (no fix round between them) since the
+ * owner last acted. On a busy board main moves during most Test runs, so without a cap a card with
+ * a real bug (whose failures have no baseline verdict) would retest for free again and again and
+ * its fix agent would never see the failure.
+ */
+export const TEST_CATCH_UP_TRIES = 2;
+
+const TEST_CATCH_UP_PREFIX = "Tests failed on an old ";
+
+/** Catch-up retests since the newest owner line or fix round (`lines` oldest first). */
+export const testCatchUpTries = (lines: ReadonlyArray<{ readonly text: string }>): number => {
+  let n = 0;
+  for (const l of lines) {
+    if (isOwnerLine(l.text) || ROUND_LINE.test(l.text)) n = 0;
+    else if (l.text.startsWith(TEST_CATCH_UP_PREFIX)) n++;
+  }
+  return n;
+};
+
 /** Whether the failed Test run catches up with main instead of a fix round. */
 export const testCatchUpStep = (p: {
   readonly autoPipeline: boolean;
@@ -636,7 +662,9 @@ export const testCatchUpStep = (p: {
   readonly behind: { readonly main: string; readonly mainSha: string } | null;
   /** `testCatchUpLine` for that commit is already on the card. */
   readonly tried: boolean;
-}): boolean => p.autoPipeline && p.updateFromMain && p.behind !== null && !p.tried;
+  /** Catch-up retests in a row so far (`testCatchUpTries`). */
+  readonly tries: number;
+}): boolean => p.autoPipeline && p.updateFromMain && p.behind !== null && !p.tried && p.tries < TEST_CATCH_UP_TRIES;
 
 /*
  * A rounds-exhausted card whose rounds all went on catching up with main (merge conflicts sent

@@ -5,8 +5,10 @@ import {
   ROUNDS_CATCH_UP_RETRY_LINE,
   roundsWentOnMain,
   stewardStallOf,
+  TEST_CATCH_UP_TRIES,
   testCatchUpLine,
   testCatchUpStep,
+  testCatchUpTries,
 } from "./pipeline.js";
 
 /**
@@ -18,17 +20,27 @@ const behind = { main: "main", mainSha: "d".repeat(40) };
 
 describe("a Test run that failed on an old main", () => {
   test("its branch lacks main's newest commit: tested again on main, no round", () => {
-    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: false })).toBe(true);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: false, tries: 0 })).toBe(true);
   });
   test("its branch has main: the failure is the card's (a fix round)", () => {
-    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind: null, tried: false })).toBe(false);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind: null, tried: false, tries: 0 })).toBe(false);
   });
   test("once per main commit: a second failure on the same main is the card's", () => {
-    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: true })).toBe(false);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: true, tries: 0 })).toBe(false);
   });
   test("the pipeline off, or no update from main before a run: as before", () => {
-    expect(testCatchUpStep({ autoPipeline: false, updateFromMain: true, behind, tried: false })).toBe(false);
-    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: false, behind, tried: false })).toBe(false);
+    expect(testCatchUpStep({ autoPipeline: false, updateFromMain: true, behind, tried: false, tries: 0 })).toBe(false);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: false, behind, tried: false, tries: 0 })).toBe(false);
+  });
+  test("at most TEST_CATCH_UP_TRIES catch-ups in a row: main moving on every run never hides the card's bug", () => {
+    const catchUp = (sha: string) => ({ text: testCatchUpLine("main", sha.repeat(40)) });
+    const two = [catchUp("1"), catchUp("2")];
+    expect(testCatchUpTries(two)).toBe(TEST_CATCH_UP_TRIES);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: false, tries: testCatchUpTries(two) })).toBe(false);
+    // A fix round in between, or the owner acting, starts a fresh count.
+    expect(testCatchUpTries([...two, { text: "Tests failed → fix run 1/3" }])).toBe(0);
+    expect(testCatchUpTries([...two, { text: "Moved to Test by the owner" }, catchUp("3")])).toBe(1);
+    expect(testCatchUpStep({ autoPipeline: true, updateFromMain: true, behind, tried: false, tries: 1 })).toBe(true);
   });
   test("the line names main's commit (the once-per-commit marker)", () => {
     expect(testCatchUpLine("main", behind.mainSha)).toBe(

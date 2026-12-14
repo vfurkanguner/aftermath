@@ -266,12 +266,13 @@ import {
   mainConflictReport,
   mainConflictStep,
   mainConflictStewardLine,
-  MERGE_CONFLICT_RESOLVE_LINE,
+  mergeConflictResolveLine,
   ROUNDS_CATCH_UP_RETRY_LINE,
   roundsWentOnMain,
   stewardTries,
   testCatchUpLine,
   testCatchUpStep,
+  testCatchUpTries,
   mergeReport,
   mergeSentBackLine,
   nextRound,
@@ -1759,11 +1760,13 @@ export const mergeSendBackWrite = (
     });
     // 2026-12-12: a conflict with main is not the card's bug: the resolve run spends no round.
     // Bounded like the steward's other resolve runs: `MAIN_CONFLICT_RESOLVE_TRIES` since the owner
-    // last acted; past them the card waits for the owner (a resolve run that did not resolve it).
+    // last acted, per main commit (the line names it); past them the card waits for the owner (a
+    // resolve run that did not resolve it).
     if (back.kind === "conflict" && p.autoPipeline) {
       const lines = yield* CardActivity.list(card.id, STEWARD_LINES_READ);
-      if (mainConflictStep({ autoPipeline: true, tries: stewardTries(lines, MERGE_CONFLICT_RESOLVE_LINE) }).kind === "resolve") {
-        yield* CardActivity.add(card.id, MERGE_CONFLICT_RESOLVE_LINE);
+      const line = mergeConflictResolveLine(back.baseSha);
+      if (mainConflictStep({ autoPipeline: true, tries: stewardTries(lines, line) }).kind === "resolve") {
+        yield* CardActivity.add(card.id, line);
         return { round: null, report: mergeReport(back.kind, back.note) };
       }
       yield* Cards.setAttention(card.id, "failed", back.note);
@@ -3839,6 +3842,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                         updateFromMain,
                         behind,
                         tried: behind !== null && (yield* CardActivity.hasLine(card.id, testCatchUpLine(behind.main, behind.mainSha))),
+                        tries: behind !== null ? testCatchUpTries(yield* CardActivity.list(card.id, STEWARD_LINES_READ)) : 0,
                       }),
                     main: behind?.main ?? "main",
                     mergeBase: baseline?.mergeBase ?? null,

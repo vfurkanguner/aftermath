@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, card, column, git, rpcCard, rpcDetailed } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
+import { PIPELINE_ENV } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -178,4 +179,73 @@ test("board-steward-check-failing-only-with-the-card-still-sends-it-back", async
   expect((await stallsOf(e.page, e.projectId, title)).some((st) => st.reason === "main-red")).toBe(false);
   await screenshot(e.page, "board-steward-check-failing-only-with-the-card-still-sends-it-back", "sent-back");
   evidence("board-steward-check-failing-only-with-the-card-still-sends-it-back", { sentBack: true, held: false });
+});
+
+/** The card's attention and automatic rounds, straight from the database (read-only). */
+function attentionOf(dataDir: string, cardId: string): { attention: string | null; autoRounds: number } {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT attention, auto_rounds FROM cards WHERE id = ?").get(cardId) as { attention: string | null; auto_rounds: number };
+    return { attention: row.attention, autoRounds: row.auto_rounds };
+  } finally {
+    db.close();
+  }
+}
+
+/** Card activity lines written while the app is closed (oldest first, a second apart, in the past). */
+function seedActivity(dataDir: string, cardId: string, lines: ReadonlyArray<string>): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const start = Date.now() - 60 * 60 * 1000;
+    lines.forEach((text, i) =>
+      db
+        .prepare("INSERT INTO card_activity (id, card_id, at, text) VALUES (?, ?, ?, ?)")
+        .run(`seed-${cardId}-${i}`, cardId, new Date(start + i * 1000).toISOString(), text),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+// Follow-up 2026-12-14 (review finding ff8ae03b2): the merge queue's resolve runs for a conflict
+// count per main commit. A card whose two earlier resolve runs (on an older main) worked, and that
+// conflicts again on a newer main, still gets its resolve run (no round), never the owner.
+//
+// How this can fail: the tries count every resolve line since the owner acted (one fixed line), so
+// this third conflict goes to the owner with a `failed` attention and no fix run.
+test("board-steward-merge-conflict-on-a-newer-main-still-gets-its-resolve-run", async () => {
+  test.setTimeout(180_000);
+  const title = "pipe-approve steward merge conflict again";
+  let e = await setupP13(tr, { ...QUEUE_ON, ...PIPELINE_ENV });
+  const created = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, created.id, "steward-conflict-again", { "src/app.ts": "export const a = 2; // the card\n" }, []);
+  // Two resolve runs on the older main (the card's base) that worked: the card came back to Merge.
+  const olderLine = `Merge conflict on main ${s.base.slice(0, 7)} → automatic run to resolve it, no round spent`;
+  seedActivity(e.dataDir, created.id, [olderLine, olderLine]);
+  // Main moves on with a different change to the same line: merging the card conflicts again.
+  const repo = realpathSync(e.repo);
+  writeFileSync(join(repo, "src/app.ts"), "export const a = 3; // main\n");
+  git(repo, "add", "src/app.ts");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "main moves on");
+  const newer = git(repo, "rev-parse", "HEAD");
+  e = await relaunchP13(tr, e);
+
+  // Sent back with the steward's resolve run for the newer main commit, no round spent.
+  const newerLine = `Merge conflict on main ${newer.slice(0, 7)} → automatic run to resolve it, no round spent`;
+  await expect.poll(() => activityOf(e.dataDir, created.id).includes(newerLine), { timeout: MERGE_MS, ...POLL }).toBe(true);
+  const after = attentionOf(e.dataDir, created.id);
+  expect(after.attention).not.toBe("failed");
+  expect(after.autoRounds).toBe(0);
+  expect(activityOf(e.dataDir, created.id).filter((line) => line === newerLine)).toHaveLength(1);
+  expect(activityOf(e.dataDir, created.id)).not.toContain("Merge conflict → back to In progress");
+  await expect(column(e.page, "merge").getByText(title)).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(e.page, "board-steward-merge-conflict-on-a-newer-main-still-gets-its-resolve-run", "resolve-run");
+  evidence("board-steward-merge-conflict-on-a-newer-main-still-gets-its-resolve-run", {
+    olderResolveRuns: 2,
+    newerMain: newer.slice(0, 7),
+    resolveRun: true,
+    autoRounds: after.autoRounds,
+  });
 });
