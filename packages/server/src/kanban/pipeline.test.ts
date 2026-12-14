@@ -37,6 +37,9 @@ import {
   pipelineStart,
   PRODUCT_CHANGED_LINE,
   productChangedReviewStarts,
+  productChangeBounces,
+  PRODUCT_CHANGE_BOUNCES_LINE,
+  PRODUCT_CHANGE_BOUNCES_MAX,
   PRODUCT_CHANGES_UNREAD_COPY,
   productChangedFinding,
   REVIEW_APPROVAL_UNSAVED_COPY,
@@ -539,13 +542,40 @@ test("only tests changed since the approval: the suite decides (an agent's run t
 test("unreviewed product code at the settle starts the card's review (pipeline on)", () => {
   const finding = productChangedFinding(["src/icon.tsx"]);
   expect(settle("passed", finding)).toBe("review");
-  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: false })).toBe(true);
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: false, bounces: 0 })).toBe(true);
   // The pipeline off: the card waits in Review with the finding (Retry review).
-  expect(productChangedReviewStarts({ autoPipeline: false, cardThreadId: "t-1", retry: false })).toBe(false);
+  expect(productChangedReviewStarts({ autoPipeline: false, cardThreadId: "t-1", retry: false, bounces: 0 })).toBe(false);
   // A card that never ran has nothing to review yet (Review Focus 3).
-  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: null, retry: false })).toBe(false);
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: null, retry: false, bounces: 0 })).toBe(false);
   // A background retry of the settle's write never starts a run.
-  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: true })).toBe(false);
+  expect(productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: true, bounces: 0 })).toBe(false);
+});
+
+// Follow-up 2026-12-14 (review finding f23cc9634): a test turn that edits product code every time
+// bounced Test → Review (approves, no round) → Test forever. Past the limit the card stops on
+// review-error again; an implement or fix run in between starts the count over.
+test("the Test → Review bounce for unreviewed product code stops after a few in a row", () => {
+  const line = (at: string) => ({ at, text: PRODUCT_CHANGED_LINE });
+  const runs = [
+    { kind: "first", requestedAt: "2026-12-14T10:00:00.000Z" },
+    { kind: "review", requestedAt: "2026-12-14T10:10:00.000Z" },
+    { kind: "test", requestedAt: "2026-12-14T10:20:00.000Z" },
+    { kind: "review", requestedAt: "2026-12-14T10:30:00.000Z" },
+    { kind: "test", requestedAt: "2026-12-14T10:40:00.000Z" },
+  ];
+  const activity = [line("2026-12-14T09:00:00.000Z"), { at: "2026-12-14T10:25:00.000Z", text: "Review started" }, line("2026-12-14T10:25:00.000Z"), line("2026-12-14T10:45:00.000Z")];
+  // The 09:00 line is older than the implement run: it does not count.
+  const bounces = productChangeBounces(activity, runs);
+  expect(bounces).toBe(PRODUCT_CHANGE_BOUNCES_MAX);
+  const starts = (n: number) => productChangedReviewStarts({ autoPipeline: true, cardThreadId: "t-1", retry: false, bounces: n });
+  expect(starts(0)).toBe(true);
+  expect(starts(PRODUCT_CHANGE_BOUNCES_MAX - 1)).toBe(true);
+  expect(starts(bounces)).toBe(false);
+  // A fix run since: the count starts over.
+  expect(productChangeBounces(activity, [...runs, { kind: "fix", requestedAt: "2026-12-14T10:50:00.000Z" }])).toBe(0);
+  // No implement run at all: every line counts.
+  expect(productChangeBounces(activity, [])).toBe(3);
+  expect(PRODUCT_CHANGE_BOUNCES_LINE).toBe("Unreviewed product code 3 times in a row: review not started (Retry review)");
 });
 
 // The card's third point: the test turn's own edits to tests (e2e/**, **/test/**, *.test.*) never
