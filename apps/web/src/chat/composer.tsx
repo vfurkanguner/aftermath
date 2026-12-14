@@ -1224,7 +1224,8 @@ export function Composer({
             ) : null}
           </PromptInputBody>
           <PromptInputFooter>
-            <PromptInputTools className="flex-1 overflow-hidden">
+            {/* The narrowest panel wraps the controls onto a second line rather than cut the last one off. */}
+            <PromptInputTools className="flex-1 overflow-hidden @max-xs/panel:flex-wrap">
               <input
                 ref={fileInput}
                 type="file"
