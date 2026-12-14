@@ -127,6 +127,7 @@ import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
 import { guestHandlersLayer } from "./remote/guest-handlers.js";
+import { guestRoutes, isGuestPath } from "./remote/guest-route.js";
 import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
 import { makeEnvironmentsService } from "./environments/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
@@ -350,6 +351,8 @@ const tokenGuard = (token: string, remoteGate: (request: { url: string; headers:
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
         // Cloud 1: the health route says only ready/starting, for a container's health check.
         if (path === HEALTH_PATH) return yield* effect;
+        // Cloud 4c: a guest link's page, claim and RPC prove themselves (the link's token, then its browser's cookie).
+        if (isGuestPath(path)) return yield* effect;
         // An HTML render's files: the cap in the path is the capability (`frames/frame-route.ts`).
         if (path.startsWith(`${FRAME_PATH}/`)) return yield* effect;
         // The client proxy (`/remote/<hostId>/…`): loopback Host, the app's Origin, the full token or that host's window token.
@@ -723,6 +726,9 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
+    // Cloud 4c: the guest links' RPC server (HTTP, JSON), its routes self-authenticating (`guest-route.ts`).
+    const guestProtocol = yield* RpcServer.makeProtocolWithHttpEffect().pipe(Effect.provide(RpcSerialization.layerJson));
+    const guestRoute = guestRoutes(guestProtocol.httpEffect).pipe(Layer.provide(Layer.succeedContext(db)));
 
     // iPhone push (spec §6): the APNs client (or the E2E capture), the phones' registrations, and
     // which device watches which thread (a watched thread's finished turn is not pushed to it).
@@ -774,6 +780,8 @@ export const startServer = (
           deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
           // Thread move (spec 2026-12-07): the other machine's half of a move, owner devices only.
           threadMoveRoutes(() => moveRoutes),
+          // Cloud 4c: a guest's browser on the network (no device key: the link and cookie are its proof).
+          guestRoute,
         ),
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
@@ -1143,6 +1151,15 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
     );
+    const servedHandlers = withAccessFilters(AftermathRpcs, handlers, access, { testGrowHoldMs: opts.testScopedGrowHoldMs }).pipe(
+      Layer.provide(Layer.succeedContext(db)),
+    );
+    const guardLayer = accessParts.guard.pipe(
+      Layer.provide(Layer.succeedContext(devices)),
+      Layer.provide(Layer.succeedContext(terminals)),
+      Layer.provide(Layer.succeedContext(media)),
+      Layer.provide(Layer.succeedContext(db)),
+    );
     const rpc = RpcServer.layer(AftermathRpcs, {
       // A renderer that reloads or crashes mid-upload frees its upload slots at once, and its
       // presence report goes (a dead renderer never keeps a thread "visible").
@@ -1152,16 +1169,16 @@ export const startServer = (
           .pipe(Effect.andThen(presence.drop(clientId))),
     }).pipe(
       // Non-owners see filtered answers; the guard classes every call by its caller.
-      Layer.provide(withAccessFilters(AftermathRpcs, handlers, access, { testGrowHoldMs: opts.testScopedGrowHoldMs }).pipe(Layer.provide(Layer.succeedContext(db)))),
-      Layer.provide(
-        accessParts.guard.pipe(
-          Layer.provide(Layer.succeedContext(devices)),
-          Layer.provide(Layer.succeedContext(terminals)),
-          Layer.provide(Layer.succeedContext(media)),
-          Layer.provide(Layer.succeedContext(db)),
-        ),
-      ),
+      Layer.provide(servedHandlers),
+      Layer.provide(guardLayer),
       Layer.provide(Layer.succeed(RpcServer.Protocol, rpcProtocol.protocol)),
+    );
+    // Cloud 4c: the same group, handlers and guard over HTTP for guest links; the guard admits a
+    // guest to the read + propose pair only.
+    const guestRpc = RpcServer.layer(AftermathRpcs).pipe(
+      Layer.provide(servedHandlers),
+      Layer.provide(guardLayer),
+      Layer.provide(Layer.succeed(RpcServer.Protocol, guestProtocol.protocol)),
     );
     const rpcRoute = HttpRouter.use((router) => router.add("GET", RPC_PATH, rpcProtocol.httpEffect));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess)));
@@ -1190,7 +1207,7 @@ export const startServer = (
     );
     const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
+    const app = Layer.mergeAll(rpc, guestRpc, guestRoute, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
       Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );

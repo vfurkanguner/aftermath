@@ -30,6 +30,7 @@ import { Context, Duration, Effect, Layer, type Scope, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RemoteAcceptor } from "./acceptor.js";
 import { Caller, remoteCallerOf } from "./caller.js";
+import { isGuestPath } from "./guest-route.js";
 import type { HostIdentity } from "./identity.js";
 import { noiseDeviceOf } from "./noise-duplex.js";
 import type { NoiseBinding } from "./noise-keys.js";
@@ -423,6 +424,8 @@ const lanGuard = (
         const path = rawPathname(request.url);
         if (path === HELLO_PATH && request.method === "GET") return helloAllowed() ? yield* effect : unauthorized();
         if (path === PAIR_PATH && pairingOpen()) return yield* effect;
+        // Cloud 4c: a guest link's browser has no device key; its routes prove themselves (token, then cookie).
+        if (isGuestPath(path)) return yield* effect;
         const checkStartedAt = performance.now();
         const caller = yield* verifier.verifyRequest(request.headers, request.method, request.url).pipe(
           // Task 13 (perf): each signed request's check, refusals included.
