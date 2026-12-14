@@ -99,20 +99,40 @@ Without the endpoint: `docker exec -it aftermath bash`, or `--network host` and 
 
 ## Agent credentials
 
-Aftermath never reads them. Sign the CLI in on the host, as the `aftermath` user:
-`docker exec -it aftermath claude`, then `/login`. The CLI keeps its login in
-`~/.claude/.credentials.json`.
+Choose in the host's window: **Settings › Agent account**. Two ways, both the owner's own:
+
+- **Use an API key**: an Anthropic API key, or Amazon Bedrock (region, access key, secret, optional
+  session token) or Google Vertex AI (project, region, service account JSON) credentials. The key
+  is sealed with the host's data key in its database (`agent_credential`); it is never sent back to
+  a client, never sent to the auth Worker and never logged. Every agent turn on the host gets it as
+  the provider's env variables (`ANTHROPIC_API_KEY`; `CLAUDE_CODE_USE_BEDROCK` + `AWS_*`;
+  `CLAUDE_CODE_USE_VERTEX` + `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` and
+  `GOOGLE_APPLICATION_CREDENTIALS`, a 0600 file under the data dir, which no sandboxed command
+  reads; written once when the key is set, removed when the method is no longer the API key). With
+  it the CLI also gets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`: the CLI authenticates with the key, but
+  no command, hook or stdio MCP server an agent starts inherits it, so a member's turn or a card's
+  repo code cannot print the owner's key. The key goes to turns on the host's default agent account
+  only (an account added in Settings › Accounts keeps its own login), and a project with its own
+  `ANTHROPIC_API_KEY` secret gets none of it. **Test** asks Anthropic's Models API with the key (no tokens spent); Bedrock and Vertex
+  credentials are checked by their provider on the first turn. A project's own `ANTHROPIC_API_KEY`
+  secret (below) still wins for that project.
+- **Sign in with your Claude account**: opens a terminal on the host running the official Claude
+  Code CLI's own `claude auth login` (Anthropic's flow and pages) for the host's default agent
+  account. Aftermath shows that terminal and the CLI's `auth status` (signed in / not); it never
+  reads the CLI's credential files. By hand, the same: `docker exec -it aftermath claude`, then
+  `/login`. The CLI keeps its login in `~/.claude/.credentials.json`.
 
 On Linux the sandbox denies every sandboxed agent command and test suite from reading that file,
 `~/.git-credentials` and `~/.config/git/credentials`. These are the files macOS keeps in the
 Keychain. The rest of the read-deny list (`~/.ssh`, `~/.aws`, account config dirs, the data dir
 and its secrets) is the same as on macOS.
 
-On a **managed** cloud host (Cloud 3) agents use the user's or team's own Anthropic API key
-(BYOK): set `ANTHROPIC_API_KEY` as a project environment secret (below). Aftermath does not offer
-a Claude.ai sign-in there and does not resell usage
-(`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). The subscription
-login above is for an own server only.
+On a **managed** cloud host (Cloud 3) the Claude account sign-in is behind the control plane's
+switch, `CLOUD_SUBSCRIPTION_SIGNIN = "on"` on the auth Worker, **off by default**: off, Settings
+says it is not offered yet, the method cannot be chosen and the sign-in terminal is refused; use
+an API key. It is turned on only once Anthropic has confirmed the use in writing
+(`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). Own servers always offer
+both. The Machines list shows each reached host's method, or **Agent sign-in needed** with the fix.
 
 ## Control plane (managed hosts, Cloud 3)
 
