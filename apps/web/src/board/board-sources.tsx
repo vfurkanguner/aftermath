@@ -35,7 +35,7 @@ export const WHOSE: ReadonlyArray<{ readonly value: Whose; readonly label: strin
 export const importItemLabel = (tracker: TrackerSource): string => BOARD_SOURCE_NAME[tracker];
 
 /**
- * "Import ▾": Jira's and Linear's logos on 18 px tiles, the second 5 px over the first, each ringed
+ * "Import ▾": Jira's and Linear's logos on 18 px tiles (the theme's small radius), the second 5 px over the first, each ringed
  * in the board's surface (`.btn-line`: a hairline, muted until hovered). The menu asks which tracker.
  */
 function ImportButton({ projectId }: { projectId: string }) {
@@ -56,7 +56,7 @@ function ImportButton({ projectId }: { projectId: string }) {
         >
           <span aria-hidden="true" className="inline-flex items-center">
             {TRACKER_SOURCES.map((s, i) => (
-              <SourceLogo key={s} source={s} className={cn("size-4.5 rounded-[5px] ring-2 ring-surface", i > 0 && "-ml-1.25")} />
+              <SourceLogo key={s} source={s} className={cn("size-4.5 rounded-sm ring-2 ring-surface", i > 0 && "-ml-1.25")} />
             ))}
           </span>
           {SOURCES_COPY.import}
