@@ -7,6 +7,7 @@ import { assertCaptureBrowserInstalled } from "./auth-browser";
 import { ensureProbe } from "./probe";
 import { proveProbeHiding } from "./probe-proof";
 import { resetPhase } from "./report";
+import { resetSharedAppRecords } from "./shared-app-records";
 import { checkDistFresh } from "../../scripts/package.mjs";
 import { currentDistHashes, repoRoot, SHIPPED_ASAR, target, type BuildStamp } from "./target";
 
@@ -108,6 +109,7 @@ export default async function globalSetup(): Promise<void> {
   const marker = process.env[RESET_MARKER_ENV];
   if (marker === undefined || marker === "" || !existsSync(marker)) {
     for (const phase of LIVE_PHASES()) resetPhase(phase);
+    resetSharedAppRecords();
     if (marker !== undefined && marker !== "") {
       mkdirSync(dirname(marker), { recursive: true });
       writeFileSync(marker, `${new Date().toISOString()}\n`);

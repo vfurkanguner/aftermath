@@ -267,6 +267,47 @@ test("a change to a shared component's own code still selects every screen that 
   );
 });
 
+test("regression: a new entry in a table the module iterates changes the table and what renders it", () => {
+  const TABS_SRC = `export const TABS = [
+  "home",
+  "skills",
+];
+
+export function TabBar() {
+  return <nav>{TABS.map((t) => <a key={t}>{t}</a>)}</nav>;
+}
+`;
+  const TABS_PATCH = `@@ -2,0 +3 @@ export const TABS = [
++  "skills",
+`;
+  assert.deepEqual(changedNamesOf(TABS_SRC, TABS_PATCH).sort(), ["TABS", "TabBar"]);
+  const sources = [
+    { path: "apps/web/src/components/ui/tab-bar.tsx", source: TABS_SRC },
+    {
+      path: "apps/web/src/shell/home.tsx",
+      source: `import { TabBar } from "@/components/ui/tab-bar";\nexport const Home = () => <TabBar data-testid="home-tabs" />;\n`,
+    },
+  ];
+  const s = selectSpecs({
+    changed: [change("apps/web/src/components/ui/tab-bar.tsx", TABS_SRC, TABS_PATCH)],
+    specs: [...UI_SPECS, spec("home.spec.ts", 'test("tabs", () => { getByTestId("home-tabs"); });')],
+    sources,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(s.run.map((r) => r.name).sort(), [AUDIT_SPEC, "home.spec.ts"].sort());
+  // Iterated in any other way, or used nowhere in its module: changed too.
+  for (const use of ["Object.keys(TABS)", "[...TABS]", "render(TABS)", "TABS.length", "[TABS[0], ...TABS]", "{ ...TABS, a: TABS[0] }"]) {
+    const src = TABS_SRC.replace("TABS.map((t) => <a key={t}>{t}</a>)", use);
+    assert.ok(changedNamesOf(src, TABS_PATCH).includes("TABS"), use);
+  }
+  assert.ok(changedNamesOf(TABS_SRC.replace(/export function[\s\S]*$/, ""), TABS_PATCH).includes("TABS"));
+  // Looked up by key (`TABS[i]`, `TABS?.[i]`) or named as a type only: inert, as before.
+  for (const use of ["TABS[0]", "TABS?.[0]"]) {
+    const src = TABS_SRC.replace("TABS.map((t) => <a key={t}>{t}</a>)", use);
+    assert.deepEqual(changedNamesOf(src, TABS_PATCH), [], use);
+  }
+});
+
 test("a changed table entry (not an added one) changes the table and what uses it", () => {
   const patch = `@@ -6 +6 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
 -  approve: OldIcon,

@@ -459,6 +459,20 @@ export const AccountRow = memo(function AccountRow({
   const method = methodLabel(account.identity);
   const apiKey = method === "API key";
   const signedIn = account.status === "ok";
+  // The second line truncates in a narrow window (a long agent name such as Antigravity's): its
+  // whole text as a tooltip, in the order the line shows it.
+  const detailsTitle = [
+    ACCOUNT_KIND_INFO[account.kind].label,
+    method,
+    STATUS_LABEL[account.status],
+    ...(account.identity !== null
+      ? [account.identity.email ?? "Signed in (no email reported)", account.identity.orgName, account.identity.plan === null ? null : planLabel(account.identity.plan)]
+      : signedIn
+        ? [pending === "check" ? READING_LOGIN : READ_LOGIN_NOTE]
+        : []),
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
   // The server never removes a seeded account (Claude's or Codex's; review finding on UI 13), nor
   // the current default.
   const removable =
@@ -589,7 +603,7 @@ export const AccountRow = memo(function AccountRow({
         <AccountAvatar name={account.identity?.email ?? label} seed={account.id} className="size-8 text-ui-sm" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2 text-ui-base text-text">
-            <span data-testid={`account-name-${account.id}`} className="truncate">
+            <span data-testid={`account-name-${account.id}`} title={label} className="truncate">
               {label}
             </span>
             {account.isDefault ? (
@@ -605,7 +619,7 @@ export const AccountRow = memo(function AccountRow({
               says whose it is. Then how it signs in, its status, and who the agent says it is. */}
           <span className="flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
             <AgentLogoMark agent={account.kind} size="sm" />
-            <span className="truncate">
+            <span data-testid={`account-details-${account.id}`} title={detailsTitle} className="truncate">
               <span data-testid={`account-kind-${account.id}`}>{ACCOUNT_KIND_INFO[account.kind].label}</span>
               {method === null ? null : (
                 <>
