@@ -11,27 +11,28 @@
 //    keyboard open starts on the first item; the arrows and Enter run an item; Escape closes it and
 //    gives focus back to the trigger.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test, type Page } from "@playwright/test";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): every test here only reads the diagnostics gallery.
+// The gallery's switches, segments and menu keep their state in the page (React state, gone when
+// the gallery closes), themes go on the root without being stored, and nothing is written to the
+// data dir; the shared fixture's reset closes the gallery and puts the launch theme back.
+import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_PRIMITIVES, DS_THEMES, DS_TONES, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+import { p10 } from "./helpers/phase10";
+import { expect, test, type SharedApp } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
-const launchGallery = async (): Promise<Page> => {
-  const { page } = await launchTracked(tr, homeOf(tr));
-  await openGallery(page);
-  return page;
+const launchGallery = async (shared: SharedApp): Promise<Page> => {
+  await openGallery(shared.page);
+  return shared.page;
 };
 
 /** A badge's text and background as RGB, through a canvas (resolves `color-mix`). */
@@ -66,8 +67,8 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-test("ds-primitives-every-theme", async () => {
-  const page = await launchGallery();
+test("ds-primitives-every-theme", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const gallery = page.getByTestId("design-gallery");
   const perTheme: Record<string, number> = {};
   for (const theme of DS_THEMES) {
@@ -102,8 +103,8 @@ const iconBoxes = (page: Page, svgSelector: string) =>
     });
   }, svgSelector);
 
-test("ds-icons-sizes-and-weights", async () => {
-  const page = await launchGallery();
+test("ds-icons-sizes-and-weights", async ({ shared }) => {
+  const page = await launchGallery(shared);
   // The gallery's size row: the same glyph at sm, md and lg.
   const SIZE_ROW = '[data-testid="design-gallery"] svg[data-slot="icon"][data-icon="folderOpen"]';
   await expect(page.locator(SIZE_ROW)).toHaveCount(3);
@@ -142,8 +143,8 @@ test("ds-icons-sizes-and-weights", async () => {
   await closeGallery(page);
 });
 
-test("ds-keyboard-switch", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-switch", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const sw = page.getByTestId("ds-switch");
   await expect(sw).toHaveAttribute("role", "switch");
   await expect(sw).toHaveAttribute("aria-checked", "true");
@@ -157,8 +158,8 @@ test("ds-keyboard-switch", async () => {
   evidence("ds-keyboard-switch", { toggled: true });
 });
 
-test("ds-keyboard-segmented", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-segmented", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const group = page.getByTestId("ds-segmented");
   const value = page.getByTestId("ds-segmented-value");
   await group.getByRole("radio", { name: "Board" }).focus();
@@ -180,8 +181,8 @@ test("ds-keyboard-segmented", async () => {
   evidence("ds-keyboard-segmented", { looped: true });
 });
 
-test("ds-keyboard-context-menu", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-context-menu", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const trigger = page.getByTestId("ds-context-trigger");
   const menu = page.getByTestId("ds-context-menu");
   const last = page.getByTestId("ds-context-last");

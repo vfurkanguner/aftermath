@@ -7,27 +7,27 @@
 //  - ui-v2-no-undefined-token: in each theme every custom property the app's stylesheets read with
 //    no fallback resolves on the root (the `--fail` case), apart from the ones set at run time.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test, type Page } from "@playwright/test";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): both tests only read the gallery and the root's
+// computed styles, put themes on the root without storing them and write nothing to the data dir;
+// the shared fixture's reset closes the gallery and puts the launch theme back.
+import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+import { p10 } from "./helpers/phase10";
+import { expect, test, type SharedApp } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
-const launchGallery = async (): Promise<Page> => {
-  const { page } = await launchTracked(tr, homeOf(tr));
-  await openGallery(page);
-  return page;
+const launchGallery = async (shared: SharedApp): Promise<Page> => {
+  await openGallery(shared.page);
+  return shared.page;
 };
 
 /**
@@ -96,8 +96,8 @@ const polish = (page: Page) =>
     };
   });
 
-test("ui-v2-polish-every-theme", async () => {
-  const page = await launchGallery();
+test("ui-v2-polish-every-theme", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const gallery = page.getByTestId("design-gallery");
   const lit = gallery.getByTestId("ds-primary-lit");
   await expect(lit).toHaveText("Ship");
@@ -128,8 +128,8 @@ test("ui-v2-polish-every-theme", async () => {
  */
 const RUNTIME = String.raw`^--(?:radix-|tw-|tw$|shiki-|dv-|sdm-|streamdown-|spread$|side-dock-inset$)`;
 
-test("ui-v2-no-undefined-token", async () => {
-  const page = await launchGallery();
+test("ui-v2-no-undefined-token", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const missing: Record<string, string[]> = {};
   for (const theme of DS_THEMES) {
     await switchTheme(page, theme);

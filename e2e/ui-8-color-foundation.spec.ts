@@ -5,20 +5,20 @@
 //    4.5:1 on their fill; every illustration draws, at its scale size, hidden from assistive tech.
 //    One screenshot of the palette and one of the illustrations per theme.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test } from "@playwright/test";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): the test only reads the gallery's colour section,
+// puts themes on the root without storing them and writes nothing to the data dir; the shared
+// fixture's reset closes the gallery and puts the launch theme back.
 import { applyTheme, closeGallery, DS_HUES, DS_ILLUSTRATIONS, DS_THEMES, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+import { p10 } from "./helpers/phase10";
+import { expect, test } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
@@ -50,8 +50,8 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-test("ds-color-every-theme", async () => {
-  const { page } = await launchTracked(tr, homeOf(tr));
+test("ds-color-every-theme", async ({ shared }) => {
+  const { page } = shared;
   const gallery = await openGallery(page);
   const minimum: Record<string, number> = {};
   const backdrops: Record<string, string> = {};
