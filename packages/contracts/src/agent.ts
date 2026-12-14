@@ -127,8 +127,12 @@ export interface SandboxPolicy {
 export interface AccountRecipe {
   /** The env keys the agent child gets for `account` (e.g. `CLAUDE_CONFIG_DIR`). */
   env(account: AccountContext): Record<string, string>;
-  /** The argv (after the executable) of the agent's auth action; `null` when it has none. */
-  authArgv(action: "login" | "logout" | "status"): ReadonlyArray<string> | null;
+  /**
+   * The argv (after the executable) of the agent's auth action; `null` when it has none.
+   * `login-code`: a sign-in with no browser on this computer (a remote server): the CLI prints a
+   * link and the owner pastes the code from the provider's page.
+   */
+  authArgv(action: "login" | "login-code" | "logout" | "status"): ReadonlyArray<string> | null;
   /** The setup entries of the agent's default home an account may share by symlink. */
   readonly sharedEntries: ReadonlyArray<string>;
 }

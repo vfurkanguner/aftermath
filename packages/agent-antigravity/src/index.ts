@@ -86,7 +86,8 @@ export const signInEnv = (signIn: AntigravitySignIn): Record<string, string> => 
 export const antigravityAccountRecipe: AccountRecipe = {
   // agy keeps its login in the OS keyring, not a config dir: an account adds no env of its own.
   env: () => ({}),
-  authArgv: (action) => (action === "status" ? ["login", "--status"] : [action]),
+  // Google's page shows the code to paste (`--no-browser`) on a remote server.
+  authArgv: (action) => (action === "status" ? ["login", "--status"] : action === "login-code" ? ["login", "--no-browser"] : [action]),
   // Nothing of `~/.gemini` is shared: agy reads its own rules, skills and MCP config there.
   sharedEntries: [],
 };

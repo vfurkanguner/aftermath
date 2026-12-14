@@ -30,7 +30,7 @@ const PATH_CODEX = "codex";
 /** Google's Antigravity CLI, found on PATH (Settings offers Google's own installer when missing). */
 const PATH_ANTIGRAVITY = "agy";
 
-export type AuthAction = "login" | "logout" | "status" | "install";
+export type AuthAction = "login" | "login-code" | "logout" | "status" | "install";
 
 /**
  * The CLI's install command per agent (the owner's own npm, in a terminal they watch). Claude's

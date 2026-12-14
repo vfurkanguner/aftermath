@@ -63,6 +63,7 @@ describe("Antigravity env", () => {
 
   test("the account terminal runs agy's own login, logout and status", () => {
     expect(antigravityAccountRecipe.authArgv("login")).toEqual(["login"]);
+    expect(antigravityAccountRecipe.authArgv("login-code")).toEqual(["login", "--no-browser"]);
     expect(antigravityAccountRecipe.authArgv("logout")).toEqual(["logout"]);
     expect(antigravityAccountRecipe.authArgv("status")).toEqual(["login", "--status"]);
     expect(antigravityAccountRecipe.env(account)).toEqual({});

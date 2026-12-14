@@ -14,11 +14,18 @@ export const ACCOUNT_TERMINAL_TITLE: Readonly<Record<AccountTerminalAction, stri
   login: "Log in",
   logout: "Log out",
   install: "Install CLI",
+  "login-code": "Log in with a code",
 };
 
 /** The action a panel with this title runs. */
 export const actionOfTitle = (title: string | undefined): AccountTerminalAction =>
-  title === ACCOUNT_TERMINAL_TITLE.logout ? "logout" : title === ACCOUNT_TERMINAL_TITLE.install ? "install" : "login";
+  title === ACCOUNT_TERMINAL_TITLE.logout
+    ? "logout"
+    : title === ACCOUNT_TERMINAL_TITLE.install
+      ? "install"
+      : title === ACCOUNT_TERMINAL_TITLE["login-code"]
+        ? "login-code"
+        : "login";
 
 export type AccountOpenFailure =
   | "account-missing"

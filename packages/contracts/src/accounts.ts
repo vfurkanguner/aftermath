@@ -100,8 +100,10 @@ export type LinkState = (typeof LINK_STATES)[number];
 /**
  * `install` (Codex as a second agent): a terminal that installs the agent's CLI with the owner's
  * own package manager (`npm install -g @openai/codex`); an agent without one refuses it.
+ * `login-code` (Antigravity): a sign-in that pastes a code instead of opening a browser here
+ * (`agy login --no-browser`), for a remote server; an agent without one refuses it.
  */
-export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout", "install"] as const;
+export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout", "install", "login-code"] as const;
 export type AccountTerminalAction = (typeof ACCOUNT_TERMINAL_ACTIONS)[number];
 
 export const AccountLink = Schema.Struct({
@@ -226,6 +228,24 @@ export const AccountApiKeyState = Schema.Struct({ set: Schema.Boolean });
 export type AccountApiKeyState = typeof AccountApiKeyState.Type;
 
 /**
+ * An Antigravity account's sign-in: `google` (agy's own Google login, `agy login`), a Gemini API
+ * key, or Vertex AI / Agent Platform (project and location, with Application Default Credentials
+ * or a key). Keys are sealed at rest and never returned: the state says only whether one is set.
+ */
+export const ANTIGRAVITY_SIGN_IN_METHODS = ["google", "gemini-api-key", "vertex"] as const;
+export type AntigravitySignInMethod = (typeof ANTIGRAVITY_SIGN_IN_METHODS)[number];
+/** A Google Cloud project id or location: letters, digits, dashes (as Google allows), bounded. */
+export const GCP_FIELD_MAX = 64;
+const GcpField = Schema.String.check(Schema.isMaxLength(GCP_FIELD_MAX));
+export const AntigravitySignInState = Schema.Struct({
+  method: Schema.Literals(ANTIGRAVITY_SIGN_IN_METHODS),
+  project: Schema.NullOr(Schema.String),
+  location: Schema.NullOr(Schema.String),
+  keySet: Schema.Boolean,
+});
+export type AntigravitySignInState = typeof AntigravitySignInState.Type;
+
+/**
  * The coding agents onboarding looks for on this Mac (UI v2, "Onboarding: workspace and agents").
  * Claude Code and Codex run in Aftermath; the others are listed so the owner sees what was found.
  */
@@ -314,6 +334,27 @@ export const AccountRpcs = RpcGroup.make(
     payload: { accountId: Schema.String },
     success: AccountApiKeyState,
     error: Schema.Union([AccountNotFound, DbError]),
+  }),
+  /**
+   * Antigravity: how an account signs in. `google` clears any stored key (agy's own login);
+   * `gemini-api-key` needs `apiKey`; `vertex` needs `project` and `location`, `apiKey` optional
+   * (none: Application Default Credentials). Sealed at rest, handed to agy at its start only.
+   */
+  Rpc.make("SetAntigravitySignIn", {
+    payload: {
+      accountId: Schema.String,
+      method: Schema.Literals(ANTIGRAVITY_SIGN_IN_METHODS),
+      apiKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(API_KEY_MAX))),
+      project: Schema.optionalKey(GcpField),
+      location: Schema.optionalKey(GcpField),
+    },
+    success: AntigravitySignInState,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  Rpc.make("GetAntigravitySignIn", {
+    payload: { accountId: Schema.String },
+    success: AntigravitySignInState,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
   }),
   /** A PTY running the agent's `auth login|logout` with the account's env. */
   Rpc.make("OpenAccountTerminal", {

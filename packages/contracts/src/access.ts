@@ -429,6 +429,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CheckAccountLogin: HOST_ONLY,
   SetAccountApiKey: HOST_ONLY,
   GetAccountApiKey: HOST_ONLY,
+  SetAntigravitySignIn: HOST_ONLY,
+  GetAntigravitySignIn: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
   // Onboarding: which agents this Mac has (file paths: the host's)
   DetectAgents: HOST_ONLY,

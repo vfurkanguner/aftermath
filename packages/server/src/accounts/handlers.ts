@@ -29,6 +29,11 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
       CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
       SetAccountApiKey: ({ accountId, apiKey }) => codexKeys.set(accountId, apiKey).pipe(dbBoundary("SetAccountApiKey")),
       GetAccountApiKey: ({ accountId }) => codexKeys.state(accountId).pipe(dbBoundary("GetAccountApiKey")),
+      SetAntigravitySignIn: ({ accountId, method, apiKey, project, location }) =>
+        codexKeys
+          .setAntigravity(accountId, { method, apiKey: apiKey ?? "", project: project ?? "", location: location ?? "" })
+          .pipe(dbBoundary("SetAntigravitySignIn")),
+      GetAntigravitySignIn: ({ accountId }) => codexKeys.antigravityState(accountId).pipe(dbBoundary("GetAntigravitySignIn")),
       OpenAccountTerminal: ({ accountId, action, cols, rows }) =>
         Effect.gen(function* () {
           const { account, command } = yield* accounts.terminalCommand(accountId, action);
