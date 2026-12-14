@@ -53,6 +53,8 @@ const TCC_PROBE = resolve(here, "../apps/device-helper/.build/release/aftermath-
 /** The real computer-use app's launcher (built by build:device-helper), as a child of Aftermath would find it. */
 const COMPUTER_USE_EXE = resolve(here, "../apps/device-helper/.build/release/Aftermath Computer Use.app/Contents/MacOS/aftermath-computer-use");
 
+// Serial on purpose: one ordered flow. beforeAll launches one app and opens one chat, and each test
+// continues that chat (and reads the audit log the earlier tests wrote).
 test.describe.configure({ mode: "serial" });
 
 let launched: Launched | null = null;

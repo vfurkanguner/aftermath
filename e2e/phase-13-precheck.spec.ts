@@ -44,8 +44,12 @@ const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Pro
 };
 
 /** Starts the card's implement run and waits for its turn (and so its `board_run_e2e` call) to end; the call's result. */
-async function runCard(e: P13Env, title: string): Promise<{ cardId: string; output: string; isError: boolean }> {
+async function runCard(e: P13Env, title: string, type?: "bug"): Promise<{ cardId: string; output: string; isError: boolean }> {
   const c = await rpcCard(e.page, e.projectId, title);
+  if (type !== undefined) {
+    const set = await rawRpc(e.page, "SetCardFields", { cardId: c.id, type });
+    expect(set.ok, `SetCardFields ${JSON.stringify(set)}`).toBe(true);
+  }
   await rpcMove(e.page, c.id, "in_progress", 0);
   let threadId: string | null = null;
   await expect
@@ -108,4 +112,47 @@ test("precheck-card-run-gets-result", async () => {
   const testRuns = cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? [];
   expect(testRuns).toEqual([expect.objectContaining({ precheck: true, passed: true })]);
   evidence("precheck-card-run-gets-result", { sandboxedRefused: true, result: result.result, reportInWorktree: true, counted: true });
+});
+
+// Harness 2026-12-14 (agents reported `board_run_e2e` hanging until the turn's watchdog, and a bug
+// card running out of runs before it could see its regression test fail and pass). In the real
+// app, the call is bounded by the turn's own time limit (90 min by default: far from refusing) and
+// a bug card's round has three runs, so after one it has two left; a feature card has one.
+test("precheck-bug-card-gets-a-third-run", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const ran = await runCard(e, "precheck a bug fix", "bug");
+  expect(ran.isError, ran.output).toBe(false);
+  const result = JSON.parse(ran.output) as { result: string; failed: number; runsLeftThisRound: number };
+  expect(result).toMatchObject({ result: "passed", failed: 0, runsLeftThisRound: 2 });
+  const d = await detailOf(e, ran.cardId);
+  expect(d.card.column).not.toBe("test");
+  evidence("precheck-bug-card-gets-a-third-run", { result: result.result, runsLeftThisRound: result.runsLeftThisRound });
+});
+
+/** `kanban/precheck.ts` `precheckNoTimeCopy(0)`: a turn with under the 5 min margin left. */
+const COPY_NO_TIME =
+  "This turn has too little time left for an e2e run (0 min before it must end; a run needs at least 10). Hand the card in: the Test stage runs them after review.";
+
+// The real tool path reads the turn's time left from the live turn and the watchdog's limit. With
+// a 1 min implement limit there is less than the margin left, so the call answers at once with
+// why, instead of waiting for a slot past the turn's end (the reported hang). Were the turn's time
+// not found, the suite (outside the sandbox here) would run and pass instead.
+test("precheck-refused-when-the-turn-has-too-little-time", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const set = await rawRpc(e.page, "SetBoardSettings", {
+    watchdog: { idleMin: 20, implementMin: 1, reviewMin: 30, testMin: 45, suiteIdleMin: 10 },
+  });
+  expect(set.ok, `SetBoardSettings ${JSON.stringify(set)}`).toBe(true);
+  const ran = await runCard(e, "precheck with a short turn");
+  expect([ran.isError, ran.output]).toEqual([true, COPY_NO_TIME]);
+  // Nothing ran: no pre-review run in the card's test time.
+  const metrics = await rpcDetailed(e.page, "BoardMetrics", { projectId: e.projectId });
+  expect(metrics.ok).toBe(true);
+  const cards = metrics.ok ? (metrics.value as { cards: { cardId: string; testRuns: unknown[] }[] }).cards : [];
+  expect(cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? []).toEqual([]);
+  evidence("precheck-refused-when-the-turn-has-too-little-time", { refused: true });
 });

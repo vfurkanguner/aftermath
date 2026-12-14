@@ -54,6 +54,7 @@ import {
   type TurnToolServer,
   type Timing,
   type Workspace,
+  modelNotAllowedNotice,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -368,6 +369,8 @@ export const toThread = (
   // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
   ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
   ...(row.unattended === true ? { unattended: true as const } : {}),
+  // Thread move: a moving, moved or arriving thread says so (the banner where its composer was).
+  ...(row.move === undefined ? {} : { move: row.move }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -649,6 +652,11 @@ export interface ChatServiceShape {
    */
   readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener }) => void;
   /**
+   * Internal (Cloud 4d, a team's host): which models the team allows (`null`: any). A model outside
+   * it is not offered (`getAgents`), cannot start a new chat, and holds back a turn of an older chat.
+   */
+  readonly setModelPolicy: (allowed: ((model: string) => boolean) | null) => void;
+  /**
    * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
    * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
    */
@@ -808,6 +816,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
     let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
+    let modelAllowed: ((model: string) => boolean) | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
         .map((provider) => {
@@ -1357,9 +1366,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const attempt = (resumeSessionId: string | null) =>
           Effect.gen(function* () {
             // Cloud 3: a reached spend limit holds back new turns of whom it covers (with its notice).
-            const held = cloudSpend?.gate({ projectId: thread.projectId, accountId: turn.accountId }) ?? null;
+            // Cloud 4d: a model the team does not allow does not run (a chat made before the policy).
+            const held =
+              modelAllowed !== null && !modelAllowed(thread.model)
+                ? modelNotAllowedNotice(thread.model)
+                : (cloudSpend?.gate({ projectId: thread.projectId, accountId: turn.accountId }) ?? null);
             if (held !== null) {
-              yield* log(`turn ${turnId} held back: spend limit reached`);
+              yield* log(`turn ${turnId} held back: ${held.startsWith("Your team") ? "model not allowed" : "spend limit reached"}`);
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(held) as TerminalBody | undefined, refused: true };
             }
             const ready = yield* setup(cwd, excluded);
@@ -1975,7 +1988,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
         }
         // The model is fixed for the thread's life: only an id the agent offers is stored.
-        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model);
+        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model) && (modelAllowed === null || modelAllowed(p.model));
         if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
         const accountId = yield* accountFor(p.agent, p.accountId);
         const row = yield* Threads.insert({
@@ -2092,7 +2105,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
             const source = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
-            const copied = Option.isSome(source)
+            // Only Claude's transcript layout is known here: a Codex session is not copied (its
+            // next turn starts a fresh Codex thread on the new account, with the usual notice).
+            const copied = Option.isSome(source) && current.agent === "claude"
               ? yield* Effect.promise(() => copySessionTranscript(source.value.configDir, target.configDir, sessionId))
               : false;
             yield* log(`thread account moved; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
@@ -2225,7 +2240,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         nestedRepoScanMs: nestedScanTiming.timing(),
         agentCallsByAccount: Object.fromEntries(callsByAccount),
       }),
-      getAgents: () => registry.list(),
+      getAgents: () => {
+        const allowed = modelAllowed;
+        return allowed === null ? registry.list() : registry.list().map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
+      },
       watchWorkspace: () =>
         hub
           .watchWorkspace(
@@ -2284,6 +2302,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       setAgentCredentialEnv: (provider) => {
         agentCredentialEnvOf = provider;
+      },
+      setModelPolicy: (allowed) => {
+        modelAllowed = allowed;
       },
       setCloudSpend: (o) => {
         cloudSpend = o;

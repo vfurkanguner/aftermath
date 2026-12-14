@@ -18,7 +18,7 @@ import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { createEntry, deleteEntry, filterListed, listDir, readEditorFile, refused, renameEntry, walkFiles, writeEditorFile } from "../editor/files.js";
 import { type Checkout, resolveIn } from "../editor/paths.js";
-import { infoOf, inspectChatPath, knownCommands, openArgsFor, type PathScopeDirs } from "../editor/chat-paths.js";
+import { infoOf, inspectChatPath, knownCommands, openArgsFor, type PathScopeDirs, unchangedSince } from "../editor/chat-paths.js";
 import { findRipgrep, searchByScan, searchWithRipgrep, checkQuery } from "../editor/search.js";
 import { watchFiles } from "../editor/watch.js";
 import { gitBaseEnv } from "../git/env.js";
@@ -321,6 +321,10 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
         if (facts === null) return yield* Effect.fail(refused("not-found", "Nothing is there any more"));
         const args = openArgsFor(facts, how);
         if (args === null) return yield* Effect.fail(refused("bad-path", "Apps, scripts and installers are shown in Finder, never opened"));
+        // Right before `open`: still the very file inspected (not swapped for an app since).
+        if (how === "open" && !(yield* Effect.promise(() => unchangedSince(facts)))) {
+          return yield* Effect.fail(refused("not-found", "It changed while being opened; try again"));
+        }
         if (opts.onOpen !== undefined) return opts.onOpen(args);
         yield* attempt(how === "reveal" ? "Revealing in Finder" : "Opening", () => openOnHost(args));
       }).pipe(dbBoundary("EditorOpenPath")),

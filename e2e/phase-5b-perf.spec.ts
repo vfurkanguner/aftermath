@@ -17,7 +17,7 @@ import {
   settleHeap,
   type ServerDiagnostics,
 } from "./helpers/perf";
-import { addProject, makeGitRepo } from "./helpers/project";
+import { addProject, makeGitRepo, newChatIn } from "./helpers/project";
 import { createReporter, PERF_TAG } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, seedOpenTurn } from "./helpers/seed";
 import { SMALL_SEED, seedUsageTurns } from "./helpers/usage";
@@ -281,7 +281,7 @@ test("perf-usage-10k", { tag: PERF_TAG }, async () => {
 
   // Agreement only (the exact proof is `panel-totals-match-seed`): the 30-day tile and the
   // 30 bars equal the generator's totals.
-  const sub = tile(page, "30d").locator(":scope > div").nth(2);
+  const sub = tile(page, "30d").locator("[data-sub]");
   await expect(sub).toHaveText(`${formatTokens(expected.tokens)} tokens · ${expected.turns} turns`);
   expect(expected.unknownCostTurns).toBeGreaterThan(0);
   await expect(tile(page, "30d").locator("[data-value]")).toHaveText(/^≥ \$/);
@@ -517,7 +517,7 @@ test("perf-usage-does-not-slow-chat", { tag: PERF_TAG }, async () => {
   const live = await launch(dataDir);
   const lp = live.page;
   while ((await lp.getByTestId("dock-tab").count()) > 0) await press(lp, "Meta+KeyW");
-  await lp.locator(`[data-testid="project-new-chat"][data-project-id="${projectId}"]`).click();
+  await newChatIn(lp, projectId);
   const draft = lp.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
   await expect(draft).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const draftId = (await draft.getAttribute("data-panel-id"))!;

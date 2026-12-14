@@ -3,6 +3,7 @@ import { readFileSync, rmSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  E2E_QUARANTINE_AUTO_ENV,
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
   SANDBOX_ENV_KEYS,
@@ -10,9 +11,15 @@ import {
   SANDBOXED_TESTS_NEED_WEBKIT_COPY,
   type SandboxPolicy,
   TEST_FAILURES_KEPT_MAX,
+  QUARANTINE_KEPT_MAX,
+  QUARANTINE_STATUSES,
+  type QuarantinedTest,
   TEST_REPEAT_MAX,
+  TEST_RESULTS_KEPT_MAX,
   TEST_SKIPS_KEPT_MAX,
   type TestInstruction,
+  type TestResult,
+  type TestResultStatus,
   type TestSkip,
   type TestFailure,
   type TestReport,
@@ -126,8 +133,23 @@ export interface SuiteSpec {
    * go. `plan` answers it (waiting for the whole-suite slot when the plan says so); the suite's
    * time limit then starts again at the go, from the grant's `timeoutMs`: time spent waiting for a
    * slot never counts. A suite that never writes a plan runs as before, on `timeoutMs`.
+   *
+   * Harness 2026-12-13: the time limit runs on while the board answers; only `queued` (called
+   * once the board puts the suite in the whole-suite slot's queue, which its card shows) stops it
+   * until the go. An answer that never comes no longer leaves the suite without a limit.
    */
-  readonly plan?: (plan: SuitePlan) => Promise<SuiteGrant>;
+  readonly plan?: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>;
+  /**
+   * Harness 2026-12-13: the suite runner is hung once it printed nothing and had no child process
+   * for this long (`SUITE_IDLE_MS_DEFAULT` when absent): it is stopped like a run past its time
+   * limit, with `stop: "hung"`. Never counted while the suite waits in the whole-suite queue.
+   */
+  readonly idleMs?: number;
+  /**
+   * Review of 2026-12-13: the longest the suite may wait in the whole-suite queue
+   * (`SUITE_QUEUE_MAX_MS_DEFAULT` when absent); past it the run is a time-budget stop.
+   */
+  readonly queueMaxMs?: number;
   /** The workers this suite was told to share as it started (`E2E_PARALLEL_RUNS`), recorded in an unplanned run's report. */
   readonly workers?: number;
   /**
@@ -135,6 +157,12 @@ export interface SuiteSpec {
    * `E2E_TEST_INSTRUCTIONS_ENV` (`suiteInstructions`), sandboxed or not. Absent or empty: not set.
    */
   readonly testInstructions?: ReadonlyArray<TestInstruction>;
+  /**
+   * 2026-12-14: a card's pre-review run (`all`): the suite is told `E2E_KEEP_SCREENSHOTS=all` and
+   * every screenshot its report lists is kept beside the report (`keepAllScreenshots`, the same
+   * checks as a failure's). Absent: only the failures' screenshots (the Test stage).
+   */
+  readonly keepScreenshots?: typeof KEEP_ALL_SCREENSHOTS;
 }
 
 /**
@@ -164,7 +192,28 @@ export interface SuitePlan {
   readonly suiteTests: number | null;
   /** Time to reserve after the tests (a whole-suite run's main check), ms. */
   readonly reserveMs: number;
+  /**
+   * 2026-12-13: why it takes the whole-suite slot, each naming the changed file that triggered it
+   * (absent: not said). The card's activity shows them.
+   */
+  readonly reasons?: ReadonlyArray<string>;
 }
+
+/** At most this many plan reasons are kept, each cut to `PLAN_REASON_MAX` characters. */
+const PLAN_REASONS_MAX = 6;
+const PLAN_REASON_MAX = 400;
+
+/**
+ * The card's activity line for a whole-suite plan: why it takes the whole-suite slot (the suite's
+ * reasons), or null for an affected-tests plan.
+ */
+export const wholeSuitePlanLine = (plan: SuitePlan): string | null => {
+  if (!plan.wholeSuite) return null;
+  const reasons = plan.reasons ?? [];
+  return reasons.length === 0
+    ? "Test (e2e): takes the whole-suite slot (the suite gave no reason)"
+    : `Test (e2e): takes the whole-suite slot: ${reasons.join("; ")}`;
+};
 
 /** The board's go (`<output>/board-go.json`): the slot, the workers, and the run's own time limit. */
 export interface SuiteGrant {
@@ -198,11 +247,19 @@ export const parsePlan = (text: string): SuitePlan => {
     // Unreadable: the defaults.
   }
   const reserve = doc["reserveMs"];
+  const rawReasons = doc["reasons"];
+  const reasons = Array.isArray(rawReasons)
+    ? rawReasons
+        .filter((r): r is string => typeof r === "string" && r.trim() !== "")
+        .slice(0, PLAN_REASONS_MAX)
+        .map((r) => (r.length > PLAN_REASON_MAX ? `${r.slice(0, PLAN_REASON_MAX - 1)}…` : r))
+    : [];
   return {
     wholeSuite: doc["wholeSuite"] === true,
     tests: countOrNull(doc["tests"]),
     suiteTests: countOrNull(doc["suiteTests"]),
     reserveMs: typeof reserve === "number" && Number.isFinite(reserve) && reserve > 0 ? Math.round(reserve) : 0,
+    ...(reasons.length > 0 ? { reasons } : {}),
   };
 };
 
@@ -239,16 +296,71 @@ export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
 export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
 /**
+ * 2026-12-14 (precheck screenshots): a card's pre-review run asks the suite to keep every
+ * screenshot its selected tests saved, passing ones included (`all`), listed in the report's
+ * `screenshots` (each `path` relative to `<output>/results/`). The Test stage never sets it, so the
+ * board's kept reports stay small.
+ */
+export const E2E_KEEP_SCREENSHOTS_ENV = "E2E_KEEP_SCREENSHOTS";
+export const KEEP_ALL_SCREENSHOTS = "all";
+/** The most screenshots a pre-review run keeps (the rest are counted in `screenshotsOmitted`). */
+export const PRECHECK_SCREENSHOTS_KEPT_MAX = 100;
+/** Where a kept report's every-test screenshots go, under its `screenshots/` folder. */
+const ALL_SCREENSHOTS_DIR = "all";
+
+/** A screenshot a test saved, kept with the report: whose it is and where the copy is. */
+export interface KeptScreenshot {
+  readonly name: string;
+  readonly path: string;
+}
+
+/** Every screenshot a pre-review run kept (at most `PRECHECK_SCREENSHOTS_KEPT_MAX`), and how many more the suite listed. */
+export interface KeptScreenshots {
+  readonly screenshots: ReadonlyArray<KeptScreenshot>;
+  readonly screenshotsOmitted?: number;
+}
+
+/**
  * `incomplete`: the suite stopped starting tests near its time limit and ended with the report it
  * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
  */
 export type SuiteOutcome =
-  | { readonly kind: "passed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
-  | { readonly kind: "failed"; readonly report: TestReport; readonly flakyAll?: ReadonlyArray<TestFailure> }
-  | { readonly kind: "incomplete"; readonly report: TestReport; readonly message: string; readonly flakyAll?: ReadonlyArray<TestFailure> }
+  | {
+      readonly kind: "passed";
+      readonly report: TestReport;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+      /** Every screenshot the tests saved (`SuiteSpec.keepScreenshots`), passing tests included. */
+      readonly shots?: KeptScreenshots;
+      /**
+       * Harness 2026-12-14: the adapter's main check, when it ran (every failure it saw was main's,
+       * so the run passed): main's baseline keeps it all the same.
+       */
+      readonly mainCheck?: SuiteMainCheck;
+    }
+  | {
+      readonly kind: "failed";
+      readonly report: TestReport;
+      readonly shots?: KeptScreenshots;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      readonly passedAll?: ReadonlyArray<string>;
+      /** Harness 2026-12-13: the adapter's main check (`reportMainCheck`), when it ran. */
+      readonly mainCheck?: SuiteMainCheck;
+    }
+  | {
+      readonly kind: "incomplete";
+      readonly report: TestReport;
+      readonly shots?: KeptScreenshots;
+      readonly message: string;
+      readonly flakyAll?: ReadonlyArray<TestFailure>;
+      /** The board stopped the runner (its partial report kept); absent: the suite stopped itself near its limit. */
+      readonly stop?: SuiteStop;
+    }
   | {
       readonly kind: "error";
       readonly message: string;
+      /** The board stopped the runner, which left no readable report. */
+      readonly stop?: SuiteStop;
       /** The suite's output tail when it exited without a report (the board classifies it). */
       readonly tail?: string;
       /**
@@ -257,6 +369,36 @@ export type SuiteOutcome =
        */
       readonly harness?: string;
     };
+/**
+ * Harness 2026-12-13: why the board stopped a suite runner: `time-budget`, its time limit passed;
+ * `hung`, it printed nothing and had no child process for `SuiteSpec.idleMs`. Its process tree is
+ * killed either way, and a report it had written is kept.
+ */
+export type SuiteStop = "time-budget" | "hung";
+
+/** The board's stop of a suite runner, if the outcome is one. */
+export const suiteStopOf = (outcome: SuiteOutcome): SuiteStop | null =>
+  (outcome.kind === "incomplete" || outcome.kind === "error") && outcome.stop !== undefined ? outcome.stop : null;
+
+/** Harness 2026-12-13: a suite runner silent this long, with no child process, is hung (`board.watchdog`'s default). */
+export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
+/**
+ * The longest a suite waits for the whole-suite slot: two runs at the suite ceiling (the holder's
+ * and one ahead in the queue). Past it the go is taken as never coming.
+ */
+export const SUITE_QUEUE_MAX_MS_DEFAULT = 240 * 60_000;
+/** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
+const IDLE_POLL_MS = 5_000;
+
+/** What the adapter's main check saw at main's head, by the report's test names. */
+export interface SuiteMainCheck {
+  readonly sha: string;
+  readonly passed: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<string>;
+}
+
+// `passedAll`: every test the run passed, by name (`reportPassedAll`): main's baseline reads a
+// nightly's (kanban/main-baseline.ts).
 // `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
 // `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
 
@@ -384,6 +526,15 @@ class ProcessTree {
         this.scanning = null;
       });
     return this.scanning;
+  }
+
+  /**
+   * Harness 2026-12-13: whether a process other than the root is recorded alive (as of the last
+   * scan). False where `ps` is refused: nothing is ever recorded there.
+   */
+  hasDescendant(): boolean {
+    for (const pid of this.seen.keys()) if (pid !== this.rootPid) return true;
+    return false;
   }
 
   /** The recorded processes still alive as themselves; all of them when `ps` fails (M3). */
@@ -651,6 +802,12 @@ const MS_PER_SECOND = 1_000;
 const durationCopy = (ms: number) =>
   ms % MS_PER_MINUTE === 0 ? `${ms / MS_PER_MINUTE} min` : `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
 export const timedOutCopy = (ms: number) => `The test run timed out after ${durationCopy(ms)}.`;
+/** A suite whose whole-suite slot never came (`SuiteSpec.queueMaxMs`). */
+export const queueTimedOutCopy = (ms: number) =>
+  `The test run waited ${durationCopy(ms)} for the whole-suite slot and was stopped.`;
+/** Harness 2026-12-13: a suite runner stopped as hung (`SuiteSpec.idleMs`). */
+export const hungCopy = (ms: number) =>
+  `The test runner was hung: no output and no test process for ${durationCopy(ms)}. It was stopped with every process it started.`;
 export const APP_FAILED_COPY = "The app did not start.";
 export const APP_URL_BUSY_COPY = "Something else is already serving the App URL.";
 export const APP_STOPPED_COPY = "The app stopped during the test run.";
@@ -681,6 +838,8 @@ const ReportResult = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   selected: Schema.optionalKey(Schema.Boolean),
   status: Schema.String,
+  /** How long the test took (scripts/board-e2e: its deciding attempt); a bad value is ignored. */
+  durationMs: Schema.optionalKey(Schema.Unknown),
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
   /**
    * Set by an adapter that re-ran the failure at the base branch's head and saw it fail there too
@@ -697,10 +856,27 @@ const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
   /** The branch's commit the suite ran at (scripts/board-e2e's flaky retry writes it). */
   commit: Schema.optionalKey(Schema.String),
+  /** The run's quarantine list (scripts/board-e2e `markQuarantined`): read leniently (`reportQuarantine`). */
+  quarantine: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  /**
+   * 2026-12-14: every screenshot the selected tests saved, when the board asked for them
+   * (`E2E_KEEP_SCREENSHOTS_ENV`): read leniently (`keepAllScreenshots`), each `path` relative to
+   * `<output>/results/`; `screenshotsOmitted`: how many more the adapter left out.
+   */
+  screenshots: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  screenshotsOmitted: Schema.optionalKey(Schema.Unknown),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
     mainCheckMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /**
+     * Harness 2026-12-13: what the adapter's main check saw at main's head (scripts/board-e2e
+     * report.mjs `mainCheckResults`): main's sha, the re-run failures that pass there and those that
+     * fail there the same way. Main's baseline (kanban/main-baseline.ts).
+     */
+    mainCheck: Schema.optionalKey(
+      Schema.Struct({ sha: Schema.String, passed: Schema.Array(Schema.String), failed: Schema.Array(Schema.String) }),
+    ),
     /** The adapter stopped starting tests near the run's deadline (scripts/board-e2e/budget.mjs). */
     incomplete: Schema.optionalKey(
       Schema.Struct({ reason: Schema.String, notRun: Schema.optionalKey(NonNegativeInt) }),
@@ -763,7 +939,7 @@ const inside = (dir: string, path: string) => {
  * report is written by code the agent wrote, so `../..` and links are refused; review N4: the
  * results folder must be the output dir's own, and the type comes from the file's magic bytes).
  */
-const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, index: number): Promise<string | null> => {
+const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, stem: number | string): Promise<string | null> => {
   try {
     // Review N4: `results` itself must be the output dir's own folder (not a link elsewhere).
     const output = await realpath(outputDir);
@@ -777,12 +953,45 @@ const keepScreenshot = async (outputDir: string, reported: string, keepDir: stri
     // The file's own bytes say what it is (PNG, JPEG or WebP), never its name.
     const extension = imageExtension(await headOf(candidate));
     if (extension === null) return null;
-    const target = join(keepDir, SCREENSHOTS_DIR, `${index}${extension}`);
+    const target = join(keepDir, SCREENSHOTS_DIR, `${stem}${extension}`);
     await copyFile(candidate, target);
     return target;
   } catch {
     return null;
   }
+};
+
+/**
+ * 2026-12-14 (precheck screenshots): every screenshot the report lists (`doc.screenshots`, passing
+ * tests included), copied into `<keepDir>/screenshots/all/` with `keepScreenshot`'s checks (inside
+ * `<output>/results`, no links, an image by its magic bytes), at most `max`. An entry that is not
+ * `{ name, path }` or fails a check is left out; the ones past the cap (here or the adapter's own
+ * `screenshotsOmitted`) are counted.
+ */
+export const keepAllScreenshots = async (
+  doc: ReportDocument,
+  outputDir: string,
+  keepDir: string,
+  max: number = PRECHECK_SCREENSHOTS_KEPT_MAX,
+): Promise<KeptScreenshots> => {
+  const listed = (doc.screenshots ?? []).flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null) return [];
+    const s = raw as Record<string, unknown>;
+    return typeof s.name === "string" && typeof s.path === "string" ? [{ name: s.name, path: s.path }] : [];
+  });
+  const adapterOmitted =
+    typeof doc.screenshotsOmitted === "number" && Number.isInteger(doc.screenshotsOmitted) && doc.screenshotsOmitted > 0
+      ? doc.screenshotsOmitted
+      : 0;
+  const screenshots: KeptScreenshot[] = [];
+  // A folder that cannot be made keeps none (each copy then fails its check): never the run's error.
+  if (listed.length > 0) await mkdir(join(keepDir, SCREENSHOTS_DIR, ALL_SCREENSHOTS_DIR), { recursive: true, mode: 0o700 }).catch(() => undefined);
+  for (const [index, shot] of listed.slice(0, max).entries()) {
+    const kept = await keepScreenshot(outputDir, shot.path, keepDir, join(ALL_SCREENSHOTS_DIR, String(index)));
+    if (kept !== null) screenshots.push({ name: clip(shot.name, NAME_MAX), path: kept });
+  }
+  const omitted = Math.max(0, listed.length - max) + adapterOmitted;
+  return { screenshots, ...(omitted > 0 ? { screenshotsOmitted: omitted } : {}) };
 };
 
 /** A result's statuses that mean the test did not run (never a pass). */
@@ -805,6 +1014,40 @@ export const reportSkips = (doc: ReportDocument): { readonly skipped: ReadonlyAr
   return { skipped, omitted: results.length - skipped.length };
 };
 
+/** A result's status as the Tests tab lists it; null for one it does not know (not listed). */
+const resultStatus = (status: string): TestResultStatus | null =>
+  status === "passed" || status === "flaky"
+    ? status
+    : FAILED_STATUSES.has(status)
+      ? "failed"
+      : SKIPPED_STATUSES.has(status)
+        ? "skipped"
+        : null;
+
+/**
+ * Every test of the run for the card's Tests tab (specs per file), in the suite's order: its file,
+ * its title, its outcome and its time when the suite said, at most `TEST_RESULTS_KEPT_MAX`, and how
+ * many more. Names are clipped like the failures' (so a failure's `name` is `file › title`).
+ */
+export const reportResults = (doc: ReportDocument): { readonly results: ReadonlyArray<TestResult>; readonly omitted: number } => {
+  const listed: TestResult[] = [];
+  for (const result of doc.run.results) {
+    if (result.selected === false) continue;
+    const status = resultStatus(result.status);
+    if (status === null) continue;
+    const took = result.durationMs;
+    listed.push({
+      file: clip(result.file ?? "", NAME_MAX),
+      title: clip(result.titlePath.filter((p) => p !== "").join(NAME_SEPARATOR), NAME_MAX),
+      status,
+      ...(typeof took === "number" && Number.isFinite(took) && took >= 0 ? { durationMs: Math.round(took) } : {}),
+      ...(status === "failed" && result.preExistingOnMain === true ? { preExisting: true } : {}),
+    });
+  }
+  const results = listed.slice(0, TEST_RESULTS_KEPT_MAX);
+  return { results, omitted: listed.length - results.length };
+};
+
 /** A commit sha as the suite may report it (anything else is not kept). */
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
@@ -820,6 +1063,35 @@ export const reportFlaky = (doc: ReportDocument): { readonly flaky: ReadonlyArra
   return { flaky, omitted: all.length - flaky.length };
 };
 
+const QUARANTINE_REASON_MAX = 300;
+const isQuarantineStatus = (v: unknown): v is QuarantinedTest["status"] =>
+  typeof v === "string" && (QUARANTINE_STATUSES as readonly string[]).includes(v);
+
+/**
+ * Automatic quarantine (owner 2026-12-13): the run's quarantine list, each with its reason and how it
+ * did here, at most `QUARANTINE_KEPT_MAX`. An entry it cannot read is left out (the list is shown,
+ * never judged by).
+ */
+export const reportQuarantine = (doc: ReportDocument): ReadonlyArray<QuarantinedTest> => {
+  const out: QuarantinedTest[] = [];
+  for (const raw of doc.quarantine ?? []) {
+    if (out.length >= QUARANTINE_KEPT_MAX) break;
+    if (typeof raw !== "object" || raw === null) continue;
+    const q = raw as Record<string, unknown>;
+    if (typeof q.name !== "string" || typeof q.reason !== "string" || !isQuarantineStatus(q.status)) continue;
+    const runIds = Array.isArray(q.runIds) ? q.runIds.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
+    out.push({
+      name: clip(q.name, NAME_MAX),
+      reason: clip(q.reason, QUARANTINE_REASON_MAX),
+      ...(typeof q.since === "string" && q.since !== "" ? { since: clip(q.since, 40) } : {}),
+      ...(q.source === "auto" || q.source === "file" ? { source: q.source } : {}),
+      ...(runIds.length > 0 ? { runIds } : {}),
+      status: q.status,
+    });
+  }
+  return out;
+};
+
 /** Every flaky test of the report, uncapped (the flaky ledger records each; the kept report lists `reportFlaky`'s). */
 export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> =>
   doc.run.results
@@ -828,6 +1100,19 @@ export const reportFlakyAll = (doc: ReportDocument): ReadonlyArray<TestFailure> 
       name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
       message: clip(result.attempts?.find((a) => a.error?.message !== undefined)?.error?.message ?? "flaky", MESSAGE_MAX),
     }));
+
+/** The adapter's main check (`run.mainCheck`), its names clipped like the report's; null: none, or no sha. */
+export const reportMainCheck = (doc: ReportDocument): SuiteMainCheck | null => {
+  const m = doc.run.mainCheck;
+  if (m === undefined || !COMMIT_SHA.test(m.sha)) return null;
+  return { sha: m.sha.toLowerCase(), passed: m.passed.map((n) => clip(n, NAME_MAX)), failed: m.failed.map((n) => clip(n, NAME_MAX)) };
+};
+
+/** Every test the run passed (a flaky one included: it passed), by its report name, uncapped. */
+export const reportPassedAll = (doc: ReportDocument): ReadonlyArray<string> =>
+  doc.run.results
+    .filter((r) => r.selected !== false && (r.status === "passed" || r.status === "expected" || r.status === "flaky"))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
 
 /**
  * UI 5: the failures the adapter saw at main's head too, each with its last attempt's message (no
@@ -886,7 +1171,10 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   const preExisting = reportPreExisting(doc);
   const skips = reportSkips(doc);
   const flaky = reportFlaky(doc);
+  const quarantine = reportQuarantine(doc);
+  const listed = reportResults(doc);
   return {
+    ...(quarantine.length > 0 ? { quarantine } : {}),
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
@@ -901,6 +1189,8 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
     ...(skips.skipped.length > 0 ? { skipped: skips.skipped } : {}),
     ...(skips.omitted > 0 ? { skippedOmitted: skips.omitted } : {}),
+    ...(listed.results.length > 0 ? { results: listed.results } : {}),
+    ...(listed.omitted > 0 ? { resultsOmitted: listed.omitted } : {}),
     reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),
   };
 };
@@ -911,6 +1201,22 @@ const readReport = async (outputDir: string): Promise<Option.Option<ReportDocume
   } catch {
     return Option.none();
   }
+};
+
+/**
+ * Harness 2026-12-14: every test a kept run's report (`report.json` in `outputDir`) passed and
+ * failed, by its report name, uncapped (the merge check's affected e2e run feeds main's baseline).
+ * Null: no readable report.
+ */
+export const reportResultNames = async (
+  outputDir: string,
+): Promise<{ readonly passed: ReadonlyArray<string>; readonly failed: ReadonlyArray<string> } | null> => {
+  const doc = await readReport(outputDir);
+  if (Option.isNone(doc)) return null;
+  const failed = doc.value.run.results
+    .filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
+  return { passed: reportPassedAll(doc.value), failed };
 };
 
 /** The first line of the suite's output that names an e2e error code (`CODE: message`, `ERROR …`). */
@@ -948,6 +1254,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       settled = true;
       clearTimeout(timer);
       clearInterval(planPoll);
+      clearInterval(idlePoll);
       void Promise.resolve(outcome)
         .catch((): SuiteOutcome => ({ kind: "error", message: REPORT_UNSAVED_COPY }))
         .then(async (result) => {
@@ -956,8 +1263,40 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           resume(Effect.succeed(result));
         });
     };
+    /**
+     * Harness 2026-12-13: the board stops the runner (its time limit passed, or it is hung): every
+     * tree is killed first, so the report it may have written is final, then that report is kept
+     * (marked with the stop) or, when there is none, the run errors with the stop. Never a pass or
+     * a failure of the card's: the engine treats both as the harness's.
+     */
+    const stopRun = (stop: SuiteStop, message: string) =>
+      settle(
+        (async (): Promise<SuiteOutcome> => {
+          await Promise.all(trees.map((t) => t.kill())).catch(() => undefined);
+          const doc = await readReport(outputDir);
+          if (Option.isNone(doc)) return { kind: "error", message, stop };
+          const runMs = Math.max(0, Date.now() - startedAt);
+          const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs, incomplete: stop };
+          return { kind: "incomplete", report, ...(await shotsOf(doc.value)), message, stop, flakyAll: reportFlakyAll(doc.value) };
+        })(),
+      );
     /** The run's time limit: the spec's, until a planned suite's go replaces it (queue time excluded). */
-    const timeOut = (ms: number) => setTimeout(() => settle({ kind: "error", message: timedOutCopy(ms) }), ms);
+    const timeOut = (ms: number) => setTimeout(() => stopRun("time-budget", timedOutCopy(ms)), ms);
+    /** Harness 2026-12-13: the no-progress watch on the suite runner (`SuiteSpec.idleMs`). */
+    const idleMs = spec.idleMs ?? SUITE_IDLE_MS_DEFAULT;
+    let suiteTree: ProcessTree | null = null;
+    let lastProgressAt = Date.now();
+    /** The board put the suite in the whole-suite queue: neither its limit nor its silence counts. */
+    let slotWait = false;
+    const idlePoll: NodeJS.Timeout = setInterval(() => {
+      if (settled || suiteTree === null) return;
+      const now = Date.now();
+      if (slotWait || suiteTree.hasDescendant()) {
+        lastProgressAt = now;
+        return;
+      }
+      if (now - lastProgressAt >= idleMs) stopRun("hung", hungCopy(idleMs));
+    }, Math.max(10, Math.min(IDLE_POLL_MS, Math.floor(idleMs / 4))));
     let deadline = Date.now() + spec.timeoutMs;
     let timer = timeOut(spec.timeoutMs);
     /** When the run's own time (the report's `runMs`) starts: now, or at a planned suite's go. */
@@ -988,7 +1327,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
      * slot, at once or after a wait) starts a fresh one with the grant's limit, and the go tells the
      * suite its workers and its deadline.
      */
-    const watchPlan = (answer: (plan: SuitePlan) => Promise<SuiteGrant>) => {
+    const watchPlan = (answer: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>) => {
       let reading = false;
       planPoll = setInterval(() => {
         if (reading || settled) return;
@@ -997,11 +1336,23 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           reading = false;
           if (plan === null || settled) return;
           clearInterval(planPoll);
-          clearTimeout(timer);
           const askedAt = Date.now();
-          void answer(plan).then(
+          // Harness 2026-12-13: the limit runs on until the board says the suite waits in a queue.
+          const queued = () => {
+            if (settled) return;
+            clearTimeout(timer);
+            slotWait = true;
+            // Review of 2026-12-13: the wait itself is bounded too, so a go that never comes (a
+            // slot never released) still ends the run as a time-budget stop.
+            const queueMaxMs = spec.queueMaxMs ?? SUITE_QUEUE_MAX_MS_DEFAULT;
+            timer = setTimeout(() => stopRun("time-budget", queueTimedOutCopy(queueMaxMs)), queueMaxMs);
+          };
+          void answer(plan, queued).then(
             async (grant) => {
               if (settled) return;
+              clearTimeout(timer);
+              slotWait = false;
+              lastProgressAt = Date.now();
               const queuedMs = Date.now() - askedAt;
               placement = { slot: grant.slot, workers: grant.workers, queuedMs };
               // The run's own time (`runMs`) starts at the go too.
@@ -1020,11 +1371,18 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       }, PLAN_POLL_MS);
     };
     const asked = suiteInstructions(spec.testInstructions ?? []);
+    const quarantineAuto = spec.extraEnv?.[E2E_QUARANTINE_AUTO_ENV];
     const appEnv: Record<string, string> = {
       ...shareEnv,
       ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
       ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
+      // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.
+      ...(quarantineAuto === undefined ? {} : { [E2E_QUARANTINE_AUTO_ENV]: quarantineAuto }),
+      ...(spec.keepScreenshots === undefined ? {} : { [E2E_KEEP_SCREENSHOTS_ENV]: spec.keepScreenshots }),
     };
+    /** Every screenshot the report lists, kept beside it, when the spec asked (a pre-review run). */
+    const shotsOf = async (doc: ReportDocument): Promise<{ readonly shots?: KeptScreenshots }> =>
+      spec.keepScreenshots === undefined ? {} : { shots: await keepAllScreenshots(doc, outputDir, spec.reportDir) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandbox = spec.sandbox === null ? undefined : suiteSandboxFor(spec.sandbox.policy);
@@ -1045,17 +1403,25 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         return {
           kind: "incomplete",
           report,
+          ...(await shotsOf(doc.value)),
           message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null),
           flakyAll: reportFlakyAll(doc.value),
         };
       }
       if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
         const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
-        if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
+        // A run whose every selected test is quarantined (a "Flaky: …" fix card's own run, say) ran
+        // tests all the same: reported apart, never counted, but not "no tests" (review 2026-12-13).
+        const quarantinedRan = reportQuarantine(doc.value).some((q) => q.status !== "not-run");
+        if (!failing && doc.value.run.summary.selected === 0 && !quarantinedRan) return { kind: "error", message: NO_TESTS_COPY };
         const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
-        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll };
-        return { kind: "passed", report, flakyAll };
+        const passedAll = reportPassedAll(doc.value);
+        const mainCheck = reportMainCheck(doc.value);
+        const shots = await shotsOf(doc.value);
+        const checkedOnMain = mainCheck === null ? {} : { mainCheck };
+        if (failing || report.failed > 0) return { kind: "failed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
+        return { kind: "passed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };
@@ -1070,9 +1436,17 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         rmSync(goFile, { force: true });
       }
       const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
-      trees.push(new ProcessTree(child));
+      suiteTree = new ProcessTree(child);
+      trees.push(suiteTree);
+      lastProgressAt = Date.now();
       if (planned !== null) watchPlan(planned);
       const tail = tailOf(child);
+      // Any output is progress (`idlePoll`).
+      const progressed = () => {
+        lastProgressAt = Date.now();
+      };
+      child.stdout?.on("data", progressed);
+      child.stderr?.on("data", progressed);
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
       child.on("close", (code) => {
         if (!settled) settle(judge(code, tail()));
@@ -1150,6 +1524,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const onAbort = () => {
       clearTimeout(timer);
       clearInterval(planPoll);
+      clearInterval(idlePoll);
       if (!settled) {
         settled = true;
         void cleanUp().then(finished);

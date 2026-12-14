@@ -6,7 +6,7 @@ import type { AgentId, CardComment, CardCommentAuthor } from "@aftermath/contrac
  * the people and agents it can name, and a body split into text and mentions.
  */
 
-export const AGENT_NAME: Readonly<Record<AgentId, string>> = { claude: "Claude" };
+export const AGENT_NAME: Readonly<Record<AgentId, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
 export interface CommentThread {
   readonly comment: CardComment;

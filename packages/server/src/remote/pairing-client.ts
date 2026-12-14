@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { hostname } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import {
   type DiscoveredHost,
   type LocalNetworkState,
@@ -100,6 +100,19 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 /** The host's `refused` answer as a phase; none (the socket ended mid-protocol): the host dropped the request. */
 const refusalOf = (value: unknown): PairingPhase => (value === undefined ? { phase: "refused", reason: "closed" } : phaseOfRefusal(value));
 
+/**
+ * Whether `address` names this Mac: one of its interfaces' addresses (its LAN and Tailscale ones
+ * included), loopback, or its own host name. Compared with the port this Mac listens on before
+ * dialing, so a typed own address says "this Mac itself" even while its pairing window is closed.
+ */
+export const isOwnAddress = (address: string, interfaces = networkInterfaces(), name = hostname()): boolean => {
+  const a = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (a === "localhost" || a === "::1" || /^127\./.test(a)) return true;
+  const own = name.toLowerCase().replace(LOCAL_SUFFIX, "");
+  if (a === own || a.replace(LOCAL_SUFFIX, "") === own) return true;
+  return Object.values(interfaces).some((list) => (list ?? []).some((i) => i.address.toLowerCase() === a));
+};
+
 /** The Mac's name as Sharing shows it: what the host's prompt names this device. */
 const deviceName = (): Promise<string> =>
   new Promise((resolve) => {
@@ -198,6 +211,8 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
 
       /** This Mac's own host id (undefined before its first On): never listed, never paired with. */
       const ownHostId = run(readHost).pipe(Effect.map((row) => row?.hostId));
+      /** The port this Mac's own host listens on (undefined before its first On). */
+      const ownPort = run(readHost).pipe(Effect.map((row) => row?.port));
 
       const pinnedHostOf = (hostId: string) =>
         run(
@@ -231,6 +246,9 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
       const pair = async (address: string, port: number, sealer: Sealer, emit: (p: PairingPhase) => void, aborted: Promise<void>): Promise<void> => {
         const account = await Effect.runPromise(auth.account);
         if (account === undefined) return emit({ phase: "failed", reason: "not-signed-in" });
+        // This Mac's own address and port: said before dialing (its own window may be closed, which
+        // would read as the other Mac "not accepting pairings").
+        if (port === (await Effect.runPromise(ownPort)) && isOwnAddress(address)) return emit({ phase: "failed", reason: "self" });
         emit({ phase: "connecting" });
         const opened = await Promise.race([openConn(address, port), aborted.then(() => undefined)]);
         // The dialog closed meanwhile: nobody is told.

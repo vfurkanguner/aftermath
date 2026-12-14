@@ -1,5 +1,6 @@
 import type { Ctx } from "./context.js";
 import { json } from "./http.js";
+import { DESKTOP_CLIENT } from "./clients.js";
 import { bearer, unauthorized } from "./oidc.js";
 
 /*
@@ -56,9 +57,13 @@ const parseMac = (body: unknown): Parsed => {
   return { ok: true, name: name.trim(), noisePub, routesJson };
 };
 
+/** Only a Mac writes the directory: a phone's token reads it, and never replaces a Mac's key or routes. */
+const notAMac = (): Response => json(403, { error: "forbidden", error_description: "only the desktop app writes the directory" });
+
 export const putMac = async (ctx: Ctx, hostId: string): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
+  if (who.clientId !== DESKTOP_CLIENT) return notAMac();
   if (!HOST_ID.test(hostId)) return json(400, { error: "invalid_request", error_description: "hostId is malformed" });
   const text = await ctx.request.text().catch(() => "");
   if (text.length > BODY_MAX) return json(413, { error: "invalid_request", error_description: "body too large" });
@@ -94,6 +99,7 @@ export const putMac = async (ctx: Ctx, hostId: string): Promise<Response> => {
 export const deleteMac = async (ctx: Ctx, hostId: string): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
+  if (who.clientId !== DESKTOP_CLIENT) return notAMac();
   if (!HOST_ID.test(hostId)) return json(404, { error: "not_found" });
   const removed = await ctx.env.DB.prepare("DELETE FROM macs WHERE host_id = ? AND account_id = ?").bind(hostId, who.sub).run();
   return removed.meta.changes === 1 ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : json(404, { error: "not_found" });

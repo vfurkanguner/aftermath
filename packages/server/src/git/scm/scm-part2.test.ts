@@ -6,7 +6,7 @@ import { hunkSelection, parsePatch, type ScmRefused } from "@aftermath/contracts
 import { Effect, Exit } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { gitTest as test } from "../../test-support/git-test.js";
-import { checksFrom, parseChecks, parsePrView } from "../gh.js";
+import { checksFrom, GH_HINTS, parseChecks, parsePrList, parsePrView, rollupOf } from "../gh.js";
 import { layoutLanes } from "./graph-lanes.js";
 import * as Pr from "./pr.js";
 import * as Scm from "./scm-service.js";
@@ -366,6 +366,77 @@ test("gh pr checks: exit 1 counts only with a list or gh's 'no checks reported'"
   expect(checksFrom(fail("{}", ""))).toBeNull();
   expect(checksFrom(fail("", "boom", 2))).toBeNull();
   expect(checksFrom({ ok: false, failure: "timeout", stdout: "", stderr: "", exitCode: null })).toBeNull();
+});
+
+test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer", async () => {
+  const { repo } = project();
+  const seen = join(dir, `gh-args-${n}.txt`);
+  const pr = {
+    number: 7,
+    url: "https://github.com/o/r/pull/7",
+    title: "Lane drags keep the goal filter",
+    state: "OPEN",
+    isDraft: false,
+    reviewDecision: "REVIEW_REQUIRED",
+    mergeable: "MERGEABLE",
+    headRefName: "aftermath/lane-drag",
+    baseRefName: "main",
+    additions: 88,
+    deletions: 6,
+    updatedAt: "2026-12-13T10:00:00Z",
+    statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }],
+  };
+  fakeGh(`echo "$@" >> ${seen}; echo '${JSON.stringify([pr])}'`);
+  const listed = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "open", new Set(["aftermath/lane-drag"])));
+  expect(listed).toEqual({
+    items: [
+      {
+        projectId: "p1",
+        projectName: "aftermath",
+        number: 7,
+        url: pr.url,
+        title: pr.title,
+        head: "aftermath/lane-drag",
+        base: "main",
+        prState: "OPEN",
+        isDraft: false,
+        reviewDecision: "REVIEW_REQUIRED",
+        mergeable: "MERGEABLE",
+        checks: "failing",
+        failing: 1,
+        additions: 88,
+        deletions: 6,
+        updatedAt: pr.updatedAt,
+        byAgent: true,
+      },
+    ],
+  });
+  expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state open --limit 50 --json");
+
+  // `--state closed` answers merged PRs too: the Closed tab keeps only the closed ones.
+  fakeGh(`echo '${JSON.stringify([{ ...pr, number: 8, state: "MERGED" }, { ...pr, number: 9, state: "CLOSED" }])}'`);
+  const closed = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "closed", new Set()));
+  expect("items" in closed ? closed.items.map((i) => [i.number, i.prState]) : closed).toEqual([[9, "CLOSED"]]);
+
+  fakeGh(`echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4`);
+  expect(await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set()))).toEqual({ hint: GH_HINTS["no-auth"] });
+  fakeGh(`echo 'not json'`);
+  expect(await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "open", new Set()))).toEqual({ hint: "gh answered something unreadable" });
+});
+
+test("gh pr list: the checks rollup and the agent's branches", () => {
+  expect(rollupOf(undefined)).toEqual({ checks: "none", failing: 0 });
+  expect(rollupOf([])).toEqual({ checks: "none", failing: 0 });
+  expect(rollupOf([{ status: "COMPLETED", conclusion: "SUCCESS" }, { state: "SUCCESS" }, { status: "COMPLETED", conclusion: "SKIPPED" }])).toEqual({
+    checks: "passing",
+    failing: 0,
+  });
+  expect(rollupOf([{ status: "IN_PROGRESS", conclusion: "" }, { status: "COMPLETED", conclusion: "SUCCESS" }])).toEqual({ checks: "pending", failing: 0 });
+  expect(rollupOf([{ state: "PENDING" }])).toEqual({ checks: "pending", failing: 0 });
+  expect(rollupOf([{ status: "IN_PROGRESS" }, { state: "ERROR" }, { status: "COMPLETED", conclusion: "FAILURE" }])).toEqual({ checks: "failing", failing: 2 });
+  const [one] = parsePrList('[{"number":2,"headRefName":"me/x","additions":-1}]', { id: "p", name: "n" }, new Set(["other"]));
+  expect(one).toMatchObject({ number: 2, head: "me/x", byAgent: false, additions: 0, checks: "none", isDraft: false });
+  expect(parsePrList("{}", { id: "p", name: "n" }, new Set())).toEqual([]);
 });
 
 test("gh output parsers", () => {

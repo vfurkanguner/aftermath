@@ -26,6 +26,7 @@ import {
   MENU_COMMAND_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
   OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL,
+  OPEN_MAIL_APP_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
   OPEN_PRIVACY_PANE_CHANNEL,
@@ -84,6 +85,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
   /** Opens System Settings › Privacy & Security › Local Network; `false` when refused. */
   openLocalNetworkSettings: (): Promise<boolean> => ipcRenderer.invoke(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL),
+  /** Opens the Mail app (sign-in, "Check your email"); `false` when refused. */
+  openMailApp: (): Promise<boolean> => ipcRenderer.invoke(OPEN_MAIL_APP_CHANNEL),
   /** Calls `listener` with each app menu item that acts in the page (File › Reopen Closed Tab); returns its remover. */
   onMenuCommand: (listener: (command: string) => void): (() => void) => {
     const handler = (_event: unknown, command: unknown): void => {

@@ -390,6 +390,38 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0(@opentelemetry/api@1.10.0)(@types/node@26.6.10)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)
 
+  packages/agent-acp:
+    dependencies:
+      '@aftermath/agent-codex':
+        specifier: workspace:*
+        version: link:../agent-codex
+      '@aftermath/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
+  packages/agent-antigravity:
+    dependencies:
+      '@aftermath/agent-acp':
+        specifier: workspace:*
+        version: link:../agent-acp
+      '@aftermath/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
   packages/agent-claude:
     dependencies:
       '@aftermath/contracts':
@@ -410,6 +442,19 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/agent-codex:
+    dependencies:
+      '@aftermath/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
 
   packages/agent-scripted:
     dependencies:
@@ -454,9 +499,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@aftermath/agent-acp':
+        specifier: workspace:*
+        version: link:../agent-acp
+      '@aftermath/agent-antigravity':
+        specifier: workspace:*
+        version: link:../agent-antigravity
       '@aftermath/agent-claude':
         specifier: workspace:*
         version: link:../agent-claude
+      '@aftermath/agent-codex':
+        specifier: workspace:*
+        version: link:../agent-codex
       '@aftermath/agent-scripted':
         specifier: workspace:*
         version: link:../agent-scripted

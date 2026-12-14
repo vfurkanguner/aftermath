@@ -9,6 +9,21 @@ import { FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer } from "./fake-oid
 import { DATA_KEY_FILE, type Instance, KEYCHAIN_DIR, openStandIn, STAND_IN_KEY_FILE, UI_MS } from "./phase14";
 import { openSettings } from "./phase9";
 
+/**
+ * UI 14: Settings › Remote access › "Add a device" › Another Mac, past its "Get it ready" step: the
+ * dialog at "Pick the Mac" (discovered Macs and the address field). `panel` is the open settings panel.
+ */
+export const openAddMac = async (page: Page, panel: Locator): Promise<Locator> => {
+  await panel.getByTestId("remote-add-device").click();
+  const dialog = page.getByTestId("add-device-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-mac").click();
+  await expect(dialog).toHaveAttribute("data-step", "ready", { timeout: UI_MS });
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
+  return dialog;
+};
+
 /*
  * Phase 14's real pairing, in one place (remote-access Tasks 5/6 built the flow; Task 11 review
  * M7): an Aftermath account sign-in through the fake auth Worker (spec 2026-12-11: the app is
@@ -116,9 +131,7 @@ export async function pair(auth: PairingAuth, host: Instance, client: Instance, 
   const panel = await openSettings(client.page, "remote");
   const hosts = panel.getByTestId("settings-paired-hosts");
   await expect(hosts).toBeVisible({ timeout: UI_MS });
-  await hosts.getByTestId("remote-add-mac").click();
-  const dialog = client.page.getByTestId("connect-dialog");
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  const dialog = await openAddMac(client.page, panel);
   const urlsBefore = (await capturedUrls(client)).length;
   await dialog.getByTestId("connect-address").fill(`127.0.0.1:${address.port}`);
   await dialog.getByTestId("connect-address-go").click();
@@ -140,7 +153,7 @@ export async function pair(auth: PairingAuth, host: Instance, client: Instance, 
   await approve.click();
   await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
   await expect(prompt).toBeHidden({ timeout: UI_MS });
-  await client.page.getByTestId("connect-close").click();
+  await client.page.getByTestId("add-device-close").click();
   await client.page.keyboard.press("Escape");
   await host.page.keyboard.press("Escape");
 }

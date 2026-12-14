@@ -1,5 +1,5 @@
 import type { RemoveWorktreeResult } from "@aftermath/contracts";
-import { useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,6 +86,7 @@ export function WorktreeMenu({
   branch,
   running,
   onChanged,
+  trigger,
 }: {
   threadId: string;
   projectId: string;
@@ -93,6 +94,11 @@ export function WorktreeMenu({
   running: boolean;
   /** The worktree changed on disk: the header re-reads its head. */
   onChanged: () => void;
+  /**
+   * The menu's trigger (UI v2: the header's branch button), rendered `asChild`; it must forward
+   * its ref and props. Without it, a small branch icon button.
+   */
+  trigger?: ReactElement;
 }) {
   const [step, setStep] = useState<Step>("closed");
   const [deleteBranch, setDeleteBranch] = useState(false);
@@ -163,6 +169,7 @@ export function WorktreeMenu({
       {/* Not modal: a modal menu hides the rest of the page with aria-hidden while it still holds focusable controls (G07). */}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
+          {trigger ?? (
           <Button
             type="button"
             variant="ghost"
@@ -174,6 +181,7 @@ export function WorktreeMenu({
           >
             <Icon name="branch" size="sm" aria-hidden="true" />
           </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem

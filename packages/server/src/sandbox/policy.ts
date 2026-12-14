@@ -38,6 +38,22 @@ export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.p
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
 const CLAUDE_STATE_FILE = ".claude.json";
+/**
+ * Codex's own home (the seeded `codex-default` account's `CODEX_HOME`): `auth.json` holds its
+ * ChatGPT or API-key login in plain text, `config.toml` may hold MCP secrets. Read denied and
+ * write protected as a whole, like an account config dir; the Codex app-server reads it outside
+ * the command sandbox.
+ */
+const CODEX_DIR = ".codex";
+/**
+ * Google's agents' home: the Gemini CLI keeps its OAuth login in `oauth_creds.json` there, and
+ * Antigravity's settings may name projects and keys. Read denied and write protected as a whole,
+ * as Codex's. A sandboxed Antigravity turn's `agy` child (and so every command it runs, confined
+ * with it) gets back only agy's own folders to read and its runtime state to write
+ * (`confineAntigravity`: `AGY_READ_DIRS`, `AGY_WRITE_DIRS`); `oauth_creds.json`, settings, rules,
+ * hooks and MCP config stay unreadable or unwritable to it.
+ */
+export const GEMINI_DIR = ".gemini";
 const ROOT = "/";
 const SEP = "/";
 /**
@@ -104,7 +120,7 @@ const missing = (path: string): boolean => {
   }
 };
 
-const realpathOrSelf = (path: string, hops = 0): string => {
+export const realpathOrSelf = (path: string, hops = 0): string => {
   // A bad entry stays as given, so the shape checks still see (and refuse) it.
   const shape = sandboxPathShapeIssue(path);
   if (shape !== null && shape !== "too-long") return path;
@@ -263,6 +279,16 @@ export const setComputerUseBundle = (path: string | null): void => {
 };
 export const computerUseBundleDenied = (): string | null => computerUseBundle;
 
+/**
+ * A headless server's secrets folder (Cloud 1, `AFTERMATH_SECRETS_DIR`): it may lie outside the
+ * data dir (a Docker secret under /run/secrets), so it is denied as a root of its own: no agent
+ * command or test suite reads the token, the data key or the account token. Set once at boot.
+ */
+let secretsRoot: string | null = null;
+export const setSecretsRoot = (path: string | null): void => {
+  secretsRoot = path;
+};
+
 /** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
 const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
   paths.flatMap((p) => {
@@ -277,15 +303,15 @@ const protectedHomes = (home: string): string[] => {
 };
 
 /**
- * The credential roots, both spellings each: `~/.claude` and `~/.claude.json` of `home` and of
- * the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
+ * The credential roots, both spellings each: `~/.claude`, `~/.claude.json`, `~/.codex` and `~/.gemini` of
+ * `home` and of the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
  */
 const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] => {
   const account = accountHome();
   const homes = account === null || account === home ? [home] : [home, account];
   return dedupe(
     withRealpaths([
-      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE)]),
+      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE), join(h, CODEX_DIR), join(h, GEMINI_DIR)]),
       ...forbiddenRoots,
     ]),
   );
@@ -339,6 +365,8 @@ export const READ_DENIED_HOME_PATHS = [
   ".docker/config.json",
   "Library/Keychains",
   CLAUDE_STATE_FILE,
+  CODEX_DIR,
+  GEMINI_DIR,
 ] as const;
 
 /**
@@ -556,7 +584,7 @@ export type SandboxPolicyResult =
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
  */
 export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult => {
-  const forbidden = [...input.accountConfigDirs, input.dataDir];
+  const forbidden = [...input.accountConfigDirs, input.dataDir, ...(secretsRoot === null ? [] : [secretsRoot])];
   const roots = credentialRoots(input.home, forbidden);
   const homes = protectedHomes(input.home);
   const account = accountHome();

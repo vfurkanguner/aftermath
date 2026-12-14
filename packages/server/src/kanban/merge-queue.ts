@@ -32,6 +32,7 @@ import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepa
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
 import { productChangesSince } from "./test-paths.js";
+import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
 
 /**
@@ -335,7 +336,10 @@ export const resolveChecks = (
   const e2eTests = (note: string): ResolvedCheck => ({
     label: `e2e tests: affected${note}`,
     dir: "",
-    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --output ${MERGE_E2E_OUTPUT}`,
+    // `--no-main-check` (review 2026-12-14): the adapter's main check (fresh worktree, install,
+    // build, re-run: at least 15 min) cannot fit the merge check's limit, and the merge queue asks
+    // main itself (`mainRedWhy`). Without it a real failure timed out as a harness failure.
+    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --no-main-check --output ${MERGE_E2E_OUTPUT}`,
   });
   /**
    * The configured command as written, under its own label: no affected form covers this merge
@@ -554,6 +558,15 @@ export interface MergeDeps {
    */
   readonly checksPassed?: (cardId: string, skips: SandboxSkips | null) => Effect.Effect<void>;
   /**
+   * Harness 2026-12-14: the merge check's affected e2e results, once the merge is on main: main's
+   * baseline at `sha` (the merged commit, now main's head), source `merge-check`. Best effort.
+   */
+  readonly mergedTestResults?: (
+    projectId: string,
+    sha: string,
+    results: ReadonlyArray<{ readonly name: string; readonly failed: boolean }>,
+  ) => Effect.Effect<void>;
+  /**
    * 2026-12-11 (board steward): the nightly says main is red (its open "main is red" card's title,
    * never `cardId` itself), or null. Absent: only the check on main decides.
    */
@@ -690,7 +703,10 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       return facts !== null && facts.head === head && !facts.dirty ? ("same" as const) : ("moved" as const);
     });
 
+    /** The merge check's affected e2e results (harness 2026-12-14), for main's baseline once merged. */
+    let e2eResults: ReadonlyArray<{ readonly name: string; readonly failed: boolean }> = [];
     for (let attempt = 0; attempt < MAX_TARGET_TRIES; attempt += 1) {
+      e2eResults = [];
       // 2. Target: the branch the checkout is on, and the card's base branch.
       const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
       if (heads === null) return yield* gitFailed("HEAD");
@@ -945,6 +961,12 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
+          // Harness 2026-12-14: the affected e2e check's per-test results, for main's baseline.
+          if (check.command.includes(MERGE_E2E_OUTPUT)) {
+            const names = yield* Effect.promise(() => reportResultNames(join(path, MERGE_E2E_OUTPUT)));
+            if (names !== null)
+              e2eResults = [...names.passed.map((name) => ({ name, failed: false })), ...names.failed.map((name) => ({ name, failed: true }))];
+          }
         }
         const passed = deps.checksPassed;
         if (passed !== undefined) {
@@ -1007,6 +1029,11 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       if (moved.kind === "retry") continue;
       if (moved.kind === "skip") return { kind: "skipped", reason: moved.reason } as const;
       if (moved.kind === "wait") return yield* waiting(moved.reason);
+      // Harness 2026-12-14: the merged tree is main now: its affected e2e results are main's.
+      if (e2eResults.length > 0 && deps.mergedTestResults !== undefined)
+        yield* deps.mergedTestResults(projectId, merged, e2eResults).pipe(
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+        );
       // 2026-12-10: main stays installed (every card worktree mirrors it): under the git lock.
       yield* afterMergeInstall(deps, projectId, cardId, git.realRoot);
       // 7. After: the worktree and branch go, dependents start.

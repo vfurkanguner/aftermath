@@ -23,6 +23,8 @@ import {
   PROFILE_MARKER,
   PROFILES,
   type Profile,
+  parsePolicyFields,
+  type TeamPolicy,
 } from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 
@@ -40,9 +42,24 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
  * Cloud 1: the headless server's secrets folder in its data dir (`headless/secrets-dir.ts`),
  * written before the first boot like the desktop's `KEYCHAIN_DIR`, so it is not data either.
  */
+
+/** `AFTERMATH_TEST_TEAM_POLICY` as a policy, or undefined when absent or unreadable. */
+const testTeamPolicyOf = (raw: string | undefined): TeamPolicy | undefined => {
+  if (raw === undefined || raw === "") return undefined;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof v.teamId !== "string") return undefined;
+    const fields = parsePolicyFields(v);
+    if (typeof fields === "string") return undefined;
+    return { teamId: v.teamId, version: typeof v.version === "number" ? v.version : 1, ...fields };
+  } catch {
+    return undefined;
+  }
+};
+
 export const HEADLESS_SECRETS_DIR = "secrets";
 
-const APPLICATION_SUPPORT =join(homedir(), "Library", "Application Support");
+const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
 export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DATA_DIR_NAME);
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
@@ -162,6 +179,12 @@ export interface ServerConfig {
    */
   readonly testWatchdogIdleMs: number | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_SUITE_IDLE_MS`, honoured only with the scripted agent): how long a
+   * test run's suite runner may stay silent with no child process before it is hung (harness
+   * 2026-12-13; `board.watchdog`'s `suiteIdleMin` otherwise). Always `undefined` when packaged.
+   */
+  readonly testSuiteIdleMs: number | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_GIT_FILE_REMOTE=on`, honoured only with the scripted agent): the git
    * sync (C2) may fetch a `file://` (local bare repo) remote. Always `undefined` when packaged.
    */
@@ -202,6 +225,12 @@ export interface ServerConfig {
    * `""`. Always `undefined` when packaged.
    */
   readonly testOnboarding: "off" | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_TEAM_POLICY`, JSON `{ teamId, version?, locked?, allowedModels?,
+   * minAppVersion? }`): a team policy in force from boot, as if the control plane had sent it
+   * signed. Always `undefined` when packaged.
+   */
+  readonly testTeamPolicy: TeamPolicy | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
@@ -353,6 +382,7 @@ export const readConfig = (
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
       testWatchdogIdleMs: undefined,
+      testSuiteIdleMs: undefined,
       testGitFileRemote: undefined,
       testGitSyncIntervalMs: undefined,
       testGitSyncGapMs: undefined,
@@ -360,6 +390,7 @@ export const readConfig = (
       testMergeQueue: undefined,
       testNewChatSandbox: undefined,
       testOnboarding: undefined,
+      testTeamPolicy: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testComputerHelper: undefined,
@@ -410,6 +441,7 @@ export const readConfig = (
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
     testWatchdogIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_WATCHDOG_IDLE_MS),
+    testSuiteIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_IDLE_MS),
     testGitFileRemote: env.AFTERMATH_TEST_SCRIPTED_AGENT && env.AFTERMATH_TEST_GIT_FILE_REMOTE === "on" ? true : undefined,
     testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
     testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),
@@ -417,6 +449,7 @@ export const readConfig = (
     testMergeQueue: testMergeQueueOf(env.AFTERMATH_TEST_MERGE_QUEUE, env.AFTERMATH_TEST_PIPELINE_DEFAULT),
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
+    testTeamPolicy: testTeamPolicyOf(env.AFTERMATH_TEST_TEAM_POLICY),
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),

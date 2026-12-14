@@ -29,6 +29,7 @@ import {
   useSettingsTab,
 } from "./settings-store";
 import { SignInSection } from "./sign-in-section";
+import { TeamPolicyProvider, UpdateRequiredNote } from "./managed";
 
 type TabMeta = {
   readonly label: string;
@@ -114,6 +115,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         loading
       ) : (
         <>
+          {remote ? null : <UpdateRequiredNote policy={settings.policy} />}
           <NotificationsSection notify={settings.notify} />
           {/* The host's upload caps: set on the host itself. */}
           {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
@@ -152,7 +154,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     ),
   };
 
-  const { label: title, icon: titleIcon } = TAB_META[tab];
+  const { label: title } = TAB_META[tab];
   return (
     <DialogContent
       data-testid="settings-panel"
@@ -160,17 +162,17 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       data-tab={tab}
       aria-describedby={undefined}
       showCloseButton={false}
-      className="flex h-190 max-h-[90dvh] w-260 max-w-[94vw] gap-0 overflow-hidden rounded-xl border-border bg-bg p-0 sm:max-w-[94vw]"
+      className="flex h-190 max-h-[90dvh] w-260 max-w-[94vw] gap-0 overflow-hidden rounded-2xl border-sidebar-line bg-bg p-0 sm:max-w-[94vw]"
     >
-      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col gap-3 border-r border-border bg-sidebar px-2 py-4">
-        <span className="px-2 text-ui-sm font-semibold text-text-muted">Settings</span>
+      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col gap-2 border-r border-sidebar-line bg-sidebar px-2.5 py-4">
+        <span className="flex h-7 items-center px-2 text-ui-base font-semibold text-text">Settings</span>
         <div
           ref={listRef}
           role="tablist"
           aria-orientation="vertical"
           aria-label="Settings"
           onKeyDown={onListKeyDown}
-          className="flex flex-col gap-0.5"
+          className="flex flex-col gap-px"
         >
           {tabs.map((t) => {
             const { label, icon } = TAB_META[t];
@@ -188,11 +190,11 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
                 data-tab={t}
                 onClick={() => selectSettingsTab(t)}
                 className={cn(
-                  "flex h-8 items-center gap-2 rounded-md px-2 text-left text-ui-base outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
-                  selected ? "bg-control text-text shadow-control" : "text-text-muted hover:bg-control-hover hover:text-text",
+                  "flex h-8 items-center gap-2 rounded-md px-2 text-left text-ui-base text-text outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
+                  selected ? "bg-sidebar-hover shadow-hairline" : "hover:bg-sidebar-hover",
                 )}
               >
-                <Icon name={icon} size="md" className={selected ? "text-tint" : undefined} />
+                <Icon name={icon} size="md" className="text-text-muted" />
                 <span className="truncate">{label}</span>
               </button>
             );
@@ -200,15 +202,12 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         </div>
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-6">
-          <DialogTitle className="flex min-w-0 items-center gap-2 text-ui-title font-semibold text-text">
-            <Icon name={titleIcon} size="lg" className="text-text-muted" />
-            <span className="truncate">{title}</span>
-          </DialogTitle>
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-sidebar-line pr-3 pl-8">
+          <DialogTitle className="min-w-0 truncate text-ui-lg font-semibold text-text">{title}</DialogTitle>
           <DialogClose
             data-testid="settings-close"
             aria-label="Close settings"
-            className="inline-flex size-8 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="inline-flex size-7 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <Icon name="close" size="md" />
           </DialogClose>
@@ -221,7 +220,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           aria-labelledby={tabDomId(tab)}
           className="min-h-0 flex-1 overflow-y-auto"
         >
-          <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-6">{content[tab]()}</div>
+          <div className="flex max-w-170 flex-col gap-7 px-8 pt-6 pb-10"><TeamPolicyProvider policy={settings?.policy}>{content[tab]()}</TeamPolicyProvider></div>
         </div>
       </div>
     </DialogContent>

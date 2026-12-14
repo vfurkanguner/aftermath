@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Option } from "effect";
 import { expect, test } from "vite-plus/test";
-import { decodeReport, reportSkips } from "./test-run.js";
+import { decodeReport, reportResults, reportSkips } from "./test-run.js";
 
 /*
  * Aftermath's own e2e adapter (`scripts/board-e2e.mjs`) turns Playwright's JSON report into the
@@ -56,4 +56,42 @@ test("skipped tests are listed with their reason, never as passes", () => {
     ],
     omitted: 0,
   });
+});
+
+test("the Tests tab lists every selected test of the adapter's report, per file, with its time", () => {
+  const doc = Option.getOrThrow(decodeReport(readFileSync(GOLDEN, "utf8")));
+  const F = "phase-13-agent-tools.spec.ts";
+  expect(reportResults(doc)).toEqual({
+    results: [
+      { file: "", title: "device lane error", status: "failed" },
+      { file: F, title: "start toast shows the verb over the title", status: "passed", durationMs: 2100 },
+      { file: F, title: "start toast undo drains", status: "failed", durationMs: 4200 },
+      { file: F, title: "board e2e › times out", status: "failed", durationMs: 30000 },
+      { file: F, title: "board e2e › skipped on this host", status: "skipped" },
+      { file: F, title: "board e2e › flaky once", status: "flaky", durationMs: 100 },
+    ],
+    omitted: 0,
+  });
+});
+
+test("a pre-existing failure is marked, a bad time is dropped, an unknown status is not listed", () => {
+  const doc = Option.getOrThrow(
+    decodeReport(
+      JSON.stringify({
+        schemaVersion: "report-1",
+        run: {
+          results: [
+            { titlePath: ["old"], file: "a.e2e.ts", status: "failed", preExistingOnMain: true, durationMs: 12.6 },
+            { titlePath: ["odd"], file: "a.e2e.ts", status: "passed", durationMs: -3 },
+            { titlePath: ["what"], file: "a.e2e.ts", status: "interrupted" },
+          ],
+          summary: { selected: 2, passed: 1, failed: 1 },
+        },
+      }),
+    ),
+  );
+  expect(reportResults(doc).results).toEqual([
+    { file: "a.e2e.ts", title: "old", status: "failed", durationMs: 13, preExisting: true },
+    { file: "a.e2e.ts", title: "odd", status: "passed" },
+  ]);
 });

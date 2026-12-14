@@ -4,13 +4,10 @@ import {
   type DetectedAgent,
   type OnboardingPrefs,
   type OnboardingWorkspaceChoice,
-  type RemoteHostState,
   type SignInOptions,
 } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
-import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
-import { AccountAvatar } from "@/components/agent-mark";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -18,15 +15,15 @@ import { ListItem } from "@/components/ui/list-item";
 import { SectionGroup } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { refreshAccounts, useAccounts } from "@/data/accounts";
-import { call, onConnected } from "@/data/connection";
+import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { cn } from "@/lib/utils";
 import { useAddAccount } from "@/settings/accounts-section";
-import { PhonePairingQr } from "@/settings/phone-pairing-qr";
-import { startAuth, useSignIn } from "@/settings/sign-in-section";
+import { useSignIn } from "@/settings/sign-in-section";
 import { planName } from "@/usage/plan-left";
 import { type AgentState, agentState, type OrgMatch, pickedWorkspace, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
+import { SignInScreens } from "./sign-in-screens";
 
 /*
  * The bodies of onboarding's steps (spec 2026-12-11, "Desktop"). Each is usable on its own and
@@ -49,20 +46,25 @@ export const STEP_COPY = {
   },
   machines: {
     label: "Machines",
-    title: "Where your agents run",
-    description: "Agents run on this Mac. Your other Macs and Aftermath Cloud can run them too, so work goes on while this Mac sleeps.",
+    title: "Where agents run",
+    description: "This Mac, your other Macs signed in to the same account, and Aftermath Cloud when they are asleep or busy. Aftermath picks automatically.",
   },
   project: {
     label: "Projects",
-    title: "Your projects",
-    description: "Git repositories found on this Mac. Add the ones to work in; a repository your organization shares a board for joins it.",
+    title: "Add your projects",
+    description: "Git repositories found on this Mac. Repositories with an organization's board join it, the rest get a local board.",
   },
   "sign-in": {
     label: "Sign in",
     title: "Sign in",
     description: "Optional. With an Aftermath account your iPhone signs in as you and finds this Mac. Everything else works without one.",
   },
-  phone: { label: "Phone", title: "Your phone", description: "Follow chats, answer approvals and watch cards from your iPhone." },
+  prefs: { label: "Preferences", title: "Make it yours", description: "A few choices that change how Aftermath behaves. All of them live in Settings." },
+  phone: {
+    label: "Phone",
+    title: "Your phone",
+    description: "Follow chats, answer approvals and watch the board from your iPhone. Sign in with the same account and this Mac shows up.",
+  },
 } as const;
 
 /** What the welcome step lists: the steps to come. */
@@ -72,6 +74,7 @@ const WELCOME_ROWS: ReadonlyArray<{ readonly icon: IconName; readonly title: str
   { icon: "agent", title: "Check your agents", meta: "Claude Code and the other agents on this Mac." },
   { icon: "computer", title: "Pick your machines", meta: "This Mac, your other Macs and Aftermath Cloud." },
   { icon: "folderAdd", title: "Add your projects", meta: "Git repositories found on this Mac." },
+  { icon: "settings", title: "Make it yours", meta: "Theme, approvals, notifications and computer use." },
   { icon: "phone", title: "Connect your phone", meta: "The iPhone app, signed in or paired with a QR code." },
 ];
 
@@ -112,8 +115,8 @@ const COPY_JUST_ME_META = "Boards stay on this Mac until you share one";
 const COPY_CREATE_ORG = "Create an organization";
 const COPY_CREATE_ORG_META = "For a team that is not on Aftermath yet";
 
-/** A 40 px rounded tile at the head of a workspace choice or an agent row (UI v2 onboarding). */
-function Tile({ children }: { readonly children: ReactNode }) {
+/** A 40 px rounded tile at the head of a workspace choice, an agent or a machine row (UI v2 onboarding). */
+export function Tile({ children }: { readonly children: ReactNode }) {
   return (
     <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
       {children}
@@ -316,31 +319,42 @@ function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | 
 /**
  * The agents found on this Mac: Claude Code, Codex, Gemini CLI and Antigravity, each with its real
  * logo, its state and what to do next (sign in, install), then the default for new chats. Claude
- * Code is the one Aftermath runs today, so it is the default agent; its state comes from its
- * accounts (the existing accounts feature): the default account's plan shows once signed in.
+ * Code and Codex run in Aftermath: each one's state comes from its accounts (the accounts
+ * feature), and Sign in opens that agent's own login. Claude Code stays the default agent; its
+ * default account's plan shows once signed in.
  */
 export function AgentsStep() {
   const accounts = useAccounts();
   const detected = useDetectedAgents();
   const defaultModel = useDefaultModel();
   const adder = useAddAccount("claude", accounts ?? []);
+  const codexAdder = useAddAccount("codex", accounts ?? []);
   // A fresh read on arrival: a login finished in a terminal while the step was away.
   useEffect(() => void refreshAccounts(), []);
-  const claudeAccounts = (accounts ?? []).filter((a) => a.kind === "claude");
+  const accountsOf = (kind: "claude" | "codex") => (accounts ?? []).filter((a) => a.kind === kind);
+  const claudeAccounts = accountsOf("claude");
   const foundOf = (id: DetectableAgent): boolean | null => detected.agents?.find((a) => a.id === id)?.found ?? (detected.agents === null ? null : false);
-  const claudeState = agentState("claude", foundOf("claude"), accounts === null ? null : claudeAccounts.map((a) => a.status));
+  const stateOf = (id: DetectableAgent): AgentState =>
+    id === "claude" || id === "codex"
+      ? agentState(id, foundOf(id), accounts === null ? null : accountsOf(id).map((a) => a.status))
+      : agentState(id, foundOf(id), null);
+  const claudeState = stateOf("claude");
   const ready = claudeState === "ready";
   // The account to sign in: the default one, else the first; none yet → a new account.
-  const toLogIn = claudeAccounts.find((a) => a.isDefault && a.status !== "ok") ?? claudeAccounts.find((a) => a.status !== "ok") ?? null;
+  const toLogInOf = (kind: "claude" | "codex") => {
+    const ofKind = accountsOf(kind);
+    return ofKind.find((a) => a.isDefault && a.status !== "ok") ?? ofKind.find((a) => a.status !== "ok") ?? null;
+  };
   const plan = planName((claudeAccounts.find((a) => a.isDefault && a.status === "ok") ?? claudeAccounts.find((a) => a.status === "ok"))?.identity?.plan);
-  const signIn = () => {
-    if (toLogIn !== null) {
-      openAccountTerminal(toLogIn.id, "login");
+  const signIn = (kind: "claude" | "codex") => {
+    const existing = toLogInOf(kind);
+    if (existing !== null) {
+      openAccountTerminal(existing.id, "login");
       pauseOnboarding();
       return;
     }
     // Steps aside for the login terminal; a refusal stays here, its reason shown.
-    void adder.add().then((made) => made && pauseOnboarding());
+    void (kind === "codex" ? codexAdder : adder).add().then((made) => made && pauseOnboarding());
   };
   const recheck = () => {
     detected.recheck();
@@ -363,10 +377,17 @@ export function AgentsStep() {
           {COPY_READY}
         </span>
       );
-    if (state === "needs-login")
+    if (state === "needs-login" && (id === "claude" || id === "codex"))
       return (
-        <Button data-testid="onboarding-agent-login" variant="outline" size="sm" title={COPY_ADD_AGENT_HINT} disabled={adder.busy} onClick={signIn}>
-          {toLogIn === null ? COPY_ADD_AGENT : COPY_LOG_IN}
+        <Button
+          data-testid="onboarding-agent-login"
+          variant="outline"
+          size="sm"
+          title={COPY_ADD_AGENT_HINT}
+          disabled={adder.busy || codexAdder.busy}
+          onClick={() => signIn(id)}
+        >
+          {toLogInOf(id) === null ? COPY_ADD_AGENT : COPY_LOG_IN}
         </Button>
       );
     if (state === "missing" || state === "absent")
@@ -383,7 +404,7 @@ export function AgentsStep() {
     <div data-testid="onboarding-step-agents" className="flex flex-col gap-6">
       <Rows>
         {DETECTABLE_AGENTS.map((id) => {
-          const state = id === "claude" ? claudeState : agentState(id, foundOf(id), null);
+          const state = stateOf(id);
           const path = detected.agents?.find((a) => a.id === id)?.path ?? null;
           const trailing = action(id, state);
           return (
@@ -421,9 +442,9 @@ export function AgentsStep() {
         </span>
       </div>
       <div className="flex items-center justify-end gap-2">
-        {adder.error === null ? null : (
+        {(adder.error ?? codexAdder.error) === null ? null : (
           <span data-testid="onboarding-agent-error" className="mr-auto text-ui-sm text-status-danger">
-            {adder.error}
+            {adder.error ?? codexAdder.error}
           </span>
         )}
         <Button data-testid="onboarding-agent-refresh" variant="ghost" size="sm" onClick={recheck}>
@@ -435,213 +456,14 @@ export function AgentsStep() {
   );
 }
 
-const COPY_SIGN_IN = "Sign in";
-const COPY_SIGN_IN_META = "Apple, Google or an email link, in your browser.";
-const COPY_SIGNED_IN = "Signed in";
-const COPY_NOT_SIGNED_IN = "Not signed in";
-const COPY_WAITING = "Waiting for your browser…";
-const COPY_CANCEL = "Cancel";
-const COPY_DIDNT_FINISH = "Sign-in didn't finish. Try again, or skip it for now.";
-const COPY_REFUSED = "Only this Mac's owner can sign in here.";
-
-/** Sign in with the Aftermath account (only shown when this build has an auth Worker). */
-export function SignInStep() {
-  const { state, attempt } = useSignIn();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const pending = attempt === "pending";
-  const signIn = () => {
-    setBusy(true);
-    setFailed(null);
-    void startAuth("account", "sign-in")
-      .then(setFailed)
-      .finally(() => setBusy(false));
-  };
-  const message =
-    failed ?? (state.signedIn ? null : attempt === "expired" ? COPY_DIDNT_FINISH : attempt === "refused" ? COPY_REFUSED : null);
+/**
+ * Sign in with the Aftermath account (only shown when this build has an auth Worker): the sign-in
+ * screens (Apple, Google, an email link); the frame's "Skip for now" leaves it.
+ */
+export function SignInStep({ options }: { readonly options: SignInOptions }) {
   return (
     <div data-testid="onboarding-step-sign-in" className="flex flex-col gap-6">
-      <Rows>
-        <ListItem
-          className="rounded-none px-4 py-3"
-          icon={
-            state.signedIn ? (
-              <AccountAvatar name={state.name ?? state.email ?? "?"} seed={state.email ?? ""} className="size-8 text-ui-xs" />
-            ) : (
-              <RowIcon name="account" />
-            )
-          }
-          title={
-            <span data-testid="onboarding-sign-in-state" data-signed-in={state.signedIn ? "true" : "false"} className="font-medium">
-              {state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : COPY_NOT_SIGNED_IN}
-            </span>
-          }
-          meta={state.signedIn ? undefined : COPY_SIGN_IN_META}
-          trailing={
-            <StatusBadge tone={pending ? "running" : state.signedIn ? "success" : "neutral"} dot>
-              {pending ? "Waiting" : state.signedIn ? COPY_SIGNED_IN : COPY_NOT_SIGNED_IN}
-            </StatusBadge>
-          }
-        />
-      </Rows>
-      <div className="flex items-center justify-end gap-2">
-        {pending ? (
-          <span data-testid="onboarding-sign-in-pending" className="mr-auto text-ui-sm text-text-muted">
-            {COPY_WAITING}
-          </span>
-        ) : message !== null ? (
-          <span data-testid="onboarding-sign-in-failed" className="mr-auto text-ui-sm text-status-danger">
-            {message}
-          </span>
-        ) : null}
-        {pending ? (
-          <Button data-testid="onboarding-sign-in-cancel" variant="secondary" size="sm" onClick={() => void call((c) => c.AuthCancel({}))}>
-            {COPY_CANCEL}
-          </Button>
-        ) : state.signedIn ? null : (
-          <Button data-testid="onboarding-sign-in" variant="default" size="sm" disabled={busy} onClick={signIn}>
-            {COPY_SIGN_IN}
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Baked in at build time (`AFTERMATH_IPHONE_APP_URL`, apps/web/vite.config.ts); absent in unit tests. */
-declare const __AFTERMATH_IPHONE_APP_URL__: string | undefined;
-const IPHONE_APP_URL = typeof __AFTERMATH_IPHONE_APP_URL__ === "string" && __AFTERMATH_IPHONE_APP_URL__ !== "" ? __AFTERMATH_IPHONE_APP_URL__ : null;
-
-const COPY_DOWNLOAD = "Get Aftermath for iPhone";
-const COPY_DOWNLOAD_META_LINK = "Install the app on your iPhone.";
-const COPY_DOWNLOAD_META_NONE = "Install the Aftermath app on your iPhone first.";
-const COPY_OPEN_LINK = "Open link";
-const COPY_SAME_ACCOUNT = "Sign in with the same account";
-const COPY_SAME_ACCOUNT_SIGNED_OUT = "Sign in on this Mac first (the step before), then sign in on your iPhone with the same account.";
-const COPY_SAME_ACCOUNT_NOT_CONNECTED = "This Mac is signed in without your Aftermath account. Connect it in Settings → Accounts.";
-const COPY_REMOTE_OFF = "Turn on remote access so your phone can reach this Mac.";
-const COPY_TURN_ON = "Turn on remote access";
-const COPY_QR = "Pair with a QR code";
-const COPY_QR_META = "Scan a code from the iPhone app. Works without an account.";
-const COPY_SHOW_QR = "Show QR code";
-const COPY_QR_SIGN_IN_FIRST = "Pairing needs this Mac's owner signed in: sign in (or add a passkey in Settings → Accounts) first.";
-const COPY_REMOTE_FAILED = "Could not turn on remote access. Try again, or do it in Settings → Remote access.";
-const COPY_QR_FAILED = "Could not open pairing. Try again.";
-
-/** The phone: the download link, signing in with the same account, or the QR pairing. */
-export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptions; readonly onSignIn: (() => void) | null }) {
-  const { state } = useSignIn();
-  const [host, setHost] = useState<RemoteHostState | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  // A pairing window this step opened closes with it (its link carries a one-time owner token).
-  const opened = useRef(false);
-  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchRemoteHost({}), (next) => Effect.sync(() => setHost(next)))), []);
-  useEffect(
-    () => () => {
-      if (opened.current) void call((c) => c.ClosePairingWindow({}));
-    },
-    [],
-  );
-  const on = host?.on === true;
-  const turnOn = async (): Promise<boolean> => {
-    if (on) return true;
-    const r = await call((c) => c.SetRemoteAccess({ on: true }));
-    if (!r.ok) setFailed(COPY_REMOTE_FAILED);
-    return r.ok;
-  };
-  const run = (f: () => Promise<void>) => {
-    setBusy(true);
-    setFailed(null);
-    void f().finally(() => setBusy(false));
-  };
-  const showQr = () =>
-    run(async () => {
-      if (!(await turnOn())) return;
-      const r = await call((c) => c.OpenPairingWindow({ phone: true }));
-      if (r.ok) opened.current = true;
-      else setFailed(COPY_QR_FAILED);
-    });
-  const phoneUrl = host?.pairing?.phoneUrl;
-  const accountReady = state.signedIn && options.accountConnected;
-  return (
-    <div data-testid="onboarding-step-phone" className="flex flex-col gap-6">
-      <Rows>
-        <ListItem
-          data-testid="onboarding-phone-download"
-          className="rounded-none px-4 py-3"
-          icon={<RowIcon name="download" />}
-          title={COPY_DOWNLOAD}
-          meta={IPHONE_APP_URL === null ? COPY_DOWNLOAD_META_NONE : COPY_DOWNLOAD_META_LINK}
-          trailing={
-            IPHONE_APP_URL === null ? undefined : (
-              <Button asChild variant="secondary" size="sm">
-                <a data-testid="onboarding-phone-download-link" href={IPHONE_APP_URL} target="_blank" rel="noreferrer">
-                  <Icon name="external" size="sm" />
-                  {COPY_OPEN_LINK}
-                </a>
-              </Button>
-            )
-          }
-        />
-        {options.account ? (
-          <ListItem
-            data-testid="onboarding-phone-account"
-            data-ready={accountReady ? "true" : "false"}
-            className="rounded-none px-4 py-3"
-            icon={<RowIcon name="account" />}
-            title={COPY_SAME_ACCOUNT}
-            meta={
-              !state.signedIn
-                ? COPY_SAME_ACCOUNT_SIGNED_OUT
-                : !options.accountConnected
-                  ? COPY_SAME_ACCOUNT_NOT_CONNECTED
-                  : on
-                    ? `Open Aftermath on your iPhone and sign in as ${state.email ?? state.name ?? "you"}. It finds this Mac by itself.`
-                    : COPY_REMOTE_OFF
-            }
-            trailing={
-              !state.signedIn && onSignIn !== null ? (
-                <Button data-testid="onboarding-phone-go-sign-in" variant="secondary" size="sm" onClick={onSignIn}>
-                  Sign in
-                </Button>
-              ) : accountReady && !on ? (
-                <Button data-testid="onboarding-phone-remote-on" variant="secondary" size="sm" disabled={busy || host === null} onClick={() => run(async () => void (await turnOn()))}>
-                  {COPY_TURN_ON}
-                </Button>
-              ) : accountReady ? (
-                <StatusBadge tone="success" dot>
-                  Ready
-                </StatusBadge>
-              ) : undefined
-            }
-          />
-        ) : null}
-        <ListItem
-          data-testid="onboarding-phone-qr-row"
-          className="rounded-none px-4 py-3"
-          icon={<RowIcon name="phone" />}
-          title={COPY_QR}
-          meta={state.signedIn ? COPY_QR_META : COPY_QR_SIGN_IN_FIRST}
-          trailing={
-            phoneUrl === undefined ? (
-              <Button data-testid="onboarding-phone-qr-show" variant="secondary" size="sm" disabled={busy || !state.signedIn || host === null} onClick={showQr}>
-                {COPY_SHOW_QR}
-              </Button>
-            ) : undefined
-          }
-        />
-        {phoneUrl === undefined ? null : (
-          <div className="px-4 py-3">
-            <PhonePairingQr url={phoneUrl} />
-          </div>
-        )}
-      </Rows>
-      {failed === null ? null : (
-        <span data-testid="onboarding-phone-failed" className="text-ui-sm text-status-danger">
-          {failed}
-        </span>
-      )}
+      <SignInScreens options={options} />
     </div>
   );
 }

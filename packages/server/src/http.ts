@@ -12,12 +12,14 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
+import { codexKeysLayer } from "./accounts/codex-keys.js";
 import { accountHandlersLayer } from "./accounts/handlers.js";
 import { agentRegistryLayer } from "./agents/registry.js";
 import { authRoute, isAuthPath } from "./auth/auth-route.js";
 import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
+import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
@@ -29,6 +31,8 @@ import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
 import { type ControlAnswer, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
+import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
@@ -40,6 +44,7 @@ import { proxyRoute } from "./remote/proxy-route.js";
 import { isRemotePath, makeRemoteGate, makeWindowTokens, WindowTokens } from "./remote/window-scope.js";
 import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
 import { RemoteWindowRpcs } from "@aftermath/contracts";
+import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
@@ -86,6 +91,7 @@ import { frameRoute } from "./frames/frame-route.js";
 import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
+import { makeSkillsHandlers } from "./handlers/skills.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
@@ -124,6 +130,8 @@ import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
+import { guestHandlersLayer } from "./remote/guest-handlers.js";
+import { guestRoutes, isGuestPath } from "./remote/guest-route.js";
 import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
 import { makeEnvironmentsService } from "./environments/service.js";
 import { AgentCredentials, agentCredentialHandlersLayer } from "./agent-credentials/handlers.js";
@@ -169,6 +177,8 @@ export interface StartServerOptions {
   readonly testRetryDelayMs?: number | undefined;
   /** E2E only: the watchdog's idle limit (see `ServerConfig.testWatchdogIdleMs`). */
   readonly testWatchdogIdleMs?: number | undefined;
+  /** E2E only: a suite runner's silence limit (see `ServerConfig.testSuiteIdleMs`). */
+  readonly testSuiteIdleMs?: number | undefined;
   /** E2E only: the git sync may fetch a `file://` remote (see `ServerConfig.testGitFileRemote`). */
   readonly testGitFileRemote?: true | undefined;
   /** E2E only: the git sync loop's interval (see `ServerConfig.testGitSyncIntervalMs`). */
@@ -183,6 +193,8 @@ export interface StartServerOptions {
   readonly testNewChatSandbox?: "on" | undefined;
   /** E2E only: onboarding counts as done until stored (see `ServerConfig.testOnboarding`). */
   readonly testOnboarding?: "off" | undefined;
+  /** E2E only: a team policy in force from boot (see `ServerConfig.testTeamPolicy`). */
+  readonly testTeamPolicy?: TeamPolicy | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -349,6 +361,8 @@ const tokenGuard = (token: string, remoteGate: (request: { url: string; headers:
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
         // Cloud 1: the health route says only ready/starting, for a container's health check.
         if (path === HEALTH_PATH) return yield* effect;
+        // Cloud 4c: a guest link's page, claim and RPC prove themselves (the link's token, then its browser's cookie).
+        if (isGuestPath(path)) return yield* effect;
         // An HTML render's files: the cap in the path is the capability (`frames/frame-route.ts`).
         if (path.startsWith(`${FRAME_PATH}/`)) return yield* effect;
         // The client proxy (`/remote/<hostId>/…`): loopback Host, the app's Origin, the full token or that host's window token.
@@ -472,6 +486,7 @@ export const startServer = (
             newChatSandboxDefault: opts.testNewChatSandbox,
             buildSha: opts.selfUpdate?.buildSha,
             onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
+            policy: opts.testTeamPolicy,
           },
         );
       }),
@@ -552,6 +567,7 @@ export const startServer = (
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
           retryDelayMs: opts.testRetryDelayMs,
           watchdogIdleMs: opts.testWatchdogIdleMs,
+          suiteIdleMs: opts.testSuiteIdleMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
         })),
@@ -578,6 +594,10 @@ export const startServer = (
     // The notifier hears the chat service's approval and turn-end signals, the main's window
     // state and clicks (the shell port) and panel presence; it reads names from memory only.
     const chatService = Context.get(engine, ChatService);
+    // Cloud 4d: the policy in force at boot (the last checked one, kept in the database; or the e2e
+    // one) gates the models from the first turn, before any heartbeat answers.
+    const bootPolicy = settingsService.currentPolicy();
+    if (bootPolicy !== null && bootPolicy.allowedModels !== null) chatService.setModelPolicy((model) => modelAllowed(bootPolicy, model));
     const accountService = Context.get(engine, AccountService);
     const notify = yield* Layer.buildWithScope(
       notifierLayer({
@@ -755,6 +775,9 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
+    // Cloud 4c: the guest links' RPC server (HTTP, JSON), its routes self-authenticating (`guest-route.ts`).
+    const guestProtocol = yield* RpcServer.makeProtocolWithHttpEffect().pipe(Effect.provide(RpcSerialization.layerJson));
+    const guestRoute = guestRoutes(guestProtocol.httpEffect).pipe(Layer.provide(Layer.succeedContext(db)));
 
     // iPhone push (spec §6): the APNs client (or the E2E capture), the phones' registrations, and
     // which device watches which thread (a watched thread's finished turn is not pushed to it).
@@ -787,6 +810,11 @@ export const startServer = (
     let moveRoutes: MoveRoutes | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
+    // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
+    const teamRoster = makeTeamRoster();
+    // Cloud 4d: the team policy in force here (checked against the Worker's keys before it is taken).
+    const policyStore = makeTeamPolicyStore();
+    policyStore.set(settingsService.currentPolicy());
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -804,6 +832,8 @@ export const startServer = (
           deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
           // Thread move (spec 2026-12-07): the other machine's half of a move, owner devices only.
           threadMoveRoutes(() => moveRoutes),
+          // Cloud 4c: a guest's browser on the network (no device key: the link and cookie are its proof).
+          guestRoute,
         ),
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
@@ -820,6 +850,9 @@ export const startServer = (
         // Cloud 2: the public endpoint, an own server's claim, and its pair link printed at start.
         direct: opts.direct,
         serverClaim: directClaim,
+        teamMember: (accountId) => teamRoster.member(accountId),
+        rosterActive: () => teamRoster.current() !== undefined,
+        minAppVersion: () => policyStore.current()?.minAppVersion ?? null,
         announceDirect: (host) => {
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
@@ -948,6 +981,7 @@ export const startServer = (
       links: Context.get(links, LinkManager),
       sealer: opts.secrets?.sealer,
       dataDir: opts.dataDir,
+      appVersion: opts.version,
       self: Effect.sync(() => ({ hostId: moveMe.hostId, name: moveMe.name })),
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
@@ -958,6 +992,17 @@ export const startServer = (
         create: (name) => Context.get(auth, AuthService).createCloudHost(name),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
+        // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
+        teamPolicy: (teamId) =>
+          Context.get(auth, AuthService)
+            .teamPolicyToken(teamId)
+            .pipe(
+              Effect.flatMap((token) =>
+                typeof token !== "string" || opts.authUrl === undefined
+                  ? Effect.succeed(null)
+                  : Effect.promise(() => workerPolicyCheck(opts.authUrl!, teamId).then((check) => verifyTeamPolicy(token, check)).catch(() => null)),
+              ),
+            ),
         setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });
@@ -971,6 +1016,25 @@ export const startServer = (
         Effect.map((rows) => rows[0]?.next ?? null),
         Effect.orElseSucceed(() => null),
       );
+      const applyPolicy = (policy: TeamPolicy | null) => {
+        if (!policyStore.set(policy)) return;
+        const current = policyStore.current();
+        chatService.setModelPolicy(current === null || current.allowedModels === null ? null : (model) => modelAllowed(current, model));
+        Effect.runFork(settingsService.setPolicy(current));
+      };
+      const applyTeamPolicy = (answer: ControlAnswer) => {
+        if (answer.policy === undefined || answer.teamId === undefined) return;
+        if (answer.policy === null) return applyPolicy(null);
+        const token = answer.policy;
+        const teamId = answer.teamId;
+        void workerPolicyCheck(opts.authUrl!, teamId)
+          .then((check) => verifyTeamPolicy(token, check))
+          .then((policy) => {
+            if (policy === null) console.error("[cloud] the team policy's signature did not check out: refused");
+            else applyPolicy(policy);
+          })
+          .catch(() => console.error("[cloud] the team policy could not be checked"));
+      };
       const control = makeControlClient({
         authUrl: opts.authUrl,
         token: hostControlToken,
@@ -979,6 +1043,32 @@ export const startServer = (
           return { active: hostActive(machines.localActivity(), remotePresence(), Date.now()), nextWakeAt: next === null ? null : Math.ceil(next / 1000) };
         },
         log: (line) => console.error(line),
+        // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
+        // Only a roster with permissions (a control plane that has them) is acted on.
+        onAnswer: (answer) => {
+          // Cloud 4d: the team's policy, acted on only once its signature checks out (a refused one
+          // leaves the last checked policy in force).
+          applyTeamPolicy(answer);
+          // An old control plane sends no roster: leave the access table alone. A member holding no
+          // permission at all is no member here (it is revoked like one who left).
+          const members = rosterOf(answer);
+          if (members === undefined) return;
+          const remoteService = Context.get(remote, RemoteService);
+          // The roster admission reads first, then the access table: from this moment an admission
+          // registers exactly what the new roster says (it re-reads the roster inside its own
+          // transaction and sets the account's kind from it), so a sync running meanwhile and an
+          // admission never disagree, and a demoted member's new device is never an owner.
+          teamRoster.set(members);
+          Effect.runFork(
+            withDb(
+              syncRoster(members, {
+                registry,
+                revoke: (accountId) => remoteService.revokeAccount(accountId),
+                endSessions: (accountId) => remoteService.endAccountSessions(accountId),
+              }),
+            ).pipe(Effect.ignore),
+          );
+        },
       });
       // Spend limits: every turn's cost goes to the control plane (for the member who started it,
       // else the host's owner), and a reached limit holds back new turns it covers, with its notice.
@@ -1040,6 +1130,7 @@ export const startServer = (
           createCard: (p) => boardService.create(p),
           batchFollowUps: (p) => board.batchFollowUps(p),
           reportMainRed: (p) => board.reportMainRed(p),
+          reportMainQuarantine: (p) => board.reportMainQuarantine(p),
         },
         // 2026-12-10: the nightly on main (`main-e2e`): main's head in a clean worktree, on the board's slots.
         mainE2e: makeMainE2e({ db, runMainSuite: (p) => board.runMainSuite(p) }),
@@ -1056,6 +1147,7 @@ export const startServer = (
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,
           dispatchHeld: board.dispatchHeld,
+          testRunsQueued: board.testRunsQueued,
           accountBlockOf: board.accountBlockOf,
           classifyFailure: board.classifyRunFailure,
           changes: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
@@ -1082,6 +1174,8 @@ export const startServer = (
       computerHandlersLayer(computerHelper),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
+      // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
+      makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
@@ -1115,11 +1209,18 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      guestHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(remote)),
+        Layer.provide(Layer.succeedContext(auth)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
       environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
       agentCredentialHandlersLayer.pipe(Layer.provide(Layer.succeed(AgentCredentials, agentCredentials))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
+      boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary)).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
@@ -1129,6 +1230,7 @@ export const startServer = (
       ),
       accessParts.handlers,
       accountHandlersLayer.pipe(
+        Layer.provide(codexKeysLayer(opts.secrets?.sealer)),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
       ),
@@ -1146,6 +1248,15 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
     );
+    const servedHandlers = withAccessFilters(AftermathRpcs, handlers, access, { testGrowHoldMs: opts.testScopedGrowHoldMs }).pipe(
+      Layer.provide(Layer.succeedContext(db)),
+    );
+    const guardLayer = accessParts.guard.pipe(
+      Layer.provide(Layer.succeedContext(devices)),
+      Layer.provide(Layer.succeedContext(terminals)),
+      Layer.provide(Layer.succeedContext(media)),
+      Layer.provide(Layer.succeedContext(db)),
+    );
     const rpc = RpcServer.layer(AftermathRpcs, {
       // A renderer that reloads or crashes mid-upload frees its upload slots at once, and its
       // presence report goes (a dead renderer never keeps a thread "visible").
@@ -1155,16 +1266,16 @@ export const startServer = (
           .pipe(Effect.andThen(presence.drop(clientId))),
     }).pipe(
       // Non-owners see filtered answers; the guard classes every call by its caller.
-      Layer.provide(withAccessFilters(AftermathRpcs, handlers, access, { testGrowHoldMs: opts.testScopedGrowHoldMs }).pipe(Layer.provide(Layer.succeedContext(db)))),
-      Layer.provide(
-        accessParts.guard.pipe(
-          Layer.provide(Layer.succeedContext(devices)),
-          Layer.provide(Layer.succeedContext(terminals)),
-          Layer.provide(Layer.succeedContext(media)),
-          Layer.provide(Layer.succeedContext(db)),
-        ),
-      ),
+      Layer.provide(servedHandlers),
+      Layer.provide(guardLayer),
       Layer.provide(Layer.succeed(RpcServer.Protocol, rpcProtocol.protocol)),
+    );
+    // Cloud 4c: the same group, handlers and guard over HTTP for guest links; the guard admits a
+    // guest to the read + propose pair only.
+    const guestRpc = RpcServer.layer(AftermathRpcs).pipe(
+      Layer.provide(servedHandlers),
+      Layer.provide(guardLayer),
+      Layer.provide(Layer.succeed(RpcServer.Protocol, guestProtocol.protocol)),
     );
     const rpcRoute = HttpRouter.use((router) => router.add("GET", RPC_PATH, rpcProtocol.httpEffect));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess)));
@@ -1193,7 +1304,7 @@ export const startServer = (
     );
     const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
+    const app = Layer.mergeAll(rpc, guestRpc, guestRoute, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
       Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );

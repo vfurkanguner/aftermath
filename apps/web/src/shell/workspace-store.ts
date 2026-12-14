@@ -23,6 +23,17 @@ export interface Workspace {
   readonly organization: boolean;
   /** An organization's member count, you included (Settings › Organization keeps it). */
   readonly members?: number;
+  /** An organization's address (`aftermath.app/<address>`, used in invite links). */
+  readonly address?: string;
+  /** "Join by email domain": anyone signing in with an address at this domain joins as a Member. */
+  readonly joinDomain?: string;
+}
+
+/** What "Create an organization" adds besides the name. */
+export interface OrganizationDetails {
+  readonly address?: string;
+  readonly joinDomain?: string;
+  readonly members?: number;
 }
 
 export const PERSONAL_WORKSPACE: Workspace = { id: "personal", name: "Personal", organization: false };
@@ -97,6 +108,20 @@ export const addProjectHint = (inOrganization: boolean): string =>
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+const nonEmpty = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
+
+/** An organization's optional details, each kept only when well formed (absent keys stay absent). */
+const detailsOf = (o: { readonly members?: unknown; readonly address?: unknown; readonly joinDomain?: unknown }): OrganizationDetails => {
+  const members = typeof o.members === "number" && Number.isInteger(o.members) && o.members > 0 ? o.members : undefined;
+  const address = nonEmpty(o.address);
+  const joinDomain = nonEmpty(o.joinDomain);
+  return {
+    ...(members === undefined ? {} : { members }),
+    ...(address === undefined ? {} : { address }),
+    ...(joinDomain === undefined ? {} : { joinDomain }),
+  };
+};
+
 /** Reads a stored state; anything malformed is dropped rather than trusted. */
 export const parseWorkspaceState = (raw: string | null): WorkspaceState => {
   if (raw === null) return EMPTY_WORKSPACE_STATE;
@@ -114,8 +139,7 @@ export const parseWorkspaceState = (raw: string | null): WorkspaceState => {
       const name = o.name.trim();
       if (o.id === "" || o.id === PERSONAL_WORKSPACE.id || name === "") continue;
       if (organizations.some((x) => x.id === o.id)) continue;
-      const members = typeof o.members === "number" && Number.isInteger(o.members) && o.members > 0 ? o.members : undefined;
-      organizations.push(members === undefined ? { id: o.id, name, organization: true } : { id: o.id, name, organization: true, members });
+      organizations.push({ id: o.id, name, organization: true, ...detailsOf(o) });
     }
   }
   const known = new Set(organizations.map((o) => o.id));
@@ -160,12 +184,12 @@ export const selectWorkspace = (id: string): void => {
 };
 
 /** Adds an organization (the "Create an organization" flow) and returns it. */
-export const addOrganization = (name: string, id: string = crypto.randomUUID()): Workspace => {
+export const addOrganization = (name: string, id: string = crypto.randomUUID(), details: OrganizationDetails = {}): Workspace => {
   const trimmed = name.trim();
   if (trimmed === "") throw new Error("An organization needs a name.");
   const existing = state.organizations.find((o) => o.id === id);
   if (existing !== undefined) return existing;
-  const org: Workspace = { id, name: trimmed, organization: true };
+  const org: Workspace = { id, name: trimmed, organization: true, ...detailsOf(details) };
   write({ ...state, organizations: [...state.organizations, org] });
   return org;
 };

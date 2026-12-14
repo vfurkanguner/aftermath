@@ -175,7 +175,7 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   const peers = new Set<string>();
   const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);
@@ -1055,7 +1055,9 @@ test("cli-login-required-no-fallback", async () => {
   const seen = e.stand.requests() - before;
   // R9-2 is one attempt by Aftermath: the CLI retries a 401 on its own (backoff) before it reports
   // the first `api_retry` frame, so the count up to the failure is the CLI's, not ours. What must
-  // hold: the turn fails on that frame, the child is killed at once, and no request follows.
+  // hold: the turn fails on that frame, the child is killed at once, and no request follows. The
+  // kill is a SIGKILL before the terminal is stored: on SIGTERM the CLI shuts down gracefully and
+  // its retry timer still fired, so a request could land after the failure (the old flake).
   await new Promise((r) => setTimeout(r, AFTER_FAILURE_QUIET_MS));
   const afterEnd = e.stand.requests() - before - seen;
   const server = await appServerPid(e.page);

@@ -73,6 +73,8 @@ export interface CloudProvider {
   update(host: HostRef, image: string): Promise<Woken>;
   /** A point-in-time copy at the provider. */
   snapshot(host: HostRef): Promise<{ snapshotId: string }>;
+  /** Deletes one snapshot (billed per GB-month while kept). Idempotent: one already gone is fine. */
+  deleteSnapshot(snapshotId: string): Promise<void>;
   /**
    * What the provider has for a host id (found by its label, not by stored ids): for a creation
    * or wake whose answer never reached the control plane.

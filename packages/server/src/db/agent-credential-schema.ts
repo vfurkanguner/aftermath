@@ -20,7 +20,7 @@ export const AGENT_CREDENTIAL_DDL: ReadonlyArray<string> = [
   )`,
 ];
 
-/** Migration `0069_agent_credential`. Idempotent. */
+/** Migration `0079_agent_credential`. Idempotent. */
 export const agentCredentialMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of AGENT_CREDENTIAL_DDL) yield* sql.unsafe(statement);

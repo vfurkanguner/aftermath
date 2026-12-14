@@ -3,8 +3,10 @@ import type { D1Database, Env } from "../env.js";
 import { json } from "../http.js";
 import { randomToken, sha256b64url } from "../jose.js";
 import { bearer, unauthorized } from "../oidc.js";
-import { allows, badRequest, forbidden, membersOf, ownerFor, readBody, roleIn, validName, type Action, type Owner, type Role } from "./access.js";
+import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf, ownerFor, permissionsIn, readBody, roleOf, validName, type Action, type Owner } from "./access.js";
+import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
+import { signedPolicyOf } from "./policy.js";
 import { DEFAULT_SIZE, ProviderError, SIZES, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
@@ -46,6 +48,8 @@ export interface HostRow {
   control_hash: string;
   auth_url: string;
   asleep_counted_at: number | null;
+  sleep_requested_at: number | null;
+  updating_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -75,10 +79,12 @@ const notSetUp = (): Response => json(503, { error: "cloud_not_set_up", error_de
 const providerMessage = (error: unknown): string =>
   error instanceof ProviderError && error.message !== "" ? error.message.slice(0, 200) : "The cloud provider did not answer.";
 
-export const view = (row: HostRow, env: Env, role: Role) => ({
+export const view = (row: HostRow, env: Env, permissions: readonly Permission[]) => ({
   hostId: row.id,
   owner: { kind: row.owner_kind, id: row.owner_id },
-  role,
+  /** The caller's permissions here; `role` is derived from them (a preset's name or "custom"). */
+  role: roleOf(permissions),
+  permissions: [...permissions],
   name: row.name,
   region: row.region,
   size: row.size,
@@ -108,6 +114,8 @@ const refOf = (row: HostRow): HostRef | null =>
     ? null
     : { hostId: row.id, region: row.region, size: SIZES[row.size] ?? SIZES[DEFAULT_SIZE]!, machineId: row.machine_id, volumeId: row.volume_id, env: hostEnv(row.id, row.auth_url) };
 
+const ALL: Permission[] = decodePermissions("project.read project.write board.manage machines.manage members.manage billing");
+
 const hostById = (db: D1Database, id: string) => db.prepare("SELECT * FROM cloud_hosts WHERE id = ?").bind(id).first<HostRow>();
 
 /** `GET /cloud/hosts`: the caller's own hosts and their teams' hosts, each with the limits reached. */
@@ -115,14 +123,14 @@ export const listHosts = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   const { results } = await ctx.env.DB.prepare(
-    `SELECT h.*, CASE WHEN h.owner_kind = 'account' THEN 'owner' ELSE m.role END AS role FROM cloud_hosts h
+    `SELECT h.*, CASE WHEN h.owner_kind = 'account' THEN NULL ELSE m.permissions END AS member_permissions FROM cloud_hosts h
      LEFT JOIN team_members m ON h.owner_kind = 'team' AND m.team_id = h.owner_id AND m.account_id = ?
      WHERE (h.owner_kind = 'account' AND h.owner_id = ?) OR m.account_id IS NOT NULL ORDER BY h.created_at`,
   )
     .bind(who.sub, who.sub)
-    .all<HostRow & { role: Role }>();
+    .all<HostRow & { member_permissions: string | null }>();
   const hosts = await Promise.all(
-    results.map(async (row) => ({ ...view(row, ctx.env, row.role), limitsReached: await reachedLimits(ctx.env.DB, { kind: row.owner_kind, id: row.owner_id }, ctx.nowS) })),
+    results.map(async (row) => ({ ...view(row, ctx.env, row.member_permissions === null ? ALL : decodePermissions(row.member_permissions)), limitsReached: await reachedLimits(ctx.env.DB, { kind: row.owner_kind, id: row.owner_id }, ctx.nowS) })),
   );
   return json(200, { hosts, cloud: { setUp: ctx.cloud !== null && image(ctx.env) !== null, regions: ctx.cloud?.regions ?? [] } });
 };
@@ -140,7 +148,7 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
   const owner = ownerFor(who.sub, body.teamId);
   if (owner === null) return badRequest("teamId is malformed");
   const db = ctx.env.DB;
-  if (!allows(await roleIn(db, who.sub, owner), "manage")) return forbidden("only the team's owners and admins create its hosts");
+  if (!allows(await permissionsIn(db, who.sub, owner), "manage")) return forbidden("creating the team's machines needs the machines permission");
   const region = body.region === undefined ? provider.regions[0] : body.region;
   if (typeof region !== "string" || !provider.regions.includes(region)) return badRequest(`region is one of: ${provider.regions.join(", ")}`);
   const count = await db.prepare("SELECT COUNT(*) AS n FROM cloud_hosts WHERE owner_kind = ? AND owner_id = ?").bind(owner.kind, owner.id).first<{ n: number }>();
@@ -176,18 +184,18 @@ export const createHost = async (ctx: Ctx): Promise<Response> => {
         await setState(db, id, "failed", providerMessage(error), ctx.nowS);
       }
   });
-  return json(202, { host: view((await hostById(db, id))!, ctx.env, "owner") });
+  return json(202, { host: view((await hostById(db, id))!, ctx.env, (await permissionsIn(db, who.sub, owner))!) });
 };
 
 /** The host at `id` when the caller may do `action` with it: the row and their role, or a response. */
-const authorized = async (ctx: Ctx, id: string, action: Action): Promise<{ row: HostRow; role: Role } | Response> => {
+const authorized = async (ctx: Ctx, id: string, action: Action): Promise<{ row: HostRow; permissions: Permission[] } | Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   const row = await hostById(ctx.env.DB, id);
-  const role = row === null ? null : await roleIn(ctx.env.DB, who.sub, { kind: row.owner_kind, id: row.owner_id });
-  if (row === null || role === null) return json(404, { error: "not_found" });
-  if (!allows(role, action)) return forbidden(action === "manage" ? "only the team's owners and admins can do this" : "viewers cannot do this");
-  return { row, role };
+  const permissions = row === null ? null : await permissionsIn(ctx.env.DB, who.sub, { kind: row.owner_kind, id: row.owner_id });
+  if (row === null || permissions === null) return json(404, { error: "not_found" });
+  if (!allows(permissions, action)) return forbidden(action === "manage" ? "this needs the machines permission" : "this needs permission to use the team's projects");
+  return { row, permissions };
 };
 
 /**
@@ -200,7 +208,7 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   if (ref === null) return;
   const img = image(ctx.env) ?? row.image;
   await countAsleep(db, row, ctx.nowS);
-  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL", [ctx.nowS]);
+  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS]);
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 
@@ -225,7 +233,7 @@ const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promis
     await ctx.env.DB.prepare("UPDATE cloud_hosts SET state_detail = ? WHERE id = ?").bind(`Could not put it to sleep: ${providerMessage(error)}`, row.id).run();
     return false;
   }
-  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, ctx.nowS]);
+  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?, sleep_requested_at = NULL", [kept, ctx.nowS]);
   return true;
 };
 
@@ -272,11 +280,11 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   const method = ctx.request.method;
   const provider = ctx.cloud;
   const db = ctx.env.DB;
-  const reply = async (role: Role, status = 200) => json(status, { host: view((await hostById(db, id))!, ctx.env, role) });
+  const reply = async (permissions: Permission[], status = 200) => json(status, { host: view((await hostById(db, id))!, ctx.env, permissions) });
 
   if (verb === undefined && method === "GET") {
     const auth = await authorized(ctx, id, "view");
-    return auth instanceof Response ? auth : reply(auth.role);
+    return auth instanceof Response ? auth : reply(auth.permissions);
   }
   if (verb === undefined && method === "PATCH") {
     const auth = await authorized(ctx, id, "manage");
@@ -292,7 +300,7 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
       .prepare("UPDATE cloud_hosts SET name = COALESCE(?, name), idle_minutes = COALESCE(?, idle_minutes) WHERE id = ?")
       .bind(typeof body.name === "string" ? body.name.trim() : null, idle ?? null, id)
       .run();
-    return reply(auth.role);
+    return reply(auth.permissions);
   }
   if (verb === undefined && method === "DELETE") {
     const auth = await authorized(ctx, id, "manage");
@@ -307,7 +315,7 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     await setState(db, id, "removing", null, ctx.nowS);
     // The removal goes on after the answer; one cut off (or refused) is retried by the cron.
     ctx.defer(() => removeRow(db, { ...auth.row, state: "removing" }, provider, ctx.nowS));
-    return reply(auth.role, 202);
+    return reply(auth.permissions, 202);
   }
   if (verb === undefined || method !== "POST") return null;
 
@@ -318,14 +326,19 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     // The answer comes at once (waking); the server is made after it (`startOn`, deferred).
     if (auth.row.state === "asleep" || auth.row.state === "wake_failed") await wakeRow(ctx, auth.row, provider, async (work) => ctx.defer(work));
     else if (auth.row.state === "running") await db.prepare("UPDATE cloud_hosts SET last_active_at = ? WHERE id = ?").bind(ctx.nowS, id).run();
-    return reply(auth.role);
+    return reply(auth.permissions);
   }
   if (verb === "sleep") {
     const auth = await authorized(ctx, id, "use");
     if (auth instanceof Response) return auth;
-    // Shutting a server down takes up to half a minute: after the answer.
-    if (auth.row.state === "running" || auth.row.state === "wake_failed") ctx.defer(() => sleepRow(ctx, auth.row, provider));
-    return reply(auth.role, 202);
+    // Shutting a server down takes up to half a minute: after the answer. The request is kept until
+    // the host is asleep, so a run cut off (a server shut down but not deleted, still billed) is
+    // finished by the cron.
+    if (auth.row.state === "running" || auth.row.state === "wake_failed") {
+      await db.prepare("UPDATE cloud_hosts SET sleep_requested_at = ? WHERE id = ?").bind(ctx.nowS, id).run();
+      ctx.defer(() => sleepRow(ctx, auth.row, provider));
+    }
+    return reply(auth.permissions, 202);
   }
   const auth = await authorized(ctx, id, "manage");
   if (auth instanceof Response) return auth;
@@ -339,6 +352,19 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     } catch (error) {
       return json(502, { error: "provider_error", error_description: providerMessage(error) });
     }
+    // Each snapshot is billed while kept: only the newest few are, the oldest deleted (a delete the
+    // provider refuses keeps its row, so it is tried again with the next snapshot).
+    const { results: kept } = await db
+      .prepare("SELECT id, provider_id FROM cloud_snapshots WHERE host_id = ? ORDER BY created_at DESC, rowid DESC")
+      .bind(id)
+      .all<{ id: string; provider_id: string }>();
+    for (const old of kept.slice(SNAPSHOTS_PER_HOST)) {
+      const gone = await provider.deleteSnapshot(old.provider_id).then(
+        () => true,
+        () => false,
+      );
+      if (gone) await db.prepare("DELETE FROM cloud_snapshots WHERE id = ?").bind(old.id).run();
+    }
     const { results } = await db.prepare("SELECT id, created_at FROM cloud_snapshots WHERE host_id = ? ORDER BY created_at DESC").bind(id).all<{ id: string; created_at: number }>();
     return json(200, { snapshots: results.map((s) => ({ id: s.id, createdAt: s.created_at })) });
   }
@@ -349,16 +375,18 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (row.state === "running" && ref !== null && img !== row.image) {
     // A new server on the new image, after the answer; the host is waking meanwhile (and a run cut
     // off is caught by the wake timeout, which removes any server and offers a retry).
-    await setState(db, id, "waking", null, ctx.nowS, ", image = ?", [img]);
+    // Until the new server is stored, heartbeats are the old server's (it beats until it is shut
+    // down) and must not mark the host running: `updating_at` holds that.
+    await setState(db, id, "waking", null, ctx.nowS, ", image = ?, updating_at = ?", [img, ctx.nowS]);
     ctx.defer(() =>
       provider.update(ref, img).then(
-        (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ? WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
-        (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), ctx.nowS),
+        (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, updating_at = NULL WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
+        (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), ctx.nowS, ", updating_at = NULL"),
       ),
     );
-    return reply(auth.role, 202);
+    return reply(auth.permissions, 202);
   }
-  return reply(auth.role);
+  return reply(auth.permissions);
 };
 
 /* ---- The host's own channel: health and usage, with its control token. ---- */
@@ -436,7 +464,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   }
   if (spend.length > 0) statements.push(db.prepare("UPDATE cloud_hosts SET spend_seq = ? WHERE id = ? AND spend_seq < ?").bind(seq, row.id, seq));
   // A heartbeat means the host is up: waking (or asleep, if it was started at the provider) → running.
-  const up = row.state === "running" || row.state === "waking" || row.state === "asleep" || row.state === "wake_failed";
+  // Not while an update replaces the server: the beat is the old server's.
+  const up = row.state === "running" || (row.state === "waking" && row.updating_at === null) || row.state === "asleep" || row.state === "wake_failed";
   statements.push(
     db
       .prepare(
@@ -452,12 +481,32 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     hostId: row.id,
     idleMinutes: row.idle_minutes,
     owner,
-    members,
+    // Each member's permissions and, Cloud 4, the projects of this host it was given (`null`: an
+    // owner, every project). The host fills its own access table (`remote_grants`) from these.
+    members: await withProjects(db, owner, row.id, members),
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
+    // Cloud 4d: a team's host gets the team's policy, signed (null: the team set none; absent on a
+    // personal host). The host checks the signature before acting on it.
+    ...(owner.kind === "team" ? { policy: await signedPolicyOf(ctx, owner.id) } : {}),
     // The host's agents may use the owner's own Claude subscription (off unless switched on).
     subscriptionSignIn: ctx.env.CLOUD_SUBSCRIPTION_SIGNIN === "on",
   });
 };
+
+const withProjects = async (db: D1Database, owner: Owner, hostId: string, members: MemberGrant[]) => {
+  if (owner.kind === "account") return members.map((m) => ({ ...m, projects: null }));
+  const { results } = await db
+    .prepare("SELECT account_id, project_id FROM team_grants WHERE team_id = ? AND host_id = ? ORDER BY project_id")
+    .bind(owner.id, hostId)
+    .all<{ account_id: string; project_id: string }>();
+  return members.map((m) => ({
+    ...m,
+    projects: isFullOwner(m.permissions) ? null : results.filter((r) => r.account_id === m.accountId).map((r) => r.project_id),
+  }));
+};
+
+/** Snapshots kept per host: a new one beyond this deletes the oldest (each is billed while kept). */
+export const SNAPSHOTS_PER_HOST = 3;
 
 /** A creation cut off this long ago (no volume stored) is finished or undone by the tick. */
 export const CREATE_GRACE_S = 5 * 60;
@@ -547,8 +596,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   // (a limit reached) would otherwise run and bill for ever.
   const { results: idle } = await db
     .prepare(
-      `SELECT * FROM cloud_hosts WHERE state = 'running' AND last_active_at + idle_minutes * 60 <= ?
-       AND (wake_at IS NULL OR wake_at <= ? OR wake_at > ?)`,
+      `SELECT * FROM cloud_hosts WHERE (state IN ('running', 'wake_failed') AND sleep_requested_at IS NOT NULL)
+       OR (state = 'running' AND last_active_at + idle_minutes * 60 <= ? AND (wake_at IS NULL OR wake_at <= ? OR wake_at > ?))`,
     )
     .bind(nowS, nowS, nowS + SCHEDULE_GRACE_S)
     .all<HostRow>();
@@ -581,7 +630,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
       await setState(db, row.id, "failed", "Its first start did not finish. Remove it and create it again.", nowS, ", machine_id = ?", [kept]);
       continue;
     }
-    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, nowS]);
+    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?, updating_at = NULL", [kept, nowS]);
   }
 
   // Storage while asleep (or after a failed wake): only the volume is kept, and billed.

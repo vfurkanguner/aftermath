@@ -18,7 +18,10 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
 } from "./board-settings";
-import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
+import { BoardPresence, useBoardSharing } from "./board-presence";
+import { BoardSources } from "./board-sources";
+import { TicketImportDialog } from "./import/ticket-import-dialog";
+import { type BoardView, openTicketImport, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
@@ -26,13 +29,17 @@ import { NeedsYouStrip } from "./needs-you-strip";
 /*
  * UI 7: the board's one toolbar row. Left: the project, how many agents run, and the filter.
  * (Narrow, under 48rem: icon-only buttons and tighter gaps, so the row fits a 760 px dock.)
- * Right: the view (Flat or Group by goal), New card and New goal, Auto-pull, the merge queue chip
- * and `…` (the board's settings and the rarely used actions). Under it, only when there is
- * something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
+ * Since UI v2 (Shared board, card 2) the name is followed by where the board lives: "Shared
+ * board" with its people, or "Local board · only you".
+ * Right: the view (Flat or Group by goal), Share, New card and New goal, Auto-pull, the merge queue chip
+ * and `…` (the board's settings and the rarely used actions). Under it, the sources row (UI v2,
+ * Shared board card 1: a chip per source, "+ Source", and on a shared board Everyone / Mine /
+ * My agents), then, only when there is something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
-const needsApprovalText = (n: number): string => `${n} need${n === 1 ? "s" : ""} approval`;
+/** What follows the count in "1 needs approval" (its leading space included). */
+const needsApprovalWords = (n: number): string => ` need${n === 1 ? "s" : ""} approval`;
 
 export const AUTO_PULL_COPY = "Auto-pull from Todo";
 const AUTO_PULL_SHORT = "Auto-pull";
@@ -41,6 +48,7 @@ const AUTO_PULL_HINT =
 export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
 const FILTER_LABEL = "Filter cards";
 const NEW_CARD = "New card";
+const SHARE = "Share";
 const NEW_GOAL = "New goal";
 const VIEW_LABEL = "Board view";
 const VIEWS: ReadonlyArray<{ readonly value: BoardView; readonly label: string; readonly icon: IconName }> = [
@@ -61,9 +69,9 @@ function ViewToggle({ projectId }: { projectId: string }) {
       className="h-7 shrink-0"
     >
       {VIEWS.map((v) => (
-        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-4xl:px-1.5">
+        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-5xl:px-1.5">
           <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" />
-          <span className="@max-4xl:sr-only">{v.label}</span>
+          <span className="@max-5xl:sr-only">{v.label}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
@@ -99,7 +107,7 @@ export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: B
       <Tooltip>
         <TooltipTrigger asChild>
           <label className="flex h-7 items-center gap-2 rounded-md px-1">
-            <span aria-hidden="true" className="@max-3xl:hidden">
+            <span aria-hidden="true" className="@max-4xl:hidden">
               {AUTO_PULL_SHORT}
             </span>
             <Switch
@@ -195,6 +203,9 @@ function BoardFilter({ projectId }: { projectId: string }) {
   );
 }
 
+/** Ticket import: the menu's way to the Import dialog ("+ Source" is the other). */
+const IMPORT_ITEM = "Import tickets…";
+
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
   { key: "share", label: "Share board…", icon: "cloud", testId: "board-share-open" },
   { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
@@ -207,8 +218,7 @@ const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: s
 ];
 
 /** The `…` menu: agents at once (a stepper that keeps the menu open), then each settings dialog. */
-function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: number }) {
-  const [signals, setSignals] = useState<BoardDialogSignals>({});
+function BoardMenu({ projectId, maxRunning, onOpenDialog }: { projectId: string; maxRunning: number; onOpenDialog: (key: BoardDialog) => void }) {
   const [busy, setBusy] = useState(false);
   // An item that opens a dialog keeps the focus there: the menu does not take it back.
   const toDialog = useRef(false);
@@ -221,67 +231,75 @@ function BoardMenu({ projectId, maxRunning }: { projectId: string; maxRunning: n
     void sent.finally(() => setBusy(false));
   };
   return (
-    <>
-      <ToolbarOverflow
-        label="Board settings"
-        data-testid="board-menu"
-        contentProps={{
-          className: "w-56",
-          onCloseAutoFocus: (e) => {
-            if (toDialog.current) e.preventDefault();
-            toDialog.current = false;
-          },
+    <ToolbarOverflow
+      label="Board settings"
+      data-testid="board-menu"
+      contentProps={{
+        className: "w-56",
+        onCloseAutoFocus: (e) => {
+          if (toDialog.current) e.preventDefault();
+          toDialog.current = false;
+        },
+      }}
+    >
+      {/*
+        A menu owns only menu items, groups and separators: no child here carries an ARIA
+        attribute of its own (axe aria-required-children), so the value is plain text in the
+        label, and each stepper item says it in its name.
+      */}
+      <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
+        <span>Agents at once, every project</span>
+        <span data-testid="board-settings-value" className="ml-auto text-ui-base text-text tabular-nums">
+          {maxRunning}
+        </span>
+      </DropdownMenuLabel>
+      <DropdownMenuGroup data-testid="board-settings" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
+        <DropdownMenuItem
+          data-testid="board-settings-dec"
+          aria-label={`Fewer agents at once (now ${maxRunning})`}
+          disabled={busy || maxRunning <= MAX_RUNNING_MIN}
+          onSelect={(e) => step(e, maxRunning - 1)}
+          className="size-7 justify-center p-0"
+        >
+          <Icon name="minus" size="sm" aria-hidden="true" />
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="board-settings-inc"
+          aria-label={`More agents at once (now ${maxRunning})`}
+          disabled={busy || maxRunning >= MAX_RUNNING_MAX}
+          onSelect={(e) => step(e, maxRunning + 1)}
+          className="size-7 justify-center p-0"
+        >
+          <Icon name="add" size="sm" aria-hidden="true" />
+        </DropdownMenuItem>
+      </DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        data-testid="board-import-open"
+        onSelect={() => {
+          toDialog.current = true;
+          openTicketImport(projectId);
         }}
+        className="text-ui-base"
       >
-        {/*
-          A menu owns only menu items, groups and separators: no child here carries an ARIA
-          attribute of its own (axe aria-required-children), so the value is plain text in the
-          label, and each stepper item says it in its name.
-        */}
-        <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
-          <span>Agents at once, every project</span>
-          <span data-testid="board-settings-value" className="ml-auto text-ui-base text-text tabular-nums">
-            {maxRunning}
-          </span>
-        </DropdownMenuLabel>
-        <DropdownMenuGroup data-testid="board-settings" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
-          <DropdownMenuItem
-            data-testid="board-settings-dec"
-            aria-label={`Fewer agents at once (now ${maxRunning})`}
-            disabled={busy || maxRunning <= MAX_RUNNING_MIN}
-            onSelect={(e) => step(e, maxRunning - 1)}
-            className="size-7 justify-center p-0"
-          >
-            <Icon name="minus" size="sm" aria-hidden="true" />
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            data-testid="board-settings-inc"
-            aria-label={`More agents at once (now ${maxRunning})`}
-            disabled={busy || maxRunning >= MAX_RUNNING_MAX}
-            onSelect={(e) => step(e, maxRunning + 1)}
-            className="size-7 justify-center p-0"
-          >
-            <Icon name="add" size="sm" aria-hidden="true" />
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        {DIALOG_ITEMS.map((item) => (
-          <DropdownMenuItem
-            key={item.key}
-            data-testid={item.testId}
-            onSelect={() => {
-              toDialog.current = true;
-              setSignals((s) => ({ ...s, [item.key]: (s[item.key] ?? 0) + 1 }));
-            }}
-            className="text-ui-base"
-          >
-            <Icon name={item.icon} size="sm" aria-hidden="true" />
-            {item.label}
-          </DropdownMenuItem>
-        ))}
-      </ToolbarOverflow>
-      <BoardSettingsDialogs projectId={projectId} signals={signals} />
-    </>
+        <Icon name="fileData" size="sm" aria-hidden="true" />
+        {IMPORT_ITEM}
+      </DropdownMenuItem>
+      {DIALOG_ITEMS.map((item) => (
+        <DropdownMenuItem
+          key={item.key}
+          data-testid={item.testId}
+          onSelect={() => {
+            toDialog.current = true;
+            onOpenDialog(item.key);
+          }}
+          className="text-ui-base"
+        >
+          <Icon name={item.icon} size="sm" aria-hidden="true" />
+          {item.label}
+        </DropdownMenuItem>
+      ))}
+    </ToolbarOverflow>
   );
 }
 
@@ -295,6 +313,9 @@ export function BoardToolbar({
   onReveal: (cardId: string, focus: boolean) => void;
 }) {
   const project = useProject(projectId);
+  const sharing = useBoardSharing(projectId);
+  const [signals, setSignals] = useState<BoardDialogSignals>({});
+  const openDialog = useCallback((key: BoardDialog) => setSignals((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 })), []);
   // A card that newly needs approval is scrolled into view (never focused: the owner may be typing).
   const seen = useRef(meta.needsApproval);
   useEffect(() => {
@@ -308,12 +329,14 @@ export function BoardToolbar({
           <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
             {project?.name ?? "Board"}
           </h2>
-          {/* Below a 1152 px row (1440 px windows since the sidebar rail) the meta goes to assistive
-              tech only, so the row's controls still fit in one line (UI audit: overflow-clipped). */}
+          <BoardPresence sharing={sharing} />
+          {/* Below a 1280 px row (1440 px windows since the sidebar rail) the meta goes to assistive
+              tech only, so the row's controls still fit in one line (UI audit: overflow-clipped).
+              Above it, a row still short of room truncates it (its title says it whole). */}
           <span
             data-testid="board-running"
             title="Agents running now, of the most allowed at once"
-            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-6xl:sr-only"
+            className="min-w-0 truncate font-mono text-ui-xs text-text-muted tabular-nums @max-7xl:sr-only"
           >
             {`Running ${meta.runningAll} of ${meta.maxRunning}`}
           </span>
@@ -326,23 +349,41 @@ export function BoardToolbar({
               className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <RunLamp state="needs-you" aria-hidden="true" />
-              {needsApprovalText(meta.needsApproval)}
+              {/* Under a 48rem row the count stays; the words go to assistive tech. */}
+              <span>
+                {meta.needsApproval}
+                <span className="@max-3xl:sr-only">{needsApprovalWords(meta.needsApproval)}</span>
+              </span>
             </button>
           ) : null}
           <BoardFilter projectId={projectId} />
         </ToolbarGroup>
-        <ToolbarGroup align="end" className="gap-2 @max-3xl:gap-1">
+        {/* The actions never shrink: a tight row takes its room from the start group (the title
+            and the running meta truncate), not by pushing the actions past the row's end. */}
+        <ToolbarGroup align="end" className="shrink-0 gap-2 @max-3xl:gap-1">
           <ResumeAllPaused projectId={projectId} meta={meta} />
           <ViewToggle projectId={projectId} />
           <Button
             type="button"
+            variant="outline"
+            size="xs"
+            data-testid="board-share"
+            onClick={() => openDialog("share")}
+            className="h-7 px-2.5 @max-4xl:px-1.5"
+          >
+            <Icon name="accounts" aria-hidden="true" />
+            <span className="@max-4xl:sr-only">{SHARE}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
             size="xs"
             data-testid="board-new-card"
             onClick={() => requestNewCard(projectId, "backlog")}
-            className="h-7 px-2.5 @max-3xl:px-1.5"
+            className="h-7 px-2.5 @max-4xl:px-1.5"
           >
             <Icon name="add" aria-hidden="true" />
-            <span className="@max-3xl:sr-only">{NEW_CARD}</span>
+            <span className="@max-4xl:sr-only">{NEW_CARD}</span>
           </Button>
           <Button
             type="button"
@@ -350,16 +391,19 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-goal"
             onClick={() => requestNewGoal(projectId)}
-            className="h-7 px-2.5 @max-3xl:px-1.5"
+            className="h-7 px-2.5 @max-4xl:px-1.5"
           >
             <Icon name="goal" aria-hidden="true" />
-            <span className="@max-3xl:sr-only">{NEW_GOAL}</span>
+            <span className="@max-4xl:sr-only">{NEW_GOAL}</span>
           </Button>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />
-          <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} />
+          <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
+      <BoardSources projectId={projectId} sharing={sharing} />
+      <TicketImportDialog projectId={projectId} />
+      <BoardSettingsDialogs projectId={projectId} signals={signals} />
       <GoalsStrip projectId={projectId} />
       {meta.stale ? (
         <div

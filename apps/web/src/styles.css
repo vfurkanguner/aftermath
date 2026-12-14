@@ -86,6 +86,14 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+  /*
+   * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
+   * outlines quiet controls and closes the chat header, a hover wash, and the window chrome the
+   * dock's tab strip sits on (darker than the page on dark schemes; the sidebar on light ones).
+   */
+  --sidebar-line: color-mix(in srgb, var(--text) 9%, transparent);
+  --sidebar-hover: color-mix(in srgb, var(--text) 5%, transparent);
+  --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (`content-surface`). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
   /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
@@ -110,6 +118,7 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
+  --space-7: 28px;
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
@@ -131,6 +140,9 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2: a full-screen moment's headline (sign-in). */
+  --font-size-ui-display: 26px;
+  --line-height-ui-display: 32px;
 
   /*
    * The categorical palette (UI 8): eight hues for things that are told apart by colour, not
@@ -223,6 +235,11 @@
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
   --brand-claude: #d97757;
   --brand-claude-bg: color-mix(in srgb, var(--brand-claude) 15%, transparent);
+  /* The Google "G" (Continue with Google): its own four colours, the same on every theme. */
+  --brand-google-blue: #4285f4;
+  --brand-google-green: #34a853;
+  --brand-google-yellow: #fbbc05;
+  --brand-google-red: #ea4335;
   /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
   --workspace-tile-from: #3b3e45;
   --workspace-tile-to: #141518;
@@ -394,6 +411,7 @@
  */
 :root[data-scheme="light"] {
   color-scheme: light;
+  --shell-chrome: var(--sidebar);
   --tint: #007aff;
   --danger: #c4000f;
   --danger-text: var(--danger);
@@ -527,9 +545,14 @@
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
   --color-selection: var(--selection);
+  --color-sidebar-line: var(--sidebar-line);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-shell-chrome: var(--shell-chrome);
   --color-primary-lit: var(--primary-lit);
   --color-primary-lit-foreground: var(--primary-lit-foreground);
   --shadow-control: var(--control-shadow);
+  /* A quiet control's outline: the 1 px sidebar-line hairline, inset (UI v2 `.btn-line`). */
+  --shadow-hairline: inset 0 0 0 1px var(--sidebar-line);
   --shadow-primary-lit: var(--primary-lit-shadow);
   --font-mono: var(--font-code, Menlo, monospace);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
@@ -555,6 +578,8 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-display: var(--font-size-ui-display);
+  --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
   --color-status-info-bg: var(--status-info-bg);
   --color-status-info-border: var(--status-info-border);
@@ -596,6 +621,10 @@
   --color-hue-violet-bg: var(--hue-violet-bg);
   --color-brand-claude: var(--brand-claude);
   --color-brand-claude-bg: var(--brand-claude-bg);
+  --color-brand-google-blue: var(--brand-google-blue);
+  --color-brand-google-green: var(--brand-google-green);
+  --color-brand-google-yellow: var(--brand-google-yellow);
+  --color-brand-google-red: var(--brand-google-red);
   --color-workspace-tile-from: var(--workspace-tile-from);
   --color-workspace-tile-to: var(--workspace-tile-to);
   --color-workspace-tile-fg: var(--workspace-tile-fg);
@@ -1294,6 +1323,25 @@
   color: transparent;
   padding-bottom: 2px;
 }
+
+/* Docs (UI v2, docs/design/ui-v2/Docs.dc.html): a page's title, larger than the UI type scale. */
+.docs-page-title {
+  font-size: 30px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
+/* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
+.usage-title,
+.screen-title {
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+.usage-figure {
+  font-size: 32px;
+  line-height: 38px;
+  letter-spacing: -0.02em;
+}
 .home-rule {
   background: linear-gradient(
     90deg,
@@ -1313,8 +1361,4 @@
 /* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
 .home-open {
   color: var(--status-running-fg);
-}
-.home-composer:focus-within {
-  border-color: var(--composer-focus-border);
-  box-shadow: 0 0 0 3px var(--composer-focus-glow);
 }

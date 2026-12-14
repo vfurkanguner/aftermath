@@ -8,6 +8,7 @@ import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helper
 import { p14 } from "./helpers/phase14";
 import { storedEvents } from "./helpers/phase9";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/project";
+import { openBoardViaKey, readyBoard } from "./helpers/board";
 
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md), on the real built app (scripted
@@ -30,6 +31,13 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/proje
  *    E2E command (a fake suite) at main's head in a clean worktree with E2E_NIGHTLY=1, no agent
  *    turn. Red opens one "main is red" To do card waiting in Needs you; red again updates it; green
  *    records main; a night with main unchanged since green is skipped.
+ *  - main-batch-bisects-to-the-merge (2026-12-13): after merges into main, with no test run queued,
+ *    the whole suite runs on main once for the batch; red, it is bisected with probe runs at merge
+ *    commits (the failing spec, against each merge's first parent) and the "main is red" card names
+ *    the merge that broke it. Nothing is reverted. Review 2026-12-14: Board › Tests says the whole
+ *    suite does not run on main until the nightly task exists; a second breakage while main stays
+ *    red is bisected to the new merge (only its new failing spec); a breakage by a commit pushed
+ *    straight to main blames no merge.
  */
 
 const { screenshot, record, writeReport } = p14;
@@ -417,6 +425,15 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(card!.description).toContain("e2e/badges.spec.ts › it works · Error: expected the badge to show");
   expect(card!.description).toContain("Report: file://");
   expect(nights()[0]?.card_id).toBe(card!.id);
+  // Harness 2026-12-13: the night's results are main's baseline (a card's failure in that test is
+  // then "red on main", not the card's).
+  expect(
+    query<{ name: string; failed: number; sha: string; source: string }>(
+      dataDir,
+      "SELECT name, failed, sha, source FROM main_test_results WHERE project_id = ?",
+      projectId,
+    ),
+  ).toEqual([{ name: "e2e/badges.spec.ts › it works", failed: 1, sha: shaA, source: "nightly" }]);
   expect(query(dataDir, "SELECT id FROM threads WHERE scheduled_task_id = ?", task.id)).toEqual([]);
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
   await screenshot(page, t, "red");
@@ -433,6 +450,14 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(after).toHaveLength(1);
   expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
   expect(after[0]!.description).toContain(shaB);
+  // 2026-12-13: the main batch's tick runs beside the nightly. Main moved by a plain commit (no
+  // merge), so it started no batch run (the nights above are the only runs), and each night's
+  // whole-suite run closed the batch at its sha. No green yet: no merge is blamed.
+  expect(runsOf(dataDir, task.id).filter((r) => r.status !== "missed")).toHaveLength(2);
+  expect(
+    query<{ value: string }>(dataDir, "SELECT value FROM settings WHERE key = ?", `scheduled.mainBatch.${projectId}`)[0]?.value.split(" ")[0],
+  ).toBe(shaB);
+  expect(after[0]!.description).not.toContain("Bisected:");
 
   // Night 3: green. Main's sha is recorded; no new card.
   writeFileSync(join(state, "mode"), "green");
@@ -452,4 +477,220 @@ test("scheduled-nightly-e2e-on-main", async () => {
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Skipped", { timeout: UI_MS });
   await expect(row.getByTestId("scheduled-row-status")).toHaveAttribute("title", "Skipped: main has not changed since its last green run");
   await screenshot(page, t, "skipped");
+});
+
+/**
+ * 2026-12-13 (main batch): a fake e2e CLI whose result is a property of the commit it runs at:
+ * red when `src/badge.ts` there says "broken". It notes each run: HEAD, E2E_NIGHTLY (the whole
+ * suite), E2E_BASE and E2E_TEST_INSTRUCTIONS (a bisection probe at a merge commit).
+ */
+/** Board › Tests, the main batch's line (exact copy of MAIN_BATCH_COPY / MAIN_BATCH_OFF_COPY). */
+const MAIN_BATCH_ON_TEXT =
+  "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.";
+const MAIN_BATCH_OFF_TEXT =
+  "The whole suite does not run on main: that needs the “Nightly e2e on main” scheduled task turned on and the suite allowed outside the sandbox. Cards run only their affected tests.";
+
+const BATCH_SUITE = `
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const state = process.env.FAKE_STATE;
+const out = process.argv[process.argv.indexOf("--output") + 1];
+const head = execFileSync("git", ["rev-parse", "HEAD"]).toString().trim();
+const broken = (file) => fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("broken");
+// Review 2026-12-14: three specs, each red when its file says "broken".
+const specs = [["e2e/badges.spec.ts", "src/badge.ts"], ["e2e/usage.spec.ts", "src/usage.ts"], ["e2e/cli.spec.ts", "src/cli.ts"]];
+const results = specs.map(([spec, file]) => ({ spec, red: broken(file) }));
+const red = results.some((r) => r.red);
+fs.appendFileSync(path.join(state, "runs.jsonl"), JSON.stringify({
+  head, nightly: process.env.E2E_NIGHTLY ?? null, base: process.env.E2E_BASE ?? null,
+  instructions: process.env.E2E_TEST_INSTRUCTIONS ?? null, red,
+}) + "\\n");
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 1,
+    results: results.map((r) => ({ titlePath: [r.spec, "it shows"], status: r.red ? "failed" : "passed",
+      ...(r.red ? { attempts: [{ error: { message: "Error: expected it to show" } }] } : {}) })),
+    summary: { selected: results.length, passed: results.filter((r) => !r.red).length, failed: results.filter((r) => r.red).length } },
+}));
+process.exit(red ? 1 : 0);
+`;
+
+// How it could fail: merges never start a whole-suite run on main (or start one per merge); a red
+// batch is not bisected, or bisected without the failing spec, or names the wrong merge (the head,
+// or the first of the batch); a probe runs the whole suite or at main's head instead of the merge
+// commit; anything is reverted on main.
+test("main-batch-bisects-to-the-merge", async () => {
+  test.setTimeout(180_000);
+  const t = "main-batch-bisects-to-the-merge";
+  const { page, dataDir, repo } = await setup();
+  const state = mkdtempSync(join(tmpdir(), "aftermath-batch-"));
+  dirs.push(state);
+  const script = join(state, "suite.cjs");
+  writeFileSync(script, BATCH_SUITE);
+  writeFileSync(join(state, "runs.jsonl"), "");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).toString().trim();
+  const projectId = query<{ id: string }>(dataDir, "SELECT id FROM projects WHERE path = ?", repo)[0]?.id as string;
+  expect(projectId).toBeTruthy();
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const setting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    setting.run(`board.e2eCommand.${projectId}`, `FAKE_STATE='${state}' '${process.execPath}' '${script}'`);
+    setting.run(`board.suiteUnsandboxed.${projectId}`, "1");
+  } finally {
+    db.close();
+  }
+  // Review 2026-12-14: without the nightly task the whole suite runs nowhere, and Board › Tests says
+  // so (not that it runs on main per batch).
+  const testSettingsLine = async () => {
+    if (!(await readyBoard(page).isVisible().catch(() => false))) await openBoardViaKey(page);
+    await page.getByTestId("board-menu").click();
+    await page.getByTestId("board-test-settings-open").click();
+    const settings = page.getByTestId("board-test-settings");
+    await expect(settings).toBeVisible({ timeout: UI_MS });
+    return settings.getByTestId("test-settings-main-batch");
+  };
+  const closeTestSettings = async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("board-test-settings")).toBeHidden({ timeout: UI_MS });
+  };
+  await expect(await testSettingsLine()).toHaveText(MAIN_BATCH_OFF_TEXT, { timeout: UI_MS });
+  await screenshot(page, t, "settings-no-nightly");
+  await closeTestSettings();
+
+  // The project's nightly task: the vehicle of main's batches.
+  await openScheduledPanel(page);
+  await page.getByTestId("scheduled-new-nightly").first().click();
+  const task = await saveTask(page, dataDir, "Nightly e2e on main");
+  const runs = () => runsOf(dataDir, task.id);
+  type SuiteRun = { head: string; nightly: string | null; base: string | null; instructions: string | null; red: boolean };
+  const suiteRuns = () =>
+    readFileSync(join(state, "runs.jsonl"), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as SuiteRun);
+
+  // Main is green at A (Run now): the batch starts there.
+  const shaA = git("rev-parse", "HEAD");
+  const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
+  await row.getByTestId("scheduled-run-now").click();
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["done"]);
+  expect(suiteRuns()).toEqual([expect.objectContaining({ head: shaA, nightly: "1", red: false })]);
+
+  // Three cards merge; the second one breaks the badge. Made on a side branch and moved onto main
+  // in one step, so the idle board sees the whole batch at once (not a batch per merge).
+  const main = git("rev-parse", "--abbrev-ref", "HEAD");
+  git("checkout", "-q", "-b", "integration");
+  const merges: string[] = [];
+  for (const [i, body] of [
+    [1, "export const one = 1;\n"],
+    [2, "export const badge = 'broken';\n"],
+    [3, "export const three = 3;\n"],
+  ] as const) {
+    git("checkout", "-q", "-b", `card-${i}`);
+    writeFileSync(join(repo, i === 2 ? "src/badge.ts" : `src/c${i}.ts`), body);
+    git("add", ".");
+    git("commit", "-q", "-m", `card ${i}`);
+    git("checkout", "-q", "integration");
+    git("merge", "-q", "--no-ff", `card-${i}`, "-m", `Merge aftermath/card-${i}: Card ${i}`);
+    merges.push(git("rev-parse", "HEAD"));
+  }
+  const [m1, m2, m3] = merges as [string, string, string];
+  git("checkout", "-q", main);
+  git("merge", "-q", "--ff-only", "integration");
+  /** Merges `card-<i>` (one file) on `integration`, then moves main onto it in one step. */
+  const mergeCards = (cards: ReadonlyArray<readonly [number, string, string]>): string[] => {
+    const made: string[] = [];
+    git("checkout", "-q", "integration");
+    git("merge", "-q", "--ff-only", main);
+    for (const [i, file, body] of cards) {
+      git("checkout", "-q", "-b", `card-${i}`);
+      writeFileSync(join(repo, file), body);
+      git("add", ".");
+      git("commit", "-q", "-m", `card ${i}`);
+      git("checkout", "-q", "integration");
+      git("merge", "-q", "--no-ff", `card-${i}`, "-m", `Merge aftermath/card-${i}: Card ${i}`);
+      made.push(git("rev-parse", "HEAD"));
+    }
+    git("checkout", "-q", main);
+    git("merge", "-q", "--ff-only", "integration");
+    return made;
+  };
+
+  // No test run is queued: the batch runs at once, once, at main's head; it is red and bisected.
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "done"]);
+  const [batch] = runs();
+  expect(batch!.trigger).toBe("schedule");
+  const after = suiteRuns().slice(1);
+  expect(after[0]).toMatchObject({ head: m3, nightly: "1", red: true });
+  // Probes at merge commits, never the whole suite: the newest merge first (the failure must show
+  // up in a probe there, else no merge is blamed), then oldest first: M1 green, M2 red.
+  const instructions = JSON.stringify({ specs: ["e2e/badges.spec.ts"], repeatEach: 1 });
+  expect(after.slice(1)).toEqual([
+    { head: m3, nightly: null, base: m2, instructions, red: true },
+    { head: m1, nightly: null, base: shaA, instructions, red: false },
+    { head: m2, nightly: null, base: m1, instructions, red: true },
+  ]);
+  const card = query<{ id: string; title: string; description: string }>(
+    dataDir,
+    "SELECT id, title, description FROM cards WHERE id = ?",
+    batch!.card_id as string,
+  )[0];
+  expect(card?.title).toBe("main is red: e2e/badges.spec.ts");
+  expect(card?.description).toContain(`Bisected: the merge that broke main is ${m2.slice(0, 10)} Merge aftermath/card-2: Card 2. Nothing was reverted.`);
+  // Nothing reverted: main is still at M3.
+  expect(git("rev-parse", "HEAD")).toBe(m3);
+  // The owner sees the red batch on the task's row.
+  await expect(row.getByTestId("scheduled-row-status")).toHaveText("Failed", { timeout: UI_MS });
+  await screenshot(page, t, "bisected");
+
+  // Review 2026-12-14: main stays red (badges) and card 5 breaks usage. The second batch bisects
+  // only the new failing spec, over the merges after the first red batch: card 5 is named, not
+  // card 2 again.
+  const [m4, m5] = mergeCards([
+    [4, "src/c4.ts", "export const four = 4;\n"],
+    [5, "src/usage.ts", "export const usage = 'broken';\n"],
+  ]) as [string, string];
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "failed", "done"]);
+  const second = suiteRuns().slice(after.length + 1);
+  expect(second[0]).toMatchObject({ head: m5, nightly: "1", red: true });
+  const usageOnly = JSON.stringify({ specs: ["e2e/usage.spec.ts"], repeatEach: 1 });
+  expect(second.slice(1)).toEqual([
+    { head: m5, nightly: null, base: m4, instructions: usageOnly, red: true },
+    { head: m4, nightly: null, base: m3, instructions: usageOnly, red: true },
+  ]);
+  const redCard = () =>
+    query<{ id: string; description: string }>(dataDir, "SELECT id, description FROM cards WHERE id = ?", runs()[0]!.card_id as string)[0];
+  expect(redCard()?.description).toContain(`Bisected: the merge that broke main is ${m5.slice(0, 10)} Merge aftermath/card-5: Card 5. Nothing was reverted.`);
+  expect(redCard()?.description).not.toContain(`Bisected: the merge that broke main is ${m2.slice(0, 10)}`);
+
+  // Review 2026-12-14: a commit pushed straight to main (no merge) breaks the CLI, then card 6
+  // merges. Only merges are listed, but before card 6 is named its first parent (that commit) is
+  // probed: red there, so no merge is blamed.
+  writeFileSync(join(repo, "src/cli.ts"), "export const cli = 'broken';\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "harness fix straight on main");
+  const direct = git("rev-parse", "HEAD");
+  const [m6] = mergeCards([[6, "src/c6.ts", "export const six = 6;\n"]]) as [string];
+  await expect.poll(() => runs().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "failed", "failed", "done"]);
+  const third = suiteRuns().slice(after.length + second.length + 1);
+  const cliOnly = JSON.stringify({ specs: ["e2e/cli.spec.ts"], repeatEach: 1 });
+  expect(third.slice(1)).toEqual([
+    { head: m6, nightly: null, base: direct, instructions: cliOnly, red: true },
+    { head: direct, nightly: null, base: m5, instructions: cliOnly, red: true },
+  ]);
+  expect(redCard()?.description).toContain(
+    `Bisection: the merge that broke main is not known (main was already red at ${direct.slice(0, 10)}, before the merge ${m6.slice(0, 10)}: a commit that is not a merge broke it).`,
+  );
+  // Card 6's branch merged, but no "bisected to this card" line was added anywhere for it.
+  expect(redCard()?.description).not.toContain(`Bisected: the merge that broke main is ${m6.slice(0, 10)}`);
+  await screenshot(page, t, "direct-commit");
+
+  // With the nightly task (and the suite outside the sandbox), Board › Tests says the whole suite
+  // runs per batch. Checked last: the board takes the dock the Scheduled panel's rows were in.
+  await expect(await testSettingsLine()).toHaveText(MAIN_BATCH_ON_TEXT, { timeout: UI_MS });
+  await closeTestSettings();
 });

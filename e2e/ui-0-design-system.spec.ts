@@ -10,28 +10,33 @@
 //  - ds-keyboard-context-menu: Shift+F10 and the Menu key open the ContextMenu at its trigger; the
 //    keyboard open starts on the first item; the arrows and Enter run an item; Escape closes it and
 //    gives focus back to the trigger.
+//  - shared-reset-leaves-the-app-dirty / shared-reset-next-test-starts-clean (E2E speed 2, in order
+//    on one worker): the first leaves the gallery, its context menu, a toggled switch, another theme
+//    and reduced motion behind; the second gets the same app process back at its launch state, and
+//    the gallery reopens at its defaults.
 //
-// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
-import { expect, test, type Page } from "@playwright/test";
+// Safety: scratch homes only, hidden windows, no agent turn.
+//
+// One app per worker (helpers/shared-app.ts): every test here only reads the diagnostics gallery.
+// The gallery's switches, segments and menu keep their state in the page (React state, gone when
+// the gallery closes), themes go on the root without being stored, and nothing is written to the
+// data dir; the shared fixture's reset closes the gallery and puts the launch theme back.
+import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_PRIMITIVES, DS_THEMES, DS_TONES, openGallery } from "./helpers/design-system";
-import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+import { p10 } from "./helpers/phase10";
+import { expect, teardownRecords, test, type SharedApp } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
-const tr = newTracker();
 
-// oxlint-disable-next-line no-empty-pattern
-test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+test.afterEach(async ({ shared }, info) => {
+  if (info.status !== "passed") await screenshot(shared.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
 
-const launchGallery = async (): Promise<Page> => {
-  const { page } = await launchTracked(tr, homeOf(tr));
-  await openGallery(page);
-  return page;
+const launchGallery = async (shared: SharedApp): Promise<Page> => {
+  await openGallery(shared.page);
+  return shared.page;
 };
 
 /** A badge's text and background as RGB, through a canvas (resolves `color-mix`). */
@@ -66,8 +71,8 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-test("ds-primitives-every-theme", async () => {
-  const page = await launchGallery();
+test("ds-primitives-every-theme", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const gallery = page.getByTestId("design-gallery");
   const perTheme: Record<string, number> = {};
   for (const theme of DS_THEMES) {
@@ -102,8 +107,8 @@ const iconBoxes = (page: Page, svgSelector: string) =>
     });
   }, svgSelector);
 
-test("ds-icons-sizes-and-weights", async () => {
-  const page = await launchGallery();
+test("ds-icons-sizes-and-weights", async ({ shared }) => {
+  const page = await launchGallery(shared);
   // The gallery's size row: the same glyph at sm, md and lg.
   const SIZE_ROW = '[data-testid="design-gallery"] svg[data-slot="icon"][data-icon="folderOpen"]';
   await expect(page.locator(SIZE_ROW)).toHaveCount(3);
@@ -142,8 +147,8 @@ test("ds-icons-sizes-and-weights", async () => {
   await closeGallery(page);
 });
 
-test("ds-keyboard-switch", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-switch", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const sw = page.getByTestId("ds-switch");
   await expect(sw).toHaveAttribute("role", "switch");
   await expect(sw).toHaveAttribute("aria-checked", "true");
@@ -157,8 +162,8 @@ test("ds-keyboard-switch", async () => {
   evidence("ds-keyboard-switch", { toggled: true });
 });
 
-test("ds-keyboard-segmented", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-segmented", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const group = page.getByTestId("ds-segmented");
   const value = page.getByTestId("ds-segmented-value");
   await group.getByRole("radio", { name: "Board" }).focus();
@@ -180,8 +185,8 @@ test("ds-keyboard-segmented", async () => {
   evidence("ds-keyboard-segmented", { looped: true });
 });
 
-test("ds-keyboard-context-menu", async () => {
-  const page = await launchGallery();
+test("ds-keyboard-context-menu", async ({ shared }) => {
+  const page = await launchGallery(shared);
   const trigger = page.getByTestId("ds-context-trigger");
   const menu = page.getByTestId("ds-context-menu");
   const last = page.getByTestId("ds-context-last");
@@ -215,4 +220,60 @@ test("ds-keyboard-context-menu", async () => {
   await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   evidence("ds-keyboard-context-menu", { shiftF10: true, menuKey: true, rightClick: true });
+});
+
+// The shared app's reset (helpers/shared-app.ts), two tests in order on one worker: the first leaves
+// everything it can open or change behind, the second must find the same app (same process) back
+// at its launch state, and the gallery's own state back at its defaults.
+test.describe("shared-app-reset", () => {
+  test.describe.configure({ mode: "serial" });
+  let dirtyPid: number | undefined;
+  let dirtyWorker: number | undefined;
+
+  test("shared-reset-leaves-the-app-dirty", async ({ shared }, info) => {
+    const page = await launchGallery(shared);
+    dirtyPid = shared.app.process().pid;
+    dirtyWorker = info.workerIndex;
+    const sw = page.getByTestId("ds-switch");
+    await sw.focus();
+    await page.keyboard.press("Space");
+    await expect(sw).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("ds-segmented").getByRole("radio", { name: "Board" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("ds-segmented-value")).toHaveText("list");
+    const other = DS_THEMES.find((t) => t.id !== shared.start.theme && t.scheme !== shared.start.scheme) ?? DS_THEMES.find((t) => t.id !== shared.start.theme)!;
+    await applyTheme(page, other);
+    await page.emulateMedia({ reducedMotion: shared.start.reduceMotion ? "no-preference" : "reduce" });
+    // The context menu stays open over the open gallery.
+    await page.getByTestId("ds-context-trigger").focus();
+    await page.keyboard.press("Shift+F10");
+    await expect(page.getByTestId("ds-context-menu")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", other.id);
+    evidence("shared-reset-leaves-the-app-dirty", { theme: other.id, menuOpen: true, galleryOpen: true });
+  });
+
+  test("shared-reset-next-test-starts-clean", async ({ shared }, info) => {
+    const { page, start } = shared;
+    expect(info.workerIndex, "the pair runs on one worker").toBe(dirtyWorker);
+    expect(shared.app.process().pid, "the same app, not a new launch").toBe(dirtyPid);
+    // Every shared app closed so far in this run (workers that ended before this one) left no
+    // process: test-results/shared-app-teardowns.jsonl. This worker's own close is checked by its
+    // teardown, which fails the run when anything is left.
+    for (const t of teardownRecords()) expect(t.left, `worker ${t.workerIndex}: no process left after its shared app closed`).toEqual([]);
+    // Nothing the test before left is here: no gallery, menu or dialog, the launch theme, scheme,
+    // motion and route.
+    await expect(page.getByTestId("design-gallery")).toHaveCount(0);
+    await expect(page.getByTestId("ds-context-menu")).toHaveCount(0);
+    if (start.theme === undefined) await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.+/);
+    else await expect(page.locator("html")).toHaveAttribute("data-theme", start.theme);
+    expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(start.reduceMotion);
+    expect(page.url()).toBe(start.url);
+    // The gallery opens again with its defaults: its state went with it.
+    await launchGallery(shared);
+    await expect(page.getByTestId("ds-switch")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("ds-segmented-value")).toHaveText("board");
+    await expect(page.getByTestId("ds-context-last")).toHaveText("Last action: none");
+    evidence("shared-reset-next-test-starts-clean", { samePid: true, sameWorker: true, earlierTeardowns: teardownRecords().length });
+    await closeGallery(page);
+  });
 });

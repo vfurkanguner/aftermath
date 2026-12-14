@@ -1,4 +1,4 @@
-import { type AuthAttemptState, type AuthMethod, type AuthPurpose, type AuthState, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
+import { type AccountProvider, type AuthAttemptState, type AuthMethod, type AuthPurpose, type AuthState, type PasskeyInfo, type SignInOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
@@ -20,8 +20,8 @@ import { selectSettingsTab } from "./settings-store";
  * sign-in credential is ever typed here: they live only as the Worker's secrets.
  */
 
-const TITLE = "Your Aftermath account";
-const DESCRIPTION = "Who owns this Mac: sign-in, passkeys and the devices that connect to it.";
+const TITLE = "Sign-in";
+const DESCRIPTION = "Your Aftermath account links your Macs and devices";
 const COPY_DEVICES = "Devices";
 const COPY_DEVICES_HINT = "Phones and Macs paired with this Mac, and who can reach it.";
 const COPY_OPEN_DEVICES = "Manage devices";
@@ -91,9 +91,15 @@ export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["stat
  * start (copy to show), or `null` once the browser has it; the attempt then runs on the server
  * (`AuthAttempt`), and a page that would not open cancels it.
  */
-export async function startAuth(method: AuthMethod, purpose: AuthPurpose): Promise<string | null> {
+export async function startAuth(
+  method: AuthMethod,
+  purpose: AuthPurpose,
+  hint?: { readonly provider: AccountProvider; readonly email?: string },
+): Promise<string | null> {
   const shell = window.aftermathShell;
-  const r = await call((c) => c.AuthStart({ method, purpose }));
+  const r = await call((c) =>
+    c.AuthStart({ method, purpose, ...(hint === undefined ? {} : { provider: hint.provider, ...(hint.email === undefined ? {} : { email: hint.email }) }) }),
+  );
   if (!r.ok || shell?.openAuthUrl === undefined) {
     const reason = r.ok ? undefined : (r.error as { reason?: unknown }).reason;
     return (typeof reason === "string" ? START_FAILURE_COPY[reason] : undefined) ?? COPY_START_FAILED;
@@ -236,27 +242,25 @@ function AccountRows() {
           </StatusBadge>
         }
       />
-      <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
-        {message === null ? null : <span className="mr-auto text-ui-sm text-text-muted">{message}</span>}
-        {pending ? (
-          <Button data-testid="sign-in-cancel" variant="secondary" size="sm" onClick={cancel}>
-            {COPY_CANCEL}
-          </Button>
-        ) : state.signedIn ? (
-          <>
-            {canLinkAccount ? (
+      {/* UI v2: Sign out is a row of its own, last; this line only holds what is under way. */}
+      {message === null && !pending && !(state.signedIn ? canLinkAccount : true) ? null : (
+        <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
+          {message === null ? null : <span className="mr-auto text-ui-sm text-text-muted">{message}</span>}
+          {pending ? (
+            <Button data-testid="sign-in-cancel" variant="secondary" size="sm" onClick={cancel}>
+              {COPY_CANCEL}
+            </Button>
+          ) : state.signedIn ? (
+            canLinkAccount ? (
               <Button data-testid="link-account" variant="secondary" size="sm" disabled={busy} onClick={linkAccount}>
                 {COPY_LINK_ACCOUNT}
               </Button>
-            ) : null}
-            <Button data-testid="sign-out" variant="danger" size="sm" onClick={signOut}>
-              {COPY_SIGN_OUT}
-            </Button>
-          </>
-        ) : (
-          signInButtons
-        )}
-      </div>
+            ) : null
+          ) : (
+            signInButtons
+          )}
+        </div>
+      )}
       {state.signedIn && options.account && options.accountLinked ? (
         <RowNote data-testid="account-connection" data-connected={options.accountConnected ? "true" : "false"}>
           {options.accountConnected ? COPY_CONNECTED : COPY_NOT_CONNECTED}
@@ -265,6 +269,16 @@ function AccountRows() {
       {state.signedIn ? (
         // A pending attempt (Connect, Add a passkey) owns the flow: nothing starts another.
         <PasskeyList passkeys={passkeys} busy={busy || pending} onAdd={addPasskey} onDelete={deletePasskey} deleteFailed={deleteFailed} />
+      ) : null}
+      {state.signedIn && !pending ? (
+        <SettingRow
+          label={COPY_SIGN_OUT}
+          aside={
+            <Button data-testid="sign-out" variant="secondary" size="sm" onClick={signOut}>
+              {COPY_SIGN_OUT}
+            </Button>
+          }
+        />
       ) : null}
     </>
   );
@@ -288,7 +302,7 @@ function PasskeyList({
     <>
       <SettingRow
         label={COPY_PASSKEYS}
-        hint={passkeys.length === 0 ? COPY_NO_PASSKEYS : undefined}
+        hint={passkeys.length === 0 ? COPY_NO_PASSKEYS : passkeys.length === 1 ? "1 passkey" : `${passkeys.length} passkeys`}
         aside={
           <Button data-testid="add-passkey" variant="secondary" size="sm" disabled={busy} onClick={onAdd}>
             {COPY_ADD_PASSKEY}

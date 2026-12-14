@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_CLOUD_BOARDS_PATH,
   ACCOUNT_CLOUD_HOSTS_PATH,
   ACCOUNT_CLOUD_LIMITS_PATH,
   ACCOUNT_CLOUD_USAGE_PATH,
@@ -9,6 +10,7 @@ import {
   CLOUD_HOST_STATES,
   type CloudHostState,
   type CloudLimitReached,
+  type SharedBoard,
 } from "@aftermath/contracts";
 import type { AccountTokenStore } from "./account-token.js";
 
@@ -45,9 +47,26 @@ export interface CloudHostRow {
   readonly state: CloudHostState;
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
+  /** Cloud 4d: the team that owns it (null: a personal host, or an older control plane). */
+  readonly teamId?: string | null;
 }
 
+/** One board of the Worker's `GET /cloud/boards` answer (its team is the organization), or none. */
+export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
+  const r = x as Record<string, unknown> | null;
+  if (r === null || typeof r !== "object") return [];
+  if (typeof r.boardId !== "string" || typeof r.teamId !== "string" || typeof r.teamName !== "string" || typeof r.name !== "string") return [];
+  const members = Array.isArray(r.members) ? r.members.filter((m): m is string => typeof m === "string" && m !== "") : [];
+  const people = typeof r.people === "number" && Number.isInteger(r.people) && r.people >= 0 ? r.people : members.length;
+  return [{ boardId: r.boardId, orgId: r.teamId, orgName: r.teamName, boardName: r.name, remote, people, members }];
+};
+
 const PERIODS = ["daily", "weekly", "monthly"] as const;
+
+const teamOf = (owner: unknown): string | null => {
+  const o = owner as Record<string, unknown> | null;
+  return o !== null && typeof o === "object" && o.kind === "team" && typeof o.id === "string" ? o.id : null;
+};
 
 /** One host of the control plane's answer, or undefined when it is not one. */
 export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
@@ -58,6 +77,7 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   return {
     hostId: r.hostId,
     name: typeof r.name === "string" ? r.name : r.hostId,
+    teamId: teamOf(r.owner),
     state: r.state as CloudHostState,
     detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
     limitsReached: limits.flatMap((l): CloudLimitReached[] => {
@@ -97,6 +117,11 @@ export interface AccountClient {
    * Reads the control plane only: it never reaches (or wakes) a host.
    */
   readonly listCloudHosts: () => Promise<readonly CloudHostRow[] | undefined>;
+  /**
+   * Shared boards (UI v2, Goal 5): the boards the account's organizations share for `remote` (a
+   * `remoteKey`); undefined when they could not be read (not signed in, refused, unreachable).
+   */
+  readonly sharedBoards: (remote: string) => Promise<readonly SharedBoard[] | undefined>;
   /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
   readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
   /**
@@ -108,6 +133,11 @@ export interface AccountClient {
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
   readonly cloudUsage: () => Promise<unknown>;
+  /**
+   * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
+   * (checked by the caller), null when the team set none, undefined when it could not be read.
+   */
+  readonly teamPolicyToken: (teamId: string) => Promise<string | null | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
@@ -123,6 +153,15 @@ const ACCESS_MARGIN_MS = 60_000;
 const DEFAULT_ACCESS_TTL_S = 3600;
 const MS_PER_SECOND = 1000;
 const HTTP_UNAUTHORIZED = 401;
+
+const HTTP_BAD_REQUEST = 400;
+
+/**
+ * Only the token endpoint's OAuth refusal (RFC 6749 §5.2) ends the connection: anything else (a
+ * 429, a 408, a proxy's or captive portal's page) leaves the refresh token stored for a retry.
+ */
+export const refusedToken = (status: number, error: unknown): boolean =>
+  (status === HTTP_BAD_REQUEST || status === HTTP_UNAUTHORIZED) && (error === "invalid_grant" || error === "invalid_client");
 
 interface Discovered {
   readonly token: string;
@@ -177,8 +216,13 @@ export const makeAccountClient = (opts: {
       opts.log("[account] the auth Worker did not answer (refresh)");
       return undefined;
     }
-    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; error?: unknown } | null;
     if (!response.ok || typeof body?.access_token !== "string" || typeof body.refresh_token !== "string") {
+      if (!refusedToken(response.status, body?.error)) {
+        // A rate limit, a proxy or captive portal, a garbled answer: the token may still be good.
+        opts.log(`[account] the auth Worker did not answer the refresh properly (${response.status}); trying again later`);
+        return undefined;
+      }
       // Revoked, expired or reused: this Mac is no longer connected to the account.
       opts.log(`[account] the auth Worker refused the refresh token (${response.status}); disconnected`);
       if (opts.tokens.get() === refreshToken) opts.tokens.set(null);
@@ -258,6 +302,14 @@ export const makeAccountClient = (opts: {
       if (!Array.isArray(body?.hosts)) return undefined;
       return body.hosts.flatMap((h) => cloudHostOf(h) ?? []);
     },
+    sharedBoards: async (remote) => {
+      const url = `${opts.authUrl}${ACCOUNT_CLOUD_BOARDS_PATH}?remote=${encodeURIComponent(remote)}`;
+      const response = await withAccess((token) => call(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { boards?: unknown } | null;
+      if (!Array.isArray(body?.boards)) return undefined;
+      return body.boards.flatMap((b) => sharedBoardOf(b, remote));
+    },
     wakeCloudHost: async (hostId) => {
       const response = await withAccess((token) =>
         call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}/wake`, { method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
@@ -290,6 +342,14 @@ export const makeAccountClient = (opts: {
       const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
       const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
       return { ok: false as const, status: response?.status ?? 0, message };
+    },
+    teamPolicyToken: async (teamId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}/cloud/teams/${encodeURIComponent(teamId)}/policy`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : body?.token === null ? null : undefined;
     },
     cloudUsage: async () => {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));

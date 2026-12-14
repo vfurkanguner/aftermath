@@ -27,6 +27,17 @@ export const problemReportsMigration = Effect.gen(function* () {
   for (const statement of PROBLEM_REPORTS_DDL) yield* sql.unsafe(statement);
 });
 
+/**
+ * Migration `0072_problem_report_stale`: `problem_reports.stale` (1: sent by an app built before
+ * the last Done harness card of its kind; kept for Metrics, never counted toward reopening it).
+ * Idempotent.
+ */
+export const problemReportStaleMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('problem_reports')`;
+  if (!columns.some((c) => c.name === "stale")) yield* sql`ALTER TABLE problem_reports ADD COLUMN stale INTEGER NOT NULL DEFAULT 0`;
+});
+
 interface Row {
   readonly id: string;
   readonly card_id: string;
@@ -53,11 +64,13 @@ export const insert = (p: {
   readonly kind: ProblemKind;
   readonly message: string;
   readonly at: string;
+  /** Sent by an app built before the last fix of its kind (`builtBeforeLastFix`). */
+  readonly stale?: boolean;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO problem_reports (id, project_id, card_id, card_title, kind, message, created_at)
-      VALUES (${p.id}, ${p.projectId}, ${p.cardId}, ${p.cardTitle}, ${p.kind}, ${p.message}, ${p.at})`;
+    yield* sql`INSERT INTO problem_reports (id, project_id, card_id, card_title, kind, message, created_at, stale)
+      VALUES (${p.id}, ${p.projectId}, ${p.cardId}, ${p.cardTitle}, ${p.kind}, ${p.message}, ${p.at}, ${p.stale === true ? 1 : 0})`;
   }).pipe(Effect.orDie);
 
 /** The project's reports since `since` (ISO; null: all), newest first, at most `limit`. */
@@ -73,12 +86,12 @@ export const list = (projectId: string, since: string | null, limit: number) =>
     return rows.map(toReport);
   }).pipe(Effect.orDie);
 
-/** The project's reports of `kind` since `since` (ISO), oldest first. */
+/** The project's reports of `kind` since `since` (ISO), oldest first; none from a stale build. */
 export const listKindSince = (projectId: string, kind: ProblemKind, since: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<Row>`SELECT * FROM problem_reports
-      WHERE project_id = ${projectId} AND kind = ${kind} AND created_at > ${since}
+      WHERE project_id = ${projectId} AND kind = ${kind} AND created_at > ${since} AND stale = 0
       ORDER BY created_at ASC, id ASC`;
     return rows.map(toReport);
   }).pipe(Effect.orDie);

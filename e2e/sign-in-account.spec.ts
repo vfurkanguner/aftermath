@@ -18,7 +18,7 @@
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, KEYCHAIN_DIR, launchInstance, openStandIn, p14, scanForSecrets, STAND_IN_KEY_FILE, UI_MS } from "./helpers/phase14";
@@ -28,7 +28,8 @@ import { rawRpc } from "./helpers/observe";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
-test.describe.configure({ mode: "serial" });
+// Parallel: each test launches its own instance, issuer and browser; the afterEach disposes them.
+test.describe.configure({ mode: "parallel" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 /** `apps/desktop/src/keychain.ts`: the sealed account token. */
@@ -75,6 +76,13 @@ test.afterAll(() => writeReport());
 
 const testEnv = () => ({ AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` });
 
+/**
+ * Password fields that would be sign-in credentials (Google client, Apple key, email sender). An
+ * agent account's own API key (Settings › Accounts, Codex: `account-api-key-input-<id>`) is that
+ * agent's login, not Aftermath's sign-in, and is allowed.
+ */
+const SIGN_IN_SECRET_INPUTS = (panel: Locator): Locator => panel.locator('input[type="password"]:not([data-testid^="account-api-key-input-"])');
+
 test("sign-in-account-no-credential-fields: Settings has no credential field; without a Worker no account button, passkeys stay", async () => {
   const a = await launchInstance("A", { env: testEnv() });
   live.push(a);
@@ -84,7 +92,7 @@ test("sign-in-account-no-credential-fields: Settings has no credential field; wi
   await expect(section.getByTestId("sign-in-passkey")).toBeVisible({ timeout: UI_MS });
   await expect(section.getByTestId("sign-in-aftermath")).toHaveCount(0);
   for (const id of CREDENTIAL_TESTIDS) await expect(panel.getByTestId(id), id).toHaveCount(0);
-  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  await expect(SIGN_IN_SECRET_INPUTS(panel)).toHaveCount(0);
   await expect(panel.locator("textarea")).toHaveCount(0);
   await screenshot(a.page, "sign-in-account-no-credential-fields");
   evidence("sign-in-account-no-credential-fields", { checked: CREDENTIAL_TESTIDS, accountButton: false });
@@ -99,7 +107,7 @@ test("sign-in-account-round-trip: sign in through the Worker, the row is written
   // Settings: still no credential field, now with the account button.
   const panel = await openSettings(a.page, "accounts");
   for (const id of CREDENTIAL_TESTIDS) await expect(panel.getByTestId(id), id).toHaveCount(0);
-  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  await expect(SIGN_IN_SECRET_INPUTS(panel)).toHaveCount(0);
   await a.page.keyboard.press("Escape");
 
   await signInAccount({ issuer, browser }, a, "owner");

@@ -9,7 +9,23 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0069_agent_credential: `agent_credential`;
+ * - 0079_agent_credential: `agent_credential`;
+ * - 0078_antigravity_default: nothing (its `antigravity-default` account row and setting are
+ *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
+ * - 0077_guest_links: `guest_messages`, then `guest_links` (their indexes go with them);
+ * - 0076_card_account_attribution: nothing (its re-run adds `cards.created_by_account_id` and
+ *   `cards.created_by_account_name` only where they are missing);
+ * - 0075_account_api_keys: `account_api_keys`;
+ * - 0074_codex_default: nothing (its `codex-default` account row and setting are inserted with
+ *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);
+ * - 0073_grant_permissions: `remote_grants.permissions`, `remote_accounts.team_member` (they go
+ *   with those remote tables, below; its re-run adds a column only where it is missing);
+ * - 0072_problem_report_stale: `problem_reports.stale` (it goes with 0064's table, below, when
+ *   that is dropped too);
+ * - 0071_card_source: the index `cards_source_key`, then `cards.source`, `cards.source_key`,
+ *   `cards.source_url`;
+ * - 0070_test_quarantine: `test_quarantine`;
+ * - 0069_main_test_results: `main_test_results`;
  * - 0068_card_comments: `card_comments` (its index goes with it);
  * - 0067_project_environments: `project_environments`;
  * - 0066_machines: `paired_hosts.machine_kind`, `paired_hosts.last_seen_at` (they go with that
@@ -89,8 +105,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0069_agent_credential`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 69;
+/** The newest migration this helper undoes (`0079_agent_credential`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 79;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -113,12 +129,48 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0069: the table (Settings › Agent account).
+  // 0079: the table (Settings › Agent account).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_credential'").get() !== undefined) {
     db.exec('DROP TABLE "agent_credential"');
     dropped.push("agent_credential");
   }
-  // 0068: the table (card comments; its index goes with it).
+  // 0078: nothing (its account row and setting are inserted only where missing on its re-run).
+  // 0077: its two tables (the messages first: they reference the links).
+  for (const table of ["guest_messages", "guest_links"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE ${table}`);
+      dropped.push(table);
+    }
+  }
+  // 0076: nothing (its re-run adds its two `cards` columns only where they are missing).
+  // 0075: its table.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
+    db.exec("DROP TABLE account_api_keys");
+    dropped.push("account_api_keys");
+  }
+  // 0074: nothing (idempotent inserts).
+  // 0073: nothing of its own (two columns of remote tables; they go with those tables below).
+  // 0072: a column of `problem_reports`.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'problem_reports'").get() !== undefined && hasColumn(db, "problem_reports", "stale")) {
+    db.exec('ALTER TABLE problem_reports DROP COLUMN "stale"');
+    dropped.push("problem_reports.stale");
+  }
+  // 0071: the index, then three columns of `cards`.
+  db.exec("DROP INDEX IF EXISTS cards_source_key");
+  for (const column of ["source", "source_key", "source_url"]) {
+    if (hasColumn(db, "cards", column)) {
+      db.exec(`ALTER TABLE cards DROP COLUMN "${column}"`);
+      dropped.push(`cards.${column}`);
+    }
+  }
+  // 0070, 0069: their tables (the board's test quarantine and main's test baseline).
+  for (const table of ["test_quarantine", "main_test_results"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE "${table}"`);
+      dropped.push(table);
+    }
+  }
+  // 0068: the table (comments on cards; its index goes with it).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_comments'").get() !== undefined) {
     db.exec('DROP TABLE "card_comments"');
     dropped.push("card_comments");

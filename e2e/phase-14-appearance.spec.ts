@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
@@ -15,6 +15,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
  *    looks (it used to differ from its hover only), and the first send makes a worktree chat.
  *  - composer-account-picker-add: the account picker is labelled and its "Add another account…" row
  *    opens Settings without changing the chosen account.
+ *  - composer-unified-controls-row (UI v2): the controls sit under the box; the project chip moves
+ *    a draft to another project keeping its text; the agent and model pill's nested menu.
  *  - composer-model-versions: the model picker lists the pinned versions and the aliases, and a
  *    pinned version reaches the stored thread.
  */
@@ -352,18 +354,74 @@ test("composer-account-picker-add", async () => {
   evidence(t, { defaultAccount: defaultName, chosen, addOpensSettings: true });
 });
 
+test("composer-unified-controls-row", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-unified-controls-row";
+  const { launched, page } = await withDraft();
+  const second = makeGitRepo();
+  dirs.push(dirname(second));
+  // The untouched draft moves to the second project.
+  await addProject(launched, second);
+  const panel = page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
+  await expect(panel).toHaveAttribute("data-project-id", /.+/, { timeout: UI_MS });
+  const before = (await panel.getAttribute("data-project-id"))!;
+  // The controls sit under the message box, not inside it.
+  const controls = panel.getByTestId("composer-controls");
+  const frame = panel.locator(".am-composer-frame");
+  const frameBox = (await frame.boundingBox())!;
+  const rowBox = (await controls.boundingBox())!;
+  expect(rowBox.y, "the controls row is below the box").toBeGreaterThanOrEqual(frameBox.y + frameBox.height - 1);
+  const project = controls.getByTestId("composer-project");
+  await expect(project).toContainText(basename(second));
+  await panel.getByTestId("composer-input").fill("kept across projects");
+  // The project chip moves the draft to another project, keeping what was typed.
+  await project.click();
+  const options = page.getByTestId("composer-project-option");
+  await expect(options).toHaveCount(2, { timeout: UI_MS });
+  await screenshot(page, t, "project-menu");
+  await options.filter({ hasNotText: basename(second) }).click();
+  await expect(panel).not.toHaveAttribute("data-project-id", before, { timeout: UI_MS });
+  await expect(panel.getByTestId("composer-input")).toHaveValue("kept across projects");
+  // The agent and model pill: the agents, the current agent's models beside them.
+  await controls.getByTestId("agent-picker").click();
+  await expect(page.getByTestId("agent-option")).not.toHaveCount(0, { timeout: UI_MS });
+  const modelMenu = page.getByTestId("model-menu");
+  await expect(modelMenu).toBeVisible();
+  await expect(modelMenu).toHaveAttribute("aria-label", "Claude models");
+  // The current model is the checked one, and the models stay open as the pointer moves into them.
+  await expect(modelMenu.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute("aria-checked", "true");
+  await modelMenu.getByRole("menuitemradio", { name: "Haiku 5.5", exact: true }).hover();
+  await expect(modelMenu).toBeVisible();
+  await expect(page.getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length);
+  await screenshot(page, t, "agent-model-menu");
+  await page.getByRole("menuitemradio", { name: "Sonnet 5.5", exact: true }).click();
+  await expect(controls.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
+  // Sent, the chat's project and model are fixed: no project chip, no Worktree, the pill reads as text.
+  await panel.getByTestId("composer-send").click();
+  const thread = page.locator('[data-testid="chat-panel"][data-thread-id]').first();
+  await expect(thread.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
+  const threadControls = thread.getByTestId("composer-controls");
+  await expect(threadControls.getByTestId("composer-project")).toHaveCount(0);
+  await expect(threadControls.getByTestId("composer-worktree-toggle")).toHaveCount(0);
+  await expect(threadControls.getByTestId("agent-picker")).toHaveAttribute("data-fixed", "true");
+  await expect(threadControls.getByTestId("model-picker")).toContainText("Sonnet 5.5");
+  await screenshot(page, t, "thread");
+  evidence(t, { projectMoved: true, model: "Sonnet 5.5" });
+});
+
 test("composer-model-versions", async () => {
   test.setTimeout(120_000);
   const t = "composer-model-versions";
   const { launched, page, draft } = await withDraft();
   const picker = draft.getByTestId("model-picker");
   await expect(picker).toHaveText("Default");
+  // The agent and model pill opens on its agents, the current agent's models beside them.
   await picker.click();
-  const options = page.getByRole("option");
+  const options = page.getByTestId("model-menu").getByRole("menuitemradio");
   await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
   await screenshot(page, t, "open");
-  await page.getByRole("option", { name: "Opus 5.5", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Opus 5.5", exact: true }).click();
   await expect(picker).toHaveText("Opus 5.5");
   await send(page, "echo versions");
   await expect(page.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });

@@ -62,7 +62,7 @@ const setup = async () => {
   }
   const ids: string[] = [];
   for (const repo of repos) {
-    const id = await launched.page.getByTestId("project-row").filter({ hasText: basename(repo) }).getAttribute("data-project-id");
+    const id = await launched.page.locator(`[data-testid="rail-project"][data-project-name="${basename(repo)}"]`).getAttribute("data-project-id");
     ids.push(id as string);
   }
   return {
@@ -73,12 +73,14 @@ const setup = async () => {
   };
 };
 
-/** Creates a task through the panel's New task, which asks for the project. */
+/** Creates a task through the panel's New task; the form asks for the project ("In", UI v2). */
 const newTask = async (page: Page, projectId: string, title: string, manual = false) => {
   await page.getByTestId("scheduled-new").first().click();
-  await page.locator(`[data-testid="scheduled-new-project"][data-project-id="${projectId}"]`).click();
   const dialog = page.getByTestId("scheduled-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("scheduled-project").click();
+  await page.locator(`[data-testid="scheduled-project-item"][data-project-id="${projectId}"]`).click();
+  await expect(page.getByTestId("scheduled-project-item")).toHaveCount(0);
   await dialog.getByTestId("scheduled-title").fill(title);
   await dialog.getByTestId("scheduled-prompt").fill(`echo ${title}`);
   if (manual) await dialog.getByTestId("scheduled-trigger").locator('[data-value="manual"]').click();
@@ -94,13 +96,14 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Scheduled is one entry in the rail (Sidebar rail v2), From terminal one in the panel, Usage the
-  // 5-hour bar in the panel's footer (UI v2); nothing per project.
+  // Scheduled and From terminal are one entry each in the rail (Sidebar rail v2, Sidebar panel
+  // v2), Usage the 5-hour bar in the panel's footer (UI v2); nothing per project.
   await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
-  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(1);
+  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
-  await expect(page.getByTestId("project-group").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
+  await expect(page.getByTestId("sidebar").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(page.getByTestId("scheduled-count")).toHaveCount(0);
 
   await page.getByTestId("open-scheduled").click();

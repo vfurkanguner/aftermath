@@ -1,8 +1,8 @@
 import type { Thread } from "@aftermath/contracts";
 
 /*
- * UI v2 sidebar panel, pure: what the Board button counts, which chats the Running list holds,
- * and how the 5-hour bar reads. No React, so each rule is tested on its own.
+ * UI v2 sidebar panel, pure: what the Board button counts, how Recent is ordered (running chats
+ * on top), and how the 5-hour bar reads. No React, so each rule is tested on its own.
  */
 
 /**
@@ -20,8 +20,8 @@ export const inProgressCount = (threads: ReadonlyArray<Thread>): number => {
 export const inProgressText = (n: number): string => (n > 0 ? `${n} in progress` : "");
 
 /**
- * The Running list: every shown chat that runs or waits for the owner, across projects. Those
- * that need the owner come first (they are the ones to act on), then the most recently updated.
+ * Every shown chat that runs or waits for the owner, across projects (the All projects header's
+ * "N running"). Those that need the owner come first, then the most recently updated.
  */
 export const runningChats = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): Thread[] =>
   projects
@@ -30,6 +30,119 @@ export const runningChats = (projects: ReadonlyArray<{ readonly threads: Readonl
       const needs = Number(b.status === "awaiting-approval") - Number(a.status === "awaiting-approval");
       return needs !== 0 ? needs : b.updatedAt.localeCompare(a.updatedAt);
     });
+
+/**
+ * What a running chat is doing, for its row's second line (Sidebar.dc.html: "Explore: lane drop
+ * handler"): its newest running subagent's task, else that it waits for the owner, else "Working".
+ */
+export const chatActivity = (thread: Thread): string => {
+  if (thread.status === "awaiting-approval") return "Waiting for you";
+  const running = (thread.subagents ?? []).filter((s) => s.state === "running");
+  const latest = running[running.length - 1];
+  return latest === undefined || latest.description.trim() === "" ? "Working" : latest.description.trim();
+};
+
+/**
+ * A running row's second line: the chat's activity; in All projects its project before it
+ * ("aftermath · Explore: lane drop handler"), as the rows there mix projects.
+ */
+export const runningSubline = (thread: Thread, projectName: string | null): string =>
+  projectName === null || projectName === "" ? chatActivity(thread) : `${projectName} · ${chatActivity(thread)}`;
+
+/** The All projects header's subline: "3 projects · 4 running" (the running part only when some run). */
+export const allProjectsText = (projects: number, running: number): string =>
+  [`${projects} ${projects === 1 ? "project" : "projects"}`, running > 0 ? `${running} running` : ""].filter((s) => s !== "").join(" · ");
+
+/**
+ * Recent's chats: every shown project's, in the workspace's order (the ties' order); `recentOrder`
+ * sorts them. A single project's list is passed through as it is.
+ */
+export const recentChats = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): ReadonlyArray<Thread> =>
+  projects.length === 1 ? projects[0]!.threads : projects.flatMap(({ threads }) => threads);
+
+/** A chat that runs a turn, or waits for the owner in one: it sits at the top of Recent. */
+export const isRunning = (thread: Thread): boolean => thread.status === "running" || thread.status === "awaiting-approval";
+
+/** One Recent row, as the sort sees it. */
+export interface RecentItem {
+  readonly id: string;
+  readonly running: boolean;
+  readonly pinned: boolean;
+  /** Epoch ms of its latest activity. */
+  readonly at: number;
+}
+
+const msOf = (iso: string): number => {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+};
+
+/**
+ * A root chat and its card chats as one Recent row: running when it or a card chat under it runs
+ * (its newest running one's time), else its own time; pinned by its own pin.
+ */
+export const chatRecentItem = (root: Thread, children: ReadonlyArray<Thread>): RecentItem => {
+  const live = [root, ...children].filter(isRunning);
+  return {
+    id: root.id,
+    running: live.length > 0,
+    pinned: root.pinnedAt !== undefined,
+    at: live.length > 0 ? Math.max(...live.map((t) => msOf(t.updatedAt))) : msOf(root.updatedAt),
+  };
+};
+
+/** A scheduled task's Recent id, apart from every chat's. */
+export const scheduledRecentId = (taskId: string): string => `scheduled:${taskId}`;
+
+/**
+ * A scheduled task with a next run, as a Recent row (Sidebar.dc.html shows them there, "in 8h"):
+ * never running or pinned, placed by its last run (else its last change).
+ */
+export const scheduledRecentItem = (task: {
+  readonly id: string;
+  readonly lastRunAt: number | null;
+  readonly updatedAt: number;
+}): RecentItem => ({ id: scheduledRecentId(task.id), running: false, pinned: false, at: task.lastRunAt ?? task.updatedAt });
+
+/**
+ * Recent's order (owner 2026-12-14): running chats first, newest activity first; then pinned ones;
+ * then the rest by most recent activity. Equal times keep the input's order.
+ */
+export const recentOrder = (items: ReadonlyArray<RecentItem>): string[] => {
+  const rank = (i: RecentItem): number => (i.running ? 0 : i.pinned ? 1 : 2);
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || b.item.at - a.item.at || a.index - b.index)
+    .map(({ item }) => item.id);
+};
+
+/**
+ * The order shown while the list is held (the pointer on it, a row's menu, rename or delete open):
+ * the rows already shown keep their places, gone ones leave, and a new one goes in at its place in
+ * `next`. So no row moves under the pointer; the sort catches up once the hold ends.
+ */
+export const holdOrder = (shown: ReadonlyArray<string>, next: ReadonlyArray<string>): string[] => {
+  const present = new Set(next);
+  const out = shown.filter((id) => present.has(id));
+  const known = new Set(out);
+  next.forEach((id, i) => {
+    if (!known.has(id)) out.splice(Math.min(i, out.length), 0, id);
+  });
+  return out;
+};
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** A scheduled row's time: its next run, "in 8h" ("in 5m", "in 2d"); "now" when it is due. */
+export const shortUntil = (at: number, now: number): string => {
+  const ms = at - now;
+  if (ms < MINUTE_MS) return "now";
+  if (ms < HOUR_MS) return `in ${Math.floor(ms / MINUTE_MS)}m`;
+  if (ms < DAY_MS) return `in ${Math.floor(ms / HOUR_MS)}h`;
+  return `in ${Math.floor(ms / DAY_MS)}d`;
+};
 
 /**
  * The project header's subline (Sidebar.dc.html: `main ↑2 · uncommitted`): the branch, ↑ahead and

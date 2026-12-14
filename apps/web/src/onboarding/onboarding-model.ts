@@ -98,7 +98,7 @@ export const pickedWorkspace = (stored: OnboardingWorkspaceChoice | undefined, m
  */
 
 /** Agents Aftermath can run (and so make the default). */
-export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude"]);
+export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude", "codex"]);
 
 /**
  * `ready`: installed and logged in. `needs-login`: runnable, but no account is logged in.
@@ -184,6 +184,8 @@ export const machineGroups = <M extends { readonly kind: "this-mac" | "mac" | "c
 export interface OrgBoard {
   readonly org: string;
   readonly remote: string;
+  /** How many cards the board holds, when known. */
+  readonly cards?: number;
 }
 
 /** A row of the projects step: an added project or a repository found on disk. */
@@ -194,6 +196,8 @@ export interface ProjectRow {
   readonly added: boolean;
   /** The organization whose shared board this repository joins once added; null when none. */
   readonly board: string | null;
+  /** That board's card count, when known. */
+  readonly cards: number | null;
 }
 
 /**
@@ -207,14 +211,15 @@ export const projectRows = (
   boards: ReadonlyArray<OrgBoard>,
 ): ProjectRow[] => {
   const remoteOf = new Map(found.map((r) => [r.path, r.remote]));
-  const boardOf = (remote: string | null) => (remote === null ? null : (boards.find((b) => b.remote === remote)?.org ?? null));
+  const boardOf = (remote: string | null) => (remote === null ? undefined : boards.find((b) => b.remote === remote));
   const addedPaths = new Set(added.map((p) => p.path));
   const row = (p: { readonly name: string; readonly path: string }, remote: string | null, isAdded: boolean): ProjectRow => ({
     path: p.path,
     name: p.name,
     remote,
     added: isAdded,
-    board: boardOf(remote),
+    board: boardOf(remote)?.org ?? null,
+    cards: boardOf(remote)?.cards ?? null,
   });
   return [
     ...added.map((p) => row(p, remoteOf.get(p.path) ?? null, true)),
@@ -227,3 +232,14 @@ export const nearFolders = (paths: ReadonlyArray<string>): string[] => {
   const parents = paths.map((p) => p.replace(/\/+$/, "").replace(/\/[^/]*$/, "")).filter((p) => p !== "");
   return [...new Set(parents)];
 };
+
+/**
+ * The second line of another machine's row (design: "Signed in as kerem@acme.dev · online"): who
+ * it is signed in as (this Mac's account, when signed in; else its kind), then `online` while a
+ * route is up, else what `rest` (the Machines view's subtitle after its kind) says.
+ */
+export const otherMachineMeta = (
+  m: { readonly connected: boolean; readonly route: unknown },
+  who: string,
+  rest: string,
+): string => (m.connected && m.route !== null ? `${who} · online` : rest === "" ? who : `${who} · ${rest}`);

@@ -23,6 +23,7 @@ import { AdmitFailed, admitToHost } from "./admit.js";
 import { makeServerClaim } from "./server-claim.js";
 import { makeMachinesService } from "./machines-service.js";
 import { makeSealer } from "../auth/sealed.js";
+import { makeCloudGate } from "./cloud-gate.js";
 
 /*
  * Cloud 2: a local fake cloud host. The real direct endpoint (a WebSocket on loopback), the real
@@ -67,7 +68,7 @@ const HOST_ID = "abcdefghijklmnop";
 const HOST_PUB = Buffer.alloc(32, 9).toString("base64url");
 
 /** The fake cloud host: its endpoint, its static, and what its database holds. */
-const startHost = async (o: { owner: "signed-in" | "unclaimed" }) => {
+const startHost = async (o: { owner: "signed-in" | "unclaimed"; minAppVersion?: string }) => {
   const worker = await startWorker();
   const dir = mkdtempSync(join(tmpdir(), "fake-cloud-host-"));
   closers.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -86,6 +87,7 @@ const startHost = async (o: { owner: "signed-in" | "unclaimed" }) => {
     hostFacts: () => Effect.succeed({ hostPub: HOST_PUB, hostName: "build-box", machineKind: o.owner === "unclaimed" ? ("server" as const) : ("cloud" as const) }),
     hostId: () => HOST_ID,
     log: () => undefined,
+    minAppVersion: o.minAppVersion === undefined ? undefined : () => o.minAppVersion!,
   });
   const scope = await Effect.runPromise(Scope.make());
   closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
@@ -256,6 +258,29 @@ describe("per-IP limits", () => {
     expect(await Effect.runPromise(claim.redeem(code!, { sub: "s", name: "n", email: "e" }))).toBe(false);
     expect(await Effect.runPromise(claim.currentCode)).not.toBe(code);
   });
+
+  test("a claim code is used once, even by two presenters at the same time; a released claim gives it back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claim-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const claim = makeServerClaim(sql);
+    const code = (await Effect.runPromise(claim.currentCode))!;
+    const [a, b] = await Promise.all([
+      Effect.runPromise(claim.redeem(code, { sub: "a", name: "A", email: "a@x" })),
+      Effect.runPromise(claim.redeem(code, { sub: "b", name: "B", email: "b@x" })),
+    ]);
+    expect([a, b].filter(Boolean)).toHaveLength(1);
+    const winner = a ? "a" : "b";
+    expect((await Effect.runPromise(claim.owner))?.sub).toBe(winner);
+    // Another account cannot release it; the claimant's failed admission does.
+    await Effect.runPromise(claim.release(winner === "a" ? "b" : "a"));
+    expect((await Effect.runPromise(claim.owner))?.sub).toBe(winner);
+    await Effect.runPromise(claim.release(winner));
+    expect(await Effect.runPromise(claim.owner)).toBeUndefined();
+    expect(await Effect.runPromise(claim.currentCode)).toBe(code);
+  });
 });
 
 /** This Mac's side: its own database, a sealer, and a token for the owner's account. */
@@ -263,6 +288,7 @@ const startClient = async (
   issuer: string,
   directory: readonly { hostId: string; name: string; noisePub: string; routes: string[] }[] = [],
   existing: (hostId: string) => HostLink | undefined = () => undefined,
+  extra: Partial<Parameters<typeof makeMachinesService>[0]> = {},
 ) => {
   const dir = mkdtempSync(join(tmpdir(), "machines-client-"));
   closers.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -278,11 +304,33 @@ const startClient = async (
     workspace: () => Stream.empty,
     localNetwork: Stream.empty,
     auth: { machineHostToken: (hostId, nonce) => Effect.promise(() => hostToken(issuer, OWNER, hostId)(nonce)), directoryMachines: Effect.succeed(directory) },
+    ...extra,
   });
   return { service, sql: runtime };
 };
 
 describe("the Machines service against the fake host", () => {
+
+  test("Cloud 4d: a team's host refuses an app below the team's minimum; the signed policy says update", async () => {
+    const host = await startHost({ owner: "signed-in", minAppVersion: "9.0.0" });
+    const routes = [...directoryRoutes({ host: "0.0.0.0", port: 8443, machineKind: "cloud", publicAddress: "127.0.0.1", publicPort: host.route.port }, () => [])];
+    const entry = { hostId: HOST_ID, name: "build-box", noisePub: host.noisePub, routes };
+    const row = { hostId: HOST_ID, name: "build-box", state: "running" as const, detail: null, limitsReached: [], teamId: "t-lab00000" };
+    const policy = { teamId: "t-lab00000", version: 1, locked: {}, allowedModels: null, minAppVersion: "9.0.0" };
+    const cloud = (teamPolicy: () => typeof policy | null) => ({
+      cloud: {
+        gate: makeCloudGate({ read: async () => [row] }),
+        wake: () => Effect.succeed(row),
+        teamPolicy: () => Effect.sync(teamPolicy),
+      },
+      appVersion: "1.0.0",
+    });
+    const told = await startClient(host.issuer, [entry], undefined, cloud(() => policy));
+    expect(await Effect.runPromise(Effect.flip(told.service.connect(HOST_ID)))).toMatchObject({ reason: "update-required" });
+    // Without a policy it could check, the refusal stays a plain one.
+    const unknown = await startClient(host.issuer, [entry], undefined, cloud(() => null));
+    expect(await Effect.runPromise(Effect.flip(unknown.service.connect(HOST_ID)))).toMatchObject({ reason: "refused" });
+  });
 
   test("AddServer claims an own server by its pair link; the list shows it, honestly unknown", async () => {
     const host = await startHost({ owner: "unclaimed" });

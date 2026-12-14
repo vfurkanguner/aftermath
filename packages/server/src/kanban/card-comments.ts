@@ -2,6 +2,7 @@ import {
   type AgentId,
   type CardComment,
   type CardCommentAuthor,
+  type CardRunKind,
   CARD_COMMENT_MAX,
   COMMENTS_HEADING,
   COMMIT_SHA_PATTERN,
@@ -40,7 +41,7 @@ export interface CommentInput {
 }
 
 /** The card's agent's name as a mention reads it ("Claude"). */
-const AGENT_NAMES: Readonly<Record<AgentId, string>> = { claude: "Claude" };
+const AGENT_NAMES: Readonly<Record<AgentId, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 export const agentName = (agent: AgentId): string => AGENT_NAMES[agent] ?? agent;
 
 /**
@@ -100,6 +101,15 @@ export const commentsSection = (comments: ReadonlyArray<CardComment>): string =>
         ...comments.map((c) => `${whoWrote(c.author)}, ${c.at} (comment id ${c.id}):\n${fenced(c.body)}`),
         "Answer on the card with board_comment (replyTo: the comment id) when it asks you something.",
       ].join("\n\n");
+
+/**
+ * Whose mentions a run of `kind` takes: a review the reviewer's; the implementer's own runs
+ * (first, continue, resume, reply, fix) the agent's; a test-writing or set-up turn none, so it
+ * never marks the agent's comments sent before the implementer's next run sees them.
+ */
+export const mentionTargetFor = (kind: CardRunKind): CardComments.MentionTarget | null =>
+  kind === "review" ? "reviewer" : AGENT_MENTION_KINDS.has(kind) ? "agent" : null;
+const AGENT_MENTION_KINDS: ReadonlySet<CardRunKind> = new Set(["first", "continue", "resume", "reply", "fix"]);
 
 /** `text`, preceded by `commentsSection` and a blank line when there is one. */
 export const withComments = (text: string, comments: ReadonlyArray<CardComment>): string => {

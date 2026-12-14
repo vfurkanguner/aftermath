@@ -14,7 +14,7 @@ import { healthNotices } from "../machines/health.js";
 import { CREDENTIAL_TURN_ENV_KEYS, invalidField, summarize } from "./credential.js";
 import { type AgentCredentialsConfig, makeAgentCredentialsService, makeKeyTester, VERTEX_KEY_FILE } from "./service.js";
 
-/** Settings › Agent account: migration 0069, sealing, the turn env, the managed-host switch, the summary. */
+/** Settings › Agent account: migration 0079, sealing, the turn env, the managed-host switch, the summary. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -62,9 +62,9 @@ const boot = <A>(
   );
 };
 
-test("0069 is the next migration after 0068", () => {
+test("0079 is the next migration after 0078", () => {
   const keys = Object.keys(migrations);
-  expect(keys[keys.indexOf("0068_card_comments") + 1]).toBe("0069_agent_credential");
+  expect(keys[keys.indexOf("0078_antigravity_default") + 1]).toBe("0079_agent_credential");
 });
 
 test("an API key is sealed at rest, never returned, and reaches turns as ANTHROPIC_API_KEY", async () => {

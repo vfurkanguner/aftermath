@@ -23,6 +23,10 @@ import {
   USAGE_COMPONENT,
   SCHEDULED_COMPONENT,
   FROM_TERMINAL_COMPONENT,
+  DOCS_COMPONENT,
+  PULL_REQUESTS_COMPONENT,
+  SKILLS_COMPONENT,
+  PLUGINS_COMPONENT,
   activeProjectId,
   addProjectAndOpen,
   boardShortcut,
@@ -50,7 +54,11 @@ import { UsageTab } from "./usage-tab";
 import { UsagePanel } from "@/usage/usage-panel";
 import { ScheduledPanel } from "@/shell/scheduled-tasks";
 import { FromTerminalPanel } from "@/shell/from-terminal";
-import { FromTerminalTab, ScheduledTab } from "./global-list-tabs";
+import { PullRequestsPanel } from "@/shell/pull-requests";
+import { PluginsPanel } from "@/skills/plugins-panel";
+import { SkillsPanel } from "@/skills/skills-panel";
+import { DocsTab, FromTerminalTab, PluginsTab, PullRequestsTab, ScheduledTab, SkillsTab } from "./global-list-tabs";
+import { DocsPanel } from "@/docs/docs-panel";
 import { startPresence } from "@/shell/presence";
 import { AccountTerminalPanel } from "./account-terminal-panel";
 import { AccountTerminalTab } from "./account-terminal-tab";
@@ -65,6 +73,10 @@ const COMPONENTS = {
   [USAGE_COMPONENT]: UsagePanel,
   [SCHEDULED_COMPONENT]: ScheduledPanel,
   [FROM_TERMINAL_COMPONENT]: FromTerminalPanel,
+  [DOCS_COMPONENT]: DocsPanel,
+  [PULL_REQUESTS_COMPONENT]: PullRequestsPanel,
+  [SKILLS_COMPONENT]: SkillsPanel,
+  [PLUGINS_COMPONENT]: PluginsPanel,
   [BOARD_COMPONENT]: BoardPanel,
   [SCM_COMPONENT]: ScmPanel,
   // Settings is a modal now: an older layout's Settings panel restores empty and is dropped.
@@ -77,6 +89,10 @@ const TAB_COMPONENTS = {
   [USAGE_COMPONENT]: UsageTab,
   [SCHEDULED_COMPONENT]: ScheduledTab,
   [FROM_TERMINAL_COMPONENT]: FromTerminalTab,
+  [DOCS_COMPONENT]: DocsTab,
+  [PULL_REQUESTS_COMPONENT]: PullRequestsTab,
+  [SKILLS_COMPONENT]: SkillsTab,
+  [PLUGINS_COMPONENT]: PluginsTab,
   [BOARD_COMPONENT]: BoardTab,
   [SCM_COMPONENT]: ScmTab,
   [SETTINGS_COMPONENT]: SettingsTab,
