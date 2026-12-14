@@ -82,8 +82,10 @@ export function HomeScreen({
   const terminal = terminalRowText(outsideCount(outside));
   const newest = newestOutside(outside);
   const terminalDetail = terminalRowDetail(newest === null ? null : shortAgo(new Date(newest).toISOString(), now));
+  const [foldAnchor, setFoldAnchor] = useState<HTMLElement | null>(null);
+  const anchoredFold = fold === undefined ? undefined : { ...fold, anchor: foldAnchor };
 
-  return (
+  const screen = (
     <div
       data-testid={testId}
       className="@container/home relative isolate flex h-full min-h-0 w-full flex-1 flex-col items-center overflow-x-hidden overflow-y-auto pt-6 pb-10"
@@ -143,7 +145,7 @@ export function HomeScreen({
             // No project yet: nothing to start a chat in, and the composer says so.
             blockedHint={target.projectId === null ? NO_PROJECT_HINT : undefined}
             className="mt-8 max-w-none px-0 pb-0"
-            fold={fold}
+            fold={anchoredFold}
             target={target}
           />
 
@@ -213,6 +215,15 @@ export function HomeScreen({
           )}
         </div>
       </div>
+    </div>
+  );
+  if (fold === undefined) return screen;
+  // A draft tab: its composer sits mid-screen, so its folded button floats at the panel's bottom
+  // right (a box outside the scrolling view, as a thread has it), not over the title.
+  return (
+    <div className="relative flex h-full min-h-0 w-full flex-1 flex-col">
+      {screen}
+      <div ref={setFoldAnchor} data-testid="composer-fold-anchor" className="absolute right-0 bottom-0 size-0" />
     </div>
   );
 }
