@@ -36,15 +36,27 @@ const formPage = (sealed: string, message = "", email = ""): Response =>
   );
 
 /**
+ * A top-level browser navigation (the app opens the browser on its `/auth/begin`, which redirects
+ * here). `Sec-Fetch-*` headers are set by the browser and cannot be forged by a page's script, so
+ * an `<img>`, `<iframe>`, prefetch or `fetch` that a third-party page aims at `/authorize` is told
+ * apart; a request without the headers (an old browser, a script) counts as not one.
+ */
+const topLevelNavigation = (request: Request): boolean =>
+  request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
+
+/**
  * `/authorize?provider=email`: the address form for a pending request, or, with a well-formed
- * `login_hint` (the address the app's sign-in screen took), the link sent at once.
+ * `login_hint` (the address the app's sign-in screen took), the link sent at once. Sending at once
+ * only on a top-level navigation: otherwise any page could make its visitors' browsers send links
+ * to an address it picks, spread over their IPs past the per-IP limit. Anything else gets the form
+ * with the address filled in, which sends only on the person's own POST.
  */
 export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Response> => {
   if (!offered(ctx.env, "email")) return unavailable();
   const sealed = await sealRequest(ctx, request);
   const hint = normalizeEmail(ctx.url.searchParams.get("login_hint") ?? "");
   if (hint === "") return formPage(sealed);
-  if (hint.length > EMAIL_MAX || !EMAIL_SHAPE.test(hint)) return formPage(sealed, "", hint.slice(0, EMAIL_MAX));
+  if (hint.length > EMAIL_MAX || !EMAIL_SHAPE.test(hint) || !topLevelNavigation(ctx.request)) return formPage(sealed, "", hint.slice(0, EMAIL_MAX));
   return sendLink(ctx, request, hint);
 };
 

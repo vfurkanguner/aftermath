@@ -12,6 +12,9 @@ const sealedRequest = async (w: World, challenge: string): Promise<string> => {
   return /name="request" value="([^"]+)"/.exec(await response.text())![1]!;
 };
 
+/** What a browser sends on a top-level navigation (the app's flow: begin → redirect here). */
+const NAVIGATION = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+
 const linkToken = (w: World, index = -1): string => /token=([A-Za-z0-9_-]+)/.exec(w.mail.at(index)!.text)![1]!;
 
 describe("email links", () => {
@@ -60,7 +63,7 @@ describe("email links", () => {
     expect(await odd.text()).toContain('value="not-an-address"');
     expect(w.mail).toHaveLength(0);
 
-    const sent = await w.call(w.authorizeQuery({ ...base, login_hint: " Ada@Example.com " }));
+    const sent = await w.call(w.authorizeQuery({ ...base, login_hint: " Ada@Example.com " }), { headers: NAVIGATION });
     expect(sent.status).toBe(200);
     expect(await sent.text()).toContain("Check your inbox");
     expect(w.mail).toHaveLength(1);
@@ -69,6 +72,34 @@ describe("email links", () => {
     const to = new URL(used.headers.get("location")!);
     const tokens = (await (await w.exchange(to.searchParams.get("code")!, verifier)).json()) as { id_token: string };
     expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com" });
+  });
+
+  it("send at once only on a top-level navigation: an image, frame, prefetch or script only gets the filled-in form", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    const query = w.authorizeQuery({
+      client_id: "aftermath-desktop",
+      redirect_uri: DESKTOP_REDIRECT,
+      response_type: "code",
+      scope: "openid email",
+      state: "st",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      provider: "email",
+      login_hint: "victim@example.com",
+    });
+    const embeds: Record<string, string>[] = [
+      { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" },
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+      {},
+    ];
+    for (const headers of embeds) {
+      const page = await w.call(query, { headers });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('value="victim@example.com"');
+    }
+    expect(w.mail).toHaveLength(0);
   });
 
   it("work once", async () => {
