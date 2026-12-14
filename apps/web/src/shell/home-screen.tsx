@@ -6,7 +6,8 @@ import { Icon } from "@/components/ui/icon";
 import { AftermathMark } from "@/chat/aftermath-mark";
 import { Composer, type ComposerFold, type ComposerTarget } from "@/chat/composer";
 import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
-import { addProjectAndOpen, openFromTerminal, openThread } from "@/dock/dock-store";
+import { openFromTerminal, openThread } from "@/dock/dock-store";
+import { addLocalProject } from "./add-local-project";
 import { useIsHostOwner } from "@/remote/remote-config";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import type { ProjectLists } from "./global-list-words";
@@ -82,8 +83,10 @@ export function HomeScreen({
   const terminal = terminalRowText(outsideCount(outside));
   const newest = newestOutside(outside);
   const terminalDetail = terminalRowDetail(newest === null ? null : shortAgo(new Date(newest).toISOString(), now));
+  const [foldAnchor, setFoldAnchor] = useState<HTMLElement | null>(null);
+  const anchoredFold = fold === undefined ? undefined : { ...fold, anchor: foldAnchor };
 
-  return (
+  const screen = (
     <div
       data-testid={testId}
       className="@container/home relative isolate flex h-full min-h-0 w-full flex-1 flex-col items-center overflow-x-hidden overflow-y-auto pt-6 pb-10"
@@ -129,7 +132,7 @@ export function HomeScreen({
             {hasProjects ? null : (
               <div className="relative mt-5 flex flex-col items-center gap-3">
                 <p className="text-ui-base text-text-muted">{NO_PROJECT_LINE}</p>
-                <Button data-testid="empty-thread-action" variant="secondary" size="sm" onClick={() => void addProjectAndOpen(true)}>
+                <Button data-testid="empty-thread-action" variant="secondary" size="sm" onClick={() => addLocalProject(true)}>
                   <Icon name="folderAdd" size="sm" />
                   {ADD_PROJECT}
                 </Button>
@@ -143,7 +146,7 @@ export function HomeScreen({
             // No project yet: nothing to start a chat in, and the composer says so.
             blockedHint={target.projectId === null ? NO_PROJECT_HINT : undefined}
             className="mt-8 max-w-none px-0 pb-0"
-            fold={fold}
+            fold={anchoredFold}
             target={target}
           />
 
@@ -213,6 +216,15 @@ export function HomeScreen({
           )}
         </div>
       </div>
+    </div>
+  );
+  if (fold === undefined) return screen;
+  // A draft tab: its composer sits mid-screen, so its folded button floats at the panel's bottom
+  // right (a box outside the scrolling view, as a thread has it), not over the title.
+  return (
+    <div className="relative flex h-full min-h-0 w-full flex-1 flex-col">
+      {screen}
+      <div ref={setFoldAnchor} data-testid="composer-fold-anchor" className="absolute right-0 bottom-0 size-0" />
     </div>
   );
 }

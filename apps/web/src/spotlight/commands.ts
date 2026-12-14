@@ -1,7 +1,6 @@
 import { SEARCH_GROUP_LIMIT } from "@aftermath/contracts";
 import type { DockPanelParams } from "@aftermath/contracts";
 import {
-  addProjectAndOpen,
   boardShortcut,
   closeActivePanel,
   openDraft,
@@ -10,6 +9,7 @@ import {
   terminalShortcut,
   toggleActiveReview,
 } from "@/dock/dock-store";
+import { addLocalProject } from "@/shell/add-local-project";
 import type { ShortcutId } from "@/dock/shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { peekProjectHead } from "@/data/project-head";
@@ -59,7 +59,7 @@ const hasProject = (ctx: CommandContext): boolean => projectOf(ctx) !== undefine
 const newChat = (ctx: CommandContext, split?: "right" | "below"): void => {
   const projectId = projectOf(ctx);
   if (projectId === undefined) {
-    void addProjectAndOpen(true);
+    addLocalProject(true);
     return;
   }
   openDraft(projectId, { focusComposer: true, ...(split === undefined ? {} : { split }) });
@@ -187,7 +187,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     title: "Add project",
     shortcut: null,
     keywords: ["folder", "open", "repository"],
-    run: () => void addProjectAndOpen(),
+    run: () => addLocalProject(),
   },
   // One per theme, last, so the empty query's first rows stay the dock's actions.
   ...THEMES.map(

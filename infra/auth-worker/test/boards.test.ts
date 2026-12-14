@@ -52,6 +52,16 @@ describe("shared boards", () => {
     expect((await t.api(t.eve, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/web", name: "web" })).status).toBe(404);
   });
 
+  it("answers one board when the same remote is shared twice at once", async () => {
+    const t = await world();
+    const share = () => t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app" });
+    const answers = await Promise.all([share(), share()]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 201]);
+    const [a, b] = (await Promise.all(answers.map((r) => r.json()))) as { board: Board }[];
+    expect(a!.board.boardId).toBe(b!.board.boardId);
+    expect(await t.boards(t.ada, "github.com/acme/app")).toHaveLength(1);
+  });
+
   it("refuses a remote that is not normalized", async () => {
     const t = await world();
     for (const remote of ["git@github.com:acme/app.git", "https://github.com/acme/app", "github.com", "GitHub.com/Acme/App"]) {

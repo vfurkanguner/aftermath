@@ -4,6 +4,7 @@ import {
   defaultWhere,
   finishPlan,
   INVITES_MAX,
+  invitesToShare,
   ORG_NAME_MAX,
   parseEmails,
   removeInvite,
@@ -80,5 +81,26 @@ describe("finishPlan", () => {
     const base = { invites: [], openToOrg: true, agentPickup: "assigned", mergeApprovers: "owner" } as const;
     expect(finishPlan({ ...base, where: { kind: "new", name: " Initech " } })).toMatchObject({ where: { kind: "new", name: "Initech" }, openToOrg: true });
     expect(finishPlan({ ...base, where: { kind: "personal" } }).openToOrg).toBe(false);
+  });
+});
+
+describe("invitesToShare", () => {
+  const ada = { email: "ada@acme.com", role: "member" as const };
+  it("adds chips and typed addresses never confirmed with Invite", () => {
+    expect(invitesToShare([ada], ["bob@acme.com"], "cy@acme.com", "admin")).toEqual({
+      invites: [ada, { email: "bob@acme.com", role: "admin" }, { email: "cy@acme.com", role: "admin" }],
+      invalid: [],
+      full: false,
+      blocked: false,
+    });
+  });
+  it("nothing pending: the invites as they are", () => {
+    const invites = [ada];
+    expect(invitesToShare(invites, [], "  ", "member").invites).toBe(invites);
+  });
+  it("blocks on what is not an address, or past the limit", () => {
+    expect(invitesToShare([], [], "bob", "member")).toMatchObject({ invalid: ["bob"], blocked: true });
+    const many = Array.from({ length: INVITES_MAX }, (_, i) => ({ email: `p${i}@acme.com`, role: "member" as const }));
+    expect(invitesToShare(many, ["new@acme.com"], "", "member")).toMatchObject({ full: true, blocked: true });
   });
 });
