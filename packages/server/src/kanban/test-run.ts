@@ -157,6 +157,12 @@ export interface SuiteSpec {
    * `E2E_TEST_INSTRUCTIONS_ENV` (`suiteInstructions`), sandboxed or not. Absent or empty: not set.
    */
   readonly testInstructions?: ReadonlyArray<TestInstruction>;
+  /**
+   * 2026-12-14: a card's pre-review run (`all`): the suite is told `E2E_KEEP_SCREENSHOTS=all` and
+   * every screenshot its report lists is kept beside the report (`keepAllScreenshots`, the same
+   * checks as a failure's). Absent: only the failures' screenshots (the Test stage).
+   */
+  readonly keepScreenshots?: typeof KEEP_ALL_SCREENSHOTS;
 }
 
 /**
@@ -290,6 +296,31 @@ export const E2E_PARALLEL_RUNS_ENV = "E2E_PARALLEL_RUNS";
 export const E2E_DEADLINE_ENV = "E2E_DEADLINE_MS";
 
 /**
+ * 2026-12-14 (precheck screenshots): a card's pre-review run asks the suite to keep every
+ * screenshot its selected tests saved, passing ones included (`all`), listed in the report's
+ * `screenshots` (each `path` relative to `<output>/results/`). The Test stage never sets it, so the
+ * board's kept reports stay small.
+ */
+export const E2E_KEEP_SCREENSHOTS_ENV = "E2E_KEEP_SCREENSHOTS";
+export const KEEP_ALL_SCREENSHOTS = "all";
+/** The most screenshots a pre-review run keeps (the rest are counted in `screenshotsOmitted`). */
+export const PRECHECK_SCREENSHOTS_KEPT_MAX = 100;
+/** Where a kept report's every-test screenshots go, under its `screenshots/` folder. */
+const ALL_SCREENSHOTS_DIR = "all";
+
+/** A screenshot a test saved, kept with the report: whose it is and where the copy is. */
+export interface KeptScreenshot {
+  readonly name: string;
+  readonly path: string;
+}
+
+/** Every screenshot a pre-review run kept (at most `PRECHECK_SCREENSHOTS_KEPT_MAX`), and how many more the suite listed. */
+export interface KeptScreenshots {
+  readonly screenshots: ReadonlyArray<KeptScreenshot>;
+  readonly screenshotsOmitted?: number;
+}
+
+/**
  * `incomplete`: the suite stopped starting tests near its time limit and ended with the report it
  * had (`report.incomplete`): kept, but a harness failure, never the card's (no round spent).
  */
@@ -299,6 +330,8 @@ export type SuiteOutcome =
       readonly report: TestReport;
       readonly flakyAll?: ReadonlyArray<TestFailure>;
       readonly passedAll?: ReadonlyArray<string>;
+      /** Every screenshot the tests saved (`SuiteSpec.keepScreenshots`), passing tests included. */
+      readonly shots?: KeptScreenshots;
       /**
        * Harness 2026-12-14: the adapter's main check, when it ran (every failure it saw was main's,
        * so the run passed): main's baseline keeps it all the same.
@@ -308,6 +341,7 @@ export type SuiteOutcome =
   | {
       readonly kind: "failed";
       readonly report: TestReport;
+      readonly shots?: KeptScreenshots;
       readonly flakyAll?: ReadonlyArray<TestFailure>;
       readonly passedAll?: ReadonlyArray<string>;
       /** Harness 2026-12-13: the adapter's main check (`reportMainCheck`), when it ran. */
@@ -316,6 +350,7 @@ export type SuiteOutcome =
   | {
       readonly kind: "incomplete";
       readonly report: TestReport;
+      readonly shots?: KeptScreenshots;
       readonly message: string;
       readonly flakyAll?: ReadonlyArray<TestFailure>;
       /** The board stopped the runner (its partial report kept); absent: the suite stopped itself near its limit. */
@@ -823,6 +858,13 @@ const ReportDocument = Schema.Struct({
   commit: Schema.optionalKey(Schema.String),
   /** The run's quarantine list (scripts/board-e2e `markQuarantined`): read leniently (`reportQuarantine`). */
   quarantine: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  /**
+   * 2026-12-14: every screenshot the selected tests saved, when the board asked for them
+   * (`E2E_KEEP_SCREENSHOTS_ENV`): read leniently (`keepAllScreenshots`), each `path` relative to
+   * `<output>/results/`; `screenshotsOmitted`: how many more the adapter left out.
+   */
+  screenshots: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  screenshotsOmitted: Schema.optionalKey(Schema.Unknown),
   run: Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
@@ -897,7 +939,7 @@ const inside = (dir: string, path: string) => {
  * report is written by code the agent wrote, so `../..` and links are refused; review N4: the
  * results folder must be the output dir's own, and the type comes from the file's magic bytes).
  */
-const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, index: number): Promise<string | null> => {
+const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, stem: number | string): Promise<string | null> => {
   try {
     // Review N4: `results` itself must be the output dir's own folder (not a link elsewhere).
     const output = await realpath(outputDir);
@@ -911,12 +953,45 @@ const keepScreenshot = async (outputDir: string, reported: string, keepDir: stri
     // The file's own bytes say what it is (PNG, JPEG or WebP), never its name.
     const extension = imageExtension(await headOf(candidate));
     if (extension === null) return null;
-    const target = join(keepDir, SCREENSHOTS_DIR, `${index}${extension}`);
+    const target = join(keepDir, SCREENSHOTS_DIR, `${stem}${extension}`);
     await copyFile(candidate, target);
     return target;
   } catch {
     return null;
   }
+};
+
+/**
+ * 2026-12-14 (precheck screenshots): every screenshot the report lists (`doc.screenshots`, passing
+ * tests included), copied into `<keepDir>/screenshots/all/` with `keepScreenshot`'s checks (inside
+ * `<output>/results`, no links, an image by its magic bytes), at most `max`. An entry that is not
+ * `{ name, path }` or fails a check is left out; the ones past the cap (here or the adapter's own
+ * `screenshotsOmitted`) are counted.
+ */
+export const keepAllScreenshots = async (
+  doc: ReportDocument,
+  outputDir: string,
+  keepDir: string,
+  max: number = PRECHECK_SCREENSHOTS_KEPT_MAX,
+): Promise<KeptScreenshots> => {
+  const listed = (doc.screenshots ?? []).flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null) return [];
+    const s = raw as Record<string, unknown>;
+    return typeof s.name === "string" && typeof s.path === "string" ? [{ name: s.name, path: s.path }] : [];
+  });
+  const adapterOmitted =
+    typeof doc.screenshotsOmitted === "number" && Number.isInteger(doc.screenshotsOmitted) && doc.screenshotsOmitted > 0
+      ? doc.screenshotsOmitted
+      : 0;
+  const screenshots: KeptScreenshot[] = [];
+  // A folder that cannot be made keeps none (each copy then fails its check): never the run's error.
+  if (listed.length > 0) await mkdir(join(keepDir, SCREENSHOTS_DIR, ALL_SCREENSHOTS_DIR), { recursive: true, mode: 0o700 }).catch(() => undefined);
+  for (const [index, shot] of listed.slice(0, max).entries()) {
+    const kept = await keepScreenshot(outputDir, shot.path, keepDir, join(ALL_SCREENSHOTS_DIR, String(index)));
+    if (kept !== null) screenshots.push({ name: clip(shot.name, NAME_MAX), path: kept });
+  }
+  const omitted = Math.max(0, listed.length - max) + adapterOmitted;
+  return { screenshots, ...(omitted > 0 ? { screenshotsOmitted: omitted } : {}) };
 };
 
 /** A result's statuses that mean the test did not run (never a pass). */
@@ -1202,7 +1277,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           if (Option.isNone(doc)) return { kind: "error", message, stop };
           const runMs = Math.max(0, Date.now() - startedAt);
           const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs, incomplete: stop };
-          return { kind: "incomplete", report, message, stop, flakyAll: reportFlakyAll(doc.value) };
+          return { kind: "incomplete", report, ...(await shotsOf(doc.value)), message, stop, flakyAll: reportFlakyAll(doc.value) };
         })(),
       );
     /** The run's time limit: the spec's, until a planned suite's go replaces it (queue time excluded). */
@@ -1303,7 +1378,11 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
       // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.
       ...(quarantineAuto === undefined ? {} : { [E2E_QUARANTINE_AUTO_ENV]: quarantineAuto }),
+      ...(spec.keepScreenshots === undefined ? {} : { [E2E_KEEP_SCREENSHOTS_ENV]: spec.keepScreenshots }),
     };
+    /** Every screenshot the report lists, kept beside it, when the spec asked (a pre-review run). */
+    const shotsOf = async (doc: ReportDocument): Promise<{ readonly shots?: KeptScreenshots }> =>
+      spec.keepScreenshots === undefined ? {} : { shots: await keepAllScreenshots(doc, outputDir, spec.reportDir) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
     const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandbox = spec.sandbox === null ? undefined : suiteSandboxFor(spec.sandbox.policy);
@@ -1324,6 +1403,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         return {
           kind: "incomplete",
           report,
+          ...(await shotsOf(doc.value)),
           message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null),
           flakyAll: reportFlakyAll(doc.value),
         };
@@ -1338,9 +1418,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         const flakyAll = reportFlakyAll(doc.value);
         const passedAll = reportPassedAll(doc.value);
         const mainCheck = reportMainCheck(doc.value);
+        const shots = await shotsOf(doc.value);
         const checkedOnMain = mainCheck === null ? {} : { mainCheck };
-        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll, passedAll, ...checkedOnMain };
-        return { kind: "passed", report, flakyAll, passedAll, ...checkedOnMain };
+        if (failing || report.failed > 0) return { kind: "failed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
+        return { kind: "passed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };
