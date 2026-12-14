@@ -198,6 +198,13 @@ export interface TurnContext {
    */
   readonly projectEnv?: Readonly<Record<string, string>>;
   /**
+   * The host's agent credential (Settings › Agent account): the owner's API key, or Bedrock /
+   * Vertex credentials, as the provider's env variables, opened from the data-key-sealed store for
+   * this turn only. Secret: never log or persist this. Applied after the adapter's filtered env and
+   * before `projectEnv`. Absent: the host uses the CLI's own login.
+   */
+  readonly agentCredentialEnv?: Readonly<Record<string, string>>;
+  /**
    * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */

@@ -55,6 +55,12 @@ export interface ControlAnswer {
   }[];
   readonly limitsReached: readonly LimitReached[];
   /**
+   * The control plane's switch for "Sign in with your Claude account" on managed hosts (off by
+   * default; turned on only once Anthropic approved that use: see the research doc). Anything but
+   * `true` is off.
+   */
+  readonly subscriptionSignIn: boolean;
+  /**
    * Cloud 4: the control plane sent a roster (every member carries `permissions` and `projects`,
    * possibly empty). False for an older control plane: the host then leaves its access table alone.
    */
@@ -126,7 +132,7 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
   const owner = b.owner as Record<string, unknown> | null | undefined;
   const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
   const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
-  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId };
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId, subscriptionSignIn: b.subscriptionSignIn === true };
 };
 
 export const makeControlClient = (opts: {

@@ -11,6 +11,7 @@ export const SETTINGS_TABS = [
   "computer",
   "mcp",
   "accounts",
+  "agent",
   "machines",
   "remote",
 ] as const;
