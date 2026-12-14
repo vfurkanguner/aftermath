@@ -44,8 +44,12 @@ const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Pro
 };
 
 /** Starts the card's implement run and waits for its turn (and so its `board_run_e2e` call) to end; the call's result. */
-async function runCard(e: P13Env, title: string): Promise<{ cardId: string; output: string; isError: boolean }> {
+async function runCard(e: P13Env, title: string, type?: "bug"): Promise<{ cardId: string; output: string; isError: boolean }> {
   const c = await rpcCard(e.page, e.projectId, title);
+  if (type !== undefined) {
+    const set = await rawRpc(e.page, "SetCardFields", { cardId: c.id, type });
+    expect(set.ok, `SetCardFields ${JSON.stringify(set)}`).toBe(true);
+  }
   await rpcMove(e.page, c.id, "in_progress", 0);
   let threadId: string | null = null;
   await expect
@@ -108,4 +112,21 @@ test("precheck-card-run-gets-result", async () => {
   const testRuns = cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? [];
   expect(testRuns).toEqual([expect.objectContaining({ precheck: true, passed: true })]);
   evidence("precheck-card-run-gets-result", { sandboxedRefused: true, result: result.result, reportInWorktree: true, counted: true });
+});
+
+// Harness 2026-12-14 (agents reported `board_run_e2e` hanging until the turn's watchdog, and a bug
+// card running out of runs before it could see its regression test fail and pass). In the real
+// app, the call is bounded by the turn's own time limit (90 min by default: far from refusing) and
+// a bug card's round has three runs, so after one it has two left; a feature card has one.
+test("precheck-bug-card-gets-a-third-run", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const ran = await runCard(e, "precheck a bug fix", "bug");
+  expect(ran.isError, ran.output).toBe(false);
+  const result = JSON.parse(ran.output) as { result: string; failed: number; runsLeftThisRound: number };
+  expect(result).toMatchObject({ result: "passed", failed: 0, runsLeftThisRound: 2 });
+  const d = await detailOf(e, ran.cardId);
+  expect(d.card.column).not.toBe("test");
+  evidence("precheck-bug-card-gets-a-third-run", { result: result.result, runsLeftThisRound: result.runsLeftThisRound });
 });
