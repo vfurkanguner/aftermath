@@ -83,6 +83,34 @@ export const SCOPED_GROW_HELD_LOG = "[remote] scoped-stream grow setup held";
 type Handler = (payload: unknown, options: unknown) => unknown;
 
 
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/**
+ * The `presence` filter (a person's `ReportPresence`): threads and (Cloud 4b) card drawers and
+ * boards of granted projects only, so a person's presence never lands on, nor reveals itself in, a
+ * project it may not see. `threadProjects` / `cardProjects`: the host's own rows (an unknown id
+ * belongs to no project and is dropped). An absent optional list stays absent.
+ */
+export const narrowPresence = (
+  payload: Payload,
+  g: Grants,
+  threadProjects: ReadonlyMap<string, string>,
+  cardProjects: ReadonlyMap<string, string>,
+): Payload => {
+  const granted = (projects: ReadonlyMap<string, string>) => (id: string) => {
+    const p = projects.get(id);
+    return p !== undefined && g.has(p);
+  };
+  return {
+    ...payload,
+    visibleThreadIds: stringList(payload.visibleThreadIds).filter(granted(threadProjects)),
+    ...(Array.isArray(payload.visibleCardIds) ? { visibleCardIds: stringList(payload.visibleCardIds).filter(granted(cardProjects)) } : {}),
+    ...(Array.isArray(payload.visibleBoardProjectIds)
+      ? { visibleBoardProjectIds: stringList(payload.visibleBoardProjectIds).filter((id) => g.has(id)) }
+      : {}),
+  };
+};
+
 const makeFilters = (deps: FilterDeps) => {
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
   const grants = (person: RemoteCaller) => deps.registry.grants(person.accountId, false);
@@ -216,26 +244,9 @@ const makeFilters = (deps: FilterDeps) => {
       case "presence":
         return Effect.gen(function* () {
           const g = yield* grants(person);
-          const ids = Array.isArray(payload.visibleThreadIds) ? (payload.visibleThreadIds as string[]) : [];
-          const projects = yield* withSql(projectsOfThreads(ids));
-          const visibleThreadIds = ids.filter((id) => {
-            const p = projects.get(id);
-            return p !== undefined && g.has(p);
-          });
-          // Cloud 4b: card drawers and boards too, granted projects only (a person's presence never
-          // lands on, nor reveals itself in, a project it may not see).
-          const narrowed: Record<string, unknown> = { ...payload, visibleThreadIds };
-          if (Array.isArray(payload.visibleCardIds)) {
-            const cardIds = payload.visibleCardIds as string[];
-            const cardProjects = yield* withSql(projectsOfCards(cardIds));
-            narrowed.visibleCardIds = cardIds.filter((id) => {
-              const p = cardProjects.get(id);
-              return p !== undefined && g.has(p);
-            });
-          }
-          if (Array.isArray(payload.visibleBoardProjectIds)) {
-            narrowed.visibleBoardProjectIds = (payload.visibleBoardProjectIds as string[]).filter((id) => g.has(id));
-          }
+          const threadProjects = yield* withSql(projectsOfThreads(stringList(payload.visibleThreadIds)));
+          const cardProjects = yield* withSql(projectsOfCards(stringList(payload.visibleCardIds)));
+          const narrowed = narrowPresence(payload, g, threadProjects, cardProjects);
           return yield* (original(narrowed, options) as Effect.Effect<unknown, unknown, unknown>);
         });
       case "devices":
