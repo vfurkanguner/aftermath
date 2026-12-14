@@ -43,3 +43,11 @@ test("the header's git line reads its project as an open one (focus and the fast
   expect(html).toContain('data-testid="project-git"');
   expect(reads).toEqual([{ projectId: "p1", active: true }]);
 });
+
+test("the header's git line is a 24 px hit target, its layout still the 14 px line (main was red: phase-10-audit hit-target)", () => {
+  const project = { id: "p1", name: "Aftermath", path: "/tmp/aftermath" } as unknown as Project;
+  const html = renderToStaticMarkup(<panel.ProjectHeader project={project} members={[]} />);
+  const button = /<button[^>]*data-testid="project-git"[^>]*>/.exec(html)?.[0] ?? "";
+  const classes = /class="([^"]*)"/.exec(button)?.[1]?.split(/\s+/) ?? [];
+  expect(classes).toEqual(expect.arrayContaining(["min-h-6", "-my-1.25", "items-center"]));
+});

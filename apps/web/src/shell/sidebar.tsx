@@ -533,7 +533,7 @@ function ThreadRow({
       {twoLine ? (
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2">
-            <span data-testid="thread-row-title" className="min-w-0 flex-1 truncate">
+            <span data-testid="thread-row-title" title={thread.title} className="min-w-0 flex-1 truncate">
               {thread.title}
             </span>
             <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
@@ -544,7 +544,7 @@ function ThreadRow({
         </span>
       ) : (
         <>
-          <span data-testid="thread-row-title" className="min-w-0 flex-1 truncate">
+          <span data-testid="thread-row-title" title={thread.title} className="min-w-0 flex-1 truncate">
             {thread.title}
           </span>
           <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
