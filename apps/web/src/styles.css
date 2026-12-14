@@ -97,6 +97,22 @@
    */
   --sidebar-line: color-mix(in srgb, var(--text) 9%, transparent);
   --sidebar-hover: color-mix(in srgb, var(--text) 5%, transparent);
+  /* The canvas's `--sb-current`: the picked row's wash in a sidebar menu (the Boards menu's tick row). */
+  --sidebar-current: color-mix(in srgb, var(--text) 9%, transparent);
+  /*
+   * The sidebar's Board card (Sidebar.dc.html, design sync 2026-12-14): raised off the panel, a soft
+   * fill of the text over the sidebar colour, a 1 px top light, a hairline and a drop shadow.
+   */
+  --board-card-fill: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text) 9%, var(--sidebar)),
+    color-mix(in srgb, var(--text) 5%, var(--sidebar))
+  );
+  --board-card-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent), 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent),
+    0 6px 16px rgb(0 0 0 / 0.25);
+  /* The Boards menu under it (the canvas's popover shadow). */
+  --board-menu-shadow: 0 18px 44px rgb(0 0 0 / 0.45);
   --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (`content-surface`). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
@@ -570,6 +586,8 @@
   --color-selection: var(--selection);
   --color-sidebar-line: var(--sidebar-line);
   --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-current: var(--sidebar-current);
+  --shadow-board-menu: var(--board-menu-shadow);
   --color-shell-chrome: var(--shell-chrome);
   --color-signal-soft: var(--signal-soft);
   --color-primary-lit: var(--primary-lit);
@@ -585,6 +603,8 @@
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
+  /* A 32 px row icon tile's corners (9 px: UI v2 Scheduled's task-kind tile). */
+  --radius-tile: calc(var(--radius) - 1px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
@@ -697,6 +717,11 @@
 }
 @utility primary-lit-fill {
   background-image: var(--primary-lit-fill);
+}
+/* The sidebar's Board card: its raised fill and its light, hairline and shadow in one. */
+@utility board-card-raised {
+  background-image: var(--board-card-fill);
+  box-shadow: var(--board-card-shadow);
 }
 
 @layer base {

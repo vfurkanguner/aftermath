@@ -1178,7 +1178,8 @@ export function Composer({
               disabled={blockedHint !== undefined}
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
-              className={cn("relative z-[1] [scrollbar-gutter:stable]", fold !== undefined && "pr-10")}
+              // UI v2 (Composer.dc.html): 12 16 4 16, 44 on the right beside the hide button; 56 tall.
+              className={cn("relative z-[1] min-h-14 pt-3 pr-4 pb-1 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
               style={{ anchorName: inputAnchor } as CSSProperties}
               placeholder={PLACEHOLDER}
               value={text}
@@ -1230,8 +1231,8 @@ export function Composer({
                     style={
                       {
                         positionAnchor: inputAnchor,
-                        top: "calc(anchor(top) + 4px)",
-                        right: "calc(anchor(right) + 4px)",
+                        top: "calc(anchor(top) + 6px)",
+                        right: "calc(anchor(right) + 6px)",
                       } as CSSProperties
                     }
                     onClick={() => {
@@ -1246,7 +1247,8 @@ export function Composer({
               </Tooltip>
             ) : null}
           </PromptInputBody>
-          <PromptInputFooter>
+          {/* UI v2 (Composer.dc.html): the footer sits 4 8 8, tighter than input-group's 12. */}
+          <PromptInputFooter className="px-2 pt-1 pb-2">
             <PromptInputTools className="flex-1 overflow-hidden">
               <input
                 ref={fileInput}

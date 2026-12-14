@@ -172,6 +172,12 @@ test("scheduled-chat-fires-on-fake-clock", async () => {
   expect(task.cron).toBe("0 9 * * *");
   const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
   await expect(row.getByTestId("scheduled-row-when")).toContainText("Every day at 09:00");
+  // Design sync 2026-12-14: the row starts with its kind's icon tile (a plain prompt: file-text), 32 px with 9 px corners.
+  const tile = row.getByTestId("scheduled-row-kind");
+  await expect(tile).toHaveAttribute("data-kind", "generic");
+  await expect(tile.locator('[data-icon="fileText"]')).toHaveCount(1);
+  expect(await tile.evaluate((el) => [el.getBoundingClientRect().width, getComputedStyle(el).borderTopLeftRadius])).toEqual([32, "9px"]);
+  await screenshot(page, t, "row-kind-tile");
   expect(runsOf(dataDir, task.id)).toEqual([]);
 
   // The clock reaches the slot: one run, in an unattended, sandboxed chat.
@@ -401,6 +407,9 @@ test("scheduled-nightly-e2e-on-main", async () => {
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });
 
   const row = page.locator(`[data-testid="scheduled-row"][data-task-id="${task.id}"]`);
+  // The nightly's tile is a test run's (flask).
+  await expect(row.getByTestId("scheduled-row-kind")).toHaveAttribute("data-kind", "test");
+  await expect(row.getByTestId("scheduled-row-kind").locator('[data-icon="test"]')).toHaveCount(1);
   const nights = () => runsOf(dataDir, task.id).filter((r) => r.status !== "missed");
   const suiteRuns = () =>
     readFileSync(join(state, "runs.jsonl"), "utf8")

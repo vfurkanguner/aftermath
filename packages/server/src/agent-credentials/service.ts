@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, createSign, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -15,7 +15,7 @@ import {
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
-import { detailsOf, invalidField, type KeyFields, normalizedFields, summarize, turnEnvOf } from "./credential.js";
+import { detailsOf, invalidField, type KeyFields, normalizedFields, serviceAccountOf, SETTINGS_PLACE, summarize, turnEnvOf } from "./credential.js";
 
 /*
  * Agent account (Settings): how this host's agents authenticate, an API key or the owner's own
@@ -67,6 +67,11 @@ export interface AgentCredentialsService {
   ) => Effect.Effect<TerminalInfo, AgentCredentialFailed | TerminalUnavailable>;
   /** The env every agent turn on this host gets from the stored key; empty unless `api-key`. Never fails. */
   readonly turnEnv: Effect.Effect<Readonly<Record<string, string>>>;
+  /**
+   * Why a default-account turn may not run (`null`: it may): on a managed host with Claude sign-in
+   * off, a turn with no API key would run on the owner's subscription. Never fails.
+   */
+  readonly turnHold: Effect.Effect<string | null>;
   /** What the Machines list shows (`HostHealth.agentAuth`). Never fails. */
   readonly summary: Effect.Effect<AgentAuthSummary | undefined>;
 }
@@ -93,7 +98,9 @@ const parseJson = <A>(raw: string | null, fallback: A): A => {
   }
 };
 
-export const VERTEX_KEY_FILE = "agent-credential/vertex-service-account.json";
+export const SUBSCRIPTION_HELD_MESSAGE = `Claude sign-in is not offered on this managed host: add an API key in ${SETTINGS_PLACE}`;
+
+export const VERTEX_KEY_FILE ="agent-credential/vertex-service-account.json";
 
 export const makeAgentCredentialsService = (config: AgentCredentialsConfig): AgentCredentialsService => {
   const now = config.now ?? Date.now;
@@ -265,20 +272,33 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
   const openTerminal = (action: "login" | "logout", size: { readonly cols: number; readonly rows: number }) =>
     subscriptionAllowed() ? config.openSignInTerminal(action, size) : Effect.fail(failed("not-allowed"));
 
-  const turnEnv = read.pipe(
-    Effect.map((row): Readonly<Record<string, string>> => {
-      if (row.method !== "api-key" || row.provider === null) return {};
-      const fields = openKey(row);
-      if (fields === null) return {};
-      let keyFile: string | null = null;
-      if (row.provider === "vertex" && fields.serviceAccountJson !== undefined) {
-        // Written at Set; rewritten only when missing (a restored data dir, a method switched back).
-        if (existsSync(vertexFile) || writeVertexFile(fields.serviceAccountJson)) keyFile = vertexFile;
-      }
-      return turnEnvOf(row.provider, fields, keyFile);
-    }),
-    Effect.orElseSucceed(() => ({})),
-  );
+  const envOf = (row: Row): Readonly<Record<string, string>> => {
+    if (row.method !== "api-key" || row.provider === null) return {};
+    const fields = openKey(row);
+    if (fields === null) return {};
+    let keyFile: string | null = null;
+    if (row.provider === "vertex" && fields.serviceAccountJson !== undefined) {
+      // Written at Set; rewritten only when missing (a restored data dir, a method switched back).
+      if (existsSync(vertexFile) || writeVertexFile(fields.serviceAccountJson)) keyFile = vertexFile;
+    }
+    return turnEnvOf(row.provider, fields, keyFile);
+  };
+
+  const turnEnv = read.pipe(Effect.map(envOf), Effect.orElseSucceed(() => ({})));
+
+  /*
+   * A turn with no key in its env runs on the CLI's own login, the owner's Claude subscription. On a
+   * managed host with the switch off that is not offered: the turn is held with the fix, whatever
+   * method was chosen while the switch was on (a login made then stays in the CLI). A table that
+   * cannot be read holds it too there (no key could be given).
+   */
+  const turnHold = Effect.suspend(() => {
+    if (subscriptionAllowed()) return Effect.succeed(null);
+    return read.pipe(
+      Effect.map((row) => (Object.keys(envOf(row)).length === 0 ? SUBSCRIPTION_HELD_MESSAGE : null)),
+      Effect.orElseSucceed(() => SUBSCRIPTION_HELD_MESSAGE),
+    );
+  });
 
   const summary = read.pipe(
     Effect.flatMap((row) => Effect.map(config.subscriptionStatus(), (status) => summaryOf(row, status))),
@@ -286,21 +306,33 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
     Effect.orElseSucceed(() => undefined),
   );
 
-  return { get, setKey, clearKey, setMethod, test, checkSignIn, openTerminal, turnEnv, summary };
+  return { get, setKey, clearKey, setMethod, test, checkSignIn, openTerminal, turnEnv, turnHold, summary };
 };
 
+export interface KeyTesterOptions {
+  readonly anthropicUrl: string;
+  readonly fetch?: typeof fetch;
+  readonly timeoutMs?: number;
+  /** AWS STS, for a region (tests point it elsewhere). */
+  readonly stsUrl?: (region: string) => string;
+  /** Google's OAuth token endpoint (tests point it elsewhere). */
+  readonly googleTokenUrl?: string;
+  readonly now?: () => number;
+}
+
 /**
- * The Test: an Anthropic key against the Models API (no tokens spent). Bedrock and Vertex are
- * checked for completeness here; their provider checks them on the first agent turn.
+ * The Test, each a cheap call that spends no tokens:
+ * - Anthropic: the key against the Models API.
+ * - Bedrock: the access key against AWS STS `GetCallerIdentity` (SigV4-signed; needs no IAM
+ *   permission). It proves the keys, not the account's Bedrock model access.
+ * - Vertex: the service account's signed assertion exchanged for a token at Google's OAuth endpoint
+ *   (always Google's, never the file's `token_uri`). It proves the account, not its Vertex access.
  */
 export const makeKeyTester =
-  (opts: { readonly anthropicUrl: string; readonly fetch?: typeof fetch; readonly timeoutMs?: number }): KeyTester =>
+  (opts: KeyTesterOptions): KeyTester =>
   async (provider, fields) => {
-    if (provider !== "anthropic")
-      return {
-        ok: true,
-        message: `Saved. ${provider === "bedrock" ? "Amazon Bedrock" : "Google Vertex AI"} checks these credentials on the first agent turn.`,
-      };
+    if (provider === "bedrock") return testBedrock(opts, fields);
+    if (provider === "vertex") return testVertex(opts, fields);
     const doFetch = opts.fetch ?? fetch;
     try {
       const response = await doFetch(`${opts.anthropicUrl.replace(/\/$/, "")}/v1/models?limit=1`, {
@@ -315,3 +347,109 @@ export const makeKeyTester =
       return { ok: false, message: "Could not reach Anthropic" };
     }
   };
+
+type TestResult = { readonly ok: boolean; readonly message: string };
+
+const sha256Hex = (data: string) => createHash("sha256").update(data, "utf8").digest("hex");
+const hmac = (key: Buffer | string, data: string) => createHmac("sha256", key).update(data, "utf8").digest();
+const base64Url = (data: Buffer | string) => Buffer.from(data).toString("base64url");
+
+/** An AWS region as a host label takes it (`us-east-1`): nothing else goes into the STS host name. */
+const AWS_REGION = /^[a-z]{2}(-[a-z0-9]+)+-\d+$/;
+
+/** `GetCallerIdentity` signed with SigV4 (only the headers it needs), as AWS documents it. */
+export const signedStsRequest = (
+  url: string,
+  region: string,
+  keys: { readonly accessKeyId: string; readonly secretAccessKey: string; readonly sessionToken?: string | undefined },
+  at: Date,
+): { readonly url: string; readonly init: RequestInit } => {
+  const body = "Action=GetCallerIdentity&Version=2011-06-15";
+  const amzDate = at.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const day = amzDate.slice(0, 8);
+  const host = new URL(url).host;
+  const headers: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded; charset=utf-8",
+    host,
+    "x-amz-date": amzDate,
+    ...(keys.sessionToken === undefined ? {} : { "x-amz-security-token": keys.sessionToken }),
+  };
+  const names = Object.keys(headers).sort();
+  const signedHeaders = names.join(";");
+  const canonical = ["POST", "/", "", ...names.map((n) => `${n}:${headers[n]}`), "", signedHeaders, sha256Hex(body)].join("\n");
+  const scope = `${day}/${region}/sts/aws4_request`;
+  const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonical)].join("\n");
+  const signingKey = hmac(hmac(hmac(hmac(`AWS4${keys.secretAccessKey}`, day), region), "sts"), "aws4_request");
+  const signature = createHmac("sha256", signingKey).update(toSign, "utf8").digest("hex");
+  const { host: _host, ...sent } = headers;
+  return {
+    url,
+    init: {
+      method: "POST",
+      headers: {
+        ...sent,
+        authorization: `AWS4-HMAC-SHA256 Credential=${keys.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+      },
+      body,
+    },
+  };
+};
+
+const testBedrock = async (opts: KeyTesterOptions, fields: KeyFields): Promise<TestResult> => {
+  const region = fields.region ?? "";
+  if (!AWS_REGION.test(region)) return { ok: false, message: "The AWS region is not a region name (like us-east-1)" };
+  if (fields.accessKeyId === undefined || fields.secretAccessKey === undefined) return { ok: false, message: "The AWS access key is missing" };
+  const url = (opts.stsUrl ?? ((r: string) => `https://sts.${r}.amazonaws.com${r.startsWith("cn-") ? ".cn" : ""}/`))(region);
+  const request = signedStsRequest(
+    url,
+    region,
+    { accessKeyId: fields.accessKeyId, secretAccessKey: fields.secretAccessKey, sessionToken: fields.sessionToken },
+    new Date((opts.now ?? Date.now)()),
+  );
+  try {
+    const response = await (opts.fetch ?? fetch)(request.url, { ...request.init, signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000) });
+    if (response.ok) return { ok: true, message: "AWS accepted the keys. Bedrock model access is checked on the first agent turn." };
+    if (response.status === 400 || response.status === 401 || response.status === 403)
+      return { ok: false, message: `AWS refused the keys (${response.status})` };
+    return { ok: false, message: `AWS answered ${response.status}` };
+  } catch {
+    return { ok: false, message: "Could not reach AWS" };
+  }
+};
+
+/** The service account's signed assertion (RS256) for a cloud-platform token, or `null` when its key does not sign. */
+export const vertexAssertion = (serviceAccountJson: string, audience: string, nowMs: number): string | null => {
+  const account = serviceAccountOf(serviceAccountJson);
+  if (account === null) return null;
+  const iat = Math.floor(nowMs / 1000);
+  const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claims = base64Url(
+    JSON.stringify({ iss: account.client_email, scope: "https://www.googleapis.com/auth/cloud-platform", aud: audience, iat, exp: iat + 300 }),
+  );
+  try {
+    const signature = createSign("RSA-SHA256").update(`${header}.${claims}`).sign(account.private_key as string);
+    return `${header}.${claims}.${base64Url(signature)}`;
+  } catch {
+    return null;
+  }
+};
+
+const testVertex = async (opts: KeyTesterOptions, fields: KeyFields): Promise<TestResult> => {
+  const url = opts.googleTokenUrl ?? "https://oauth2.googleapis.com/token";
+  const assertion = vertexAssertion(fields.serviceAccountJson ?? "", url, (opts.now ?? Date.now)());
+  if (assertion === null) return { ok: false, message: "The service account's private key does not sign" };
+  try {
+    const response = await (opts.fetch ?? fetch)(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }).toString(),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
+    });
+    if (response.ok) return { ok: true, message: "Google accepted the service account. Vertex AI access is checked on the first agent turn." };
+    if (response.status === 400 || response.status === 401 || response.status === 403)
+      return { ok: false, message: `Google refused the service account (${response.status})` };
+    return { ok: false, message: `Google answered ${response.status}` };
+  } catch {
+    return { ok: false, message: "Could not reach Google" };
+  }
+};

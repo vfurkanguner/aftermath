@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "A diagram:\n\n```mermaid\nflowchart LR\n  Plan --> Build --> Ship\n```\n\nDiagram done.\n"
+    }
+  ]
+}

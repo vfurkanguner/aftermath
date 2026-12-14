@@ -113,9 +113,12 @@ Choose in the host's window: **Settings › Agent account**. Two ways, both the 
   no command, hook or stdio MCP server an agent starts inherits it, so a member's turn or a card's
   repo code cannot print the owner's key. The key goes to turns on the host's default agent account
   only (an account added in Settings › Accounts keeps its own login), and a project with its own
-  `ANTHROPIC_API_KEY` secret gets none of it. **Test** asks Anthropic's Models API with the key (no tokens spent); Bedrock and Vertex
-  credentials are checked by their provider on the first turn. A project's own `ANTHROPIC_API_KEY`
-  secret (below) still wins for that project.
+  `ANTHROPIC_API_KEY` secret gets none of it (its own key wins for that project, whatever the host
+  provider). **Test** spends no tokens: an Anthropic key against the Models API; Bedrock keys
+  against AWS STS `GetCallerIdentity` (SigV4-signed); a Vertex service account by exchanging its
+  signed assertion for a token at Google's OAuth endpoint (always `oauth2.googleapis.com`, never the
+  file's `token_uri`). Those two prove the credentials, not the account's model access, which the
+  provider checks on the first turn.
 - **Sign in with your Claude account**: opens a terminal on the host running the official Claude
   Code CLI's own `claude auth login` (Anthropic's flow and pages) for the host's default agent
   account. Aftermath shows that terminal and the CLI's `auth status` (signed in / not); it never
@@ -130,7 +133,10 @@ and its secrets) is the same as on macOS.
 On a **managed** cloud host (Cloud 3) the Claude account sign-in is behind the control plane's
 switch, `CLOUD_SUBSCRIPTION_SIGNIN = "on"` on the auth Worker, **off by default**: off, Settings
 says it is not offered yet, the method cannot be chosen and the sign-in terminal is refused; use
-an API key. It is turned on only once Anthropic has confirmed the use in writing
+an API key. Turned off after a sign-in, it also holds every default-account turn that has no API
+key in its env (the CLI's login stays, so the turn would run on the owner's subscription): the turn
+ends with the fix instead. A project with its own `ANTHROPIC_API_KEY` secret is not held: the
+owner's turns there run on that key (a grantee's turn gets no secrets, so it is held). It is turned on only once Anthropic has confirmed the use in writing
 (`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). Own servers always offer
 both. The Machines list shows each reached host's method, or **Agent sign-in needed** with the fix.
 
