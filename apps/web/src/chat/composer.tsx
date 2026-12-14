@@ -332,6 +332,14 @@ const MARK_CONTROL_CLASS = "w-8 shrink-0 justify-center rounded-full px-0 [&>svg
 const NARROW_HIDDEN = "@max-[440px]/panel:hidden";
 /** Dropped in the narrowest panels (the model, the machine picker): the row has room only for attach, agent, account, mode and send. */
 const NARROWEST_HIDDEN = "@max-[360px]/panel:hidden";
+/**
+ * In the narrowest panels (a 320px container and below) a labelled control turns into its icon
+ * alone, a 32px square like the agent and account marks: the machine picker and the permission
+ * toggle both stay reachable (their names live in aria-label, the sr-only text and the title).
+ */
+const ICON_ONLY_NARROWEST = "@max-xs/panel:w-8 @max-xs/panel:shrink-0 @max-xs/panel:justify-center @max-xs/panel:px-0";
+/** The permission toggle's mode icon: hidden in a narrow panel, back as the whole control in the narrowest. */
+const MODE_ICON_CLASS = cn("text-text-muted", NARROW_HIDDEN, "@max-xs/panel:block");
 const PLACEHOLDER = "Message Claude";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
 const QUEUE_LABEL = "Queue";
@@ -1329,12 +1337,12 @@ export function Composer({
               ) : null}
               {target.kind === "thread" && target.movable === true ? (
                 // Where the chat runs; picking another machine moves it there (UI v2). A narrow panel
-                // shows it as its icon alone; the narrowest drops it like the model picker, so the
-                // permission toggle keeps its room (phase-4 four-chats-narrow, a 281px panel).
+                // shows it as its icon alone, and the narrowest as a 32px icon button (with the
+                // permission toggle, also icon-only there), so a chat can always move.
                 <MachinePicker
                   threadId={target.threadId}
                   running={target.running}
-                  triggerClassName={cn(CONTROL_CLASS, NARROWEST_HIDDEN)}
+                  triggerClassName={cn(CONTROL_CLASS, ICON_ONLY_NARROWEST)}
                   labelClassName={NARROW_HIDDEN}
                 />
               ) : null}
@@ -1393,18 +1401,19 @@ export function Composer({
                 data-testid="permission-toggle"
                 data-mode={values.mode}
                 title={MODE_HINT[values.mode]}
-                className={cn(CONTROL_CLASS, "shrink-0 gap-1.5")}
+                className={cn(CONTROL_CLASS, "shrink-0 gap-1.5", ICON_ONLY_NARROWEST)}
                 onClick={toggleMode}
               >
                 {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
                 {values.mode === "auto" ? (
-                  <Icon name="trusted" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
+                  <Icon name="trusted" size="sm" className={MODE_ICON_CLASS} aria-hidden="true" />
                 ) : values.mode === "plan" ? (
-                  <Icon name="plan" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
+                  <Icon name="plan" size="sm" className={MODE_ICON_CLASS} aria-hidden="true" />
                 ) : (
-                  <Icon name="ask" size="sm" className={cn("text-text-muted", NARROW_HIDDEN)} aria-hidden="true" />
+                  <Icon name="ask" size="sm" className={MODE_ICON_CLASS} aria-hidden="true" />
                 )}
-                {MODE_LABEL[values.mode]}
+                {/* The narrowest panel shows the icon alone; the label stays the button's name. */}
+                <span className="@max-xs/panel:sr-only">{MODE_LABEL[values.mode]}</span>
               </Button>
             </PromptInputTools>
             {/* Outside the tools row, which clips on a narrow panel: the mic stays reachable. */}
