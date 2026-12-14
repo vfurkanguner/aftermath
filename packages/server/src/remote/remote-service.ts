@@ -68,10 +68,14 @@ import { secureAcceptor } from "./noise-acceptor.js";
 import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
+import type { TeamMember } from "../cloud-host/team-roster.js";
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
+
+/** WebSocket "service restart": the client reconnects (not a revocation). */
+const SESSION_RESTART = 1012;
 
 /*
  * Remote access on the host (remote-access spec, "Host identity and the LAN listener"). Off by
@@ -167,6 +171,10 @@ export interface RemoteServiceConfig {
   readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server"; readonly publicAddress?: string; readonly publicPort?: number }) | undefined;
   /** Cloud 2: an own server's claim (the headless server without a signed-in owner). */
   readonly serverClaim?: ServerClaim | undefined;
+  /** Cloud 4: a team's cloud host admits the team's members (the control plane's roster). */
+  readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
+  /** Cloud 4: the host has a team roster (it then decides for every account, the host's own too). */
+  readonly rosterActive?: (() => boolean) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
   readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
@@ -194,6 +202,12 @@ export interface RemoteServiceShape {
   readonly revokeDevice: (deviceId: string) => Effect.Effect<void, NotFound>;
   /** Ends an account and all its devices; their sockets close with `REMOTE_CLOSE.revoked`. */
   readonly revokeAccount: (accountId: string) => Effect.Effect<void, NotFound>;
+  /**
+   * Cloud 4: ends the account's live sessions without revoking anything (its access changed kind):
+   * streams end and sockets close with 1012 (a restart), so its apps reconnect and are admitted as
+   * what they are now.
+   */
+  readonly endAccountSessions: (accountId: string) => Effect.Effect<void>;
   /** Keeps the host id, replaces the key, ends every pairing (`REMOTE_CLOSE.identityReset`); stays on if it was. */
   readonly resetIdentity: Effect.Effect<void, RemoteUnavailable>;
   readonly listAudit: (limit: number) => Effect.Effect<readonly RemoteAuditEntry[]>;
@@ -456,6 +470,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         log,
         // Cloud 2: Macs over the direct endpoint, told this host's key, name and kind.
         server: config.serverClaim,
+        team: config.teamMember,
+        rosterActive: config.rosterActive,
         hostFacts:
           config.direct === undefined
             ? undefined
@@ -994,6 +1010,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           yield* tick;
         });
 
+      const endAccountSessions: RemoteServiceShape["endAccountSessions"] = (accountId) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const devices = (yield* sql<{ id: string }>`SELECT id FROM paired_devices WHERE account_id = ${accountId} AND revoked_at IS NULL`).map((d) => d.id);
+          if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
+          for (const deviceId of devices) control?.closeDevice(deviceId, SESSION_RESTART);
+          yield* dropPresence(devices);
+        }).pipe((effect) => withSql(effect), Effect.orDie);
+
       /**
        * The owner's "Reset identity" (Task 10, through Task 4/8's reset path): the host id stays, the
        * key is replaced and every pairing ends. Every remote socket hears `identityReset` first; a host
@@ -1054,6 +1079,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       return {
         revokeDevice,
         revokeAccount,
+        endAccountSessions,
         resetIdentity: resetIdentityNow,
         watchAccounts,
         listAudit: (limit) => withSql(listAudit(limit)),

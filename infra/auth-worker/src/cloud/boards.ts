@@ -2,7 +2,8 @@ import type { Ctx } from "../context.js";
 import { json } from "../http.js";
 import { randomToken } from "../jose.js";
 import { bearer, unauthorized } from "../oidc.js";
-import { allows, badRequest, forbidden, readBody, roleIn, validName } from "./access.js";
+import { hasPermission } from "../../../../packages/contracts/src/team-permissions.js";
+import { badRequest, forbidden, permissionsIn, readBody, validName } from "./access.js";
 
 /*
  * Shared boards (UI v2, Goal 5): which of the caller's teams shares a board for a repository. A
@@ -74,9 +75,10 @@ export const createBoard = async (ctx: Ctx): Promise<Response> => {
   if (!validName(body.name)) return badRequest("name is required (up to 100 characters)");
   const db = ctx.env.DB;
   const teamId = body.teamId;
-  const role = await roleIn(db, who.sub, { kind: "team", id: teamId });
-  if (role === null) return json(404, { error: "not_found" });
-  if (!allows(role, "manage")) return forbidden("only the team's owners and admins share a board");
+  const permissions = await permissionsIn(db, who.sub, { kind: "team", id: teamId });
+  if (permissions === null) return json(404, { error: "not_found" });
+  // Sharing a board for the team is changing how its board runs: `board.manage` (owners and admins).
+  if (!hasPermission(permissions, "board.manage")) return forbidden("sharing a board needs the permission to manage the team's boards");
   const team = await db.prepare("SELECT name FROM teams WHERE id = ?").bind(teamId).first<{ name: string }>();
   if (team === null) return json(404, { error: "not_found" });
   const existing = await db.prepare("SELECT id, name FROM shared_boards WHERE team_id = ? AND remote_key = ?").bind(teamId, body.remote).first<{ id: string; name: string }>();
