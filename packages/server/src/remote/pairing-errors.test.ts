@@ -1,9 +1,9 @@
 import { createServer } from "node:net";
 import { PAIRING_COPY, PairingPhase } from "@aftermath/contracts";
-import { Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
 import { listHosts } from "./discovery.js";
-import { isLanAddress, judgeLocalNetwork, probe } from "./local-network.js";
+import { isLanAddress, judgeLocalNetwork, probe, watchLocalNetwork } from "./local-network.js";
 import { isOtherVersion } from "./pairing-host.js";
 import { BAD_REPLY, connectErrorOf, NO_REPLY, phaseOfException, phaseOfOpenFailure, phaseOfRefusal } from "./pairing-errors.js";
 
@@ -148,4 +148,18 @@ test("the probe: a listener is reached, a closed port is refused", async () => {
   expect(await probe("127.0.0.1", port)).toBe("reached");
   await new Promise<void>((resolve) => server.close(() => resolve()));
   expect(await probe("127.0.0.1", port)).toBe("refused");
+});
+
+test("Local Network is probed again while watched: a permission turned on shows without the Macs in sight changing", async () => {
+  const host = { hostId: "h", name: "Other", addresses: ["192.168.1.20"], port: 5000, paired: false };
+  const answers: ("no-route" | "reached")[] = ["no-route", "reached"];
+  const watched = watchLocalNetwork(
+    Stream.concat(Stream.succeed([host]), Stream.never),
+    async () => answers.shift() ?? "reached",
+    20,
+  );
+  expect(await Effect.runPromise(Stream.runCollect(Stream.take(watched, 3)))).toEqual(["unknown", "denied", "allowed"]);
+  // A second subscription keeps its own state: it starts from unknown and probes for itself.
+  answers.push("no-route");
+  expect(await Effect.runPromise(Stream.runCollect(Stream.take(watched, 2)))).toEqual(["unknown", "denied"]);
 });
