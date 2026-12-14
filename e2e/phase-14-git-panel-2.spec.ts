@@ -423,9 +423,43 @@ esac
   await expect(rows).toHaveCount(2);
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
   await screenshot(page, "pull-requests-screen", "filter-sort");
-  // Kept per project: stored under "All projects" (reading it back is unit-tested); the default is not stored.
-  const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.pullRequests.view") ?? "{}") as Record<string, unknown>);
-  expect(stored).toEqual({ all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
+  // Kept per project: stored under "All projects"; the default is not stored.
+  const storedView = () => page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.pullRequests.view") ?? "{}") as Record<string, unknown>);
+  expect(await storedView()).toEqual({ all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
+  // The project's own scope starts from the default and keeps its own choice.
+  const projectPicker = screen.getByTestId("pull-requests-project");
+  await projectPicker.click();
+  const projectItem = page.getByTestId("pull-requests-project-item").first();
+  const projectId = await projectItem.getAttribute("data-project-id");
+  expect(projectId).toBeTruthy();
+  await projectItem.click();
+  await expect(sort).toContainText("Recently updated");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="newest"]').click();
+  await expect(rows.first()).toHaveAttribute("data-number", "1");
+  expect(await storedView()).toEqual({
+    all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } },
+    [projectId ?? ""]: { sort: "newest", filter: { review: [], checks: [], opener: "anyone" } },
+  });
+  // Back on All projects, its own choice is read back.
+  await projectPicker.click();
+  await page.getByRole("menuitemradio", { name: "All projects" }).click();
+  await expect(sort).toContainText("Oldest");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  // Put both back to the default: nothing stays stored.
+  await projectPicker.click();
+  await page.locator(`[data-testid="pull-requests-project-item"][data-project-id="${projectId}"]`).click();
+  await expect(sort).toContainText("Newest");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
+  await expect(sort).toContainText("Recently updated");
+  await projectPicker.click();
+  await page.getByRole("menuitemradio", { name: "All projects" }).click();
+  await expect(sort).toContainText("Oldest");
   await sort.click();
   await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
   await filter.click();

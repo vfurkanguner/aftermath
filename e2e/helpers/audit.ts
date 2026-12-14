@@ -677,7 +677,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     // UI v2 Pull requests: Refresh beside the tabs, Filter and Sort on the summary row (design sync 2026-12-14).
     name: "pull-requests",
     reach: async ({ page }) => {
-      await page.getByTestId("sidebar-pull-requests").click();
+      // A dispatched click: the sidebar footer may sit under an earlier screen's overlay at a narrow viewport.
+      await page.getByTestId("sidebar-pull-requests").first().dispatchEvent("click");
       const screen = page.getByTestId("pull-requests");
       await expect(screen).toBeVisible({ timeout: UI_MS });
       await expect(screen.getByTestId("pull-requests-refresh")).toBeVisible({ timeout: UI_MS });
