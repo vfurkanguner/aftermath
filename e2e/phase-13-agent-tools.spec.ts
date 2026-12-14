@@ -1493,3 +1493,57 @@ test("agent-problem-stale-build-not-reopened", async () => {
     reportsStored: 4,
   });
 });
+
+test("agent-problem-one-card-twice-not-harness", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Review of the report-a-problem card (2026-12-14): one agent reporting one flaky MCP connection
+  // twice opened "Harness: agents report …", which says card agents keep reporting it. Repeats now
+  // count distinct cards: one card's two reports open nothing; a second card's report does.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string; description: string }>(
+      e,
+      `SELECT id, column_id AS "column", description FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportCount = () =>
+    readDb<{ n: number }>(e, "SELECT COUNT(*) AS n FROM problem_reports WHERE project_id = ? AND kind = 'mcp'", e.projectId)[0]!.n;
+  const reportFrom = async (fixture: string, word: string, reports: number) => {
+    const c = await rpcCard(e.page, e.projectId, `${fixture} ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual(Array.from({ length: reports }, () => false));
+    return c;
+  };
+
+  // One card, one turn, two reports: both are on record, no harness card opens.
+  const a = await reportFrom("problem-mcp-twice", "a", 2);
+  expect(reportCount()).toBe(2);
+  const activity = (await detailOf(e, a.id)).activity.map((x) => x.text);
+  expect(activity.filter((t) => t.startsWith("Agent reported a problem (mcp:"))).toHaveLength(2);
+  expect(harnessRows()).toEqual([]);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toHaveCount(0);
+  await screenshot(e.page, "agent-problem-one-card-twice-not-harness", "one-card");
+
+  // A second card reports it: now it repeats across cards, and the harness card opens with both.
+  const b = await reportFrom("problem-mcp", "b", 1);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  const opened = harnessRows()[0]!;
+  expect(opened.description).toContain(`(${a.id})`);
+  expect(opened.description).toContain(`(${b.id})`);
+  expect(opened.description).toContain("Reported by 2 or more cards");
+  const openedActivity = (await detailOf(e, opened.id)).activity.map((x) => x.text);
+  expect(openedActivity).toContain("Opened by the harness: card agents reported “mcp” problems from 2 cards");
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "agent-problem-one-card-twice-not-harness", "second-card");
+  evidence("agent-problem-one-card-twice-not-harness", {
+    oneCardTwoReports: [],
+    afterSecondCard: ["todo"],
+    reportsStored: 3,
+  });
+});

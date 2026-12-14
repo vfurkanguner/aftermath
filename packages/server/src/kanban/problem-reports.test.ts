@@ -49,7 +49,7 @@ describe("parseProblemInput", () => {
 });
 
 describe("problemRepeated", () => {
-  it("repeats an environment kind from the second report; never the task's own", () => {
+  it("repeats an environment kind from the second reporting card; never the task's own", () => {
     expect(problemRepeated("dependencies", 1)).toBe(false);
     expect(problemRepeated("dependencies", 2)).toBe(true);
     expect(problemRepeated("task", 5)).toBe(false);
@@ -180,6 +180,24 @@ test("the same environment kind reported again opens one Harness card with every
       const [same] = yield* harnessCards();
       expect(same!.id).toBe(opened!.id);
       expect(same!.description.split("(card-3)").length - 1).toBe(1);
+    }),
+  );
+});
+
+test("one card reporting the same environment kind twice opens no Harness card: it takes a second card", async () => {
+  // Review of the report-a-problem card: one agent's two "mcp" reports for one flaky connection
+  // opened "Harness: agents report …", which says card agents keep reporting it.
+  await boot(
+    Effect.gen(function* () {
+      yield* problemReportWrite(yield* card("card-1"), { id: "r1", kind: "mcp", message: "e2e MCP did not connect", nowMs: T0 });
+      expect(yield* problemReportWrite(yield* card("card-1"), { id: "r2", kind: "mcp", message: "still not", nowMs: T0 + MIN })).toBeNull();
+      expect(yield* harnessCards()).toEqual([]);
+      expect(yield* problemReportWrite(yield* card("card-2"), { id: "r3", kind: "mcp", message: "here too", nowMs: T0 + 2 * MIN })).toBe(
+        problemHarnessTitle("mcp"),
+      );
+      const [opened] = yield* harnessCards();
+      expect(opened!.description).toContain("(card-1)");
+      expect(opened!.description).toContain("(card-2)");
     }),
   );
 });
