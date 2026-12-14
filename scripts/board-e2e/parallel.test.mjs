@@ -129,7 +129,7 @@ test("an ordinary change runs only its tests, never the whole suite, and the rep
   assert.deepEqual(s.suite, { specs: 3, tests: 3 });
 });
 
-test("the whole suite only for a stated reason: a global input (the harness) or the boot path", () => {
+test("a global input (the harness) or the boot path is stated, but a card never runs the whole suite for it", () => {
   for (const [path, why] of [
     ["e2e/run.mjs", /e2e\/run\.mjs changed: the e2e runner/],
     ["e2e/playwright.config.ts", /the Playwright config/],
@@ -137,26 +137,31 @@ test("the whole suite only for a stated reason: a global input (the harness) or 
     ["apps/desktop/src/main.ts", /the desktop main process, the app's boot path/],
   ]) {
     const s = selectSpecs({ changed: [change(path)], specs: SPECS, captureBrowserInstalled: true, max: 1 });
-    assert.equal(s.whole.length, 1, path);
-    assert.match(s.whole[0], why);
-    // Every runnable spec, whole, past the cap; the device spec stays skipped with its reason.
-    assert.deepEqual(
-      s.run.map((r) => [r.name, r.tests]).sort(),
-      [
-        ["phase-1.spec.ts", null],
-        ["phase-2.spec.ts", null],
-        ["phase-3.spec.ts", null],
-      ],
-    );
-    assert.deepEqual(s.dropped, []);
-    assert.deepEqual(
-      s.skipped.map((k) => k.name),
-      ["phase-12-device.spec.ts"],
-    );
-    const notes = selectionNotes(s);
-    assert.match(notes[0], /^Ran the whole suite \(3 tests\): /);
-    assert.ok(notes.some((n) => /^Not run: phase-12-device\.spec\.ts: boots real simulators/.test(n)));
+    // 2026-12-13: the reason is kept, the whole suite is left to main's batch.
+    assert.deepEqual(s.whole, [], path);
+    assert.equal(s.deferred.length, 1, path);
+    assert.match(s.deferred[0], why);
+    assert.ok(s.run.every((r) => r.why.every((w) => w !== "whole suite")), path);
+    assert.ok(selectionNotes(s).some((n) => n.startsWith("Not the whole suite on this card (")), path);
   }
+  // The batch on main: every runnable spec, whole, past the cap; the device spec stays skipped.
+  const s = selectSpecs({ changed: [], specs: SPECS, captureBrowserInstalled: true, max: 1, nightly: true });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests]).sort(),
+    [
+      ["phase-1.spec.ts", null],
+      ["phase-2.spec.ts", null],
+      ["phase-3.spec.ts", null],
+    ],
+  );
+  assert.deepEqual(s.dropped, []);
+  assert.deepEqual(
+    s.skipped.map((k) => k.name),
+    ["phase-12-device.spec.ts"],
+  );
+  const notes = selectionNotes(s);
+  assert.match(notes[0], /^Ran the whole suite \(3 tests\): /);
+  assert.ok(notes.some((n) => /^Not run: phase-12-device\.spec\.ts: boots real simulators/.test(n)));
   // Global setup and teardown too.
   for (const path of ["e2e/helpers/global-setup.ts", "e2e/helpers/global-teardown.ts"])
     assert.match(wholeSuiteReasons([change(path)])[0] ?? "", /a global input of every test/);

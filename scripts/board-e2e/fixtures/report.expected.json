@@ -13,12 +13,14 @@
         "titlePath": ["start toast shows the verb over the title"],
         "file": "phase-13-agent-tools.spec.ts",
         "status": "passed",
+        "durationMs": 2100,
         "attempts": [{}]
       },
       {
         "titlePath": ["start toast undo drains"],
         "file": "phase-13-agent-tools.spec.ts",
         "status": "failed",
+        "durationMs": 4200,
         "attempts": [
           {
             "error": {
@@ -32,6 +34,7 @@
         "titlePath": ["board e2e", "times out"],
         "file": "phase-13-agent-tools.spec.ts",
         "status": "timed-out",
+        "durationMs": 30000,
         "attempts": [{ "error": { "message": "Test timeout of 30000ms exceeded." } }]
       },
       {
@@ -44,6 +47,7 @@
         "titlePath": ["board e2e", "flaky once"],
         "file": "phase-13-agent-tools.spec.ts",
         "status": "flaky",
+        "durationMs": 100,
         "attempts": [{}]
       },
       {

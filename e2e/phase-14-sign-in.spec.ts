@@ -80,7 +80,10 @@ const track = (inst: Instance): Instance => {
   return inst;
 };
 
-test.describe.configure({ mode: "serial" });
+// Parallel: every test launches its own instances (and issuer and browser), and the afterEach
+// disposes them, so no test reads what another left. (Serial stopped at the first failure and hid
+// the tests after it.)
+test.describe.configure({ mode: "parallel" });
 
 test.afterEach(async () => {
   const info = test.info();
