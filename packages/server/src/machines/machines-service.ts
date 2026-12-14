@@ -271,6 +271,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.acquireRelease(
       Effect.sync(() => {
         const held = new Map<string, () => void>();
+        const acquiring = new Set<string>();
         const unsubscribes = new Map<string, () => void>();
         let last = "";
         let stopped = false;
@@ -280,8 +281,11 @@ export const makeMachinesService = (deps: MachinesDeps) => {
               const rows = yield* readPaired;
               // Hold Macs and own servers (never a cloud host: it would stay awake).
               for (const row of rows) {
-                if (row.kind === "cloud" || held.has(row.hostId)) continue;
-                const link = yield* Effect.option(deps.links.link(row.hostId));
+                // Emits overlap (the interval, a link's state change): a host being acquired by one
+                // is skipped by the others, so it is acquired, and later released, exactly once.
+                if (row.kind === "cloud" || held.has(row.hostId) || acquiring.has(row.hostId)) continue;
+                acquiring.add(row.hostId);
+                const link = yield* Effect.option(deps.links.link(row.hostId)).pipe(Effect.ensuring(Effect.sync(() => acquiring.delete(row.hostId))));
                 if (Option.isNone(link) || stopped) continue;
                 held.set(row.hostId, link.value.acquire());
                 unsubscribes.set(row.hostId, link.value.subscribe(() => void emit(), () => {

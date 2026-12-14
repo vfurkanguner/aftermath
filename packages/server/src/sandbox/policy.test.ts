@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -129,6 +129,29 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
   expect(new Set(result.policy.denyRead).size).toBe(result.policy.denyRead.length);
   // No turn account dir (the default account): only the thread's own attachment folder is re-allowed.
   expect(result.policy.allowRead).toEqual([p(`data/attachments/${THREAD}`)]);
+});
+
+test("a headless server's secrets folder outside the data dir is denied too", () => {
+  setSecretsRoot(p("run/secrets"));
+  try {
+    const result = sandboxPolicyFor({
+      cwd: p("repo/src"),
+      worktreeGitCommonDir: null,
+      excluded: [],
+      prefs: { extraWritePaths: [] },
+      home,
+      accountConfigDirs: [],
+      dataDir: p("data"),
+      turnConfigDir: null,
+      threadId: null,
+      projectRoots: [p("repo")],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.policy.denyRead).toEqual(expect.arrayContaining([p("data"), p("run/secrets")]));
+  } finally {
+    setSecretsRoot(null);
+  }
 });
 
 test("allowRead re-opens the turn account's shell snapshot and session env, and the thread's attachment folder", () => {
