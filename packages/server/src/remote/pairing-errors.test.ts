@@ -5,6 +5,7 @@ import { expect, test } from "vite-plus/test";
 import { listHosts } from "./discovery.js";
 import { isLanAddress, judgeLocalNetwork, probe, watchLocalNetwork } from "./local-network.js";
 import { isOtherVersion } from "./pairing-host.js";
+import { isOwnAddress } from "./pairing-client.js";
 import { BAD_REPLY, connectErrorOf, NO_REPLY, phaseOfException, phaseOfOpenFailure, phaseOfRefusal } from "./pairing-errors.js";
 
 /*
@@ -162,4 +163,15 @@ test("Local Network is probed again while watched: a permission turned on shows 
   // A second subscription keeps its own state: it starts from unknown and probes for itself.
   answers.push("no-route");
   expect(await Effect.runPromise(Stream.runCollect(Stream.take(watched, 2)))).toEqual(["unknown", "denied"]);
+});
+
+test("this Mac's own address is known before dialing: loopback, its interfaces, its host name", () => {
+  const ifaces = {
+    en0: [{ address: "10.0.20.70", family: "IPv4" }],
+    utun4: [{ address: "100.101.102.103", family: "IPv4" }],
+  } as unknown as Parameters<typeof isOwnAddress>[1];
+  for (const own of ["127.0.0.1", "localhost", "::1", "10.0.20.70", "100.101.102.103", "Studio.local", "studio"]) {
+    expect(isOwnAddress(own, ifaces, "Studio.local"), own).toBe(true);
+  }
+  for (const other of ["10.0.20.71", "100.64.0.9", "Other.local"]) expect(isOwnAddress(other, ifaces, "Studio.local"), other).toBe(false);
 });
