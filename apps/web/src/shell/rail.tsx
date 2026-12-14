@@ -523,7 +523,7 @@ function SelfUpdateTile() {
           data-update={available ? "true" : "false"}
           aria-label={available ? UPDATE_LABEL : "Self-update"}
           onClick={() => openSettingsTab("general")}
-          className={cn(TILE, "cursor-pointer bg-[color-mix(in_srgb,var(--signal)_16%,transparent)] text-tint", FOCUS)}
+          className={cn(TILE, "cursor-pointer bg-signal-soft text-tint", FOCUS)}
         >
           <Icon name="download" size="lg" />
           {available ? (
