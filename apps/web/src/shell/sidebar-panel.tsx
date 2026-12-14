@@ -1,5 +1,5 @@
 import { type Account, type Project, type Thread, accountLabel } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,14 +17,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectGit } from "@/data/project-git";
-import { usePlanLimits } from "@/data/usage";
 import { openBoard, openDocs, openPullRequests, openScm, openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
 import { planName } from "@/usage/plan-left";
-import { nextReset, windowView } from "@/usage/plan-math";
+import { useFiveHourWindow } from "@/usage/five-hour";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
 import {
@@ -258,33 +257,12 @@ export function PanelSection({
   );
 }
 
-/** setTimeout's longest wait; a later reset is looked at again after it. */
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
 /**
  * The 5-hour bar: the selected Claude account's 5-hour window, "5-hour limit" and "42% used" over
  * a 2 px line in the text colour. The whole block opens Usage.
  */
 export function UsageBar() {
-  const limits = usePlanLimits();
-  const account = selectedClaudeAccount(useAccounts());
-  const accountId = account?.id;
-  const fiveHour = useMemo(
-    () =>
-      limits === null || accountId === undefined
-        ? undefined
-        : limits.rateLimits.find((l) => l.accountId === accountId && l.window === "five_hour"),
-    [limits, accountId],
-  );
-  const [now, setNow] = useState(Date.now);
-  const next = fiveHour === undefined ? null : nextReset([fiveHour], now);
-  useEffect(() => {
-    if (next === null) return;
-    const id = setTimeout(() => setNow(Date.now()), Math.min(MAX_TIMEOUT_MS, Math.max(0, next - Date.now()) + 1000));
-    return () => clearTimeout(id);
-  }, [next]);
-  useEffect(() => setNow(Date.now()), [fiveHour]);
-  const view = fiveHour === undefined ? null : windowView(fiveHour, now);
+  const { view } = useFiveHourWindow();
   const left = view?.left ?? null;
   const used = left === null ? 0 : 100 - left;
   const text = fiveHourText(left);
