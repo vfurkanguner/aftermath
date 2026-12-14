@@ -1,9 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
 import { Button } from "../components/ui/button";
+import { Dialog, DialogTitle } from "../components/ui/dialog";
 import { ListItem } from "../components/ui/list-item";
 import { Select, SelectTrigger, SelectValue } from "../components/ui/select";
 import { DETAIL_TRIGGER, DetailRow } from "../board/card-drawer/detail-row";
+import { cn } from "../lib/utils";
 
 /*
  * UI v2 audit detail pass (docs/notes/ui-v2-design-audit-2026-12-14.md, §3 "Onboarding, Usage, Docs,
@@ -59,6 +61,26 @@ describe("ui v2 detail pass: tokens", () => {
       expect(css).toContain(`--text-ui-${name}: var(--font-size-ui-${name});`);
       expect(css).toContain(`--text-ui-${name}--line-height: var(--line-height-ui-${name});`);
     }
+  });
+});
+
+describe("ui v2 detail pass: the type scale survives cn", () => {
+  // tailwind-merge reads an unknown `text-ui-*` as a colour and drops it beside `text-text`.
+  test.each(["page", "headline", "reading", "display"])("text-ui-%s beats a component's default size and keeps text-text", (size) => {
+    const merged = cn("text-lg leading-none font-semibold", `text-ui-${size} font-semibold text-text`).split(" ");
+    expect(merged).toEqual(expect.arrayContaining([`text-ui-${size}`, "text-text"]));
+    expect(merged).not.toContain("text-lg");
+  });
+
+  test("the onboarding Done title renders with text-ui-headline, not the dialog's text-lg", () => {
+    const html = renderToStaticMarkup(
+      <Dialog open>
+        <DialogTitle className="text-ui-headline font-semibold text-text">You are set</DialogTitle>
+      </Dialog>,
+    );
+    const title = classesOf(html, "dialog-title");
+    expect(title).toEqual(expect.arrayContaining(["text-ui-headline", "text-text"]));
+    expect(title).not.toContain("text-lg");
   });
 });
 
