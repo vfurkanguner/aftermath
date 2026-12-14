@@ -16,7 +16,7 @@ import * as Projects from "../db/projects.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { BoardService, boardServiceLayer } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
-import { IMPORT_UPDATE_SKIP, importTickets, prepareTicket, TICKET_ARGS_COPY, ticketArgs, updateRules } from "./ticket-import.js";
+import { IMPORT_UPDATE_SKIP, importOne, importTickets, prepareTicket, TICKET_ARGS_COPY, ticketArgs, updateRules } from "./ticket-import.js";
 
 /*
  * Ticket import (2026-12-14): one core for the CSV import and the agents' board tools. One card
@@ -222,6 +222,33 @@ describe("what a re-import may change", () => {
         const out = yield* importTickets(board, { projectId, tickets: [jira("ATT-11", { title: "Again" })], column: "backlog" });
         expect(out.updated).toEqual(["ATT-11"]);
         expect((yield* Cards.byTicket(projectId, "jira", "ATT-11"))).toMatchObject({ title: "Again", priority: "urgent" });
+      }),
+    );
+  });
+});
+
+describe("a remote non-owner's re-import", () => {
+  test("rewriting the card's prompt records them on it (C1), as board_update_card does", async () => {
+    await withBoard((board, projectId) =>
+      Effect.gen(function* () {
+        yield* importTickets(board, { projectId, tickets: [jira("ATT-21")], column: "backlog" });
+        const row = (yield* Cards.byTicket(projectId, "jira", "ATT-21"))!;
+        expect(row.nonOwnerAuthor).toBeNull();
+        const t = prepareTicket(jira("ATT-21", { title: "Rewritten by a guest" }));
+        if (!t.ok) throw new Error("not prepared");
+        const out = yield* importOne(board, {
+          projectId,
+          ticket: t,
+          column: "backlog",
+          by: "by Claude",
+          extra: { nonOwnerAuthor: "remote-acc-1" },
+          agent: { mayManageGoal: () => Effect.succeed(false) },
+        });
+        expect(out).toMatchObject({ kind: "updated", cardId: row.id });
+        expect((yield* Cards.byTicket(projectId, "jira", "ATT-21"))).toMatchObject({
+          title: "Rewritten by a guest",
+          nonOwnerAuthor: "remote-acc-1",
+        });
       }),
     );
   });

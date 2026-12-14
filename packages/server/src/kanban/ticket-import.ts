@@ -138,7 +138,15 @@ export const importOne = (
       const rules = updateRules(existing, t, { agent: p.agent !== undefined, goalAllowed });
       if ("skip" in rules) return { kind: "skipped", key: t.key, reason: rules.skip, cardId: existing.id } as const;
       const saved = yield* Effect.gen(function* () {
-        yield* board.update({ cardId: existing.id, title: t.title, description: t.description });
+        // C1: a remote non-owner rewriting the card's prompt is recorded on it, as `board_update_card`
+        // records it, so the dispatcher starts the card as them, never as this Mac.
+        const nonOwnerAuthor = p.extra?.nonOwnerAuthor;
+        yield* board.update({
+          cardId: existing.id,
+          title: t.title,
+          description: t.description,
+          ...(nonOwnerAuthor === undefined ? {} : { nonOwnerAuthor }),
+        });
         if (rules.priority !== undefined || rules.type !== undefined) {
           yield* board.setFields({
             cardId: existing.id,
