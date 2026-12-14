@@ -695,3 +695,49 @@ describe("Follow-ups 5.3: a re-plan never loses what was there; one Approve appl
     );
   });
 });
+
+/*
+ * Ticket import through the board tools (2026-12-14): an agent that read a Jira or Linear ticket
+ * with the owner's connector makes its card with `board_create_card` + `source`/`sourceKey`/
+ * `sourceUrl`: the same core as the CSV import (one card per ticket, plain text, Backlog/To do).
+ * Kept with this file's harness, the one that builds the real board tools.
+ */
+describe("ticket import through the board tools", () => {
+  test("board_create_card with a ticket makes one deduped card; board_update_card links one", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const tools = h.tools({ threadId: h.ownerThread, turnId: "owner-turn", cardTurn: false });
+        const ticket = { source: "linear", sourceKey: "eng-42", sourceUrl: "https://linear.app/acme/issue/ENG-42" };
+        const made = yield* call(tools, "board_create_card", { title: "Crash on empty board", body: "<p>Steps</p>", ...ticket });
+        expect(made.isError).toBe(false);
+        expect(JSON.parse(made.text)).toMatchObject({ import: "added" });
+        const row = (yield* Cards.byTicket(h.projectId, "linear", "ENG-42"))!;
+        expect(row).toMatchObject({ column: "backlog", description: "Steps", sourceUrl: "https://linear.app/acme/issue/ENG-42" });
+
+        // Again: the same card, updated (still in Backlog); never a second one.
+        const again = yield* call(tools, "board_create_card", { title: "Crash on an empty board", column: "todo", ...ticket });
+        expect(JSON.parse(again.text)).toMatchObject({ import: "updated" });
+        const all = (yield* Cards.listByProject(h.projectId)).filter((c) => c.sourceKey === "ENG-42");
+        expect(all.map((c) => [c.id, c.title, c.column])).toEqual([[row.id, "Crash on an empty board", "backlog"]]);
+
+        // Further along: left alone, and said so.
+        yield* Cards.move(row.id, "in_progress", "a0");
+        const late = yield* call(tools, "board_create_card", { title: "Changed", ...ticket });
+        expect(JSON.parse(late.text)).toMatchObject({ import: "skipped", note: "ENG-42 is already on the board: nothing was changed." });
+        expect((yield* Cards.byTicket(h.projectId, "linear", "ENG-42"))!.title).toBe("Crash on an empty board");
+
+        // Never straight into a run column; a bad key is refused.
+        expect((yield* call(tools, "board_create_card", { title: "X", column: "in_progress", source: "jira", sourceKey: "ATT-9" })).isError).toBe(true);
+        expect((yield* call(tools, "board_create_card", { title: "X", source: "jira", sourceKey: "nope" })).isError).toBe(true);
+
+        // board_update_card links an existing card to a ticket, once per ticket.
+        const plain = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Plain" });
+        const linked = yield* call(tools, "board_update_card", { cardId: plain.id, source: "jira", sourceKey: "ATT-5" });
+        expect(linked.isError).toBe(false);
+        expect((yield* Cards.byTicket(h.projectId, "jira", "ATT-5"))?.id).toBe(plain.id);
+        const taken = yield* call(tools, "board_update_card", { cardId: plain.id, ...ticket });
+        expect(taken.isError).toBe(true);
+      }),
+    );
+  });
+});
