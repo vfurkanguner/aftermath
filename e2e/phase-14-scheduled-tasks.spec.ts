@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +9,7 @@ import { p14 } from "./helpers/phase14";
 import { storedEvents } from "./helpers/phase9";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/project";
 import { openBoardViaKey, readyBoard } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md), on the real built app (scripted
@@ -29,8 +30,12 @@ import { openBoardViaKey, readyBoard } from "./helpers/board";
  *    goes skips the next slot; Run now is refused meanwhile.
  *  - scheduled-nightly-e2e-on-main (2026-12-10): the owner's "Nightly e2e" task runs the project's
  *    E2E command (a fake suite) at main's head in a clean worktree with E2E_NIGHTLY=1, no agent
- *    turn. Red opens one "main is red" To do card waiting in Needs you; red again updates it; green
- *    records main; a night with main unchanged since green is skipped.
+ *    turn. Red opens one "main is red" To do card (Urgent, no attention: auto-pull is off here, so
+ *    it waits for that); red again updates it; green records main; a night with main unchanged
+ *    since green is skipped.
+ *  - main-red-card-starts-at-once-and-the-held-merge-goes-once-main-is-green (harness 2026-12-14):
+ *    with auto-pull on, the nightly's "main is red" card starts at once, with no owner action and
+ *    never in Needs you; a queued merge holds on it, and merges once main is green again.
  *  - main-batch-bisects-to-the-merge (2026-12-13): after merges into main, with no test run queued,
  *    the whole suite runs on main once for the batch; red, it is bisected with probe runs at merge
  *    commits (the failing spec, against each merge's first parent) and the "main is red" card names
@@ -70,7 +75,7 @@ test.afterEach(async () => {
 });
 test.afterAll(() => writeReport());
 
-const setup = async () => {
+const setup = async (env: Record<string, string> = {}) => {
   const { root, dataDir } = makeTempRoot();
   roots.push(root);
   const clockDir = mkdtempSync(join(tmpdir(), "aftermath-clock-"));
@@ -82,6 +87,7 @@ const setup = async () => {
       AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
       AFTERMATH_TEST_SCHEDULER_CLOCK_FILE: clockFile,
       AFTERMATH_TEST_SCHEDULER_TICK_MS: "500",
+      ...env,
     },
     { dataDir },
   );
@@ -356,7 +362,7 @@ const DAY_MS = 86_400_000;
 
 // How it could fail: the nightly opens an agent chat (a green night costs a turn); it runs in the
 // owner's checkout or not at main's head; a red night opens no card, or a second one the next red
-// night; the card does not wait in Needs you; a green night is not recorded, so an unchanged main
+// night; the card is parked in Needs you (the dispatcher never pulls it); a green night is not recorded, so an unchanged main
 // runs the whole suite again every night.
 test("scheduled-nightly-e2e-on-main", async () => {
   test.setTimeout(180_000);
@@ -421,7 +427,8 @@ test("scheduled-nightly-e2e-on-main", async () => {
     query<RedCard>(dataDir, "SELECT id, column_id, title, attention, description FROM cards WHERE title LIKE 'main is red: %'");
   const slot = task.next_run_at as number;
 
-  // Night 1: main is red. One To do card, waiting in Needs you; no agent chat was opened.
+  // Night 1: main is red. One Urgent To do card, with no attention (harness 2026-12-14: never
+  // parked in Needs you; auto-pull is off here, so it waits for that); no agent chat was opened.
   const shaA = git("rev-parse", "HEAD");
   setClock(slot + 1_000);
   await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed"]);
@@ -429,7 +436,7 @@ test("scheduled-nightly-e2e-on-main", async () => {
   // The clean worktree is gone after the run; the owner's checkout was never the suite's cwd.
   expect(existsSync(suiteRuns()[0]!.cwd)).toBe(false);
   const [card] = redCards();
-  expect(card).toMatchObject({ column_id: "todo", title: "main is red: e2e/badges.spec.ts", attention: "tests-failed" });
+  expect(card).toMatchObject({ column_id: "todo", title: "main is red: e2e/badges.spec.ts", attention: null });
   expect(card!.description).toContain(shaA);
   expect(card!.description).toContain("e2e/badges.spec.ts › it works · Error: expected the badge to show");
   expect(card!.description).toContain("Report: file://");
@@ -457,7 +464,7 @@ test("scheduled-nightly-e2e-on-main", async () => {
   expect(suiteRuns().at(-1)?.head).toBe(shaB);
   const after = redCards();
   expect(after).toHaveLength(1);
-  expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
+  expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: null });
   expect(after[0]!.description).toContain(shaB);
   // 2026-12-13: the main batch's tick runs beside the nightly. Main moved by a plain commit (no
   // merge), so it started no batch run (the nights above are the only runs), and each night's
@@ -486,6 +493,118 @@ test("scheduled-nightly-e2e-on-main", async () => {
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Skipped", { timeout: UI_MS });
   await expect(row.getByTestId("scheduled-row-status")).toHaveAttribute("title", "Skipped: main has not changed since its last green run");
   await screenshot(page, t, "skipped");
+});
+
+// Harness 2026-12-14: three "main is red" cards in one day were opened in To do with `tests-failed`
+// and sat there unrun (the dispatcher never pulls a card with an attention) until the owner moved
+// each by hand, while the merge queue held every merge for them.
+//
+// How it could fail: the red card is opened with an attention (Needs you) and never starts; it
+// starts only after the owner moves it; a queued merge is not held while it is open, or stays held
+// once main is green again.
+test("main-red-card-starts-at-once-and-the-held-merge-goes-once-main-is-green", async () => {
+  test.setTimeout(240_000);
+  const t = "main-red-card-starts-at-once-and-the-held-merge-goes-once-main-is-green";
+  const { page, dataDir, repo, setClock } = await setup({ AFTERMATH_TEST_MERGE_QUEUE: "on" });
+  const state = mkdtempSync(join(tmpdir(), "aftermath-nightly-"));
+  dirs.push(state);
+  const script = join(state, "suite.cjs");
+  writeFileSync(script, NIGHTLY_SUITE);
+  writeFileSync(join(state, "mode"), "red:badges");
+  writeFileSync(join(state, "runs.jsonl"), "");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd }).toString().trim();
+  const projectId = query<{ id: string }>(dataDir, "SELECT id FROM projects WHERE path = ?", repo)[0]?.id as string;
+  expect(projectId).toBeTruthy();
+  // A merge check that passes only once main has the fix (`src/green.ts`).
+  const check = "test -f src/green.ts";
+  const setting = (key: string, value: string) => {
+    const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+    } finally {
+      db.close();
+    }
+  };
+  setting(`board.e2eCommand.${projectId}`, `FAKE_STATE='${state}' '${process.execPath}' '${script}'`);
+  setting(`board.suiteUnsandboxed.${projectId}`, "1");
+  setting(`merge.checks.${projectId}`, JSON.stringify([check]));
+  // The owner's "Auto-pull from Todo" is on (as on the boards where the red cards sat unrun).
+  const on = await rawRpc(page, "SetBoardAutoPull", { projectId, autoPull: true });
+  expect(on.ok).toBe(true);
+
+  await openScheduledPanel(page);
+  await page.getByTestId("scheduled-new-nightly").first().click();
+  await expect(page.getByTestId("scheduled-dialog")).toBeVisible({ timeout: UI_MS });
+  const task = await saveTask(page, dataDir, "Nightly e2e on main");
+  const nights = () => runsOf(dataDir, task.id).filter((r) => r.status !== "missed");
+  type Row = { id: string; column_id: string; attention: string | null; priority: string };
+  const redCard = () =>
+    query<Row>(dataDir, "SELECT id, column_id, attention, priority FROM cards WHERE title LIKE 'main is red: %'")[0];
+  const activity = (cardId: string) =>
+    query<{ text: string }>(dataDir, "SELECT text FROM card_activity WHERE card_id = ? ORDER BY rowid", cardId).map((r) => r.text);
+
+  // Night 1: main is red. The card opens Urgent with no attention, and the dispatcher starts it
+  // at once: no owner action (no move, no chat), never in Needs you.
+  setClock((task.next_run_at as number) + 1_000);
+  await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed"]);
+  const opened = redCard();
+  expect(opened).toMatchObject({ priority: "urgent", attention: null });
+  await expect.poll(() => activity(opened!.id).includes("Started by the dispatcher"), { timeout: RUN_MS, ...POLL }).toBe(true);
+  expect(redCard()!.column_id).not.toBe("todo");
+  expect(query(dataDir, "SELECT id FROM card_runs WHERE card_id = ?", opened!.id).length).toBeGreaterThan(0);
+  await screenshot(page, t, "started");
+
+  // A card queued to merge while the red card is open: its check fails, and it holds on the
+  // nightly's card (no round spent, never sent back).
+  const merging = await rawRpc(page, "CreateCard", { projectId, column: "backlog", title: "held merge card" });
+  expect(merging.ok).toBe(true);
+  const mergeId = (merging.ok ? (merging.value as { id: string }) : { id: "" }).id;
+  const base = git(repo, "rev-parse", "HEAD");
+  const target = git(repo, "symbolic-ref", "--short", "HEAD");
+  const worktree = join(repo, ".aftermath", "worktrees", "held-merge");
+  appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
+  git(repo, "worktree", "add", "-q", "-b", "aftermath/held-merge", worktree, base);
+  writeFileSync(join(worktree, "src", "feature.ts"), "export const feature = 1;\n");
+  git(worktree, "add", "src/feature.ts");
+  git(worktree, "commit", "-q", "-m", "card held-merge");
+  {
+    const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare(
+        `INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, removed_at, origin)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
+      ).run("wt-held-merge", projectId, mergeId, worktree, "aftermath/held-merge", `refs/heads/${target}`, base, new Date().toISOString());
+      db.prepare(
+        `UPDATE cards SET column_id = 'merge', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?, merge_queued_by = 'owner' WHERE id = ?`,
+      ).run(Date.now(), mergeId);
+    } finally {
+      db.close();
+    }
+  }
+  const mergeOf = () => query<{ merge_state: string | null; merge_reason: string | null }>(dataDir, "SELECT merge_state, merge_reason FROM cards WHERE id = ?", mergeId)[0];
+  const pass = async () => expect((await rawRpc(page, "SetMergeQueuePaused", { projectId, paused: false })).ok).toBe(true);
+  await pass();
+  await expect.poll(() => mergeOf()?.merge_state ?? null, { timeout: 60_000, ...POLL }).toBe("waiting");
+  expect(mergeOf()!.merge_reason).toContain("(the nightly: main is red: e2e/badges.spec.ts): waiting for main to go green");
+
+  // Main goes green: the fix lands on main, and the next night's whole suite passes.
+  writeFileSync(join(repo, "src", "green.ts"), "export const green = true;\n");
+  git(repo, "add", "src/green.ts");
+  git(repo, "commit", "-q", "-m", "main is green again");
+  const green = git(repo, "rev-parse", "HEAD");
+  writeFileSync(join(state, "mode"), "green");
+  setClock((task.next_run_at as number) + DAY_MS + 1_000);
+  await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["done", "failed"]);
+
+  // The held card merges on top of the green main, with no owner action.
+  await pass();
+  await expect.poll(() => mergeOf()?.merge_state ?? null, { timeout: 60_000, ...POLL }).toBe("merged");
+  const head = git(repo, "rev-parse", "HEAD");
+  expect(git(repo, "rev-list", "--parents", "-n", "1", head).split(" ")[1]).toBe(green);
+  await screenshot(page, t, "merged");
 });
 
 /**
