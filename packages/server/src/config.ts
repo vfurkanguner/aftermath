@@ -42,7 +42,7 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
  */
 export const HEADLESS_SECRETS_DIR = "secrets";
 
-const APPLICATION_SUPPORT =join(homedir(), "Library", "Application Support");
+const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
 export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DATA_DIR_NAME);
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */

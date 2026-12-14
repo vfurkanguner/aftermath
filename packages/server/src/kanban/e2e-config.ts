@@ -5,6 +5,7 @@ import {
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
+  BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
@@ -14,6 +15,9 @@ import {
   BOARD_TEST_TURN_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
   E2E_TELEMETRY_ENV,
+  MAIN_BATCH_HOURS_DEFAULT,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
   TEST_TIMEOUT_MIN_DEFAULT,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -109,17 +113,20 @@ export const doctorCommand = (dir: string) =>
  * Also none when no `e2e` CLI is installed in `dir` or a folder above it up to `root` (the
  * worktree): card worktrees get no install, and a package manager's exec of a missing bin exits at
  * start just the same. The server runs the installed bin itself, so it never depends on which
- * package manager's exec would have found it.
+ * package manager's exec would have found it. A Yarn Plug'n'Play install has no `node_modules`: its
+ * `.pnp.cjs` (written by the install, so present only once installed) makes it `yarn e2e mcp`. An
+ * `e2e` installed only globally (on PATH) is not used: its version need not match the project's.
  */
 export const e2eMcpServer = (dir: string, configFile: string | null, root: string = dir) =>
   Effect.gen(function* () {
     if (configFile === null) return null;
     const bin = yield* installedE2e(dir, root);
-    if (bin === null) return null;
+    const pnp = bin === null ? yield* yarnPnpRoot(dir, root) : null;
+    if (bin === null && pnp === null) return null;
     return {
       type: "stdio",
-      command: bin,
-      args: [E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
+      command: bin ?? "yarn",
+      args: [...(bin === null ? ["e2e"] : []), E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
       env: { ...E2E_TELEMETRY_ENV },
     } satisfies TurnMcpServer as TurnMcpServer;
   });
@@ -134,6 +141,16 @@ export const installedE2e = (dir: string, root: string) =>
     }
   });
 
+/** The folder of a Yarn Plug'n'Play install (`.pnp.cjs`) at `dir` or above it, up to `root`; null when none. */
+export const yarnPnpRoot = (dir: string, root: string) =>
+  Effect.gen(function* () {
+    const top = resolve(root);
+    for (let at = resolve(dir); ; at = dirname(at)) {
+      if (yield* isFile(join(at, ".pnp.cjs"))) return at;
+      if (at === top || !at.startsWith(top + sep) || dirname(at) === at) return null;
+    }
+  });
+
 // ---------------------------------------------------------------- settings
 
 export interface TestSettingValues {
@@ -144,6 +161,8 @@ export interface TestSettingValues {
   readonly timeoutMin: number;
   /** Passes on main in a row that release a quarantined test (automatic quarantine, 2026-12-13). */
   readonly quarantineReleaseAfter: number;
+  /** The whole suite on main at least this often (hours) while the queue is busy (harness 2026-12-14). */
+  readonly mainBatchHours: number;
   /** The owner let this project's suite run outside the card's sandbox. */
   readonly suiteUnsandboxed: boolean;
   /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
@@ -218,6 +237,13 @@ export const parseQuarantineReleaseAfter = (raw: string): number => {
   return Math.min(QUARANTINE_RELEASE_AFTER_MAX, Math.max(QUARANTINE_RELEASE_AFTER_MIN, n));
 };
 
+/** A stored "whole suite on main every N hours", clamped; the default (3) when unset or unreadable. */
+export const parseMainBatchHours = (raw: string): number => {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isInteger(n)) return MAIN_BATCH_HOURS_DEFAULT;
+  return Math.min(MAIN_BATCH_HOURS_MAX, Math.max(MAIN_BATCH_HOURS_MIN, n));
+};
+
 /** The project's test settings (empty strings when unset). Needs the SQL client. */
 export const readTestSettings = (projectId: string) =>
   Effect.gen(function* () {
@@ -230,6 +256,7 @@ export const readTestSettings = (projectId: string) =>
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
       quarantineReleaseAfter: parseQuarantineReleaseAfter(yield* text(BOARD_QUARANTINE_RELEASE_KEY_PREFIX)),
+      mainBatchHours: parseMainBatchHours(yield* text(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
     } satisfies TestSettingValues;

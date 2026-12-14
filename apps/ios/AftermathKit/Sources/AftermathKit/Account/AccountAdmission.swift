@@ -41,7 +41,9 @@ public struct AdmissionRequest: Equatable, Sendable {
     public func payload() throws -> Data {
         var name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { name = "iPhone" }
-        if name.count > Self.nameMax { name = String(name.prefix(Self.nameMax)) }
+        // The Mac counts UTF-16 units (JavaScript's `length`), not characters: whole characters are
+        // dropped until the name fits, so an emoji is never cut in half.
+        while name.utf16.count > Self.nameMax { name.removeLast() }
         let m: [String: Any] = [
             "v": AdmissionWire.version,
             "idToken": idToken,
@@ -126,12 +128,16 @@ public struct AccountAdmission: Sendable {
             let tcp: ByteStream
             do { tcp = try await dialer.connect(host: host, port: port, timeout: Self.connectTimeout) } catch { continue }
             let reply: Data
+            let started = Date()
             do {
                 let (stream, answer) = try await NoiseStream.initiate(tcp, prologue: Noise.prologue(hostId: mac.hostId), s: s, rs: rs, payload: payload, timeout: Self.handshakeTimeout)
                 stream.close()
                 reply = answer
             } catch {
-                refused = true
+                // A Mac that will not let this iPhone in drops the handshake at once; one that ran
+                // out the whole timeout never answered (another service on a stale route, a Mac
+                // asleep): that is unreachable, not a refusal.
+                if Date().timeIntervalSince(started) < Self.handshakeTimeout * 0.9 { refused = true }
                 continue
             }
             let answer = try AdmissionReply.parse(reply)

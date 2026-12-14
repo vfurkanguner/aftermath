@@ -195,7 +195,10 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await expect(down.getByTestId("machine-route")).toHaveText("Not connected");
     await expect(down.getByTestId("machine-subtitle")).toHaveText("Cloud host · Never reached from here");
     await expect(down.getByTestId("machine-open")).toBeVisible();
-    await expect(down.getByTestId("machine-forget")).toBeVisible();
+    // Forget sits in the row's More menu (UI v2).
+    await down.getByTestId("machine-more").click();
+    await expect(page.getByTestId("machine-forget")).toBeVisible();
+    await down.getByTestId("machine-more").click();
 
     // Nothing listens: the network step names the address and what the OS said, with a fix;
     // the steps after it are not checked.
@@ -230,7 +233,8 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await expect(diagnosis).toHaveCount(0);
 
     // Forget takes it off the list.
-    await down.getByTestId("machine-forget").click();
+    await down.getByTestId("machine-more").click();
+    await page.getByTestId("machine-forget").click();
     await expect(down).toHaveCount(0, { timeout: UI_MS });
     await expect(quiet).toBeVisible();
   } finally {

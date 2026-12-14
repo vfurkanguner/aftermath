@@ -14,6 +14,7 @@ import {
   addMainCheckWorktree,
   headOf,
   MAIN_CHECK_MIN_MS,
+  mainCheckApplies,
   rerunPlan,
   staleMainChecks,
   sweepMainChecks,
@@ -33,6 +34,16 @@ import {
   toReportDocument,
   withoutLaneReports,
 } from "./report.mjs";
+
+test("harness 2026-12-14: an affected card run checks its failures at main too (main's baseline is fed); never the nightly or a probe", () => {
+  // The card runs are affected-only: a main check kept for the whole suite never ran, and main's
+  // baseline stayed empty (every failure red on main cost the card a round).
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: false, probe: false }), true);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: true, probe: false }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: false, probe: true }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: false, nightly: false, probe: false }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: true, enabled: true, nightly: false, probe: false }), true);
+});
 
 const doc = () => ({
   schemaVersion: "report-1",

@@ -628,7 +628,7 @@ test("claude-worktree-allow-all", async () => {
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAttribute("title", join(root, ".claude/worktrees"));
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAccessibleName("Always allow all worktrees of this repo");
   await expect(pending.getByTestId("approval-worktrees")).toHaveText(
-    `All worktrees remembers ${join(root, ".claude/worktrees")}, new ones included.`,
+    `All worktrees: remembers ${join(root, ".claude/worktrees")}, new worktrees included.`,
   );
   await screenshot(page, "claude-worktree-allow-all", "asks");
 

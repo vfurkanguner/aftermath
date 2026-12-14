@@ -150,6 +150,16 @@ export const FoundRepo = Schema.Struct({
 export type FoundRepo = typeof FoundRepo.Type;
 
 /**
+ * Why `CloneRepo` cloned nothing: `invalid` (not a GitHub repository: `owner/repo` or its URL),
+ * `exists` (a folder of that name is already in the code folder), `failed` (git could not clone it:
+ * no such repository, no access, no network).
+ */
+export const CLONE_FAILURES = ["invalid", "exists", "failed"] as const;
+export class CloneFailed extends Schema.TaggedError<CloneFailed>()("CloneFailed", {
+  reason: Schema.Literals(CLONE_FAILURES),
+}) {}
+
+/**
  * A git remote URL as `host/owner/repo` (lower case, no scheme, user, port or `.git`), so the
  * SSH and HTTPS forms of one repository read the same: `git@github.com:Acme/api.git` and
  * `https://github.com/acme/api` are both `github.com/acme/api`. Null when it is not one.
@@ -206,6 +216,16 @@ export const AccessRpcs = RpcGroup.make(
   Rpc.make("FindRepos", {
     payload: { near: Schema.optionalKey(Schema.Array(Schema.String)) },
     success: Schema.Array(FoundRepo),
+  }),
+  /**
+   * Onboarding's Projects step, "Clone from GitHub": clones `repo` (`owner/repo`, or its https or
+   * ssh URL on github.com) into the home's code folder (`~/Developer`, or the first usual one that
+   * exists) and answers the new repository, ready for `AddProject`. Runs git without a prompt.
+   */
+  Rpc.make("CloneRepo", {
+    payload: { repo: Schema.String },
+    success: FoundRepo,
+    error: CloneFailed,
   }),
   /**
    * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
@@ -481,6 +501,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
   FindRepos: OWNER_REMOTE,
+  CloneRepo: HOST_ONLY,
   // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
   GetEnvironment: OWNER_REMOTE,
   SetEnvironment: OWNER_REMOTE,

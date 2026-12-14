@@ -1,7 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOARD_E2E_COMMAND_KEY_PREFIX, BOARD_MAX_TEST_RUNS_KEY, BOARD_SUITE_UNSANDBOXED_KEY_PREFIX } from "@aftermath/contracts";
+import {
+  BOARD_E2E_COMMAND_KEY_PREFIX,
+  BOARD_MAX_TEST_RUNS_KEY,
+  BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
+  PRECHECK_BUG_RUNS_PER_ROUND,
+} from "@aftermath/contracts";
 import { Context, Effect, Fiber, Layer } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
@@ -19,7 +24,15 @@ import { SuiteRuns } from "../test-support/fake-suite.js";
 import { gitTest } from "../test-support/git-test.js";
 import { projectKey, SUITE_UNSANDBOXED_ON } from "./e2e-config.js";
 import { KanbanEngine, kanbanEngineLayer, PRECHECK_REPORT_DIR } from "./engine.js";
-import { PRECHECK_BUSY, PRECHECK_NOT_A_CARD_RUN, PRECHECK_SANDBOXED, precheckCapCopy, type PrecheckResult } from "./precheck.js";
+import {
+  PRECHECK_BUSY,
+  PRECHECK_NOT_A_CARD_RUN,
+  PRECHECK_SANDBOXED,
+  precheckCapCopy,
+  precheckNoTimeCopy,
+  type PrecheckResult,
+  precheckTimedOutCopy,
+} from "./precheck.js";
 
 /*
  * Pre-review e2e runs through the engine (2026-12-11, `board_run_e2e`): the project's E2E command
@@ -273,6 +286,158 @@ gitTest(
           ["affected", false, true],
           ["whole", true, true],
         ]);
+
+        // The tool call itself cut off while its suite runs (the card run still live): the suite
+        // stops with it, so the card's next call is not refused as busy and runs alone.
+        git(repo, "rm", "-q", "CLAUDE.md");
+        git(repo, "commit", "-q", "-m", "no rules");
+        const cut = yield* Effect.forkChild(engine2.runPrecheckFor({ runId: "run-3", cardId: "card-1", projectId: card.id, kind: "fix", agentLabel: "Claude" }));
+        yield* until(() => precheckIds().length === 3 && has(precheckIds()[2]!, "go"), "the cut-off run's go");
+        yield* Fiber.interrupt(cut);
+        yield* until(() => engine2.testRunsRunning() === 0 && engine2.wholeSuiteRunning() === 0, "the cut-off suite stopped");
+        const again = yield* Effect.forkChild(engine2.runPrecheckFor({ runId: "run-3", cardId: "card-1", projectId: card.id, kind: "fix", agentLabel: "Claude" }));
+        yield* until(() => precheckIds().length === 4 && has(precheckIds()[3]!, "go"), "the next call's go");
+        writeFileSync(join(gate, precheckIds()[3]!), "");
+        expect(resultOf(yield* Fiber.join(again))).toMatchObject({ result: "passed" });
+      }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
+    );
+  },
+);
+
+gitTest(
+  "harness 2026-12-14: a pre-review run answers before its turn's time limit (never hangs on a busy slot), and a bug card's round gets a third run",
+  { timeout: 60_000 },
+  async () => {
+    const root = runs.root("precheck-deadline-");
+    const script = join(root, "fake-suite.cjs");
+    writeFileSync(script, FAKE_SUITE);
+    const log = join(root, "events.jsonl");
+    writeFileSync(log, "");
+    const gate = join(root, "gate");
+    mkdirSync(gate);
+    const events = (): Event[] =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l) as Event);
+    const has = (id: string, ev: string) => events().some((e) => e.id === id && e.ev === ev);
+    const precheckIds = () => [...new Set(events().filter((e) => e.id.startsWith("precheck-")).map((e) => e.id))];
+    const until = (check: () => boolean, what: string) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 600; i++) {
+          if (check()) return;
+          yield* Effect.sleep(20);
+        }
+        return yield* Effect.die(new Error(`timed out waiting for ${what}`));
+      });
+
+    const proj = join(realpathSync(root), "proj");
+    mkdirSync(proj);
+    git(proj, "init", "-q", "-b", "main");
+    writeFileSync(join(proj, "app.ts"), "export const a = 1;\n");
+    git(proj, "add", ".");
+    git(proj, "commit", "-q", "-m", "base");
+    const baseSha = git(proj, "rev-parse", "HEAD");
+    writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
+    git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
+    const repo = join(proj, ".aftermath", "worktrees", "t");
+    writeFileSync(join(repo, "app.ts"), "export const a = 2;\n");
+    const command = `WHOLE=0 FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`;
+
+    await runs.run(
+      Effect.gen(function* () {
+        const card = yield* Projects.insertOrGet({ name: "card", path: proj });
+        mkdirSync(join(root, "main"));
+        const nightly = yield* Projects.insertOrGet({ name: "nightly", path: join(root, "main") });
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, card.id), command);
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, nightly.id), command);
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, card.id), SUITE_UNSANDBOXED_ON);
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, nightly.id), SUITE_UNSANDBOXED_ON);
+        yield* Settings.set(BOARD_MAX_TEST_RUNS_KEY, "1");
+        yield* Cards.insert({
+          id: "card-1",
+          projectId: card.id,
+          column: "in_progress",
+          rank: "a0",
+          title: "t",
+          description: "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          cardType: "bug",
+        });
+        yield* Worktrees.insert({
+          id: "wt-1",
+          projectId: card.id,
+          cardId: "card-1",
+          threadId: null,
+          path: repo,
+          branch: "aftermath/t",
+          baseRef: "refs/heads/main",
+          baseSha,
+          baseDirty: false,
+          state: "active",
+        });
+        const engine = Context.get(
+          yield* Layer.build(
+            kanbanEngineLayer({ dataDir: root, pipelineDefault: false, precheckTimes: { marginMs: 100, minRunMs: 300 } }).pipe(
+              Layer.provide(services),
+            ),
+          ),
+          KanbanEngine,
+        );
+        const precheck = (runId: string, turnLeftMs: number | null) =>
+          engine.runPrecheckFor({ runId, cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs });
+
+        // The only test slot is held by the nightly. The tool used to wait for it until the turn's
+        // watchdog cut the turn, so the agent never got an answer; now it answers by its deadline.
+        const mdir = join(root, "main-m1");
+        mkdirSync(mdir);
+        const m1 = yield* Effect.forkChild(engine.runMainSuite({ projectId: nightly.id, id: "m1", dir: mdir, onWaiting: () => Effect.void }));
+        yield* until(() => has("m1", "go"), "the nightly's go");
+        const startedAt = Date.now();
+        let answered: { readonly refused: string } | { readonly result: PrecheckResult } | undefined;
+        yield* Effect.forkChild(precheck("run-1", 1_100).pipe(Effect.tap((out) => Effect.sync(() => (answered = out)))));
+        for (let i = 0; i < 400 && answered === undefined; i++) yield* Effect.sleep(20);
+        // Without a deadline it waited for the slot until the turn's watchdog cut the turn.
+        if (answered === undefined) {
+          // Let both suites end, so the failure is reported rather than hanging the test.
+          writeFileSync(join(gate, "m1"), "");
+          yield* until(() => precheckIds().length === 1 && has(precheckIds()[0]!, "go"), "the late pre-review run's go");
+          writeFileSync(join(gate, precheckIds()[0]!), "");
+          yield* until(() => answered !== undefined, "the late answer");
+          return yield* Effect.die(new Error("board_run_e2e did not return within 8 s of a 1.1 s turn deadline (the slot was busy)"));
+        }
+        const timedOut = answered;
+        expect(timedOut).toEqual({ result: { result: "timed-out", summary: precheckTimedOutCopy(1_000), runsLeftThisRound: 3, note: expect.any(String) } });
+        expect(Date.now() - startedAt).toBeLessThan(5_000);
+        // Stopped before it ran anything; the nightly keeps its slot; the stopped run is not counted.
+        expect(precheckIds()).toEqual([]);
+        expect(engine.testRunsRunning()).toBe(1);
+        expect(yield* CardPrechecks.countForRun("run-1")).toBe(0);
+        // Too little of the turn left (less the margin, under the least a run needs): refused up front.
+        expect(yield* precheck("run-1", 350)).toEqual({ refused: precheckNoTimeCopy(250, 300) });
+        writeFileSync(join(gate, "m1"), "");
+        expect((yield* Fiber.join(m1)).kind).toBe("passed");
+
+        // A bug card's round: one run with the fix undone (fails), one with it (passes), one spare.
+        const runOnce = (n: number, fail: boolean) =>
+          Effect.gen(function* () {
+            const f = yield* Effect.forkChild(precheck("run-1", null));
+            yield* until(() => precheckIds().length === n && has(precheckIds()[n - 1]!, "go"), `pre-review run ${n}'s go`);
+            const id = precheckIds()[n - 1]!;
+            if (fail) writeFileSync(join(gate, `${id}.fail`), "");
+            writeFileSync(join(gate, id), "");
+            const out = yield* Fiber.join(f);
+            if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+            return out.result;
+          });
+        expect(yield* runOnce(1, true)).toMatchObject({ result: "failed", runsLeftThisRound: 2 });
+        expect(yield* runOnce(2, false)).toMatchObject({ result: "passed", runsLeftThisRound: 1 });
+        expect(yield* runOnce(3, false)).toMatchObject({ result: "passed", runsLeftThisRound: 0 });
+        expect(yield* precheck("run-1", null)).toEqual({ refused: precheckCapCopy(PRECHECK_BUG_RUNS_PER_ROUND) });
+        expect(yield* CardPrechecks.countForRun("run-1")).toBe(3);
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );
   },

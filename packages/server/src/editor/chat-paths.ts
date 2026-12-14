@@ -11,7 +11,8 @@ import { type Checkout, resolveIn } from "./paths.js";
  * on disk, and decided again when the owner clicks:
  *  - a path is absolute, `~/…` or relative to the chat's checkout; it must exist;
  *  - opening is never a way to run something: an app, script, installer or executable (by its
- *    name or its execute bit), or a symlink whose name or target is one, is only shown in Finder;
+ *    name or its execute bit), a bundle folder, a Finder alias, or a symlink whose name or target
+ *    is one, is only shown in Finder; and a click opens only the very file (inode) inspected;
  *  - the Editor is offered for a text file whose real path is inside the chat's checkout (the
  *    Editor's own `resolveIn` rules: no `.git`, no card worktrees from the project root).
  */
@@ -27,6 +28,9 @@ const RUNS: ReadonlySet<string> = new Set([
   "prefpane", "saver", "kext", "plugin", "bundle", "appex", "xpc", "qlgenerator", "mdimporter", "service",
   "widget", "wdgt", "shortcut", "mobileconfig", "configprofile",
   "fileloc", "inetloc", "webloc", "url",
+  // Location files that connect to a server, and disk images that mount (and may autorun a window).
+  "afploc", "ftploc", "smbloc", "nfsloc", "vncloc", "atloc",
+  "dmg", "sparseimage", "sparsebundle", "iso", "cdr",
   // Pages the default browser would load from file:// and run the scripts of.
   "html", "htm", "xhtml", "shtml", "svg", "svgz", "webarchive", "mht", "mhtml",
 ]);
@@ -62,6 +66,9 @@ export interface PathFacts {
   readonly real: string;
   readonly openable: boolean;
   readonly editorPath: string | null;
+  /** The real path's device and inode when inspected: a click opens it only if they still match. */
+  readonly dev: number;
+  readonly ino: number;
 }
 
 /** `text` made absolute, or null when it is not a chat path. */
@@ -85,6 +92,33 @@ const isText = async (path: string): Promise<boolean> => {
   }
 };
 
+/**
+ * A Finder alias (bookmark data) starts `book\0\0\0\0mark`: `open` follows it to its target, which
+ * may be an app, whatever the alias file is named.
+ */
+const ALIAS_MAGIC = Buffer.from("book\0\0\0\0mark", "latin1");
+
+const isAlias = async (path: string): Promise<boolean> => {
+  const handle = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(ALIAS_MAGIC.length);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    return bytesRead === buf.length && buf.equals(ALIAS_MAGIC);
+  } finally {
+    await handle.close();
+  }
+};
+
+/**
+ * A folder LaunchServices may treat as a package (an app or plug-in bundle, even with no `.app`
+ * name and only the Finder bundle bit): it holds `Contents/Info.plist`.
+ */
+const isBundle = async (dir: string): Promise<boolean> =>
+  stat(join(dir, "Contents", "Info.plist")).then(
+    (st) => st.isFile(),
+    () => false,
+  );
+
 /** The checkout-relative path the Editor may open `real` at, or null. */
 const editorPathOf = async (real: string, size: number, checkout: Checkout | null): Promise<string | null> => {
   if (checkout === null || size > EDITOR_MAX_FILE_BYTES) return null;
@@ -106,11 +140,31 @@ export const inspectChatPath = async (text: string, dirs: PathScopeDirs): Promis
     if (!st.isFile() && !st.isDirectory()) return null;
     const kind = st.isDirectory() ? "dir" : "file";
     const executable = kind === "file" && ((st.mode & ANY_EXECUTE) !== 0 || (link.isFile() && (link.mode & ANY_EXECUTE) !== 0));
-    const openable = !executable && !runsByName(abs) && !runsByName(real);
+    const openable =
+      !executable &&
+      !runsByName(abs) &&
+      !runsByName(real) &&
+      !(kind === "dir" ? await isBundle(real) : await isAlias(real).catch(() => true));
     const editorPath = kind === "file" ? await editorPathOf(real, st.size, dirs.checkout) : null;
-    return { kind, abs, real, openable, editorPath };
+    return { kind, abs, real, openable, editorPath, dev: st.dev, ino: st.ino };
   } catch {
     return null;
+  }
+};
+
+/**
+ * Whether `facts.real` is still what was inspected: the same path with no symlink on the way, of
+ * the same kind, on the same inode. Checked right before `open`, so a file swapped between the
+ * check and the click (for an app, a symlink or another file) is never opened.
+ */
+export const unchangedSince = async (facts: PathFacts): Promise<boolean> => {
+  try {
+    if ((await realpath(facts.real)) !== facts.real) return false;
+    const st = await lstat(facts.real);
+    const kindNow = st.isFile() ? "file" : st.isDirectory() ? "dir" : null;
+    return kindNow === facts.kind && st.dev === facts.dev && st.ino === facts.ino;
+  } catch {
+    return false;
   }
 };
 

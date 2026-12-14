@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import { inspectChatPath, knownCommands, openArgsFor, runsByName, type PathScopeDirs } from "./chat-paths.js";
+import { inspectChatPath, knownCommands, openArgsFor, runsByName, type PathScopeDirs, unchangedSince } from "./chat-paths.js";
 
 /*
  * Chat paths (inline code an agent wrote): found on disk from the chat's checkout or the owner's
@@ -73,6 +73,37 @@ describe("inspectChatPath", () => {
     expect(await inspectChatPath("~/Desktop/harmless-folder", f.scope)).toMatchObject({ openable: false });
     expect(await inspectChatPath("~/Desktop/readme.txt", f.scope)).toMatchObject({ openable: false });
   });
+
+  test("a bundle folder with no .app name, and a Finder alias file, are never openable", async () => {
+    const f = fixture();
+    const bundle = join(f.home, "Desktop", "Plain Folder");
+    mkdirSync(join(bundle, "Contents"), { recursive: true });
+    writeFileSync(join(bundle, "Contents", "Info.plist"), "<plist/>");
+    expect(await inspectChatPath("~/Desktop/Plain Folder", f.scope)).toMatchObject({ kind: "dir", openable: false });
+    writeFileSync(join(f.home, "Desktop", "notes alias"), Buffer.concat([Buffer.from("book\0\0\0\0mark", "latin1"), Buffer.alloc(64)]));
+    expect(await inspectChatPath("~/Desktop/notes alias", f.scope)).toMatchObject({ kind: "file", openable: false });
+    // A file that merely starts with "book" is fine.
+    writeFileSync(join(f.home, "Desktop", "bookmarks.txt"), "bookmarks\n");
+    expect(await inspectChatPath("~/Desktop/bookmarks.txt", f.scope)).toMatchObject({ openable: true });
+  });
+});
+
+describe("unchangedSince", () => {
+  test("the inspected file is unchanged; swapped for another file or a symlink, it is not", async () => {
+    const f = fixture();
+    const path = join(f.home, "Desktop", "notes.txt");
+    const facts = (await inspectChatPath(path, f.scope))!;
+    expect(await unchangedSince(facts)).toBe(true);
+    rmSync(path);
+    writeFileSync(join(f.home, "Desktop", "other.txt"), "x\n");
+    writeFileSync(path, "new\n");
+    expect(await unchangedSince(facts)).toBe(false);
+    rmSync(path);
+    symlinkSync(join(f.home, "Desktop", "Tool.app"), path);
+    expect(await unchangedSince(facts)).toBe(false);
+    rmSync(path);
+    expect(await unchangedSince(facts)).toBe(false);
+  });
 });
 
 describe("openArgsFor", () => {
@@ -89,7 +120,7 @@ describe("openArgsFor", () => {
 });
 
 describe("runsByName", () => {
-  test.each(["/A/Aftermath.app", "/A/Aftermath.app/", "x.command", "x.SH", "x.pkg", "x.terminal", "x.workflow", "x.tool", "x.webloc", "page.html", "x.HTM", "logo.svg"])("%s runs", (p) => {
+  test.each(["/A/Aftermath.app", "/A/Aftermath.app/", "x.command", "x.SH", "x.pkg", "x.terminal", "x.workflow", "x.tool", "x.webloc", "page.html", "x.HTM", "logo.svg", "srv.afploc", "srv.smbloc", "srv.ftploc", "srv.nfsloc", "Installer.dmg"])("%s runs", (p) => {
     expect(runsByName(p)).toBe(true);
   });
   test.each(["a.ts", "build.zip", "notes.txt", "folder", ".app"])("%s does not", (p) => {

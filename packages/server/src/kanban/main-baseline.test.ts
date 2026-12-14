@@ -17,6 +17,7 @@ import {
   type MainTestResult,
   outcomeWithBaseline,
   ownFailureLine,
+  redOnMainFailures,
   redOnMainLine,
   reportWithBaseline,
   rerunFailedLine,
@@ -219,6 +220,58 @@ describe("main's baseline table", () => {
     expect(got.get(OWN)).toMatchObject({ failed: false, sha: OLD_MAIN, source: "nightly" });
     expect(got.get(RED)).toMatchObject({ failed: true, sha: NEW_MAIN, source: "main-check" });
     expect(got.has(NEW)).toBe(false);
+  });
+
+  // Harness 2026-12-14: the table had 0 rows, so every failure was unknown and red-on-main never
+  // fired. The decision with no row, then with the rows a main check writes.
+  test("the decision: no row → unknown (a round); the main check's rows → red on main (no round) or the card's own", async () => {
+    const got = await boot(
+      Effect.gen(function* () {
+        const project = yield* Projects.insertOrGet({ name: "p", path: "/tmp/main-baseline-decision" });
+        const decide = () =>
+          MainTestResults.latest(project.id, [OWN, RED]).pipe(
+            Effect.map((onMain) => [OWN, RED].map((name) => failureVerdict(name, onMain.get(name), holdsOld))),
+          );
+        const before = yield* decide();
+        yield* MainTestResults.record(project.id, [{ name: OWN, failed: false }, { name: RED, failed: true }], {
+          sha: OLD_MAIN,
+          source: "main-check",
+          at: "2026-12-14T07:00:00.000Z",
+        });
+        return { before, after: yield* decide() };
+      }),
+    );
+    expect(got.before).toEqual([
+      { kind: "unknown", name: OWN },
+      { kind: "unknown", name: RED },
+    ]);
+    expect(baselineStep({ verdicts: got.before, omitted: 0, catchUp: false })).toEqual({ kind: "fail" });
+    expect(got.after).toEqual([
+      { kind: "own", name: OWN, mainSha: OLD_MAIN },
+      { kind: "red-on-main", name: RED, mainSha: OLD_MAIN },
+    ]);
+    expect(baselineStep({ verdicts: got.after.slice(1), omitted: 0, catchUp: false })).toEqual({ kind: "pass" });
+    expect(baselineStep({ verdicts: got.after, omitted: 0, catchUp: false })).toEqual({ kind: "fix" });
+  });
+});
+
+describe("a run's failures that are main's (step 3: the same failure on several cards)", () => {
+  const report = (over: Partial<TestReport>): TestReport => ({ passed: 0, failed: 0, durationMs: 1, failures: [], ...over });
+  test("those the baseline found red on main, with main's sha", () => {
+    const outcome = { kind: "failed" as const, report: report({ failed: 2, failures: [{ name: RED, message: "boom" }, { name: OWN, message: "x" }] }) };
+    expect(redOnMainFailures(outcome, [{ kind: "red-on-main", name: RED, mainSha: NEW_MAIN }, { kind: "own", name: OWN, mainSha: NEW_MAIN }])).toEqual([
+      { failure: { name: RED, message: "boom" }, mainSha: NEW_MAIN },
+    ]);
+  });
+  test("a run the main check turned green: its pre-existing failures that failed at main", () => {
+    const outcome = {
+      kind: "passed" as const,
+      report: report({ passed: 3, preExisting: [{ name: RED, message: "boom" }] }),
+      mainCheck: { sha: NEW_MAIN, passed: [OWN], failed: [RED] },
+    };
+    expect(redOnMainFailures(outcome, [])).toEqual([{ failure: { name: RED, message: "boom" }, mainSha: NEW_MAIN }]);
+    const { mainCheck: _checked, ...unchecked } = outcome;
+    expect(redOnMainFailures(unchecked, [])).toEqual([]);
   });
 });
 

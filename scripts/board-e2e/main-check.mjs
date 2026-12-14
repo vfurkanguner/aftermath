@@ -118,6 +118,16 @@ export function sweepMainChecks(root, { dir = tmpdir(), isAlive = alive } = {}) 
   return stale;
 }
 
+/**
+ * Whether a run checks its failures at main's head. Harness 2026-12-14 (card "main's test baseline
+ * is empty"): it was the whole suite's alone, but card runs are affected-only since 12-13, so it
+ * never ran, main's baseline (`main_test_results`, fed by `run.mainCheck`) stayed empty, and every
+ * test red on main cost the card a round. Now every card run's failures are asked of main: just
+ * the failed tests, at main's head, inside the run's own slot. Never the nightly or a bisection
+ * probe (both run at main already), nor with `--no-main-check`.
+ */
+export const mainCheckApplies = ({ enabled, nightly, probe }) => enabled && !nightly && !probe;
+
 /** Why the check must not start with `remainingMs` of the run left, or null. */
 export const tooLateFor = (remainingMs) =>
   remainingMs !== null && remainingMs < MAIN_CHECK_MIN_MS

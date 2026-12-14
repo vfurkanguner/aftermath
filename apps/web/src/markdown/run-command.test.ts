@@ -179,14 +179,43 @@ describe("shellBlock heads: each command's first word, for an unlabeled fence", 
 
 describe("commandsToLookUp", () => {
   test("shell words need no lookup; the rest are asked of the PATH", () => {
-    expect(commandsToLookUp(["cd", "if", "[", "then", "fi"])).toEqual([]);
     expect(commandsToLookUp(["cd", "xattr", "git", "xattr"])).toEqual(["xattr", "git"]);
+    expect(commandsToLookUp(["if", "[", "then", "npm", "fi"])).toEqual(["npm"]);
     expect(commandsToLookUp(["/usr/bin/open", "~/bin/x"])).toEqual(["/usr/bin/open", "~/bin/x"]);
   });
 
   test("prose, quoted or expanded words and relative paths are never commands", () => {
     for (const head of ['"$HOME/x"', "$EDITOR", "./run", "Hello,", "src/app.ts"]) {
       expect(commandsToLookUp(["ls", head]), head).toBeNull();
+    }
+  });
+
+  test("assignments only, or only shell keywords and builtins: code or prose, not a command", () => {
+    for (const block of ["API_URL=https://x\nDEBUG=true", "let x = 1", "type Foo = string", "set up the project", "type your name", "export X=1", "cd /tmp"]) {
+      const b = shellBlock(block);
+      expect(b === null ? null : commandsToLookUp(b.heads, b.lines), block).toBeNull();
+    }
+  });
+
+  test("builtins alone are shell when the block uses shell's own syntax", () => {
+    const b = shellBlock("cd /tmp && pwd")!;
+    expect(commandsToLookUp(b.heads, b.lines)).toEqual([]);
+  });
+
+  test("a one-line sentence starting with a command that is also a word is prose", () => {
+    for (const block of ["make sure the tests pass", "open the app", "say hello to the user", "find the file"]) {
+      const b = shellBlock(block)!;
+      expect(commandsToLookUp(b.heads, b.lines), block).toBeNull();
+    }
+    for (const [block, names] of [
+      ["make test", ["make"]],
+      ["make up", ["make"]],
+      ["open README.md", ["open"]],
+      ["touch a", ["touch"]],
+      ["make sure\nmake test", ["make"]],
+    ] as const) {
+      const b = shellBlock(block)!;
+      expect(commandsToLookUp(b.heads, b.lines), block).toEqual(names);
     }
   });
 });

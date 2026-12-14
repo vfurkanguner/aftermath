@@ -41,13 +41,16 @@ export { durationText, usdText };
 
 const NONE = "–";
 
-/** One number of the panel: what it is, its value, a line under it, and the `behind` key of its cards. */
+/**
+ * One number of the panel: what it is, its value, a line under it, and the `behind` key of its
+ * cards (null: no card list counts it, so it opens none).
+ */
 export interface PanelNumber {
   readonly id: string;
   readonly label: string;
   readonly value: string;
   readonly hint: string | null;
-  readonly link: string;
+  readonly link: string | null;
 }
 
 const spread = (s: MetricsSpread): { value: string; hint: string | null } =>
@@ -115,7 +118,8 @@ const outcomeNumbers = (m: BoardMetrics): PanelNumber[] => {
       label: "Main red after a merge",
       value: String(red),
       hint: red === 0 ? null : `nightly ${o.mainRedNightly} · merge check ${o.mainRedMergeCheck} · ${o.mainRedCards} “main is red” cards · ${o.traced} traced`,
-      link: link("brokeLater"),
+      // Red events, not cards: "Broke later" is a different count, so this opens no list.
+      link: null,
     },
     {
       id: "brokeLater",
