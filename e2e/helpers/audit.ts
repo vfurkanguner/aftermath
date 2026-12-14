@@ -1444,6 +1444,35 @@ export const AUDIT_RULES: readonly AuditRule[] = [
       }),
   },
   {
+    // UI v2 design audit (2026-12-14): every agent, provider, tracker and plugin mark comes from
+    // the shared logo set (`components/brand-logo.tsx`, `[data-brand-logo]`), never a letter tile
+    // or a generic glyph. An agent chip, agent logo, board source or goal subtask owner with no
+    // shared logo inside is a finding; so is a Phosphor brand stand-in (the Claude asterisk, the
+    // GitHub/Figma/Apple glyphs) drawn outside the set. Runs on every audit screen, every theme.
+    id: "brand-logo",
+    run: async (page) =>
+      page.evaluate(() => {
+        const path = (window as unknown as PathWindow).__amPath;
+        const out: { selector: string; severity: "major"; detail: string }[] = [];
+        const shown = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+        };
+        const marks = document.querySelectorAll('[data-agent-mark], [data-agent-logo], [data-source-logo], [data-testid="parent-subtask-owner"], [data-testid="plugins-card"]');
+        for (const el of Array.from(marks)) {
+          if (!shown(el) || el.querySelector("[data-brand-logo]") !== null) continue;
+          const what = el.getAttribute("data-agent-mark") ?? el.getAttribute("data-agent-logo") ?? el.getAttribute("data-source-logo") ?? el.getAttribute("data-testid") ?? "?";
+          out.push({ selector: path(el), severity: "major", detail: `${what}: not drawn from the shared logo set` });
+        }
+        for (const svg of Array.from(document.querySelectorAll('svg[data-slot="icon"]'))) {
+          const name = svg.getAttribute("data-icon") ?? "";
+          if (!["claude", "github", "figma", "apple"].includes(name) || svg.closest("[data-brand-logo]") !== null || !shown(svg)) continue;
+          out.push({ selector: path(svg), severity: "major", detail: `${name}: a generic glyph where the real logo belongs` });
+        }
+        return out;
+      }),
+  },
+  {
     id: "console-or-csp",
     run: async (page) => {
       const s = states.get(page);

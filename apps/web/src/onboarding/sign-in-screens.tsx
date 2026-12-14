@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { BrandLogo } from "@/components/brand-logo";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { SectionGroup } from "@/components/ui/section";
@@ -74,18 +75,6 @@ const SOLID = "bg-text text-bg shadow-none hover:bg-text/90";
 const RAISED = "bg-surface text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface-2";
 /** Line: a hairline only (Continue with email, Resend). */
 const LINE = "bg-transparent text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface";
-
-/** The Google "G" in its own four colours (brand tokens, the same on every theme). */
-export function GoogleLogo({ className }: { readonly className?: string }) {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className={className}>
-      <path className="fill-brand-google-blue" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.2-2.1 3.5-5.2 3.5-8.8Z" />
-      <path className="fill-brand-google-green" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3a7.2 7.2 0 0 1-10.8-3.8h-4v3.1A12 12 0 0 0 12 24Z" />
-      <path className="fill-brand-google-yellow" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8l4-3.1Z" />
-      <path className="fill-brand-google-red" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1C6.3 6.9 8.9 4.8 12 4.8Z" />
-    </svg>
-  );
-}
 
 /** A screen's head: its headline and one line under it. */
 function ScreenHead({ title, children }: { readonly title: string; readonly children: ReactNode }) {
@@ -277,9 +266,9 @@ export function SignInPanel(props: SignInPanelProps) {
             {pending && started === provider ? (
               <Spinner />
             ) : provider === "apple" ? (
-              <Icon name="apple" size="auto" weight="fill" className="size-4.5" />
+              <BrandLogo id="apple" size="auto" className="size-4.5" />
             ) : (
-              <GoogleLogo className="size-4" />
+              <BrandLogo id="google" size="auto" className="size-4" />
             )}
             {PROVIDER_LABEL[provider]}
           </Button>
