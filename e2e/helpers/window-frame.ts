@@ -54,7 +54,8 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
     const card = q('[data-testid="sidebar-card"]');
     const rail = q('[data-testid="rail"]');
     const panel = q('[data-testid="sidebar-panel"]');
-    const slot = q('[data-testid="status-bar-slot"]');
+    // The status bar (shell/status-bar.tsx): full width under both cards.
+    const slot = q('[data-testid="status-bar"]');
     const cardBox = card.getBoundingClientRect();
     const slotBox = slot.getBoundingClientRect();
     const cs = getComputedStyle(card);

@@ -10,6 +10,7 @@ import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
 import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
+import { StatusBar } from "@/shell/status-bar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { OnboardingHost } from "@/onboarding/onboarding";
@@ -63,7 +64,7 @@ export function App() {
       <TooltipProvider delayDuration={150}>
         {/*
           The window frame (README "The window layout"): the chrome holds two cards, the sidebar
-          (rail and panel in one) and the content surface, with the status bar's row under both.
+          (rail and panel in one) and the content surface; the status bar runs full width under both.
         */}
         <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
           <div className="flex min-h-0 flex-1">
@@ -101,9 +102,8 @@ export function App() {
             <OverlayRootSlot />
           </main>
           </div>
-          {/* The status bar's row, full width under both cards; empty until the bar fills it. */}
-          <div data-testid="status-bar-slot" className="h-(--status-bar-height) shrink-0" />
-
+          {/* The status bar: full width on the chrome under both cards (its 30 px is --status-bar-height). */}
+          <StatusBar />
           <SideToggles />
           <ToastMount />
           <SpotlightHost />
