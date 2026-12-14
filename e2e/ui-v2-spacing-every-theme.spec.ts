@@ -35,6 +35,15 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
+/**
+ * Puts a theme on and waits for the colour transitions it starts (`transition-colors` on the
+ * segments) to end: a colour read mid-transition is neither theme's (mist once read 4.2:1).
+ */
+const themed = async (page: Page, theme: (typeof DS_THEMES)[number]): Promise<void> => {
+  await applyTheme(page, theme);
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+};
+
 /** Computed styles of the first element matching each selector, colours as rgb triples. */
 const measure = (page: Page, selectors: Record<string, string>) =>
   page.evaluate((sel) => {
@@ -76,7 +85,7 @@ test("ui-v2-spacing-usage-every-theme", async ({ shared }) => {
   await expect(page.getByTestId("usage-range")).toBeVisible();
   const seen: Record<string, unknown> = {};
   for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
+    await themed(page, theme);
     const m = await measure(page, {
       track: '[data-testid="usage-range"]',
       chosen: '[data-testid="usage-range"] [role="radio"][aria-checked="true"]',
@@ -103,7 +112,7 @@ test("ui-v2-spacing-settings-every-theme", async ({ shared }) => {
   await expect(page.locator('[data-testid="settings-panel"] [data-slot="section-group"]').first()).toBeVisible();
   const seen: Record<string, unknown> = {};
   for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
+    await themed(page, theme);
     const { group, close, title } = await measure(page, {
       group: '[data-testid="settings-panel"] [data-slot="section-group"]',
       close: '[data-testid="settings-close"]',
