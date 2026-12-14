@@ -30,6 +30,7 @@ const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["browser", "Browser"],
   ["computer", "Computer use"],
   ["mcp", "MCP servers"],
+  ["org", "Organization"],
   ["accounts", "Accounts"],
   ["agent", "Agent account"],
   ["machines", "Machines"],
@@ -182,7 +183,7 @@ test("ui4-settings-every-theme", async () => {
   const page = await launch();
   const panel = await openSettings(page);
   // `has` is matched inside each row, so the inner locator starts from the page, not the panel.
-  const row = panel.locator('[data-slot="setting-row"]').filter({ has: page.getByTestId("notify-toggle-approval") });
+  const row = panel.locator('[data-slot="setting-row"]').filter({ has: page.getByTestId("notify-toggle-enabled") });
   const label = row.locator("label").first();
   const hint = row.locator("span[id$='-hint']").first();
   const worst: Record<string, number> = {};

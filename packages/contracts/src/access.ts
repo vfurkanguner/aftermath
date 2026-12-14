@@ -524,6 +524,15 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetCloudLimit: HOST_ONLY,
   AddServer: HOST_ONLY,
   GetHostHealth: OPEN,
+  // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
+  GetTeams: HOST_ONLY,
+  ListTeamProjects: HOST_ONLY,
+  InviteToTeam: HOST_ONLY,
+  ResendTeamInvite: HOST_ONLY,
+  WithdrawTeamInvite: HOST_ONLY,
+  AnswerTeamInvite: HOST_ONLY,
+  SetTeamMemberRole: HOST_ONLY,
+  RemoveTeamMember: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
