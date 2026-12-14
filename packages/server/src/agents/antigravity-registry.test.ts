@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { READ_DENIED_HOME_PATHS } from "../sandbox/policy.js";
-import { antigravitySignInOf, confineAntigravity } from "./registry.js";
+import { atOrUnder } from "../sandbox/suite-sandbox.js";
+import { antigravityPolicy, antigravitySignInOf, confineAntigravity } from "./registry.js";
 
 const policy = {
   allowWrite: ["/repo"],
@@ -10,7 +11,7 @@ const policy = {
 };
 
 describe("Antigravity in the registry", () => {
-  test("a sandboxed turn's agy runs under seatbelt with its own ~/.gemini open, and nothing else", () => {
+  test("a sandboxed turn's agy runs under seatbelt", () => {
     const confined = confineAntigravity(policy, "agy", ["acp"], "darwin", "/home/me");
     expect(confined).not.toBeNull();
     const [file, args] = confined!;
@@ -20,9 +21,44 @@ describe("Antigravity in the registry", () => {
     expect(profile).toContain('(subpath "/home/me/.ssh")');
     expect(profile).toContain('(subpath "/home/me/.codex")');
     expect(profile).toContain('(subpath "/repo/.aftermath")');
-    // ~/.gemini is writable for agy itself and no longer denied.
-    expect(profile).not.toMatch(/deny file-read\*[^)]*"\/home\/me\/\.gemini"/);
-    expect(profile).toMatch(/allow file-write\*[^\n]*"\/home\/me\/\.gemini"/);
+  });
+
+  test("agy (and every command it runs) reads only its own folders of ~/.gemini and writes only its runtime state", () => {
+    const p = antigravityPolicy(policy, "/home/me");
+    // The profile's semantics: a read is refused under a read deny unless re-opened; a write is
+    // allowed only under a write root and outside every write deny.
+    const canRead = (path: string) => !p.denyRead.some((d) => atOrUnder(path, d)) || p.allowRead.some((a) => atOrUnder(path, a));
+    const canWrite = (path: string) => p.allowWrite.some((w) => atOrUnder(path, w)) && !p.denyWrite.some((d) => atOrUnder(path, d));
+    const g = "/home/me/.gemini";
+    // Credentials and the config a later unsandboxed agy or Gemini CLI would honour: never read.
+    for (const path of [`${g}/oauth_creds.json`, `${g}/settings.json`, `${g}/GEMINI.md`, `${g}/extensions/x`, "/home/me/.ssh/id_ed25519"]) {
+      expect(canRead(path), path).toBe(false);
+    }
+    // agy's own folders: read, so it can start.
+    for (const path of [`${g}/antigravity-cli/skills/a`, `${g}/config/mcp_config.json`, `${g}/config/rules/r.md`]) {
+      expect(canRead(path), path).toBe(true);
+    }
+    // Writes: its log and history only; never settings, rules, skills, hooks, plugins or MCP config.
+    for (const path of [`${g}/antigravity-cli/log/acp-1.log`, `${g}/antigravity-cli/conversations/c.json`, "/repo/src/a.ts"]) {
+      expect(canWrite(path), path).toBe(true);
+    }
+    for (const path of [
+      `${g}/oauth_creds.json`,
+      `${g}/settings.json`,
+      `${g}/GEMINI.md`,
+      `${g}/AGENTS.md`,
+      `${g}/config/mcp_config.json`,
+      `${g}/config/config.json`,
+      `${g}/config/rules/r.md`,
+      `${g}/config/skills.json`,
+      `${g}/antigravity-cli/skills/s/SKILL.md`,
+      `${g}/antigravity-cli/settings.json`,
+      `${g}/hooks/h.sh`,
+      "/repo/.aftermath/x",
+      "/home/me/.codex/auth.json",
+    ]) {
+      expect(canWrite(path), path).toBe(false);
+    }
   });
 
   test("Linux confines with bubblewrap; other platforms cannot (the turn is refused)", () => {

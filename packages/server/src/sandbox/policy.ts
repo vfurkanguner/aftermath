@@ -48,8 +48,10 @@ const CODEX_DIR = ".codex";
 /**
  * Google's agents' home: the Gemini CLI keeps its OAuth login in `oauth_creds.json` there, and
  * Antigravity's settings may name projects and keys. Read denied and write protected as a whole,
- * as Codex's; only a sandboxed Antigravity turn's own `agy` child reads and writes it
- * (`confineAntigravity`), never the commands it runs under its own sandbox.
+ * as Codex's. A sandboxed Antigravity turn's `agy` child (and so every command it runs, confined
+ * with it) gets back only agy's own folders to read and its runtime state to write
+ * (`confineAntigravity`: `AGY_READ_DIRS`, `AGY_WRITE_DIRS`); `oauth_creds.json`, settings, rules,
+ * hooks and MCP config stay unreadable or unwritable to it.
  */
 export const GEMINI_DIR = ".gemini";
 const ROOT = "/";

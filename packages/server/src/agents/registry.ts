@@ -33,10 +33,22 @@ import { atOrUnder, sandboxedArgv } from "../sandbox/suite-sandbox.js";
 import { agentChildHooks, endThreadTree } from "./agent-pids.js";
 
 /**
+ * What of `~/.gemini` a sandboxed `agy acp` child may touch. Everything agy runs (its shell and
+ * edit tools) is confined with it, so this is also what a prompt-injected command could reach:
+ * - read: agy's own folders (`antigravity-cli`: its skills, logs, history; `config`: its rules,
+ *   skills list and MCP config), which it cannot start without. The rest of `~/.gemini` stays
+ *   read-denied: the Gemini CLI's `oauth_creds.json`, `settings.json`, `GEMINI.md`, extensions.
+ * - write: only agy's runtime state (`antigravity-cli/log`, `antigravity-cli/conversations`).
+ *   Its settings, rules, skills, hooks, plugins and MCP config are never writable, so a sandboxed
+ *   turn cannot plant a command or an allow rule that a later unsandboxed agy would honour.
+ */
+export const AGY_READ_DIRS = ["antigravity-cli", "config"] as const;
+export const AGY_WRITE_DIRS = ["antigravity-cli/log", "antigravity-cli/conversations"] as const;
+
+/**
  * A sandboxed Antigravity turn: the whole `agy acp` child under the turn's policy (seatbelt on
- * macOS, bubblewrap on Linux), as a sandboxed suite runs. agy's own state dir (`~/.gemini`: its
- * logs, conversations and settings; its login is in the keyring) is the one credential root it
- * may read and write: every other agent's sandbox denies it. Null elsewhere: refused.
+ * macOS, bubblewrap on Linux), as a sandboxed suite runs; `~/.gemini` opened only as
+ * `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. Null on any other platform: the turn is refused.
  */
 export const confineAntigravity = (
   policy: SandboxPolicy,
@@ -46,15 +58,24 @@ export const confineAntigravity = (
   home: string = homedir(),
 ): readonly [string, ReadonlyArray<string>] | null => {
   if (platform !== "darwin" && platform !== "linux") return null;
-  const state = [...new Set([join(home, GEMINI_DIR), realpathOrSelf(join(home, GEMINI_DIR))])];
-  const outside = (path: string) => !state.some((dir) => atOrUnder(path, dir));
-  const withState: SandboxPolicy = {
-    allowWrite: [...policy.allowWrite, ...state],
-    denyWrite: policy.denyWrite.filter(outside),
-    denyRead: policy.denyRead.filter(outside),
-    allowRead: policy.allowRead,
+  return sandboxedArgv(suiteSandboxFor(antigravityPolicy(policy, home), platform), file, args);
+};
+
+/** The turn's policy with `~/.gemini` opened for agy as `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. */
+export const antigravityPolicy = (policy: SandboxPolicy, home: string = homedir()): SandboxPolicy => {
+  const spellings = (rel: string) => [...new Set([join(home, GEMINI_DIR, rel), realpathOrSelf(join(home, GEMINI_DIR, rel))])];
+  const gemini = spellings("");
+  const writable = AGY_WRITE_DIRS.flatMap(spellings);
+  // `~/.gemini` leaves the write denies only: writes there are then refused by the profile's
+  // default (no write root is at or above the home folder) except under `AGY_WRITE_DIRS`; a
+  // write deny on the whole folder would win over those (the later rule wins), so it cannot stay.
+  // Its read deny stays, with agy's own folders re-opened inside it.
+  return {
+    allowWrite: [...policy.allowWrite, ...writable],
+    denyWrite: policy.denyWrite.filter((path) => !gemini.some((dir) => atOrUnder(path, dir))),
+    denyRead: [...new Set([...policy.denyRead, ...gemini])],
+    allowRead: [...policy.allowRead, ...AGY_READ_DIRS.flatMap(spellings)],
   };
-  return sandboxedArgv(suiteSandboxFor(withState, platform), file, args);
 };
 
 /**
