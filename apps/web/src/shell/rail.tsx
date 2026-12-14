@@ -177,6 +177,7 @@ function WorkspaceTile({
    * click on the tile then keeps it open; a click or a key that opens it works as any menu.
    */
   const byHover = useRef(false);
+  const tileRef = useRef<HTMLButtonElement>(null);
   const hold = () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
     closeTimer.current = null;
@@ -199,6 +200,7 @@ function WorkspaceTile({
     >
       <DropdownMenuTrigger asChild>
         <button
+          ref={tileRef}
           type="button"
           data-testid="rail-workspace"
           data-workspace-id={current.id}
@@ -241,6 +243,10 @@ function WorkspaceTile({
         className="w-70 rounded-xl p-1.5"
         onPointerEnter={hold}
         onPointerLeave={leave}
+        // A press on the tile is the tile's own (it toggles, or keeps a hover menu open), not a dismiss.
+        onInteractOutside={(e) => {
+          if (e.target instanceof Node && tileRef.current?.contains(e.target)) e.preventDefault();
+        }}
         // A hover menu takes no focus on open and gives none back on close.
         onCloseAutoFocus={(e) => {
           if (byHover.current) e.preventDefault();
