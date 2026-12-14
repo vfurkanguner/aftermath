@@ -1551,7 +1551,8 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         testAdbSourceProperties: opts.testAdbSourceProperties,
         testAdbEmuScan: opts.testAdbEmuScan,
         // Card 2026-12-11: Lightweight mode through simslim when installed (never bundled).
-        simslim: () => findSimslim(process.env),
+        // Never under the e2e test set: a host's simslim must not reconfigure fixture simulators.
+        simslim: opts.testDeviceSet === undefined ? () => findSimslim(process.env) : () => null,
         simslimPrefsFile: join(opts.dataDir, SIMSLIM_PREFS_FILE),
         isCardChat: (chatKey) =>
           Effect.runPromise(Threads.isCardThread(chatKey).pipe(Effect.catchCause(() => Effect.succeed(false)), Effect.provideContext(db))),
