@@ -249,6 +249,8 @@
   --workspace-tile-from: #3b3e45;
   --workspace-tile-to: #141518;
   --workspace-tile-fg: #ffffff;
+  /* Its faint inner hairline (Sidebar.dc.html: inset 1px white at 12%), on either fill. */
+  --workspace-tile-inner: rgb(255 255 255 / 0.12);
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
   --brand-linear: #5e6ad2;
@@ -573,6 +575,9 @@
   /* A quiet control's outline: the 1 px sidebar-line hairline, inset (UI v2 `.btn-line`). */
   --shadow-hairline: inset 0 0 0 1px var(--sidebar-line);
   --shadow-primary-lit: var(--primary-lit-shadow);
+  /* The rail's workspace picker tile: current (a sidebar gap, then a muted ring) or not (a hairline). */
+  --shadow-workspace-on: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 2px var(--sidebar), 0 0 0 4px var(--text-muted);
+  --shadow-workspace-off: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 1px var(--sidebar-line);
   --font-mono: var(--font-code, Menlo, monospace);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
