@@ -42,6 +42,27 @@ describe("pluginLogoFor", () => {
   });
 });
 
+describe("PluginLogo", () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+
+  test("draws the plugin's own icon first, before its brand logo and the fallback", () => {
+    for (const name of ["github", "frontend-design"]) {
+      const html = renderToStaticMarkup(<PluginLogo name={name} icon={icon} />);
+      expect(html, name).toContain('data-brand-logo="plugin-icon"');
+      expect(html, name).toContain(`src="${icon}"`);
+    }
+  });
+
+  test("with no icon, or one that is not an inline image, draws the brand logo, else the fallback", () => {
+    for (const bad of [undefined, "", "https://example.com/icon.png", "data:text/html,<b>x</b>", "javascript:alert(1)"]) {
+      expect(renderToStaticMarkup(<PluginLogo name="github" icon={bad} />), String(bad)).toContain('data-brand-logo="github"');
+      const fallback = renderToStaticMarkup(<PluginLogo name="frontend-design" icon={bad} />);
+      expect(fallback, String(bad)).toContain('data-brand-logo="plugin"');
+      expect(fallback, String(bad)).not.toContain("<img");
+    }
+  });
+});
+
 describe("BrandLogo", () => {
   test("every logo draws, with no hard-coded colour", () => {
     for (const id of BRAND_LOGOS) {
