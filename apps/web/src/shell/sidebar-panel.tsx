@@ -99,8 +99,8 @@ function HeaderGitLine({ projectId, projectName }: { readonly projectId: string;
       title={`${text} · Source Control`}
       onClick={() => openScm(projectId)}
       // A 24 px hit target (WCAG 2.5.8) around the 14 px mono line: the negative margin keeps the
-      // header's layout as it was.
-      className={cn("-mx-1 -my-[5px] flex min-h-6 min-w-0 items-center self-start rounded-md px-1 text-left hover:bg-surface", FOCUS)}
+      // header's layout as it was (-my-1.25: 5 px on the 4 px spacing scale, 14 + 2 × 5 = 24).
+      className={cn("-mx-1 -my-1.25 flex min-h-6 min-w-0 items-center self-start rounded-md px-1 text-left hover:bg-surface", FOCUS)}
     >
       <span data-testid="sidebar-project-git" className="truncate font-mono text-ui-xs text-text-muted">
         <span data-testid="project-git-branch">{view.branch}</span>

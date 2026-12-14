@@ -49,5 +49,5 @@ test("the header's git line is a 24 px hit target, its layout still the 14 px li
   const html = renderToStaticMarkup(<panel.ProjectHeader project={project} members={[]} />);
   const button = /<button[^>]*data-testid="project-git"[^>]*>/.exec(html)?.[0] ?? "";
   const classes = /class="([^"]*)"/.exec(button)?.[1]?.split(/\s+/) ?? [];
-  expect(classes).toEqual(expect.arrayContaining(["min-h-6", "-my-[5px]", "items-center"]));
+  expect(classes).toEqual(expect.arrayContaining(["min-h-6", "-my-1.25", "items-center"]));
 });
