@@ -14,8 +14,12 @@ const TRACK = "inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-surface-
 const SEGMENT =
   "inline-flex h-7 min-w-12 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-control data-[state=active]:text-text data-[state=active]:shadow-control data-[state=checked]:bg-control data-[state=checked]:text-text data-[state=checked]:shadow-control [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
 
+/* UI v2 `.seg.sm` (a page's filter row: Usage, Pull requests, Scheduled): a 28 px track, 24 px segments, 12 px words. */
+const TRACK_SM = "h-7";
+const SEGMENT_SM = "h-6 min-w-0 px-2 text-ui-sm";
+
 /** `stop`: the segment that takes Tab: the chosen one, else the first enabled (WAI-ARIA radio group). */
-type SegmentedContextValue = { value: string; stop: string; select: (value: string) => void };
+type SegmentedContextValue = { value: string; stop: string; size: "default" | "sm"; select: (value: string) => void };
 const SegmentedContext = React.createContext<SegmentedContextValue | null>(null);
 
 /**
@@ -30,8 +34,10 @@ function SegmentedControl({
   onValueChange,
   className,
   onKeyDown,
+  size = "default",
   ...props
 }: Omit<React.ComponentProps<"div">, "defaultValue"> & {
+  readonly size?: "default" | "sm";
   readonly value?: string;
   readonly defaultValue?: string;
   readonly onValueChange?: (value: string) => void;
@@ -53,14 +59,15 @@ function SegmentedControl({
     setFirstEnabled(next);
   });
   const stop = firstEnabled === "" ? value : firstEnabled;
-  const ctx = React.useMemo(() => ({ value, stop, select }), [value, stop, select]);
+  const ctx = React.useMemo(() => ({ value, stop, size, select }), [value, stop, size, select]);
   return (
     <SegmentedContext.Provider value={ctx}>
       <div
         ref={group}
         role="radiogroup"
         data-slot="segmented-control"
-        className={cn(TRACK, className)}
+        data-size={size}
+        className={cn(TRACK, size === "sm" && TRACK_SM, className)}
         onKeyDown={(e) => {
           onKeyDown?.(e);
           if (e.defaultPrevented) return;
@@ -99,7 +106,7 @@ function SegmentedControlItem({
       data-value={value}
       data-slot="segmented-control-item"
       tabIndex={ctx?.stop === value ? 0 : -1}
-      className={cn(SEGMENT, className)}
+      className={cn(SEGMENT, ctx?.size === "sm" && SEGMENT_SM, className)}
       onClick={(e) => {
         onClick?.(e);
         if (!e.defaultPrevented) ctx?.select(value);
