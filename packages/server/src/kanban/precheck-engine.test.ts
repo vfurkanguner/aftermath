@@ -6,6 +6,7 @@ import {
   BOARD_MAX_TEST_RUNS_KEY,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   PRECHECK_BUG_RUNS_PER_ROUND,
+  PRECHECK_ERRORED_RUNS_PER_ROUND,
 } from "@aftermath/contracts";
 import { Context, Effect, Fiber, Layer } from "effect";
 import { afterEach, expect } from "vite-plus/test";
@@ -29,6 +30,7 @@ import {
   PRECHECK_NOT_A_CARD_RUN,
   PRECHECK_SANDBOXED,
   precheckCapCopy,
+  precheckErroredCapCopy,
   precheckNoTimeCopy,
   type PrecheckResult,
   precheckTimedOutCopy,
@@ -438,6 +440,23 @@ gitTest(
         expect(yield* runOnce(3, false)).toMatchObject({ result: "passed", runsLeftThisRound: 0 });
         expect(yield* precheck("run-1", null)).toEqual({ refused: precheckCapCopy(PRECHECK_BUG_RUNS_PER_ROUND) });
         expect(yield* CardPrechecks.countForRun("run-1")).toBe(3);
+
+        // Follow-ups 2026-12-14: an error the change causes (here the suite exits at once with no
+        // report, as when its app crashes at boot) repeats on every call. Errored runs do not use up
+        // the round's runs, but a round gets at most PRECHECK_ERRORED_RUNS_PER_ROUND of them: an
+        // agent can no longer call it again and again, each call taking a shared test slot.
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, card.id), `'${process.execPath}' -e 'process.exit(3)'`);
+        const errorOnce = Effect.gen(function* () {
+          const out = yield* precheck("run-2", null);
+          if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+          return out.result;
+        });
+        expect(yield* errorOnce).toMatchObject({ result: "error", runsLeftThisRound: 3 });
+        expect(yield* errorOnce).toMatchObject({ result: "error", runsLeftThisRound: 3 });
+        expect(yield* errorOnce).toMatchObject({ result: "error", runsLeftThisRound: 0 });
+        expect(yield* precheck("run-2", null)).toEqual({ refused: precheckErroredCapCopy(PRECHECK_ERRORED_RUNS_PER_ROUND) });
+        expect(yield* CardPrechecks.countForRun("run-2")).toBe(0);
+        expect(yield* CardPrechecks.erroredForRun("run-2")).toBe(PRECHECK_ERRORED_RUNS_PER_ROUND);
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );
   },

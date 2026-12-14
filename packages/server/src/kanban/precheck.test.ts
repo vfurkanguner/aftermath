@@ -1,4 +1,10 @@
-import { type CardRunKind, PRECHECK_BUG_RUNS_PER_ROUND, PRECHECK_RUNS_PER_ROUND, type TestReport } from "@aftermath/contracts";
+import {
+  type CardRunKind,
+  PRECHECK_BUG_RUNS_PER_ROUND,
+  PRECHECK_ERRORED_RUNS_PER_ROUND,
+  PRECHECK_RUNS_PER_ROUND,
+  type TestReport,
+} from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import { deriveCardMetrics, type MetricsInput } from "./metrics.js";
 import {
@@ -14,6 +20,7 @@ import {
   precheckCapCopy,
   precheckCapOf,
   precheckDeadlineMs,
+  precheckErroredCapCopy,
   precheckNoTimeCopy,
   precheckTimedOutCopy,
   precheckTimedOutResult,
@@ -22,6 +29,8 @@ import {
   precheckRefusal,
   precheckResultOf,
   precheckRowOf,
+  precheckRunsLeft,
+  precheckTurnLeftMs,
 } from "./precheck.js";
 
 /*
@@ -99,6 +108,38 @@ describe("harness 2026-12-14: the turn's deadline and a bug card's cap", () => {
     expect(r.summary).toBe(precheckTimedOutCopy(25 * 60_000));
     expect(r.summary).toContain("within the 25 min");
     expect(r.summary).toContain("does not count");
+  });
+});
+
+describe("follow-ups 2026-12-14: errored runs have their own cap; the turn's time left never silently vanishes", () => {
+  test("errored runs are not in the round's cap, but a round gets at most PRECHECK_ERRORED_RUNS_PER_ROUND of them", () => {
+    expect(PRECHECK_ERRORED_RUNS_PER_ROUND).toBe(3);
+    expect(precheckRefusal({ run: running("first"), ...ok, errored: 2 })).toBeNull();
+    expect(precheckRefusal({ run: running("first"), ...ok, errored: 3 })).toBe(precheckErroredCapCopy(3));
+    expect(precheckRefusal({ run: running("first"), ...ok, errored: 1, erroredCap: 1 })).toBe(precheckErroredCapCopy(1));
+    // The round's own cap is said first.
+    expect(precheckRefusal({ run: running("first"), ...ok, used: 2, errored: 3 })).toBe(precheckCapCopy(PRECHECK_RUNS_PER_ROUND));
+    expect(precheckErroredCapCopy(3)).toContain("errored 3 times");
+    expect(precheckErroredCapCopy(3)).toContain("board_report_problem");
+  });
+
+  test("the runs left: the round's cap less the counted runs, none once the errored ones reached theirs", () => {
+    expect(precheckRunsLeft({ used: 0, errored: 0, cap: 2 })).toBe(2);
+    expect(precheckRunsLeft({ used: 1, errored: 2, cap: 2 })).toBe(1);
+    expect(precheckRunsLeft({ used: 0, errored: 3, cap: 2 })).toBe(0);
+    expect(precheckRunsLeft({ used: 3, errored: 0, cap: 2 })).toBe(0);
+    expect(precheckRunsLeft({ used: 0, errored: 1, cap: 3, erroredCap: 1 })).toBe(0);
+  });
+
+  test("the turn's time left: counted from its start; the whole limit when the turn lookup misses; null only with no limit", () => {
+    const turn = { turnId: "t1", startedAtMs: 1_000 };
+    expect(precheckTurnLeftMs({ limitMs: 60_000, turn, turnId: "t1", nowMs: 21_000 })).toBe(40_000);
+    // The chat has no activity for the thread, or another turn's: never null (it used to be, and
+    // the run then waited for a busy slot until the watchdog cut the turn).
+    expect(precheckTurnLeftMs({ limitMs: 60_000, turn: null, turnId: "t1", nowMs: 21_000 })).toBe(60_000);
+    expect(precheckTurnLeftMs({ limitMs: 60_000, turn: { ...turn, turnId: "t0" }, turnId: "t1", nowMs: 21_000 })).toBe(60_000);
+    // No limit for the kind (an owner's reply) or the watchdog off: no deadline.
+    expect(precheckTurnLeftMs({ limitMs: null, turn, turnId: "t1", nowMs: 21_000 })).toBeNull();
   });
 });
 
