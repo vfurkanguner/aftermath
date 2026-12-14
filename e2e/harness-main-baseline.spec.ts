@@ -55,7 +55,7 @@ const seedBaseline = (e: P13Env, name: string, failed: boolean, sha: string) => 
     db.exec("PRAGMA busy_timeout = 5000");
     db.prepare(
       `INSERT INTO main_test_results (project_id, name, failed, sha, source, at) VALUES (?, ?, ?, ?, 'nightly', ?)
-       ON CONFLICT (project_id, name) DO UPDATE SET failed = excluded.failed, sha = excluded.sha, at = excluded.at`,
+       ON CONFLICT (project_id, name) DO UPDATE SET failed = excluded.failed, sha = excluded.sha, source = excluded.source, at = excluded.at`,
     ).run(e.projectId, name, failed ? 1 : 0, sha, new Date().toISOString());
   } finally {
     db.close();
@@ -174,8 +174,12 @@ const baselineRow = (e: P13Env, name: string): { failed: number; sha: string; so
   }
 };
 
-/** Commits `on-main.txt` (what the stand-in's main check says) on main; returns main's new sha. */
-const setOnMain = (e: P13Env, verdict: "red" | "green"): string => {
+/**
+ * Commits `on-main.txt` (what the stand-in's main check says) on main; returns main's new sha.
+ * "unrun": the test never ran at main (a spec main lacks, a title the --grep missed): the adapter
+ * lists it in neither `passed` nor `failed` (review f7ba5cd18).
+ */
+const setOnMain = (e: P13Env, verdict: "red" | "green" | "unrun"): string => {
   writeFileSync(join(e.repo, "on-main.txt"), `${verdict}\n`);
   execFileSync("git", ["add", "on-main.txt"], { cwd: e.repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `main is ${verdict}`], { cwd: e.repo });
@@ -232,5 +236,21 @@ test("main-baseline-fed-by-the-main-check-red-on-main-costs-no-round-green-on-ma
   await expect.poll(async () => (await pipelineDetail(e, own.id)).autoRounds, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
   expect(baselineRow(e, name)).toEqual({ failed: 0, sha: greenSha, source: "main-check" });
   await screenshot(e.page, t, "green-on-main-fix-round");
-  evidence(t, { name, redSha, greenSha, red: red.id, own: own.id });
+  await rpcMove(e.page, own.id, "backlog", 0, true);
+
+  // 3. Never ran at main (review f7ba5cd18): the main check names it in neither list, so the
+  // nightly's red row stays. Before the fix the adapter called it passed, the row became green and
+  // the card got an "own" fix round for a test red on main.
+  const unrunSha = setOnMain(e, "unrun");
+  seedBaseline(e, name, true, unrunSha);
+  const unrun = await testRun(e, "pipe-testfail main check unrun");
+  await expect.poll(async () => (await pipelineDetail(e, unrun.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  const unrunDetail = await pipelineDetail(e, unrun.id);
+  const unrunLines = unrunDetail.activity.map((a) => a.text);
+  expect(unrunLines).toContain(`Red on main: “${name}” also fails on main at ${unrunSha.slice(0, 7)} → not blocking, listed in the test report`);
+  expect(unrunLines.some((l) => l.startsWith("Own failure: "))).toBe(false);
+  expect(unrunDetail.autoRounds, unrunLines.join("\n")).toBe(0);
+  expect(baselineRow(e, name)).toEqual({ failed: 1, sha: unrunSha, source: "nightly" });
+  await screenshot(e.page, t, "unrun-on-main-nightly-red-kept");
+  evidence(t, { name, redSha, greenSha, unrunSha, red: red.id, own: own.id, unrun: unrun.id });
 });

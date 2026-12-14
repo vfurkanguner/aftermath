@@ -222,7 +222,8 @@ const ensureFixCard = (
 
 /**
  * Quarantines the candidates the project has not quarantined yet, and opens each one's fix card in
- * To do (`ensureFixCard`). Returns the newly quarantined names and the cards opened.
+ * To do (`ensureFixCard`); an already quarantined one that never got its card gets it then. Returns
+ * the newly quarantined names and the cards opened.
  */
 export const quarantineWrite = (
   projectId: string,
@@ -234,6 +235,7 @@ export const quarantineWrite = (
     const quarantined: string[] = [];
     const opened: string[] = [];
     const cards = { list: null as ReadonlyArray<Cards.CardRow> | null };
+    let rows: ReadonlyArray<QuarantineRow> | null = null;
     for (const c of candidates) {
       const added = yield* TestQuarantine.add({
         projectId,
@@ -243,7 +245,20 @@ export const quarantineWrite = (
         runIds: c.runIds,
         since: now.toISOString(),
       });
-      if (!added) continue;
+      if (!added) {
+        // Review 2026-12-14: quarantined earlier but its fix card could not be opened (the board was
+        // full, or the insert failed): it gets one now. Only when this quarantine never had one (a
+        // card created since the row was written): a Done card with the window's older flakes is not
+        // reopened (main's still-failing path covers that), and an open one is not told again on
+        // every flake. A card from an earlier quarantine, before a release, does not count.
+        rows ??= yield* TestQuarantine.list(projectId);
+        const since = rows.find((r) => r.name === c.name)?.since ?? "";
+        cards.list ??= yield* Cards.listByProject(projectId);
+        if (cards.list.some((k) => k.followUpKeys.includes(fixKey(c.name)) && k.createdAt >= since)) continue;
+        const id = yield* ensureFixCard(projectId, c, template, cards, quarantinedLine(c.name, c.reason));
+        if (id !== null) opened.push(id);
+        continue;
+      }
       quarantined.push(c.name);
       const id = yield* ensureFixCard(projectId, c, template, cards, quarantinedLine(c.name, c.reason));
       if (id !== null) opened.push(id);

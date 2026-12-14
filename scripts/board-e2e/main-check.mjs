@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ensureElectron } from "./electron.mjs";
-import { failedKeys } from "./report.mjs";
+import { failedKeys, passedKeys } from "./report.mjs";
 import { grepOf, isSerialSpec } from "./select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
 
@@ -195,9 +195,10 @@ const readLanes = (dir) => {
 };
 
 /**
- * Runs `tests` at main's head. Resolves `{ sha, onMain }` (`onMain`: the tests that failed there
- * too, key → failure signature; report.mjs `failedKeys`) or `{ error }` (why no failure could be
- * attributed to main).
+ * Runs `tests` at main's head. Resolves `{ sha, onMain, passedOnMain }` (`onMain`: the tests that
+ * failed there too, key → failure signature; report.mjs `failedKeys`; `passedOnMain`: the keys of
+ * those that ran there and passed, `passedKeys`) or `{ error }` (why no failure could be
+ * attributed to main). A test in neither never ran at main.
  */
 export async function failuresOnMain({ root, base, tests, env = {} }) {
   const sha = headOf(root, base);
@@ -210,7 +211,7 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
       (file) => existsSync(join(dir, "e2e", file)),
       (file) => isSerialSpec(readFileSync(join(dir, "e2e", file), "utf8")),
     );
-    if (plan.specs.length === 0) return { sha, onMain: new Map() };
+    if (plan.specs.length === 0) return { sha, onMain: new Map(), passedOnMain: new Set() };
     const installed = await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir });
     if (installed !== 0) return { error: `pnpm install failed at main's head (exit ${installed ?? "none: pnpm did not start"})` };
     const built = await step("npx", ["vp", "run", "-r", "build"], { cwd: dir });
@@ -239,7 +240,7 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
     );
     const lanes = readLanes(jsonDir);
     if (lanes.length === 0) return { error: "the run at main's head wrote no report" };
-    return { sha, onMain: failedKeys(lanes) };
+    return { sha, onMain: failedKeys(lanes), passedOnMain: passedKeys(lanes) };
   } finally {
     abandonMainCheck();
   }
