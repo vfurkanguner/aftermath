@@ -162,6 +162,15 @@ test("ui10-sidebar-details", async () => {
     await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`).click();
     await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
+    // The pick closes the menu; the card's name line reads the picked board, and the menu's tick moved to it.
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    const otherName = (await page.locator(`[data-testid="rail-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
+    await expect(page.getByTestId("sidebar-board-name")).toHaveText(otherName);
+    await page.getByTestId("sidebar-board").click();
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "false");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
     await page.getByTestId("rail-all").click();
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // The chat menu leads with Open / Open in a split.
