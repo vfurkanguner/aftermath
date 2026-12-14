@@ -793,6 +793,18 @@ const cardSourceMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0076 (Cloud 4b, attribution): on `cards`, the paired account that made the card over a remote
+ * link (`created_by_account_id`, and its name as this host stored it then), shown as "by {name}".
+ * NULL: this Mac's own window (the host owner), an agent or a scheduled task. Idempotent.
+ */
+const cardAccountAttributionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "created_by_account_id")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_id TEXT`;
+  if (!columns.some((c) => c.name === "created_by_account_name")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_name TEXT`;
+});
+
+/**
  * 0031 (C1 unattended §7): `cards.progress`, the note a card's runs keep across runs
  * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
  * Idempotent.
@@ -1393,5 +1405,6 @@ export const migrations = {
   "0073_grant_permissions": grantPermissionsMigration,
   "0074_codex_default": codexDefaultAccountMigration,
   "0075_account_api_keys": accountApiKeysMigration,
-  "0076_guest_links": guestLinksMigration,
+  "0076_card_account_attribution": cardAccountAttributionMigration,
+  "0077_guest_links": guestLinksMigration,
 };

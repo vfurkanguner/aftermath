@@ -59,6 +59,14 @@ export interface ControlAnswer {
    * possibly empty). False for an older control plane: the host then leaves its access table alone.
    */
   readonly hasRoster: boolean;
+  /**
+   * Cloud 4d: the team's policy as the control plane signed it (a `team-policy+jwt`, checked by the
+   * host before use); null when the team set none; undefined on a personal host or from an older
+   * control plane.
+   */
+  readonly policy?: string | null | undefined;
+  /** The team that owns this host (undefined: a personal host, or an older control plane). */
+  readonly teamId?: string | undefined;
 }
 
 export interface Activity {
@@ -115,7 +123,10 @@ const answerOf = (body: unknown): ControlAnswer | undefined => {
     Array.isArray(b.members) &&
     b.members.length > 0 &&
     b.members.every((m) => m !== null && typeof m === "object" && Array.isArray((m as Record<string, unknown>).permissions) && "projects" in (m as object));
-  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster };
+  const owner = b.owner as Record<string, unknown> | null | undefined;
+  const teamId = owner !== null && typeof owner === "object" && owner.kind === "team" && typeof owner.id === "string" ? owner.id : undefined;
+  const policy = typeof b.policy === "string" ? b.policy : b.policy === null ? null : undefined;
+  return { idleMinutes: b.idleMinutes, members, limitsReached, hasRoster, policy, teamId };
 };
 
 export const makeControlClient = (opts: {

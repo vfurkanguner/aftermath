@@ -34,7 +34,8 @@ const CLOCK_TOLERANCE_S = 30;
 type Discovered = { readonly issuer: string; readonly jwks: JWTVerifyGetKey; readonly at: number };
 const cache = new Map<string, Discovered>();
 
-const discover = async (discoveryUrl: string): Promise<Discovered> => {
+/** The issuer and key set of the auth Worker's discovery document (cached; Cloud 4d's policy check reads it too). */
+export const discover = async (discoveryUrl: string): Promise<Discovered> => {
   const hit = cache.get(discoveryUrl);
   if (hit !== undefined && Date.now() - hit.at < DISCOVERY_CACHE_MS) return hit;
   const response = await fetch(discoveryUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });

@@ -30,7 +30,7 @@ export const GUEST_LINKS_DDL: ReadonlyArray<string> = [
   `CREATE INDEX IF NOT EXISTS guest_messages_thread ON guest_messages(thread_id, state, created_at)`,
 ];
 
-/** Migration `0076_guest_links`. Idempotent. */
+/** Migration `0077_guest_links`. Idempotent. */
 export const guestLinksMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   for (const statement of GUEST_LINKS_DDL) yield* sql.unsafe(statement);

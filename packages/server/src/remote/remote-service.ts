@@ -175,6 +175,8 @@ export interface RemoteServiceConfig {
   readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
   /** Cloud 4: the host has a team roster (it then decides for every account, the host's own too). */
   readonly rosterActive?: (() => boolean) | undefined;
+  /** Cloud 4d: the team policy's minimum app version (null: none). */
+  readonly minAppVersion?: (() => string | null) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
   readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
@@ -472,6 +474,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         server: config.serverClaim,
         team: config.teamMember,
         rosterActive: config.rosterActive,
+        minAppVersion: config.minAppVersion,
         hostFacts:
           config.direct === undefined
             ? undefined
