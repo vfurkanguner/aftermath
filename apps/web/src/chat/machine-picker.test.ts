@@ -1,6 +1,6 @@
 import { MACHINES_COPY, type Machine } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { blockedBy, groupMachines } from "./machine-picker";
+import { blockedBy, groupMachines, wakeable } from "./machine-picker";
 
 const machine = (over: Partial<Machine>): Machine => ({
   id: "h1",
@@ -37,5 +37,13 @@ describe("machine picker", () => {
     expect(blockedBy(machine({ state: "offline" }))).toBe(MACHINES_COPY.states.offline);
     expect(blockedBy(machine({ state: "asleep", kind: "cloud" }))).toBe(MACHINES_COPY.states.asleep);
     expect(blockedBy(machine({ problem: "version-mismatch" }))).toBe(MACHINES_COPY.problems["version-mismatch"]);
+  });
+
+  test("only a paired cloud host asleep with no problem is woken by its pick", () => {
+    expect(wakeable(machine({ kind: "cloud", state: "asleep" }))).toBe(true);
+    expect(wakeable(machine({ kind: "cloud", state: "done" }))).toBe(false);
+    expect(wakeable(machine({ kind: "cloud", state: "asleep", connected: false }))).toBe(false);
+    expect(wakeable(machine({ kind: "cloud", state: "asleep", problem: "host-signed-out" }))).toBe(false);
+    expect(wakeable(machine({ kind: "mac", state: "asleep" }))).toBe(false);
   });
 });
