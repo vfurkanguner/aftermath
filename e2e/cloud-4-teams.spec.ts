@@ -14,7 +14,7 @@
 //   invitee or a removed member;
 // - a manager who is not an owner gives permissions or projects they do not hold.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -29,7 +29,11 @@ import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
 import { d1 } from "../infra/auth-worker/test/harness";
 
 const ROOT = join(import.meta.dirname, "..");
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
+// Every migration, in order: the heartbeat reads tables of later ones (0005: the team's policy).
+const MIGRATIONS = readdirSync(join(import.meta.dirname, "..", "infra", "auth-worker", "migrations"))
+  .filter((m) => m.endsWith(".sql"))
+  .sort()
+  .map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const START_MS = Date.UTC(2026, 11, 13, 9, 0, 0);
 
