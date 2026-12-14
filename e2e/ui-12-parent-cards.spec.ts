@@ -326,6 +326,8 @@ test("ui12-done-column-sorts-goals-by-finish", async () => {
   ]);
   // The count still leaves the goal out.
   await expect(done.getByTestId("board-column-count")).toHaveText("4");
+  // The board scrolls sideways: bring Done into view so the screenshot shows its order.
+  await done.scrollIntoViewIfNeeded();
   await screenshot(e.page, "ui12-done-column-sorts-goals-by-finish", "done");
 
   // Other columns keep their goals on top (Board.dc.html).
