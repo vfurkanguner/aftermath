@@ -175,6 +175,20 @@ describe("prepareDependencies", () => {
     expect(statSync(helper).mode & 0o777).toBe(0o755);
   });
 
+  test("the helper fix only adds exec bits: an owner-only helper never becomes readable by others", async () => {
+    const p = setup();
+    write(join(p.merge, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# pty-600\n");
+    const helper = join(p.merge, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
+    const install = (_cwd: string) =>
+      Effect.sync(() => {
+        write(helper, "#!/bin/sh\n");
+        chmodSync(helper, 0o600);
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await prepare(p, [], { install })).toEqual({ kind: "installed" });
+    expect(statSync(helper).mode & 0o777).toBe(0o711);
+  });
+
   test("an out-of-date lockfile is the card's fault; any other install failure the harness's", async () => {
     const p = setup();
     write(join(p.merge, "packages/a/package.json"), '{"name":"a","dependencies":{"x":"1"}}\n');
