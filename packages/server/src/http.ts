@@ -19,6 +19,7 @@ import { authRoute, isAuthPath } from "./auth/auth-route.js";
 import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
+import { teamHandlersLayer } from "./handlers/teams.js";
 import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
@@ -1222,6 +1223,7 @@ export const startServer = (
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
+      teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary)).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       remoteHandlersLayer.pipe(
