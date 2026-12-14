@@ -12,7 +12,9 @@ import { dbLayer } from "../db/client.js";
 import { guardGuest } from "./access-guard.js";
 import { Caller, LOCAL_CALLER } from "./caller.js";
 import { guestHandlersLayer } from "./guest-handlers.js";
-import { createLink } from "./guest-links.js";
+import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
+import { createLink, guestLinkUrls } from "./guest-links.js";
+import { RemoteService, type RemoteServiceShape } from "./remote-service.js";
 import { guestCookieName, guestRoutes } from "./guest-route.js";
 
 /*
@@ -199,5 +201,58 @@ describe("guest routes", () => {
     expect(sent[0]!.threadId).toBe("t1");
     expect(sent[0]!.isOwner).toBe(true);
     expect(sent[0]!.actor?.name.startsWith("guest via ")).toBe(true);
+  });
+});
+
+describe("the link a guest on another device opens", () => {
+  test("built from the host's reachable routes, never a loopback address", () => {
+    const token = "t".repeat(43);
+    expect(guestLinkUrls(["127.0.0.1:5123", "0.0.0.0:5123", "localhost:5123", "::1:5123", "192.168.1.20:5123", "100.64.0.2:5123", "mac.tail1.ts.net:5123"], token)).toEqual([
+      `http://192.168.1.20:5123/guest/${token}`,
+      `http://100.64.0.2:5123/guest/${token}`,
+      `http://mac.tail1.ts.net:5123/guest/${token}`,
+    ]);
+    expect(guestLinkUrls(["fd7a:115c::5:5123"], token)).toEqual([`http://[fd7a:115c::5]:5123/guest/${token}`]);
+    expect(guestLinkUrls([], token)).toEqual([]);
+    expect(guestLinkUrls(["no-port", "host:abc"], token)).toEqual([]);
+  });
+
+  const created = async (routes: ReadonlyArray<string> | undefined, ownerName?: string) => {
+    const { dbL } = await setUp();
+    const sent: Sent[] = [];
+    let handlers = guestHandlersLayer.pipe(Layer.provide(stubChat(sent)));
+    if (routes !== undefined) {
+      handlers = handlers.pipe(Layer.provide(Layer.succeed(RemoteService, { guestRoutes: Effect.succeed(routes) } as unknown as RemoteServiceShape)));
+    }
+    if (ownerName !== undefined) {
+      const owner = Option.some({ userId: "u1", name: ownerName, email: "owner@example.test", accountSub: null });
+      handlers = handlers.pipe(Layer.provide(Layer.succeed(AuthService, { owner: Effect.succeed(owner) } as unknown as AuthServiceShape)));
+    }
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* RpcTest.makeClient(GuestRpcs);
+        const link = yield* client.CreateGuestLink({ threadId: "t1" });
+        // A held message sent by the local owner names the signed-in owner.
+        yield* SqlClient.SqlClient.pipe(Effect.flatMap((sql) => sql.unsafe(`INSERT INTO guest_messages (id, link_id, thread_id, text, created_at, state) VALUES ('m1', ?, 't1', 'hi', 1, 'held')`, [link.link.id])));
+        yield* client.SendGuestMessage({ id: "m1" });
+        return { link, sent };
+      }).pipe(Effect.provide(handlers), Effect.provideService(Caller, LOCAL_CALLER), Effect.provide(dbL), Effect.scoped, Effect.orDie),
+    );
+  };
+
+  test("CreateGuestLink answers the host's LAN and tailnet URLs, not the window's loopback", async () => {
+    const { link } = await created(["127.0.0.1:5123", "192.168.1.20:5123", "mac.tail1.ts.net:5123"]);
+    expect(link.urls).toEqual([`http://192.168.1.20:5123/guest/${link.token}`, `http://mac.tail1.ts.net:5123/guest/${link.token}`]);
+    for (const url of link.urls) expect(new URL(url).hostname).not.toMatch(/^(127\.|localhost$|\[::1\]$)/);
+  });
+
+  test("no reachable route (remote access off): no URL", async () => {
+    expect((await created([])).link.urls).toEqual([]);
+    expect((await created(undefined)).link.urls).toEqual([]);
+  });
+
+  test("Send by this Mac's owner is attributed guest via the signed-in owner's name", async () => {
+    const { sent } = await created([], "Ada Lovelace");
+    expect(sent[0]?.actor?.name).toBe("guest via Ada Lovelace");
   });
 });

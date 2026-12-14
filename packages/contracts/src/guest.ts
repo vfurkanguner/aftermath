@@ -50,6 +50,8 @@ export const GUEST_COPY = {
   expired: "This guest link has expired or was revoked.",
   otherBrowser: "This guest link is already open in another browser.",
   waiting: "Sent to the owner. It is posted when they accept it.",
+  unreachable: "No other device can reach this Mac yet. Turn on Remote access in Settings to share this link.",
+  thisMacOnly: "This Mac only",
 } as const;
 export const guestAttribution = (owner: string): string => GUEST_COPY.attribution.replace("{owner}", owner);
 
@@ -64,10 +66,16 @@ export const GuestLink = Schema.Struct({
 });
 export type GuestLink = typeof GuestLink.Type;
 
-/** What `CreateGuestLink` answers: the link and its secret token (shown once; the host keeps a hash). */
+/**
+ * What `CreateGuestLink` answers: the link, its secret token (shown once; the host keeps a hash),
+ * and the URLs a guest on another device opens it at, built by the host that owns the chat from
+ * the addresses its listener answers on (LAN, then tailnet). Empty when none is reachable (remote
+ * access off): the owner is told to turn it on.
+ */
 export const CreatedGuestLink = Schema.Struct({
   link: GuestLink,
   token: Schema.String,
+  urls: Schema.Array(Schema.String),
 });
 export type CreatedGuestLink = typeof CreatedGuestLink.Type;
 

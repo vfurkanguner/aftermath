@@ -78,8 +78,13 @@ test("cloud-4c-guest-link-propose-owner-sends-no-diff", async () => {
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   await expect(dialog.getByTestId("guest-link-hours")).toHaveValue("24");
   await dialog.getByTestId("guest-link-create").click();
-  const url = await dialog.getByTestId("guest-link-url").inputValue({ timeout: UI_MS });
-  expect(url).toMatch(/\/guest\/[A-Za-z0-9_-]{20,}$/);
+  // Remote access is off in this app: no address another device reaches, so the dialog says so and
+  // offers only this Mac's own link, labelled as such (never a loopback link passed off as shareable).
+  await expect(dialog.getByTestId("guest-link-unreachable")).toContainText("Turn on Remote access", { timeout: UI_MS });
+  await expect(dialog.getByTestId("guest-link-url")).toHaveCount(0);
+  await expect(dialog.getByText("This Mac only")).toBeVisible();
+  const url = await dialog.getByTestId("guest-link-url-local").inputValue({ timeout: UI_MS });
+  expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/guest\/[A-Za-z0-9_-]{20,}$/);
   await screenshot(e.page, TITLE, "link");
   await e.page.keyboard.press("Escape");
 

@@ -1,10 +1,12 @@
 import { userInfo } from "node:os";
 import { type Actor, DbError, GuestMessageRejected, GuestRpcs, guestAttribution, NotFound } from "@aftermath/contracts";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
+import { AuthService } from "../auth/auth-service.js";
 import { ChatService } from "../chat/chat-service.js";
 import { currentGuest, currentRemote } from "./caller.js";
 import * as store from "./guest-links.js";
+import { RemoteService } from "./remote-service.js";
 
 /*
  * Cloud 4c, the guest link RPCs. The owner's six (create, list, revoke; the held messages, Send,
@@ -27,21 +29,39 @@ const sqlErr =
 
 const notFound = (what: string, id: string) => new NotFound({ what, id });
 
-/** Who "<owner>" is in "guest via <owner>": the owner's remote Mac's account name, else this Mac's user. */
-const ownerName = Effect.map(currentRemote, (remote) => {
-  if (remote !== undefined) return remote.name;
+/** The Mac's login name: only when no signed-in owner is known (a host not signed in). */
+const osUserName = (): string => {
   try {
     return userInfo().username || "owner";
   } catch {
     return "owner";
   }
-});
+};
 
 export const guestHandlersLayer = GuestRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const chat = yield* ChatService;
     const provide = Effect.provideService(SqlClient.SqlClient, sql);
+    // Optional, so the handlers also run without them (tests): no routes, no signed-in name.
+    const remoteService = yield* Effect.serviceOption(RemoteService);
+    const auth = yield* Effect.serviceOption(AuthService);
+    /**
+     * Who "<owner>" is in "guest via <owner>": the owner's remote Mac's account name, else the
+     * signed-in owner's account name (as the other attributions name people), else the Mac's
+     * login name.
+     */
+    const ownerName = Effect.gen(function* () {
+      const remote = yield* currentRemote;
+      if (remote !== undefined) return remote.name;
+      if (Option.isSome(auth)) {
+        const owner = yield* auth.value.owner.pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(owner) && owner.value.name.trim() !== "") return owner.value.name;
+      }
+      return osUserName();
+    });
+    /** Where a guest on another device opens a link: this host's own reachable routes. */
+    const guestRoutes = Option.isSome(remoteService) ? remoteService.value.guestRoutes : Effect.succeed<readonly string[]>([]);
     const guestOnly = Effect.flatMap(currentGuest, (guest) => (guest === undefined ? Effect.fail(notFound("rpc", "guest")) : Effect.succeed(guest)));
     /** The bound link of the calling guest, alive (the guard checked; re-read for the row). */
     const guestLink = Effect.gen(function* () {
@@ -56,7 +76,8 @@ export const guestHandlersLayer = GuestRpcs.toLayer(
       CreateGuestLink: ({ threadId, hours }) =>
         Effect.gen(function* () {
           if (!(yield* store.threadExists(threadId))) return yield* Effect.fail(notFound("thread", threadId));
-          return yield* store.createLink(threadId, hours, yield* Clock.currentTimeMillis);
+          const created = yield* store.createLink(threadId, hours, yield* Clock.currentTimeMillis);
+          return { ...created, urls: store.guestLinkUrls(yield* guestRoutes, created.token) };
         }).pipe(sqlErr("CreateGuestLink"), provide, boundary("CreateGuestLink")),
       ListGuestLinks: ({ threadId }) =>
         Effect.map(store.linksOfThread(threadId), (rows) => rows.map(store.toGuestLink)).pipe(sqlErr("ListGuestLinks"), provide, boundary("ListGuestLinks")),

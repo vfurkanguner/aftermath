@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Icon } from "@/components/ui/icon";
 import { actionErrorCopy } from "@/data/board";
 import { call } from "@/data/connection";
+import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 
 /*
  * Cloud 4c, guest links (the owner's side): "Share with a guest…" in the chat's menu makes a link
@@ -36,20 +37,49 @@ const COPY = {
 const HOURS_LABEL: Readonly<Record<number, string>> = { 1: "1 hour", 24: "24 hours", 168: "7 days" };
 const HELD_POLL_MS = 3000;
 
-/** The server's http origin from the renderer's config (`ws:` → `http:`), or null. */
-const serverOrigin = (): string | null => {
+/**
+ * The link on this Mac's own loopback server (`http://127.0.0.1:<port>/guest/<token>`): it opens
+ * only in a browser on this Mac. Offered, labelled so, only when the host has no route another
+ * device reaches, and never in a host's window (that loopback is this Mac's, not the chat's host).
+ */
+const thisMacUrl = (token: string): string | null => {
+  if (isRemoteWindow()) return null;
   try {
     const config = window.aftermath;
     if (!config) return null;
     const url = new URL(config.serverUrl);
     url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
-    return url.origin;
+    return `${url.origin}${GUEST_PATH_PREFIX}/${token}`;
   } catch {
     return null;
   }
 };
 
-export const guestLinkUrl = (token: string): string => `${serverOrigin() ?? ""}${GUEST_PATH_PREFIX}/${token}`;
+interface Made {
+  /** The host's URLs a guest on another device opens (LAN, then tailnet), from `CreateGuestLink`. */
+  readonly urls: ReadonlyArray<string>;
+  /** Only when `urls` is empty: this Mac's own link. */
+  readonly local: string | null;
+}
+
+function UrlRow({ url, testId, label }: { url: string; testId: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2">
+      {label === undefined ? null : <span className="shrink-0 text-ui-sm text-text-muted">{label}</span>}
+      <input
+        readOnly
+        data-testid={testId}
+        value={url}
+        onFocus={(e) => e.currentTarget.select()}
+        className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-ui-sm text-text"
+      />
+      <Button type="button" size="sm" variant="ghost" data-testid={`${testId}-copy`} onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}>
+        {copied ? COPY.copied : COPY.copy}
+      </Button>
+    </div>
+  );
+}
 
 const linkState = (link: GuestLink, now: number): string => {
   if (link.revokedAt !== null) return "Revoked";
@@ -61,8 +91,7 @@ const linkState = (link: GuestLink, now: number): string => {
 export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string; open: boolean; onClose: () => void }) {
   const [hours, setHours] = useState<number>(GUEST_LINK_DEFAULT_HOURS);
   const [links, setLinks] = useState<ReadonlyArray<GuestLink>>([]);
-  const [made, setMade] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [made, setMade] = useState<Made | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -74,7 +103,6 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
   useEffect(() => {
     if (!open) return;
     setMade(null);
-    setCopied(false);
     setError(null);
     void reload();
   }, [open, reload]);
@@ -84,8 +112,8 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
     const r = await call((c) => c.CreateGuestLink({ threadId, hours }));
     setBusy(false);
     if (!r.ok) return setError(actionErrorCopy(r.error));
-    setMade(guestLinkUrl(r.value.token));
-    setCopied(false);
+    const urls = r.value.urls;
+    setMade({ urls, local: urls.length === 0 ? thisMacUrl(r.value.token) : null });
     void reload();
   };
 
@@ -124,24 +152,17 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
           </label>
           {made !== null ? (
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <input
-                  readOnly
-                  data-testid="guest-link-url"
-                  value={made}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-ui-sm text-text"
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid="guest-link-copy"
-                  onClick={() => void navigator.clipboard?.writeText(made).then(() => setCopied(true))}
-                >
-                  {copied ? COPY.copied : COPY.copy}
-                </Button>
-              </div>
+              {made.urls.map((url, i) => (
+                <UrlRow key={url} url={url} testId={i === 0 ? "guest-link-url" : "guest-link-url-other"} />
+              ))}
+              {made.urls.length === 0 ? (
+                <>
+                  <span role="status" data-testid="guest-link-unreachable" className="text-ui-sm text-warn">
+                    {GUEST_COPY.unreachable}
+                  </span>
+                  {made.local === null ? null : <UrlRow url={made.local} testId="guest-link-url-local" label={GUEST_COPY.thisMacOnly} />}
+                </>
+              ) : null}
               <span className="text-ui-sm text-text-muted">{COPY.shownOnce}</span>
             </div>
           ) : null}
@@ -185,6 +206,12 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
  * a turn, attributed "guest via <owner>") and Dismiss. Polled while the chat is open.
  */
 export function HeldGuestMessages({ threadId }: { threadId: string }) {
+  // Guest links are the host owner's (OWNER_REMOTE): a paired member's calls would only be refused.
+  if (!useIsHostOwner()) return null;
+  return <HeldGuestTray threadId={threadId} />;
+}
+
+function HeldGuestTray({ threadId }: { threadId: string }) {
   const [held, setHeld] = useState<ReadonlyArray<HeldGuestMessage>>([]);
   const [error, setError] = useState<string | null>(null);
 

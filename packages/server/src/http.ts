@@ -1166,7 +1166,12 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      guestHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine)), Layer.provide(Layer.succeedContext(db))),
+      guestHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(remote)),
+        Layer.provide(Layer.succeedContext(auth)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
       environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),

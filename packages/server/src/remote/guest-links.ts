@@ -4,6 +4,7 @@ import {
   GUEST_LINK_DEFAULT_HOURS,
   GUEST_LINK_MAX_HOURS,
   GUEST_MESSAGE_MAX_CHARS,
+  GUEST_PATH_PREFIX,
   type GuestChat,
   type GuestChatLine,
   type GuestLink,
@@ -112,6 +113,27 @@ export const proposeProblem = (text: string, heldCount: number): ProposeProblem 
   if (text.length > GUEST_MESSAGE_MAX_CHARS) return "too-long";
   if (heldCount >= GUEST_HELD_MAX) return "too-many";
   return null;
+};
+
+const LOOPBACK_HOST = /^(127\.|localhost$|::1$|\[::1\]$|0\.0\.0\.0$)/i;
+
+/**
+ * The guest link's URLs, from the routes (`address:port`) another device reaches this host on:
+ * `http://<address>:<port>/guest/<token>`, loopback and unspecified addresses left out (they would
+ * send the guest's browser to its own machine). Empty: no route a guest can reach.
+ */
+export const guestLinkUrls = (routes: ReadonlyArray<string>, token: string): ReadonlyArray<string> => {
+  const urls: string[] = [];
+  for (const route of routes) {
+    const at = route.lastIndexOf(":");
+    if (at <= 0) continue;
+    const address = route.slice(0, at);
+    const port = route.slice(at + 1);
+    if (!/^\d{1,5}$/.test(port) || LOOPBACK_HOST.test(address)) continue;
+    const host = address.includes(":") && !address.startsWith("[") ? `[${address}]` : address;
+    urls.push(`http://${host}:${port}${GUEST_PATH_PREFIX}/${token}`);
+  }
+  return [...new Set(urls)];
 };
 
 // ---------------------------------------------------------------- the store
