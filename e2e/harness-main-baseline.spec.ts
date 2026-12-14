@@ -182,7 +182,11 @@ const setOnMain = (e: P13Env, verdict: "red" | "green"): string => {
   return execFileSync("git", ["rev-parse", "HEAD"], { cwd: e.repo }).toString().trim();
 };
 
-/** Through Review to Test (no test-writing turn), whose stand-in suite fails one test. */
+/**
+ * Through Review to Test, whose stand-in suite fails one test. The same scripted flow as
+ * `failingTestRun` above (the pipe-testfail fixture, the default test turn): only the E2E command
+ * differs.
+ */
 async function testRun(e: P13Env, title: string) {
   const c = await rpcCard(e.page, e.projectId, title);
   await rpcMove(e.page, c.id, "in_progress", 0);
@@ -200,27 +204,27 @@ test("main-baseline-fed-by-the-main-check-red-on-main-costs-no-round-green-on-ma
   writeFileSync(join(e.repo, "main-check-suite.mjs"), MAIN_CHECK_SUITE);
   execFileSync("git", ["add", "main-check-suite.mjs"], { cwd: e.repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stand-in suite"], { cwd: e.repo });
-  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: "node main-check-suite.mjs", testTurn: "never" });
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: "node main-check-suite.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
   const name = "tests/home.e2e.ts › greets the owner";
   expect(baselineRow(e, name), "the baseline starts empty").toBeNull();
 
   // 1. Red on main (main's check fails it too): recorded, not the card's, and no round spent.
   const redSha = setOnMain(e, "red");
-  const red = await testRun(e, "pipe-approve main check red");
+  const red = await testRun(e, "pipe-testfail main check red");
   await expect.poll(async () => (await pipelineDetail(e, red.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
   const redDetail = await pipelineDetail(e, red.id);
   expect(redDetail.activity.map((a) => a.text)).toContain(
     `Red on main: “${name}” also fails on main at ${redSha.slice(0, 7)} → not blocking, listed in the test report`,
   );
-  expect(redDetail.autoRounds).toBe(0);
+  expect(redDetail.autoRounds, redDetail.activity.map((a) => a.text).join("\n")).toBe(0);
   expect(baselineRow(e, name)).toEqual({ failed: 1, sha: redSha, source: "main-check" });
   expect(lastReport(e, red.id)).toMatchObject({ failed: 0, failures: [] });
   await screenshot(e.page, t, "red-on-main-done");
 
   // 2. Green on main (main's check passes it): the card's own → a fix round at once, naming main.
   const greenSha = setOnMain(e, "green");
-  const own = await testRun(e, "pipe-approve main check green");
+  const own = await testRun(e, "pipe-testfail main check green");
   const ownLine = `Own failure: “${name}” passes on main at ${greenSha.slice(0, 7)} → back to the agent as a fix round`;
   await expect.poll(async () => (await pipelineDetail(e, own.id)).activity.map((a) => a.text), { timeout: TEST_RUN_MS, ...POLL }).toContain(ownLine);
   await expect.poll(async () => (await pipelineDetail(e, own.id)).autoRounds, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
