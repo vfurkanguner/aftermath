@@ -31,7 +31,7 @@ export function BoardJoinBannerView({
         <span
           aria-hidden="true"
           data-testid="board-join-org"
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-tint-fill text-ui-md font-semibold text-tint-foreground"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-ui-md font-semibold text-tint-foreground"
         >
           {initialsOf(offer.orgName).slice(0, 1)}
         </span>
