@@ -68,7 +68,7 @@ test("codex-chat-runs-on-codex", async () => {
   test.setTimeout(TURN_MS * 3);
   const e = await setup();
   const agents = await rpcValue<{ id: string; label: string }[]>(e.page, "GetAgents", {});
-  expect(agents.map((a) => a.id)).toEqual(["claude", "codex"]);
+  expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "antigravity"]);
   expect(agents.find((a) => a.id === "codex")?.label).toBe("Codex");
 
   const thread = await rpcValue<{ id: string; accountId: string }>(e.page, "CreateThread", {
@@ -279,7 +279,8 @@ test("codex-account-in-settings-and-usage", async () => {
   const tip = e.page.locator('[data-slot="tooltip-content"]').getByTestId("usage-plan-chip-tooltip");
   await expect(tip).toBeVisible({ timeout: UI_MS });
   await expect(tip.getByTestId("usage-plan-chip-agent")).toContainText("Claude");
-  const codexLine = tip.getByTestId("usage-plan-chip-other");
+  // One line per other agent's account (Codex's, Antigravity's): Codex's by its account.
+  const codexLine = tip.locator('[data-testid="usage-plan-chip-other"][data-account-id="codex-default"]');
   await expect(codexLine).toHaveAttribute("data-account-id", "codex-default");
   await expect(codexLine).toHaveAttribute("data-has-data", "false");
   await expect(codexLine).toContainText("Codex");

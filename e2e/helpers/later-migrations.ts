@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0076_antigravity_default: nothing (its `antigravity-default` account row and setting are
+ *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
  * - 0075_account_api_keys: `account_api_keys`;
  * - 0074_codex_default: nothing (its `codex-default` account row and setting are inserted with
  *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);

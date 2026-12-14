@@ -272,8 +272,9 @@ test("accounts-default-seeded", async () => {
   const launched = await launch(h);
   const { page } = launched;
   const all = await accounts(page);
-  // Beside Claude's default, the seeded default Codex account (0074); this test is about Claude's.
-  expect(all.map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
+  // Beside Claude's default, the seeded default Codex (0074) and Antigravity (0076) accounts; this
+  // test is about Claude's.
+  expect(all.map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default"]);
   const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
   expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);
   expect(list[0]!.isDefault).toBe(true);
@@ -822,12 +823,12 @@ test("accounts-add-opens-login", async () => {
   const t = "accounts-add-opens-login";
   const { page } = await setup();
   const settings = await openSettings(page, "accounts");
-  // UI 13: one flow, no name: pick the agent (Codex is live, Antigravity is listed as coming
-  // soon), pick how it signs in, then its login opens on a new Claude account (the first agent).
+  // UI 13: one flow, no name: pick the agent (Codex and Antigravity are live), pick how it signs
+  // in, then its login opens on a new Claude account (the first agent).
   await settings.getByTestId("account-add").click();
   await expect(settings.getByTestId("account-provider-codex")).toBeEnabled();
-  await expect(settings.getByTestId("account-upcoming-antigravity")).toContainText("Coming soon");
-  await expect(settings.getByTestId("account-upcoming-antigravity")).toBeDisabled();
+  await expect(settings.getByTestId("account-provider-antigravity")).toBeEnabled();
+  await expect(settings.getByTestId("account-upcoming-antigravity")).toHaveCount(0);
   await settings.getByTestId("account-add-next").click();
   await expect(settings.getByTestId("account-add-start")).toBeDisabled();
   await settings.getByTestId("account-method-subscription").click();
@@ -961,8 +962,8 @@ test("accounts-remove", async () => {
   expect(refused.ok).toBe(false);
   expect(refused.ok ? null : refused.tag).toBe("AccountInvalid");
   expect(refused.ok ? null : refused.error?.reason).toBe("in-use");
-  // The default Claude account stays, beside the seeded default Codex account.
-  expect((await accounts(page)).map((a) => a.id).sort()).toEqual([DEFAULT_ACCOUNT_ID, "codex-default"]);
+  // The default Claude account stays, beside the seeded default Codex and Antigravity accounts.
+  expect((await accounts(page)).map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default"]);
   evidence(t, { historyRowsKept: before, sendReason: end.body.reason, removeDefault: { refused: true, reason: "in-use" } });
 });
 
@@ -1002,18 +1003,20 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("name-41", "CreateAccount", { kind: "claude", name: "x".repeat(ACCOUNT_NAME_MAX + 1), shareSetup: false }, "name");
   const first = await createAccount(page, "A1", { shareSetup: false });
   // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
-  // Claude's seeded default counts; the seeded Codex default (`codex-default`, added by an
-  // update) does not, so an owner keeps every place they had: ACCOUNTS_MAX counted, plus it.
-  for (let i = 2; i < ACCOUNTS_MAX - 1; i++) await createAccount(page, `A${i}`, { shareSetup: false });
-  // ACCOUNTS_MAX listed, one of them `codex-default`: Settings still offers Add, with no limit note.
+  // Claude's seeded default counts; the seeded Codex and Antigravity defaults (`codex-default`,
+  // `antigravity-default`, added by updates) do not, so an owner keeps every place they had:
+  // ACCOUNTS_MAX counted, plus them.
+  for (let i = 2; i < ACCOUNTS_MAX - 2; i++) await createAccount(page, `A${i}`, { shareSetup: false });
+  // ACCOUNTS_MAX listed, two of them seeded: Settings still offers Add, with no limit note.
   expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
   let settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId("account-row-codex-default")).toBeVisible();
   await expect(settings.getByTestId("account-add")).toBeVisible();
   await expect(settings.getByTestId("account-limit")).toHaveCount(0);
   await closeSettings(page);
+  await createAccount(page, `A${ACCOUNTS_MAX - 2}`, { shareSetup: false });
   await createAccount(page, `A${ACCOUNTS_MAX - 1}`, { shareSetup: false });
-  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 1);
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 2);
   // Now full: the limit note names ACCOUNTS_MAX and Add is gone.
   settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId("account-limit")).toContainText(`(${ACCOUNTS_MAX})`);
