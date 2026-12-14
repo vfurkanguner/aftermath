@@ -839,6 +839,8 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         return Stream.fail(new AgentError({ message: step.message }));
       case "hang":
         return Stream.never;
+      case "notice":
+        return Stream.make({ type: "notice", text: step.text } as AgentEvent);
     }
   };
 
