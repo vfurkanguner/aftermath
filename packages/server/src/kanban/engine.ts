@@ -33,6 +33,7 @@ import {
   BOARD_WATCHDOG_KEY,
   ROUNDS_EXHAUSTED_COPY,
   isE2eSpecPath,
+  type TestFailure,
   type TestReport,
   type TestTurnMode,
   REVIEW_NO_VERDICT_COPY,
@@ -128,6 +129,7 @@ import {
   failedSuiteStep,
   type FailureVerdict,
   failureVerdict,
+  redOnMainFailures,
   NO_BRANCH_INFO,
   outcomeWithBaseline,
   redOnMainLine,
@@ -391,7 +393,7 @@ import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
-import { type MainRedInput, mainRedWrite } from "./main-red.js";
+import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
 import {
   cardRiskOf,
   cardRiskOfRow,
@@ -3122,6 +3124,67 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             { sha: checked.sha, source: "main-check", at: new Date(now()).toISOString() },
           ).pipe(withDb, Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
 
+    /**
+     * Harness 2026-12-14 (step 3): a failure red on main (main's check failed it too) that another
+     * card's test run hit the same way within `SAME_FAILURE_WINDOW_HOURS`: the project's one "main
+     * is red" card is opened or updated, naming the tests and the cards. The cards themselves pass
+     * (red on main is not theirs). Best effort, after the run's own write.
+     */
+    const reportRedOnCards = (
+      run: LiveRun,
+      red: ReadonlyArray<{ readonly failure: TestFailure; readonly mainSha: string }>,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (red.length === 0) return;
+        const self = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+        if (self === null) return;
+        const sinceIso = new Date(Date.parse(now()) - SAME_FAILURE_WINDOW_HOURS * 3_600_000).toISOString();
+        const failures: Array<TestFailure> = [];
+        const cards = new Map<string, { readonly id: string; readonly title: string }>([[self.id, { id: self.id, title: self.title }]]);
+        let sha = red[0]!.mainSha;
+        for (const { failure, mainSha } of red.slice(0, 10)) {
+          const others = yield* CardRuns.cardsWithSameFailure({
+            projectId: run.projectId,
+            exceptCardId: run.cardId,
+            name: failure.name,
+            message: failure.message,
+            sinceIso,
+          }).pipe(withDb);
+          if (others.length === 0) continue;
+          failures.push(failure);
+          sha = mainSha;
+          for (const c of others) cards.set(c.cardId, { id: c.cardId, title: c.title });
+        }
+        if (failures.length === 0) return;
+        const made = yield* withProject(
+          run.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(
+                mainRedFromCardsWrite({
+                  projectId: run.projectId,
+                  sha,
+                  failures,
+                  cards: [...cards.values()],
+                  at: now(),
+                  agent: self.agent,
+                  model: self.model,
+                  permissionMode: self.permissionMode,
+                  accountId: self.accountId,
+                  createdByTask: { label: `the board (red on main on ${cards.size} cards)`, runId: run.id },
+                }),
+              )
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        yield* log(`run ${run.id}: ${failures.length} test(s) red on main on ${cards.size} cards → main is red card ${made?.id ?? "(board full)"}`);
+        if (made !== null) {
+          yield* changed(run.projectId);
+          if (made.opened) yield* requestDispatch();
+        }
+      }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
+
     const suiteBaseline = (
       run: LiveRun,
       outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
@@ -3380,6 +3443,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
             const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
+            // Harness 2026-12-14: red on main on two or more cards → one "main is red" card.
+            if (suiteOutcome.kind === "failed" || suiteOutcome.kind === "passed")
+              Effect.runFork(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])));
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
             // is the worktree's missing install: the harness's, never a round.
