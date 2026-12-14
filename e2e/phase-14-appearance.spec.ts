@@ -447,9 +447,11 @@ test("mermaid-redraws-on-theme-change", async () => {
   const reply = page.getByTestId("message-assistant").last();
   await expect(reply).toContainText("Diagram done.", { timeout: TURN_MS });
   const block = reply.locator('[data-testid="md-mermaid"][data-state="rendered"]');
-  await expect(block.locator("svg")).toBeVisible({ timeout: TURN_MS });
+  // The diagram's own SVG (the copy button holds an icon SVG too).
+  const diagram = block.locator(".am-mermaid-svg > svg");
+  await expect(diagram).toBeVisible({ timeout: TURN_MS });
   // A node's fill, and the live theme's --surface-2 (Mermaid's primaryColor), as computed colours.
-  const nodeFill = () => block.locator("svg .node :is(rect, path, polygon)").first().evaluate((el) => getComputedStyle(el).fill);
+  const nodeFill = () => diagram.locator(".node :is(rect, path, polygon)").first().evaluate((el) => getComputedStyle(el).fill);
   const surface2 = () =>
     page.evaluate(() => {
       const probe = document.createElement("div");
