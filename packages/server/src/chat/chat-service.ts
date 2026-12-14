@@ -127,8 +127,9 @@ export const credentialHoldApplies = (turn: {
 }): boolean =>
   turn.agent === "claude" &&
   turn.accountConfigDir === null &&
-  // An empty value is no key: the CLI would fall back to its login.
-  (projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] ?? "").trim() === "";
+  // The same predicate the adapter's env builder uses (`projectEnvFor` drops a blank key), so the
+  // hold and the env the turn gets never disagree about whether the project brings its own key.
+  projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] === undefined;
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;

@@ -6,7 +6,7 @@ import { type AccountStatus, DATA_KEY_BYTES, TerminalUnavailable } from "@afterm
 import { Effect, Fiber } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
+import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, projectEnvFor, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
 import { makeSealer, type Sealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
@@ -197,6 +197,12 @@ test("the server's credential env names equal the adapter's, and the adapter let
   const bedrock = { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "A", AWS_SECRET_ACCESS_KEY: "S" };
   expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: "project-key" })).toEqual({});
   expect(agentCredentialEnvFor(bedrock, undefined, { LOG_LEVEL: "debug" })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
+  // A blank project key is no key: the host credential stays (dropping it for nothing would send
+  // the turn to the CLI's own login, the owner's subscription), and the blank value is not passed.
+  for (const blank of ["", "   "]) {
+    expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: blank })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
+    expect(projectEnvFor({ ANTHROPIC_API_KEY: blank, LOG_LEVEL: "debug" }, undefined)).toEqual({ LOG_LEVEL: "debug" });
+  }
   // The test-API tier: no real key ever reaches the stand-in.
   expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY }, { url: "http://127.0.0.1:9" })).toEqual({});
 });
