@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
-import { checkState, emailOffered, emailToSend, inviteLine, resendLabel, type SignInInvite, startCopy, webProviders } from "./sign-in-model";
+import { checkState, emailOffered, emailToSend, inviteLine, nextLinkIn, resendLabel, type SignInInvite, startCopy, webProviders } from "./sign-in-model";
 import { SignInPanel, type SignInPanelProps } from "./sign-in-screens";
 
 const noop = () => undefined;
@@ -55,6 +55,16 @@ describe("sign-in model", () => {
     expect(resendLabel(60)).toBe("Resend in 1:00");
     expect(resendLabel(0.2)).toBe("Resend in 0:01");
     expect(resendLabel(0)).toBe("Resend link");
+  });
+
+  it("never offers a link the Worker would refuse: three per address per 10 minutes", () => {
+    const min = 60_000;
+    expect(nextLinkIn([], 0)).toBe(0);
+    expect(nextLinkIn([0], 30_000)).toBe(30);
+    expect(nextLinkIn([0, 1 * min], 2 * min)).toBe(0);
+    // Third link at 2 min: the fourth waits until the first is 10 minutes old, not 60 s.
+    expect(nextLinkIn([0, 1 * min, 2 * min], 3 * min)).toBe(7 * 60);
+    expect(nextLinkIn([0, 1 * min, 2 * min], 10 * min)).toBe(0);
   });
 
   it("an invite asks to sign in to join, with the invited address or the domain", () => {

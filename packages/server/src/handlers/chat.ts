@@ -9,10 +9,13 @@ import {
   DEFAULT_MODEL_ID,
   DEFAULT_PERMISSION_MODE,
   type NewChatOptions,
+  newChatMode,
   NotGitRepo,
+  type PermissionMode,
   OwnerOnlySetting,
 } from "@aftermath/contracts";
 import { AccountService } from "../accounts/account-service.js";
+import { SettingsService } from "../settings/settings-service.js";
 import { Effect, Option, Stream } from "effect";
 import { ThreadWatchers } from "../push/watchers.js";
 import { SqlClient } from "effect/sql";
@@ -56,7 +59,8 @@ export const isRemoteNonOwner: Effect.Effect<boolean> = Effect.map(currentRemote
 
 /**
  * `GetNewChatOptions`' answer (iPhone new-chat spec §12): the Mac composer's defaults, i.e. the
- * first agent, its first model, `auto` (`ask` for a remote non-owner, as `CreateThread` makes
+ * first agent, its first model, the owner's Approvals setting (`sandbox.newChatMode`, `auto`
+ * unless they asked for approvals; always `ask` for a remote non-owner, as `CreateThread` makes
  * theirs), the default account and no worktree. Accounts are the live ones of a listed agent's
  * kind, labelled as the Mac labels them; a non-owner is passed none.
  */
@@ -64,6 +68,7 @@ export const newChatOptions = (
   agents: ReadonlyArray<AgentInfo>,
   live: ReadonlyArray<Account>,
   nonOwner: boolean,
+  ownerMode: PermissionMode = DEFAULT_PERMISSION_MODE,
 ): NewChatOptions => {
   const first = agents[0];
   const kinds = new Set<string>(agents.map((a) => a.id));
@@ -75,7 +80,7 @@ export const newChatOptions = (
     defaults: {
       agent: first?.id ?? "claude",
       model: first?.models[0]?.id ?? DEFAULT_MODEL_ID,
-      permissionMode: nonOwner ? "ask" : DEFAULT_PERMISSION_MODE,
+      permissionMode: nonOwner ? "ask" : ownerMode,
       worktree: false,
     },
   };
@@ -88,11 +93,12 @@ export const newChatOptions = (
 export const getNewChatOptions = <E, R>(
   agents: ReadonlyArray<AgentInfo>,
   listAccounts: Effect.Effect<ReadonlyArray<Account>, E, R>,
+  ownerMode: PermissionMode = DEFAULT_PERMISSION_MODE,
 ): Effect.Effect<NewChatOptions, E, R> =>
   Effect.gen(function* () {
     const nonOwner = yield* isRemoteNonOwner;
     const live = nonOwner ? [] : yield* listAccounts;
-    return newChatOptions(agents, live, nonOwner);
+    return newChatOptions(agents, live, nonOwner, ownerMode);
   });
 
 /** The queue's view of the caller: this Mac and the owner's remote Mac are the owner. */
@@ -107,6 +113,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     const board = yield* BoardService;
     const accounts = yield* AccountService;
     const watchers = yield* Effect.serviceOption(ThreadWatchers);
+    const settings = yield* Effect.serviceOption(SettingsService);
     // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
     // `remote_activity` line (the thread as it is after the change).
     const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
@@ -120,7 +127,9 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
       GetNewChatOptions: () =>
-        Effect.suspend(() => getNewChatOptions(chat.getAgents(), accounts.list())).pipe(dbBoundary("GetNewChatOptions")),
+        Effect.suspend(() =>
+          getNewChatOptions(chat.getAgents(), accounts.list(), Option.match(settings, { onNone: () => DEFAULT_PERMISSION_MODE, onSome: (s) => newChatMode(s.get().sandbox) })),
+        ).pipe(dbBoundary("GetNewChatOptions")),
       // Card chats carry their board badge, so the sidebar row says what the board card says.
       WatchWorkspace: () => board.withCardStates(chat.watchWorkspace()).pipe(dbBoundaryStream("WatchWorkspace")),
       // A remote Mac picks the path with `ListHostDirectory` (absolute, on this Mac); a relative

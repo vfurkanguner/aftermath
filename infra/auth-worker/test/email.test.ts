@@ -74,6 +74,39 @@ describe("email links", () => {
     expect(claims(tokens.id_token)).toMatchObject({ email: "ada@example.com" });
   });
 
+  it("send the hinted link once per sign-in request: reloading or going back to the page sends no more", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    const base = { client_id: "aftermath-desktop", redirect_uri: DESKTOP_REDIRECT, response_type: "code", scope: "openid email", state: "st", code_challenge: challenge, code_challenge_method: "S256", provider: "email", login_hint: "ada@example.com" };
+    for (let i = 0; i < 3; i++) {
+      const page = await w.call(w.authorizeQuery(base), { headers: NAVIGATION });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("Check your inbox");
+    }
+    expect(w.mail).toHaveLength(1);
+    // A new sign-in from the app (its Resend: a new PKCE request) sends a new link.
+    const again = await pkce();
+    await w.call(w.authorizeQuery({ ...base, code_challenge: again.challenge }), { headers: NAVIGATION });
+    expect(w.mail).toHaveLength(2);
+  });
+
+  it("a reload after 'Email not sent' tries again instead of claiming it was sent", async () => {
+    const w = await setup();
+    const { challenge } = await pkce();
+    const base = { client_id: "aftermath-desktop", redirect_uri: DESKTOP_REDIRECT, response_type: "code", scope: "openid email", state: "st", code_challenge: challenge, code_challenge_method: "S256", provider: "email", login_hint: "ada@example.com" };
+    const send = w.env.EMAIL!.send;
+    w.env.EMAIL!.send = async () => {
+      throw new Error("provider down");
+    };
+    expect((await w.call(w.authorizeQuery(base), { headers: NAVIGATION })).status).toBe(502);
+    w.env.EMAIL!.send = send;
+    const retried = await w.call(w.authorizeQuery(base), { headers: NAVIGATION });
+    expect(retried.status).toBe(200);
+    expect(w.mail).toHaveLength(1);
+    // The failed row still counts toward the address's limit, and its link never works.
+    expect(w.sqlite.prepare("SELECT COUNT(*) AS n FROM email_links").get()!.n).toBe(2);
+  });
+
   it("send at once only on a top-level navigation: an image, frame, prefetch or script only gets the filled-in form", async () => {
     const w = await setup();
     const { challenge } = await pkce();

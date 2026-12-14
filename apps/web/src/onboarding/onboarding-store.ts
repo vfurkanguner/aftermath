@@ -47,7 +47,9 @@ export const forgetWritten = (): void => set({ written: null });
 
 /** Stores `prefs`; resolves to whether the server took it (a failure puts the stored one back). */
 export const saveOnboarding = async (prefs: OnboardingPrefs): Promise<boolean> => {
-  set({ written: prefs, paused: false });
+  // Progress leaving `done` (Settings → Run setup again with the offer up) answers the offer: it
+  // must not come back once that setup is finished or skipped.
+  set(prefs.status === "done" ? { written: prefs, paused: false } : { written: prefs, paused: false, offering: false });
   const r = await call((c) => c.UpdateSettings({ onboarding: prefs }));
   if (!r.ok) set({ written: null });
   return r.ok;
