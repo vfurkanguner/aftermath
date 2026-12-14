@@ -82,9 +82,11 @@ function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMembe
 /**
  * The header's mono subline, "main ↑2 · uncommitted": the project's branch, ahead/behind and
  * whether its checkout is clean. It is the project's Source Control entry: a click opens it.
+ * The panel shows this project, so it reads as an open one: on window focus and every 30 s, not
+ * at the folded 5-minute pace.
  */
 function HeaderGitLine({ projectId, projectName }: { readonly projectId: string; readonly projectName: string }) {
-  const view = sidebarGitView(useProjectGit(projectId));
+  const view = sidebarGitView(useProjectGit(projectId, true));
   const text = headerGitText(view);
   if (view === null || text === null) return null;
   return (
