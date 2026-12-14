@@ -70,6 +70,8 @@ export interface SyncResult {
   readonly revoked: readonly string[];
   readonly regranted: readonly string[];
   readonly rekinded: readonly string[];
+  /** Accounts whose kept grants now allow something else: their sessions were ended too. */
+  readonly repermitted: readonly string[];
 }
 
 /** Brings the access table in line with `members` (see the module comment). Never fails. */
@@ -85,8 +87,9 @@ export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
     const revoked: string[] = [];
     const regranted: string[] = [];
     const rekinded: string[] = [];
+    const repermitted: string[] = [];
     // An empty roster is no answer to act on (a team keeps an owner): never revoke everyone on it.
-    if (members.length === 0) return { revoked, regranted, rekinded } satisfies SyncResult;
+    if (members.length === 0) return { revoked, regranted, rekinded, repermitted } satisfies SyncResult;
     for (const account of accounts) {
       // A team account without its member's id (never made so; defensively) cannot be matched: revoked.
       const member = account.sub === null ? undefined : members.find((m) => m.accountId === account.sub);
@@ -105,8 +108,16 @@ export const syncRoster = (members: readonly TeamMember[], deps: SyncDeps) =>
       }
       if (kind === "person") {
         const change = yield* deps.registry.setGrants(account.id, member.projects ?? [], grantOf(member)).pipe(Effect.option);
-        if (change._tag === "Some") regranted.push(account.id);
+        if (change._tag === "Some") {
+          regranted.push(account.id);
+          // Same projects, other permissions (Member to Viewer, say): its apps would keep offering
+          // what it may no longer do. Its sessions end, so they reconnect and read their new access.
+          if ((change.value.changed?.length ?? 0) > 0 && kind === account.kind) {
+            yield* deps.endSessions(account.id);
+            repermitted.push(account.id);
+          }
+        }
       }
     }
-    return { revoked, regranted, rekinded } satisfies SyncResult;
+    return { revoked, regranted, rekinded, repermitted } satisfies SyncResult;
   }).pipe(Effect.orDie);

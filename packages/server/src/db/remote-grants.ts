@@ -74,7 +74,8 @@ export const allProjectIds = Effect.gen(function* () {
 
 /**
  * Replaces `accountId`'s grants with `projectIds` (ids that are not projects are ignored) in one
- * transaction; returns what was added and what was taken away, each sorted. `permissions` (its
+ * transaction; returns what was added, what was taken away and which kept grants now allow
+ * something else (`changed`), each sorted. `permissions` (its
  * project part, Cloud 4) is what every listed project's grant allows from now on; omitted, a kept
  * grant keeps its own and a new one allows what grants always did (`LEGACY_GRANT_PERMISSIONS`).
  * A set without `project.read` grants nothing (every project permission implies it).
@@ -84,8 +85,10 @@ export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<strin
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const before = new Set((yield* sql<{ projectId: string }>`
-          SELECT project_id AS projectId FROM remote_grants WHERE account_id = ${accountId}`).map((r) => r.projectId));
+        const rows = yield* sql<{ projectId: string; permissions: string }>`
+          SELECT project_id AS projectId, permissions FROM remote_grants WHERE account_id = ${accountId}`;
+        const before = new Set(rows.map((r) => r.projectId));
+        const storedBefore = new Map(rows.map((r) => [r.projectId, r.permissions]));
         const known = new Set((yield* sql<{ id: string }>`SELECT id FROM projects`).map((r) => r.id));
         const set = permissions === undefined ? undefined : projectPart(permissions);
         const after = new Set(set !== undefined && set.length === 0 ? [] : projectIds.filter((id) => known.has(id)));
@@ -97,10 +100,10 @@ export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<strin
         for (const id of granted) {
           yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at, permissions) VALUES (${accountId}, ${id}, ${now}, ${stored})`;
         }
-        if (set !== undefined) {
-          for (const id of after) if (before.has(id)) yield* sql`UPDATE remote_grants SET permissions = ${stored} WHERE account_id = ${accountId} AND project_id = ${id}`;
-        }
-        return { granted, removed };
+        // Kept grants whose permissions change (a member lowered from Member to Viewer, say).
+        const changed = set === undefined ? [] : [...after].filter((id) => before.has(id) && storedBefore.get(id) !== stored).sort();
+        for (const id of changed) yield* sql`UPDATE remote_grants SET permissions = ${stored} WHERE account_id = ${accountId} AND project_id = ${id}`;
+        return { granted, removed, changed };
       }),
     );
   }).pipe(Effect.orDie);

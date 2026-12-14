@@ -276,7 +276,8 @@ export interface McpStatusSignal {
 
 /**
  * The bodies an adapter may emit. Only the server emits `user-message`,
- * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
+ * `turn-started`, `approval-*` and `turn-interrupted`. An adapter's `notice` is a note the owner
+ * must see in the chat (Codex: its own MCP servers run without the gate asking).
  */
 export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpStatusSignal | McpAppViewSignal | McpAppResultSignal | Extract<
   EventBody,
@@ -289,7 +290,8 @@ export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | Mc
       | "tool-result"
       | "usage"
       | "turn-completed"
-      | "turn-failed";
+      | "turn-failed"
+      | "notice";
   }
 >;
 

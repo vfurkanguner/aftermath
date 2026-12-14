@@ -439,7 +439,14 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
               { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
               // Never the account's key: these are third-party processes.
               { env: spec.upstreamEnv(ctx), cwd: ctx.cwd },
-              { ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }) },
+              {
+                ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }),
+                // Their processes are the thread's children too: swept with it, at boot or a failed card.
+                children: {
+                  onSpawned: (pid) => opts.onChildSpawned?.(pid, ctx.threadId),
+                  onExited: (pid) => opts.onChildExited?.(pid),
+                },
+              },
             )
           : { upstreams: [] as ReadonlyArray<BridgeUpstream> };
         const names = [...new Set([...toolNames, ...upstreams.map((u) => u.name)])];
