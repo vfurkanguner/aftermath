@@ -27,10 +27,13 @@
 // (test-results/shared-app-launches.jsonl).
 //
 // Isolation: the reset runs before and after every test, so a test never sees what the one before
-// it opened. A failed test makes Playwright replace its worker, so the next test gets a new app.
+// it opened, and `expectAtStart` then checks it (route, theme, scheme, motion, nothing open)
+// before the test begins. ui-0's and ui-8's "shared-reset" / "theme-reset" pairs test the reset;
+// ui-v2's "shared-app-close-leaves-no-process" tests the close. A failed test makes Playwright replace its worker, so the next test gets a new app.
 // The worker's app is closed (killed after CLEANUP_MS) and its scratch home removed when the worker
 // ends: every process the fixture started is gone with it (owner rule: finished tests close
 // everything).
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +48,8 @@ export type SharedApp = {
   page: Page;
   launched: Launched;
   home: P10Home;
+  /** The page as it was once the app connected: every test starts from it. */
+  start: StartState;
   /** Runs once the test ends (before the reset): removes what the test itself added. */
   afterTest: (fn: () => void | Promise<void>) => void;
 };
@@ -52,10 +57,13 @@ export type SharedApp = {
 type WorkerApp = { launched: Launched; home: P10Home; start: StartState };
 
 /** What the page looked like once connected: the reset puts it back. */
-type StartState = { url: string; theme: string | undefined; scheme: string | undefined };
+export type StartState = { url: string; theme: string | undefined; scheme: string | undefined; reduceMotion: boolean };
 
 /** How long the worker's teardown waits for the app to quit before killing it. */
 const CLEANUP_MS = 20_000;
+/** How long the app's processes (main, renderer, GPU, server...) get to be gone after the close. */
+const GONE_MS = 10_000;
+const OPEN_LAYERS = '[role="dialog"], [role="menu"], [role="alertdialog"]';
 /** The worker fixture's own time budget (launch, or teardown): outside any test's 30 s. */
 const WORKER_FIXTURE_MS = 90_000;
 const RESET_MS = 10_000;
@@ -69,19 +77,80 @@ const here = dirname(fileURLToPath(import.meta.url));
  */
 const LAUNCHES_FILE = resolve(here, "../test-results", "shared-app-launches.jsonl");
 
-const startState = (page: Page): Promise<StartState> =>
+const TEARDOWNS_FILE = resolve(here, "../test-results", "shared-app-teardowns.jsonl");
+
+export const startState = (page: Page): Promise<StartState> =>
   page.evaluate(() => ({
     url: location.href,
     theme: document.documentElement.dataset.theme,
     scheme: document.documentElement.dataset.scheme,
+    reduceMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
   }));
+
+/** The page is where the app started: same route, theme, scheme and motion, no gallery, dialog or menu. */
+export async function expectAtStart(page: Page, start: StartState): Promise<void> {
+  expect(await startState(page), "the shared app is back at its launch state").toEqual(start);
+  await expect(page.getByTestId("design-gallery"), "no gallery left open").toHaveCount(0);
+  await expect(page.locator(OPEN_LAYERS), "no dialog or menu left open").toHaveCount(0);
+}
+
+/** Live (non-zombie) pids among `pids`, from one `ps` listing. */
+function aliveOf(pids: number[]): number[] {
+  if (pids.length === 0) return [];
+  const out = execFileSync("ps", ["-axo", "pid=,stat="], { encoding: "utf8" });
+  const live = new Set<number>();
+  for (const line of out.split("\n")) {
+    const [pid, stat] = line.trim().split(/\s+/);
+    if (pid !== undefined && stat !== undefined && !stat.startsWith("Z")) live.add(Number(pid));
+  }
+  return pids.filter((p) => live.has(p));
+}
+
+/** `pid` and every process below it (Electron's renderer, GPU and utility processes, the server...). */
+function processTreeOf(pid: number): number[] {
+  const out = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" });
+  const children = new Map<number, number[]>();
+  for (const line of out.split("\n")) {
+    const [c, p] = line.trim().split(/\s+/).map(Number);
+    if (c === undefined || p === undefined || Number.isNaN(c) || Number.isNaN(p)) continue;
+    children.set(p, [...(children.get(p) ?? []), c]);
+  }
+  const tree = [pid];
+  for (let i = 0; i < tree.length; i += 1) tree.push(...(children.get(tree[i]!) ?? []));
+  return tree;
+}
+
+/**
+ * Closes the app (killed after CLEANUP_MS) and waits for every process it had to be gone. What is
+ * still running after GONE_MS is killed and returned in `left`: the caller fails on it (owner rule:
+ * a finished test closes everything it started).
+ */
+export async function closeAndVerify(launched: Launched): Promise<{ pids: number[]; left: number[] }> {
+  const main = launched.app.process().pid;
+  const pids = main === undefined ? [] : processTreeOf(main);
+  await closeWithin(launched.app, CLEANUP_MS);
+  const deadline = Date.now() + GONE_MS;
+  let left = aliveOf(pids);
+  while (left.length > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    left = aliveOf(left);
+  }
+  for (const pid of left) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return { pids, left };
+}
 
 /** Puts the page back as it was at launch: no gallery, dialog or menu, the launch theme and route. */
 async function resetPage(page: Page, start: StartState): Promise<void> {
   await page.emulateMedia({ reducedMotion: null, colorScheme: null });
   await page.evaluate(() => (window as unknown as { __aftermathGallery?: (open: boolean) => void }).__aftermathGallery?.(false));
   await expect(page.getByTestId("design-gallery")).toHaveCount(0, { timeout: RESET_MS });
-  const open = page.locator('[role="dialog"], [role="menu"], [role="alertdialog"]');
+  const open = page.locator(OPEN_LAYERS);
   for (let i = 0; i < MAX_ESCAPES && (await open.count()) > 0; i += 1) await page.keyboard.press("Escape");
   await expect(open).toHaveCount(0, { timeout: RESET_MS });
   await page.evaluate(({ theme, scheme }) => {
@@ -112,8 +181,16 @@ export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>
         appendFileSync(LAUNCHES_FILE, `${JSON.stringify({ workerIndex: workerInfo.workerIndex, launchMs: Date.now() - startedAt })}\n`);
         await use({ launched, home, start: await startState(launched.page) });
       } finally {
-        if (launched !== undefined) await closeWithin(launched.app, CLEANUP_MS);
+        let left: number[] = [];
+        if (launched !== undefined) {
+          const closed = await closeAndVerify(launched);
+          left = closed.left;
+          mkdirSync(dirname(TEARDOWNS_FILE), { recursive: true });
+          appendFileSync(TEARDOWNS_FILE, `${JSON.stringify({ workerIndex: workerInfo.workerIndex, pids: closed.pids.length, left })}\n`);
+        }
         home.cleanup();
+        // A worker teardown error fails the run: a shared app must leave nothing running.
+        if (left.length > 0) throw new Error(`the shared app left processes running after its close (killed): ${left.join(", ")}`);
       }
     },
     { scope: "worker", timeout: WORKER_FIXTURE_MS },
@@ -122,8 +199,11 @@ export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>
     const { launched, home, start } = workerApp;
     const own: (() => void | Promise<void>)[] = [];
     await resetPage(launched.page, start);
+    // Every test checks that it starts where the app started: a reset that leaves anything behind
+    // fails the next test on the worker, not some later assertion.
+    await expectAtStart(launched.page, start);
     try {
-      await use({ app: launched.app, page: launched.page, launched, home, afterTest: (fn) => own.push(fn) });
+      await use({ app: launched.app, page: launched.page, launched, home, start, afterTest: (fn) => own.push(fn) });
     } finally {
       for (const fn of own.reverse()) await Promise.resolve(fn()).catch(() => undefined);
       await resetPage(launched.page, start);

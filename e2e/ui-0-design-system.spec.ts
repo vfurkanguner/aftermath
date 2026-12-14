@@ -10,6 +10,10 @@
 //  - ds-keyboard-context-menu: Shift+F10 and the Menu key open the ContextMenu at its trigger; the
 //    keyboard open starts on the first item; the arrows and Enter run an item; Escape closes it and
 //    gives focus back to the trigger.
+//  - shared-reset-leaves-the-app-dirty / shared-reset-next-test-starts-clean (E2E speed 2, in order
+//    on one worker): the first leaves the gallery, its context menu, a toggled switch, another theme
+//    and reduced motion behind; the second gets the same app process back at its launch state, and
+//    the gallery reopens at its defaults.
 //
 // Safety: scratch homes only, hidden windows, no agent turn.
 //
@@ -216,4 +220,53 @@ test("ds-keyboard-context-menu", async ({ shared }) => {
   await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   evidence("ds-keyboard-context-menu", { shiftF10: true, menuKey: true, rightClick: true });
+});
+
+// The shared app's reset (helpers/shared-app.ts), two tests in order on one worker: the first leaves
+// everything it can open or change behind, the second must find the same app (same process) back
+// at its launch state, and the gallery's own state back at its defaults.
+test.describe("shared-app-reset", () => {
+  test.describe.configure({ mode: "serial" });
+  let dirtyPid: number | undefined;
+
+  test("shared-reset-leaves-the-app-dirty", async ({ shared }) => {
+    const page = await launchGallery(shared);
+    dirtyPid = shared.app.process().pid;
+    const sw = page.getByTestId("ds-switch");
+    await sw.focus();
+    await page.keyboard.press("Space");
+    await expect(sw).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("ds-segmented").getByRole("radio", { name: "Board" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("ds-segmented-value")).toHaveText("list");
+    const other = DS_THEMES.find((t) => t.id !== shared.start.theme && t.scheme !== shared.start.scheme) ?? DS_THEMES.find((t) => t.id !== shared.start.theme)!;
+    await applyTheme(page, other);
+    await page.emulateMedia({ reducedMotion: shared.start.reduceMotion ? "no-preference" : "reduce" });
+    // The context menu stays open over the open gallery.
+    await page.getByTestId("ds-context-trigger").focus();
+    await page.keyboard.press("Shift+F10");
+    await expect(page.getByTestId("ds-context-menu")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", other.id);
+    evidence("shared-reset-leaves-the-app-dirty", { theme: other.id, menuOpen: true, galleryOpen: true });
+  });
+
+  test("shared-reset-next-test-starts-clean", async ({ shared }) => {
+    const { page, start } = shared;
+    expect(shared.app.process().pid, "the same app, not a new launch").toBe(dirtyPid);
+    // Nothing the test before left is here: no gallery, menu or dialog, the launch theme, scheme,
+    // motion and route.
+    await expect(page.getByTestId("design-gallery")).toHaveCount(0);
+    await expect(page.getByTestId("ds-context-menu")).toHaveCount(0);
+    if (start.theme === undefined) await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.+/);
+    else await expect(page.locator("html")).toHaveAttribute("data-theme", start.theme);
+    expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(start.reduceMotion);
+    expect(page.url()).toBe(start.url);
+    // The gallery opens again with its defaults: its state went with it.
+    await launchGallery(shared);
+    await expect(page.getByTestId("ds-switch")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("ds-segmented-value")).toHaveText("board");
+    await expect(page.getByTestId("ds-context-last")).toHaveText("Last action: none");
+    evidence("shared-reset-next-test-starts-clean", { samePid: true });
+    await closeGallery(page);
+  });
 });

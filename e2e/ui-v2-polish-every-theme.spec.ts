@@ -6,6 +6,8 @@
 //    signal (the theme's tint toward its text), as docs/design/ui-v2/ui.css draws them.
 //  - ui-v2-no-undefined-token: in each theme every custom property the app's stylesheets read with
 //    no fallback resolves on the root (the `--fail` case), apart from the ones set at run time.
+//  - shared-app-close-leaves-no-process (E2E speed 2): the shared app's close leaves none of the
+//    app's processes running, without killing any.
 //
 // Safety: scratch homes only, hidden windows, no agent turn.
 //
@@ -14,8 +16,8 @@
 // the shared fixture's reset closes the gallery and puts the launch theme back.
 import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./helpers/design-system";
-import { p10 } from "./helpers/phase10";
-import { expect, test, type SharedApp } from "./helpers/shared-app";
+import { connected, launchP10, p10, seedP10Home } from "./helpers/phase10";
+import { closeAndVerify, expect, test, type SharedApp } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
 
@@ -177,4 +179,28 @@ test("ui-v2-no-undefined-token", async ({ shared }) => {
   evidence("ui-v2-no-undefined-token", { missing });
   expect(missing).toEqual({});
   await closeGallery(page);
+});
+
+// The shared app's close (helpers/shared-app.ts `closeAndVerify`, what every worker's teardown runs):
+// on an app of its own, every process the app had (main, renderer, GPU, utility, server) is gone
+// once it returns, nothing had to be killed. The worker's own teardown fails the run when its
+// shared app leaves anything (test-results/shared-app-teardowns.jsonl lists each close).
+test("shared-app-close-leaves-no-process", async () => {
+  test.setTimeout(90_000);
+  const home = seedP10Home();
+  try {
+    const launched = await launchP10(home);
+    try {
+      await connected(launched.page);
+    } catch (error) {
+      await closeAndVerify(launched);
+      throw error;
+    }
+    const { pids, left } = await closeAndVerify(launched);
+    expect(pids.length, "the app runs more than its main process").toBeGreaterThan(1);
+    expect(left, "no process of the app is left after its close").toEqual([]);
+    evidence("shared-app-close-leaves-no-process", { processes: pids.length, left: left.length });
+  } finally {
+    home.cleanup();
+  }
 });
