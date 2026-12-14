@@ -74,6 +74,7 @@ import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayIt
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
+import { HeldGuestMessages } from "./guest-links";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { TagHighlight } from "./tag-highlight";
 import { getDictationView, setDictationSink, subscribeDictation } from "@/voice/dictation";
@@ -1105,6 +1106,8 @@ export function Composer({
           }}
         />
       ) : null}
+      {/* Cloud 4c: guests' proposals wait here for Send / Dismiss. */}
+      {target.kind === "thread" ? <HeldGuestMessages threadId={target.threadId} /> : null}
       {/* Last before the input: the pending approvals' tray docks on the composer's top edge. */}
       {above}
       <div
