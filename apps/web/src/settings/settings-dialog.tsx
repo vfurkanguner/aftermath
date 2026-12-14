@@ -28,6 +28,7 @@ import {
   useSettingsTab,
 } from "./settings-store";
 import { SignInSection } from "./sign-in-section";
+import { TeamPolicyProvider, UpdateRequiredNote } from "./managed";
 
 type TabMeta = {
   readonly label: string;
@@ -111,6 +112,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         loading
       ) : (
         <>
+          {remote ? null : <UpdateRequiredNote policy={settings.policy} />}
           <NotificationsSection notify={settings.notify} />
           {/* The host's upload caps: set on the host itself. */}
           {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
@@ -214,7 +216,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           aria-labelledby={tabDomId(tab)}
           className="min-h-0 flex-1 overflow-y-auto"
         >
-          <div className="flex max-w-170 flex-col gap-7 px-8 pt-6 pb-10">{content[tab]()}</div>
+          <div className="flex max-w-170 flex-col gap-7 px-8 pt-6 pb-10"><TeamPolicyProvider policy={settings?.policy}>{content[tab]()}</TeamPolicyProvider></div>
         </div>
       </div>
     </DialogContent>

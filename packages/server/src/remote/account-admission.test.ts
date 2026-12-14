@@ -79,6 +79,8 @@ const admitOnce = async (opts: {
   rosterOn?: boolean;
   /** Rows written before the admission (after the projects). */
   seed?: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, unknown>;
+  /** Cloud 4d: the team policy's minimum app version. */
+  minAppVersion?: string;
 }) => {
   const worker = await startWorker();
   const notified: string[] = [];
@@ -105,6 +107,7 @@ const admitOnce = async (opts: {
               ? undefined
               : (accountId) => opts.team!.find((m) => m.accountId === accountId),
         rosterActive: opts.rosterOn === undefined ? undefined : () => opts.rosterOn!,
+        minAppVersion: opts.minAppVersion === undefined ? undefined : () => opts.minAppVersion!,
       });
       for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
       if (opts.seed !== undefined) yield* opts.seed(sql).pipe(Effect.orDie);
@@ -337,4 +340,26 @@ test("before the roster loads, the host's own account that a roster removed is r
   });
   expect(admitted).toBeUndefined();
   expect(accounts).toEqual([{ id: "r-ada", kind: "person", sub: SUB, team: 1 }]);
+});
+
+const reasons = (rows: Rows) => rows.audit.map((r) => JSON.parse(r.detail).reason as string);
+const macPub = () => Buffer.alloc(32, 7).toString("base64url");
+
+test("Cloud 4d: a Mac below the team's minimum version, or one that does not say its version, is refused", async () => {
+  const mac = (appVersion?: string) => (token: string) => ({ v: 1, keyAlg: "ed25519", idToken: token, deviceName: "Deniz's Mac", devicePub: macPub(), ...(appVersion === undefined ? {} : { appVersion }) });
+  const old = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0", payload: mac("1.3.9") });
+  expect(old.admitted).toBeUndefined();
+  expect(old.rows.devices).toEqual([]);
+  expect(reasons(old.rows)).toEqual(["account-update-required"]);
+  const silent = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0", payload: mac() });
+  expect(reasons(silent.rows)).toEqual(["account-update-required"]);
+  // A Mac at the minimum passes the version check (this test host takes no Macs: refused for that).
+  const current = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0", payload: mac("1.4.2") });
+  expect(reasons(current.rows)).toEqual(["account-mac-not-accepted"]);
+});
+
+test("Cloud 4d: phones, which send no version yet, are not held to the minimum", async () => {
+  const phone = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "99.0.0" });
+  expect(phone.admitted).toBeDefined();
+  expect(phone.rows.audit.map((r) => r.event)).toEqual(["pair"]);
 });
