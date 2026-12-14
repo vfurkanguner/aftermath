@@ -239,6 +239,8 @@ test("settings-org-invite-consent-accept-viewer-granted-project-only", async () 
   await confirm.getByTestId("org-confirm-cancel").click();
   await expect(confirm).toHaveCount(0, { timeout: UI_MS });
   await expect(orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toBeVisible();
+  expect(teams.sqlite.prepare("SELECT status FROM team_invites WHERE team_id = ? AND email = ?").get(teamId, stranger.email)).toEqual({ status: "pending" });
+  // Confirmed: Withdraw removes it.
   await orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`).getByTestId("org-invite-withdraw").click();
   await o.page.getByTestId("org-confirm-dialog").getByTestId("org-confirm").click();
   await expect(orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toHaveCount(0, { timeout: UI_MS });
