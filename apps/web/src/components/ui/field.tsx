@@ -30,24 +30,29 @@ const useIds = (
 const withIds = (children: React.ReactElement<ControlProps>, id: string, describedBy: string | undefined) =>
   React.cloneElement(children, { id, "aria-describedby": describedBy });
 
-/** Label above the control, the hint (or error) below it. `children`: one control element. */
+/**
+ * Label above the control, the hint (or error) below it. `children`: one control element.
+ * `size="sm"`: a 12 px label (UI v2 dialogs: Create org).
+ */
 function Field({
   label,
   hint,
   error,
+  size = "default",
   className,
   children,
 }: {
   readonly label: React.ReactNode;
   readonly hint?: React.ReactNode;
   readonly error?: React.ReactNode;
+  readonly size?: "default" | "sm";
   readonly className?: string;
   readonly children: React.ReactElement<ControlProps>;
 }) {
   const ids = useIds(children, hint, error);
   return (
     <div data-slot="field" data-invalid={error === undefined ? undefined : true} className={cn("flex flex-col gap-1.5", className)}>
-      <label htmlFor={ids.id} className="text-ui-base font-medium text-text">
+      <label htmlFor={ids.id} className={cn("font-medium text-text", size === "sm" ? "text-ui-sm" : "text-ui-base")}>
         {label}
       </label>
       {withIds(children, ids.id, ids.describedBy)}

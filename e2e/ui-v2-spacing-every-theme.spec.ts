@@ -5,9 +5,12 @@
 //    or its raised shadow differs) and its words read at 4.5:1; the page title is 20 px.
 //  - ui-v2-spacing-settings-every-theme: Settings' grouped rows are a card face (12 px corners), the
 //    close button is 32 px, and the section text reads at 4.5:1 on the group.
+//  - ui-v2-dialogs-create-org-every-theme: Create org is an 18 px sheet (--radius-dialog), 560 px
+//    wide, 16 px title, 12 px labels, 34 px inputs (the Share dialog is measured in
+//    share-board-dialog.spec.ts, which has a board to share).
 //
 // Safety: scratch homes only, hidden windows, no agent turn. One app per worker
-// (helpers/shared-app.ts): the tests open Usage and Settings, put themes on the root without
+// (helpers/shared-app.ts): the tests open Usage, Settings and Create org (closed at its first step), put themes on the root without
 // storing them and write nothing; the shared fixture's reset closes them and puts the theme back.
 import { type Page } from "@playwright/test";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
@@ -117,4 +120,42 @@ test("ui-v2-spacing-settings-every-theme", async ({ shared }) => {
   await screenshot(page, "ui-v2-spacing-settings-every-theme", "last-theme");
   evidence("ui-v2-spacing-settings-every-theme", seen);
   await closeSettings(page);
+});
+
+// UI v2 audit follow-up "dialog radius token, Share and Create org dialogs": the Create org dialog,
+// opened from the rail and closed at its first step (nothing is created or stored), is an 18 px
+// sheet 560 px wide, with a 16 px title, 12 px field labels, 34 px inputs, a 22 px logo letter
+// and 8 px footer buttons, in each theme; its title reads at 4.5:1 on the sheet.
+test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
+  const { page } = shared;
+  await page.getByTestId("rail").getByTestId("rail-create-organization").click();
+  const dialog = page.getByTestId("create-org-dialog");
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  const seen: Record<string, unknown> = {};
+  for (const theme of DS_THEMES) {
+    await applyTheme(page, theme);
+    const m = await measure(page, {
+      sheet: '[data-testid="create-org-dialog"]',
+      title: '[data-testid="create-org-dialog"] [data-slot="dialog-title"]',
+      label: '[data-testid="create-org-dialog"] label',
+      input: '[data-testid="create-org-name"]',
+      tile: '[data-testid="create-org-tile"]',
+      next: '[data-testid="create-org-next"]',
+    });
+    const { sheet, title, label, input, tile, next } = m;
+    expect(sheet && title && label && input && tile && next, `${theme.id}: the dialog is drawn`).toBeTruthy();
+    expect(sheet!.radius, `${theme.id}: an 18 px sheet`).toBe("18px");
+    expect(sheet!.width, `${theme.id}: 560 px wide`).toBe(560);
+    expect(title!.font, `${theme.id}: a 16 px title`).toBe("16px");
+    expect(label!.font, `${theme.id}: 12 px labels`).toBe("12px");
+    expect(input!.height, `${theme.id}: 34 px inputs`).toBe(34);
+    expect(tile!.font, `${theme.id}: a 22 px logo letter`).toBe("22px");
+    expect([next!.radius, next!.height], `${theme.id}: footer buttons r 8, h 32`).toEqual(["8px", 32]);
+    expect(contrast(title!.color, title!.bg), `${theme.id}: the title reads`).toBeGreaterThanOrEqual(4.5);
+    seen[theme.id] = { radius: sheet!.radius, width: sheet!.width, words: Math.round(contrast(title!.color, title!.bg) * 10) / 10 };
+  }
+  await screenshot(page, "ui-v2-dialogs-create-org-every-theme", "last-theme");
+  evidence("ui-v2-dialogs-create-org-every-theme", seen);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden({ timeout: 10_000 });
 });

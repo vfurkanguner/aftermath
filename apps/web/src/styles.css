@@ -158,6 +158,14 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2 dialogs (Share, Create org, Settings, Scheduled): a step's title 16, the closing
+     moment's headline 18 ("Acme is ready"), a big letter tile's letter 22 (Create org's logo). */
+  --font-size-ui-dialog: 16px;
+  --line-height-ui-dialog: 22px;
+  --font-size-ui-headline: 18px;
+  --line-height-ui-headline: 24px;
+  --font-size-ui-tile: 22px;
+  --line-height-ui-tile: 28px;
   /* UI v2: a page's title (Skills, Plugins, Usage…; design h2 20/26). */
   --font-size-ui-page: 20px;
   --line-height-ui-page: 26px;
@@ -606,6 +614,8 @@
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
   --radius-card: calc(var(--radius) + 2px);
+  /* UI v2: a dialog's sheet (Settings, Share, Create org, Scheduled): 18 px. */
+  --radius-dialog: calc(var(--radius) + 8px);
 
   /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
   --spacing: var(--space-1);
@@ -624,6 +634,12 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-dialog: var(--font-size-ui-dialog);
+  --text-ui-dialog--line-height: var(--line-height-ui-dialog);
+  --text-ui-headline: var(--font-size-ui-headline);
+  --text-ui-headline--line-height: var(--line-height-ui-headline);
+  --text-ui-tile: var(--font-size-ui-tile);
+  --text-ui-tile--line-height: var(--line-height-ui-tile);
   --text-ui-page: var(--font-size-ui-page);
   --text-ui-page--line-height: var(--line-height-ui-page);
   --text-ui-display: var(--font-size-ui-display);
@@ -1321,7 +1337,7 @@
  * A frameless dialog (`border-0`: the media lightbox) stays frameless.
  */
 [data-slot="dialog-content"]:not(.border-0) {
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-dialog);
   border: 0.5px solid var(--menu-border);
   box-shadow: var(--menu-shadow);
 }
