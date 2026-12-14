@@ -12,7 +12,8 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the suite is the
 // real `e2e` CLI on the fixture web project (a Vite page, locator assertions only).
 import { expect, test } from "@playwright/test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { rawRpc } from "./helpers/observe";
@@ -129,6 +130,67 @@ test("precheck-bug-card-gets-a-third-run", async () => {
   const d = await detailOf(e, ran.cardId);
   expect(d.card.column).not.toBe("test");
   evidence("precheck-bug-card-gets-a-third-run", { result: result.result, runsLeftThisRound: result.runsLeftThisRound });
+});
+
+// Harness 2026-12-14 (the dock-tabs card's `board_run_e2e`: "the runner hung after the tests ended,
+// no output, no CPU for 10 min", its report.json written). The E2E runner here writes a passing
+// report, leaves a process behind that still holds its output (as an app or server it started
+// would), and exits. The run must end on the runner's exit: the call answers "passed" well inside
+// the turn, and the leftover is killed. Before the fix the board waited for the output to close,
+// so the call hung until the 10 min no-progress stop (past this test's turn wait) and then came
+// back as a stopped run, not a pass.
+test("precheck-run-ends-when-the-runner-exits-leaving-a-process", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  const scratch = mkdtempSync(join(tmpdir(), "p13-leftover-"));
+  const pidFile = join(scratch, "leftover.pid");
+  const runner = join(scratch, "runner.cjs");
+  const report = {
+    schemaVersion: "report-1",
+    run: {
+      durationMs: 500,
+      results: [{ titlePath: ["leftover", "ran"], file: "leftover.spec.ts", status: "passed" }],
+      summary: { selected: 1, passed: 1, failed: 0 },
+    },
+  };
+  writeFileSync(
+    runner,
+    `const fs = require("node:fs");
+const path = require("node:path");
+const out = path.resolve(process.argv[process.argv.indexOf("--output") + 1]);
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "report.json"), ${JSON.stringify(JSON.stringify(report))});
+const left = require("node:child_process").spawn("/bin/sleep", ["300"], { stdio: "inherit" });
+left.unref();
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(left.pid));
+console.log("1 passed");
+process.exit(0);
+`,
+  );
+  try {
+    await setTestSettings(e, { suiteUnsandboxed: true, e2eCommand: `'${process.execPath}' '${runner}'` });
+    const started = Date.now();
+    const ran = await runCard(e, "precheck with a runner that leaves a process");
+    expect(ran.isError, ran.output).toBe(false);
+    const result = JSON.parse(ran.output) as { result: string; failed: number };
+    expect(result).toMatchObject({ result: "passed", failed: 0 });
+    expect(Date.now() - started).toBeLessThan(TEST_RUN_MS);
+    // The process the runner left behind is killed with the run's tree.
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await expect.poll(alive, { timeout: 15_000, ...POLL }).toBe(false);
+    evidence("precheck-run-ends-when-the-runner-exits-leaving-a-process", { result: result.result, leftoverKilled: true });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 /** `kanban/precheck.ts` `precheckNoTimeCopy(0)`: a turn with under the 5 min margin left. */

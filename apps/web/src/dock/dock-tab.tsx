@@ -38,7 +38,8 @@ const isPinned = (api: DockviewPanelApi): boolean =>
  * click that closes, and (UI 6) the tab menu: a right click, Shift+F10 or the Menu key on the
  * focused tab. UI v2 (`.dtab`, docs/design/ui-v2/ui.css): no per-tab "…"; the close mark shows
  * only on the active or hovered tab, which then narrows its right inset from 10 to 4 px (the
- * strip's look, dock.css). A pinned tab shows its icon only. The phase-4 helpers find tabs by
+ * strip's look, dock.css). The shown tab (`data-shown`) is the surface rising into the strip: its
+ * text at 500 and its icon in the text colour. A pinned tab shows its icon only. The phase-4 helpers find tabs by
  * `dock-tab` and `dock-tab-close`.
  */
 export function DockTab({ api, title, label, attrs, leading, trailing, icon, showIcon = false }: DockTabProps) {
@@ -127,16 +128,20 @@ export function DockTab({ api, title, label, attrs, leading, trailing, icon, sho
           data-panel-id={api.id}
           {...attrs}
           data-active={active ? "true" : "false"}
+          data-shown={shown ? "true" : "false"}
           data-pinned={pinned ? "true" : "false"}
           title={title}
-          className={
+          className={cn(
             pinned
               ? "group/tab flex h-full items-center gap-1 px-2.5"
               : cn(
-                  "group/tab flex h-full max-w-50 items-center gap-2 pl-2.5 text-ui-base",
-                  shown ? "pr-1" : "pr-2.5 hover:pr-1 data-[state=open]:pr-1",
-                )
-          }
+                  "group/tab flex h-full max-w-50 items-center gap-2 text-ui-base",
+                  // The shown tab (the surface rising into the strip): 12 px left, 6 px right,
+                  // 1 px down. An inactive one: 10 px left, 10 px right (4 px around a close mark).
+                  shown ? "pt-px pr-1.5 pl-3" : "pr-2.5 pl-2.5 hover:pr-1 data-[state=open]:pr-1",
+                ),
+            shown ? "font-medium" : "font-normal",
+          )}
           onMouseDown={(e) => {
             // No autoscroll cursor on a middle press.
             if (e.button === MIDDLE_BUTTON) e.preventDefault();
@@ -147,12 +152,14 @@ export function DockTab({ api, title, label, attrs, leading, trailing, icon, sho
         >
           {pinned ? (
             <>
-              <Icon name={icon} data-testid="dock-tab-pinned-icon" className="text-text-muted" />
+              <Icon name={icon} data-testid="dock-tab-pinned-icon" className={shown ? "text-text" : "text-text-muted"} />
               {leading}
             </>
           ) : (
             <>
-              {showIcon ? <Icon name={icon} size="sm" className="text-text-muted" /> : null}
+              {showIcon ? (
+                <Icon name={icon} size="sm" data-testid="dock-tab-icon" className={shown ? "text-text" : "text-text-muted"} />
+              ) : null}
               {leading}
               {/* At least 80 px: a click in the middle of a tab lands on its title (and activates it). */}
               <span className="min-w-20 flex-1 truncate">{label ?? title}</span>

@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect";
 import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { BrandLogo } from "@/components/brand-logo";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
 import { SectionGroup } from "@/components/ui/section";
@@ -515,7 +516,7 @@ export function ProjectStep({ beforeContinue }: { readonly beforeContinue: RefOb
             {COPY_CHOOSE_FOLDER}
           </Button>
           <Button data-testid="onboarding-project-clone" variant="ghost" size="sm" className="text-text-muted" aria-expanded={cloning} onClick={() => setCloning((c) => !c)}>
-            <Icon name="github" size="sm" />
+            <BrandLogo id="github" size="sm" />
             {COPY_CLONE}
           </Button>
         </div>
