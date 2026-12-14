@@ -124,7 +124,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(`cards.${column}`);
     }
   }
-  // 0070, 0069: their tables.
+  // 0070, 0069: their tables (the board's test quarantine and main's test baseline).
   for (const table of ["test_quarantine", "main_test_results"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
       db.exec(`DROP TABLE "${table}"`);
