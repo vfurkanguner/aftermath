@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { encodePermissions } from "@aftermath/contracts";
+import { belowMinimumVersion, encodePermissions } from "@aftermath/contracts";
 import { ACCOUNT_DESKTOP_CLIENT, ACCOUNT_IOS_CLIENT, HOST_TOKEN_AUDIENCE_PREFIX, HOST_TOKEN_TYP, DEVICE_ID_BITS, type DeviceKeyAlg, type MachineKind, P256_POINT_BYTES, PAIR_NAME_MAX, PAIR_NONCE_BITS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -66,6 +66,8 @@ interface Request {
   readonly push: { readonly pushKexPub: string; readonly clientNonce: string } | undefined;
   /** An own server's one-time claim code. */
   readonly claim: string | undefined;
+  /** Cloud 4d: the connecting app's version (absent: an app from before it). */
+  readonly appVersion: string | undefined;
 }
 
 const ED25519_PUB_BYTES = 32;
@@ -89,6 +91,7 @@ export const parseAdmission = (payload: Buffer): Request | undefined => {
   const keyAlg: DeviceKeyAlg = m.keyAlg === "ed25519" ? "ed25519" : "p256";
   if (!isB64url(m.devicePub, keyAlg === "ed25519" ? ED25519_PUB_BYTES : P256_POINT_BYTES)) return undefined;
   if (m.claim !== undefined && (typeof m.claim !== "string" || m.claim === "" || m.claim.length > CLAIM_MAX)) return undefined;
+  if (m.appVersion !== undefined && (typeof m.appVersion !== "string" || m.appVersion === "" || m.appVersion.length > PAIR_NAME_MAX)) return undefined;
   const wantsPush = m.pushKexPub !== undefined || m.clientNonce !== undefined;
   if (wantsPush && (!isB64url(m.pushKexPub, P256_POINT_BYTES) || !isB64url(m.clientNonce, NONCE_BYTES))) return undefined;
   return {
@@ -97,6 +100,7 @@ export const parseAdmission = (payload: Buffer): Request | undefined => {
     devicePub: m.devicePub,
     keyAlg,
     claim: m.claim as string | undefined,
+    appVersion: m.appVersion as string | undefined,
     push: wantsPush ? { pushKexPub: m.pushKexPub as string, clientNonce: m.clientNonce as string } : undefined,
   };
 };
@@ -147,6 +151,11 @@ export interface AdmissionDeps {
    * for good.
    */
   readonly rosterActive?: (() => boolean) | undefined;
+  /**
+   * Cloud 4d: the minimum app version the team's policy sets (null: none). An app below it, or one
+   * that does not say its version, is refused (`update-required`): the app tells its person to update.
+   */
+  readonly minAppVersion?: (() => string | null) | undefined;
   /** Tests: the token check (the Worker's JWKS otherwise). */
   readonly verify?: ((token: string, discoveryUrl: string, clientId: string, nonce?: string) => Effect.Effect<VerifiedAccount, Invalid>) | undefined;
 }
@@ -158,7 +167,7 @@ export interface Admitted {
 }
 
 /** Why a request was refused, for the audit row (never the token or its claims). */
-type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host" | "removed" | "bad-claim" | "mac-not-accepted";
+type Refusal = "not-connected" | "invalid-token" | "other-account" | "no-host" | "removed" | "bad-claim" | "mac-not-accepted" | "update-required";
 
 export const makeAccountAdmission = (deps: AdmissionDeps) => {
   const kindOf = (request: Request): "mac" | "phone" => (request.keyAlg === "ed25519" ? "mac" : "phone");
@@ -274,6 +283,9 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
     Effect.gen(function* () {
       const request = parseAdmission(payload);
       if (request === undefined) return undefined;
+      // Cloud 4d: the team's minimum app version.
+      const min = deps.minAppVersion?.() ?? null;
+      if (min !== null && belowMinimumVersion({ minAppVersion: min }, request.appVersion ?? "")) return yield* deny("update-required", request.deviceName);
       // A Mac is admitted only where the host can tell it who it is (Cloud 2: the direct endpoint).
       const facts = request.keyAlg === "ed25519" ? yield* (deps.hostFacts?.() ?? Effect.succeed(undefined)) : undefined;
       if (request.keyAlg === "ed25519" && facts === undefined) return yield* deny("mac-not-accepted", request.deviceName);

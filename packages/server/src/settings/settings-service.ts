@@ -36,6 +36,10 @@ import {
   SelfUpdatePrefs,
   SettingsInvalid,
   parseAllowlistEntry,
+  lockedSettingChanged,
+  type TeamPolicy,
+  type TeamPolicyView,
+  withLockedValues,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -85,7 +89,30 @@ export interface SettingsServiceShape {
   readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
   /** The self-update loop's state line, published with the settings. Not stored. */
   readonly setSelfUpdateStatus: (status: string) => Effect.Effect<void>;
+  /**
+   * Cloud 4d: the team policy in force (its signature already checked), or null. Its locked
+   * settings take their locked values (published, and in force for every reader of `get`), an
+   * update that would change one is refused (`SettingsInvalid` `locked`), and the settings carry
+   * the policy's view for the apps. Lifting a lock brings back the stored value.
+   */
+  readonly setPolicy: (policy: TeamPolicy | null) => Effect.Effect<void>;
 }
+
+/** What the apps see of a policy. */
+export const policyView = (policy: TeamPolicy): TeamPolicyView => ({
+  teamId: policy.teamId,
+  version: policy.version,
+  locked: Object.keys(policy.locked),
+  allowedModels: policy.allowedModels,
+  minAppVersion: policy.minAppVersion,
+});
+
+/** `base` (the stored settings) as in force under `policy`: locked values in place, the view added. */
+export const effectiveSettings = (base: AppSettings, policy: TeamPolicy | null): AppSettings => {
+  const { policy: _old, ...rest } = base;
+  if (policy === null) return rest;
+  return { ...withLockedValues(rest, policy), policy: policyView(policy) };
+};
 
 /** DB failures surface as defects; the RPC layer maps them. */
 export class SettingsService extends Context.Service<SettingsService, SettingsServiceShape>()(
@@ -176,6 +203,8 @@ export const settingsServiceLayer = (
      * place of `ONBOARDING_DEFAULTS` (`done`: specs written before onboarding never see it).
      */
     readonly onboardingDefault?: OnboardingPrefs | undefined;
+    /** E2E only (`ServerConfig.testTeamPolicy`): a team policy in force from boot. */
+    readonly policy?: TeamPolicy | undefined;
   } = {},
 ) =>
   Layer.effect(
@@ -216,8 +245,16 @@ export const settingsServiceLayer = (
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
-      const ref = yield* SubscriptionRef.make(initial);
+      /** The stored settings (and the not-stored lines); `ref` holds them as in force under `policy`. */
+      let base: AppSettings = initial;
+      let policy: TeamPolicy | null = opts.policy ?? null;
+      const ref = yield* SubscriptionRef.make(effectiveSettings(initial, policy));
       const writes = yield* Semaphore.make(1);
+      /** Sets `base` and publishes it as in force. */
+      const publish = (next: AppSettings) => {
+        base = next;
+        return SubscriptionRef.set(ref, effectiveSettings(next, policy));
+      };
 
       /** Each stored path's issue now, `null` when valid (R9-7c reads the merged login PATH). */
       const issuesOf = (paths: ReadonlyArray<string>): ReadonlyArray<SandboxPathIssue | null> =>
@@ -234,10 +271,10 @@ export const settingsServiceLayer = (
             Semaphore.withPermit(
               writes,
               Effect.gen(function* () {
-                const current = SubscriptionRef.getUnsafe(ref);
+                const current = base;
                 const issues = issuesOf(current.sandbox.extraWritePaths);
                 if (!sameIssues(current.sandboxPathIssues, issues)) {
-                  yield* SubscriptionRef.set(ref, { ...current, sandboxPathIssues: issues });
+                  yield* publish({ ...current, sandboxPathIssues: issues });
                   if (issues.some((x) => x !== null)) yield* log("settings: a stored sandbox path is no longer valid");
                 }
                 return issues;
@@ -254,6 +291,9 @@ export const settingsServiceLayer = (
         Effect.promise(loginPathReady).pipe(Effect.andThen(Semaphore.withPermit(
           writes,
           Effect.gen(function* () {
+            // Cloud 4d: a setting the team locked keeps its locked value.
+            const locked = lockedSettingChanged(patch as Readonly<Record<string, unknown>>, policy);
+            if (locked !== undefined) return yield* Effect.fail(new SettingsInvalid({ reason: "locked", key: locked }));
             if (patch.sandbox !== undefined) {
               const invalid = firstInvalidPath(patch.sandbox.extraWritePaths, validatePath);
               if (invalid !== undefined) return yield* Effect.fail(invalid);
@@ -262,7 +302,7 @@ export const settingsServiceLayer = (
             if (patch.selfUpdate !== undefined && patch.selfUpdate.repoPath !== null && !isAbsolute(patch.selfUpdate.repoPath)) {
               return yield* Effect.fail(new SettingsInvalid({ reason: "relative" }));
             }
-            const current = SubscriptionRef.getUnsafe(ref);
+            const current = base;
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
               // A sandbox patch without `newChats` or `newChatMode` (a client from before it) keeps
@@ -332,11 +372,11 @@ export const settingsServiceLayer = (
                   }),
                 )
                 .pipe(Effect.orDie);
-              yield* SubscriptionRef.set(ref, next);
+              yield* publish(next);
               setSandboxExtraWriteRoots(next.sandbox.extraWritePaths);
             }).pipe(withDb, Effect.uninterruptible);
             yield* write;
-            return next;
+            return SubscriptionRef.getUnsafe(ref);
           }),
         )));
 
@@ -348,17 +388,19 @@ export const settingsServiceLayer = (
         setKeepingAwake: (on) =>
           Semaphore.withPermit(
             writes,
-            Effect.suspend(() => {
-              const current = SubscriptionRef.getUnsafe(ref);
-              return current.keepingAwake === on ? Effect.void : SubscriptionRef.set(ref, { ...current, keepingAwake: on });
-            }),
+            Effect.suspend(() => (base.keepingAwake === on ? Effect.void : publish({ ...base, keepingAwake: on }))),
           ),
         setSelfUpdateStatus: (status) =>
           Semaphore.withPermit(
             writes,
+            Effect.suspend(() => (base.selfUpdateStatus === status ? Effect.void : publish({ ...base, selfUpdateStatus: status }))),
+          ),
+        setPolicy: (next) =>
+          Semaphore.withPermit(
+            writes,
             Effect.suspend(() => {
-              const current = SubscriptionRef.getUnsafe(ref);
-              return current.selfUpdateStatus === status ? Effect.void : SubscriptionRef.set(ref, { ...current, selfUpdateStatus: status });
+              policy = next;
+              return publish(base);
             }),
           ),
       };

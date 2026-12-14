@@ -81,6 +81,8 @@ export interface MachinesDeps {
   readonly links: LinkManagerShape;
   readonly sealer: Sealer | undefined;
   readonly dataDir: string;
+  /** Cloud 4d: this app's version, sent when it asks a host to admit it (a team's host checks its minimum). */
+  readonly appVersion?: string | undefined;
   /** This Mac's name and (once remote access made one) host id. */
   readonly self: Effect.Effect<{ readonly hostId: string | null; readonly name: string }>;
   readonly workspace: () => Stream.Stream<Workspace>;
@@ -350,7 +352,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const self = yield* deps.self;
       const token = (nonce: string) => Effect.runPromise(deps.auth.machineHostToken(o.hostId, nonce));
       const admitted = yield* Effect.tryPromise({
-        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, token, deviceName: self.name, claim: o.claim }),
+        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, token, deviceName: self.name, claim: o.claim, appVersion: deps.appVersion }),
         catch: (e) =>
           new MachineConnectFailed({
             reason: e instanceof AdmitFailed && e.reason === "unreachable" ? "unreachable" : e instanceof AdmitFailed && e.reason === "no-token" ? "not-signed-in" : "refused",
