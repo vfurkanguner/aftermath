@@ -75,7 +75,7 @@ const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaire
 /** Copy (spec, exact). */
 const COPY = {
   accounts: "Accounts",
-  revokeDevice: "Revoke device",
+  revokeDevice: "Remove",
   revokeAccount: "Revoke account",
   resetIdentity: "Reset identity",
   verifiedByAccount: "verified by Aftermath account",
@@ -665,6 +665,9 @@ test("forget-ends-host-device", async () => {
   const c1 = await live(r, r.cDevice);
   const panel = await openSettings(r.c.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`);
+  // UI 14: the paired host's Forget reads "Remove", like device rows; its icon is the Mac tile.
+  await expect(row.getByTestId("paired-host-forget")).toHaveText(COPY.revokeDevice);
+  await expect(row.locator('[data-slot="tinted-icon"]').first()).toBeVisible();
   const t0 = Date.now();
   await row.getByTestId("paired-host-forget").click();
   const x = await c1.closedAt;
