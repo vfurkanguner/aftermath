@@ -324,7 +324,8 @@ export function changedNamesOf(source, patch) {
 function onlyLookedUp(table, statements) {
   if (table.name === null) return false;
   const name = escapeRegExp(table.name);
-  const use = new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, "g");
+  // Not a property of something else (`a.X`), but a spread (`...X`) is a use.
+  const use = new RegExp(`(?<![\\w$])(?<!(?<!\\.\\.)\\.)${name}(?![\\w$])`, "g");
   const lookup = new RegExp(`^${name}\\s*(?:\\?\\.)?\\[`);
   const typeOf = /\btypeof\s+$/;
   let uses = 0;
