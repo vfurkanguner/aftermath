@@ -96,5 +96,6 @@ export default defineConfig({
   // One output dir per lane: Playwright clears its output dir at start, so a later lane must not
   // clear an earlier one's (the records directly under test-results/ survive every lane).
   outputDir: `./test-results/${lane ?? "serial"}`,
-  reporter: [["list"], ...jsonReporter()],
+  // The run-id reporter prints nothing: it names each run (helpers/run-id-reporter.ts).
+  reporter: [["list"], ["./helpers/run-id-reporter.ts"], ...jsonReporter()],
 });
