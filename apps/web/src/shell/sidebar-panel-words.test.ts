@@ -7,9 +7,15 @@ import {
   headerGitText,
   inProgressCount,
   inProgressText,
+  chatRecentItem,
+  holdOrder,
+  type RecentItem,
   recentChats,
+  recentOrder,
   runningChats,
   runningSubline,
+  scheduledRecentItem,
+  shortUntil,
 } from "./sidebar-panel-words";
 
 const thread = (over: Partial<Thread> = {}): Thread =>
@@ -107,10 +113,71 @@ test("allProjectsText counts projects and running chats", () => {
   expect(allProjectsText(1, 0)).toBe("1 project");
 });
 
-test("recentChats keeps one project's order and merges several: pinned first, then newest", () => {
+test("recentChats keeps one project's order and joins several in the workspace's order", () => {
   const a = thread({ id: "a", updatedAt: "2026-12-12T09:00:00Z" });
   const b = thread({ id: "b", updatedAt: "2026-12-12T12:00:00Z" });
   const c = thread({ id: "c", projectId: "p2", updatedAt: "2026-12-12T08:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
   expect(recentChats([{ threads: [a, b] }]).map((t) => t.id)).toEqual(["a", "b"]);
-  expect(recentChats([{ threads: [a, b] }, { threads: [c] }]).map((t) => t.id)).toEqual(["c", "b", "a"]);
+  expect(recentChats([{ threads: [a, b] }, { threads: [c] }]).map((t) => t.id)).toEqual(["a", "b", "c"]);
+});
+
+const item = (id: string, at: number, over: Partial<RecentItem> = {}): RecentItem => ({ id, at, running: false, pinned: false, ...over });
+
+test("recentOrder: running first (newest first), then pinned, then the rest by newest activity", () => {
+  const items = [
+    item("old", 1),
+    item("pin-old", 2, { pinned: true }),
+    item("run-old", 3, { running: true }),
+    item("new", 9),
+    item("pin-new", 8, { pinned: true }),
+    item("run-new", 7, { running: true }),
+    // A pinned chat that runs sits with the running ones.
+    item("run-pinned", 5, { running: true, pinned: true }),
+  ];
+  expect(recentOrder(items)).toEqual(["run-new", "run-pinned", "run-old", "pin-new", "pin-old", "new", "old"]);
+  expect(recentOrder([])).toEqual([]);
+});
+
+test("recentOrder keeps the input's order for equal times in each group", () => {
+  const items = [item("b", 5), item("a", 5), item("r2", 4, { running: true }), item("r1", 4, { running: true }), item("p2", 1, { pinned: true }), item("p1", 1, { pinned: true })];
+  expect(recentOrder(items)).toEqual(["r2", "r1", "p2", "p1", "b", "a"]);
+});
+
+test("recentOrder: a chat that stops running goes back to its place, one that starts goes to the top", () => {
+  const before = [item("x", 10), item("y", 5, { running: true }), item("z", 1)];
+  expect(recentOrder(before)).toEqual(["y", "x", "z"]);
+  const stopped = [item("x", 10), item("y", 5), item("z", 1)];
+  expect(recentOrder(stopped)).toEqual(["x", "y", "z"]);
+  const started = [item("x", 10), item("y", 5), item("z", 1, { running: true })];
+  expect(recentOrder(started)).toEqual(["z", "x", "y"]);
+});
+
+test("chatRecentItem: running when the chat or a card chat under it runs, at the newest running one's time", () => {
+  const root = thread({ id: "r", updatedAt: "2026-12-12T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
+  expect(chatRecentItem(root, [])).toEqual({ id: "r", running: false, pinned: true, at: Date.parse("2026-12-12T09:00:00Z") });
+  const child = thread({ id: "c", status: "running", parentThreadId: "r", updatedAt: "2026-12-12T10:00:00Z" });
+  expect(chatRecentItem(root, [child])).toMatchObject({ running: true, at: Date.parse("2026-12-12T10:00:00Z") });
+  expect(chatRecentItem(thread({ id: "w", status: "awaiting-approval" }), []).running).toBe(true);
+});
+
+test("scheduledRecentItem places a task by its last run, else its last change", () => {
+  expect(scheduledRecentItem({ id: "t", lastRunAt: 50, updatedAt: 10 })).toEqual({ id: "scheduled:t", running: false, pinned: false, at: 50 });
+  expect(scheduledRecentItem({ id: "t", lastRunAt: null, updatedAt: 10 }).at).toBe(10);
+});
+
+test("holdOrder keeps shown rows in place, drops gone ones and puts new ones at their place", () => {
+  expect(holdOrder(["a", "b", "c"], ["c", "a", "b"])).toEqual(["a", "b", "c"]);
+  expect(holdOrder(["a", "b", "c"], ["c", "a"])).toEqual(["a", "c"]);
+  expect(holdOrder(["a", "b"], ["n", "b", "a"])).toEqual(["n", "a", "b"]);
+  expect(holdOrder(["a", "b"], ["b", "a", "n"])).toEqual(["a", "b", "n"]);
+  expect(holdOrder([], ["x", "y"])).toEqual(["x", "y"]);
+});
+
+test("shortUntil reads a next run as in 5m / in 8h / in 2d, and now when due", () => {
+  const now = 1_000_000_000;
+  expect(shortUntil(now + 30_000, now)).toBe("now");
+  expect(shortUntil(now - 60_000, now)).toBe("now");
+  expect(shortUntil(now + 5 * 60_000, now)).toBe("in 5m");
+  expect(shortUntil(now + 8 * 3_600_000 + 1, now)).toBe("in 8h");
+  expect(shortUntil(now + 2 * 86_400_000, now)).toBe("in 2d");
 });
