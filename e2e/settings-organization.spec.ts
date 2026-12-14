@@ -1,0 +1,240 @@
+// Settings › Organization (UI v2, docs/design/ui-v2/V2SettingsOrg.dc.html): invite → consent →
+// accept → the invitee reaches only the granted project, read-only, on the team's host. Against the
+// real auth Worker's teams routes (the fake issuer forwards `/cloud/teams…` and `/cloud/invites…` to
+// the Worker's own `handle`, `helpers/fake-teams.ts`).
+//
+// Rig: H is the team's host (remote access on, two projects; the Worker knows its id as the team's
+// cloud host), O is the owner's Mac paired with H, C is Ayşe's Mac. The owner invites from O's
+// Settings with nothing seeded: the dialog offers H's projects, read over O's link. Ayşe accepts on
+// C's consent screen. The roster the Worker then gives H's heartbeat is applied to H the way a team
+// host's roster sync applies it (`team-roster.ts`: the account by its Worker id, `SetGrants` with the
+// member's projects and permissions); a device of Ayşe's then connects to H.
+//
+// How this can fail (written before the test):
+// - the invite dialog offers no project for a new organization (only projects some grant named);
+// - the invite does not reach the Worker with the role and only the project chosen;
+// - the consent screen does not say plainly what a Viewer may and may not do for that project;
+// - accepting gives more than reading, or more projects than chosen;
+// - on the host, the viewer sees the other project, or can send a message;
+// - a Viewer is offered member management; Withdraw leaves the invite pending.
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, type Page, test } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { makeBoardRepo, streamValues } from "./helpers/board";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { rawRpc } from "./helpers/observe";
+import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
+import { accountEnv, pair, type PairingAuth, signInAccount, turnOn } from "./helpers/phase14-pairing";
+import { addProjectRpc, closeSettings, createThread, openSettings } from "./helpers/phase9";
+import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
+import { makeDevice } from "./helpers/remote-signer";
+import { target } from "./helpers/target";
+
+test.skip(target() === "packaged", "the packaged app ignores test switches (loopback bind, capture browser)");
+
+const SHOTS = join(import.meta.dirname, "artifacts", "settings-organization");
+const DB_FILE = "aftermath.db";
+
+type WorkspaceView = { projects: { project: { id: string; name: string } }[] };
+
+let instances: Instance[] = [];
+let sessions: RemoteSession[] = [];
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+const scratch: string[] = [];
+
+test.afterEach(async () => {
+  for (const s of sessions) s.close();
+  sessions = [];
+  await disposeInstances(instances);
+  instances = [];
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  issuer = undefined;
+});
+
+const localValue = async <T>(page: Page, tag: string, payload: unknown): Promise<T> => {
+  const exit = await rawRpc(page, tag, payload);
+  if (!exit.ok) throw new Error(`${tag} failed: ${exit.tag}`);
+  return exit.value as T;
+};
+
+const ok = <T>(exit: RemoteExit, label: string): T => {
+  if (!exit.ok) throw new Error(`${label}: ${exit.tag} ${JSON.stringify(exit.error)}`);
+  return exit.value as T;
+};
+
+/**
+ * A team member's account on the host as a team host's admission makes it (`google_sub`: the
+ * member's Worker id; `team_member`: the roster governs it), with one paired device of theirs.
+ */
+const seedTeamMemberDevice = (host: Instance, sub: string, name: string, device: { deviceId: string; devicePub: string }): string => {
+  const db = new DatabaseSync(join(host.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const accountId = `acct-${randomBytes(8).toString("hex")}`;
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO remote_accounts (id, kind, name, verified, created_at, google_sub, team_member) VALUES (?, 'person', ?, 1, ?, ?, 1)").run(accountId, name, now, sub);
+    db.prepare("INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at, device_kind) VALUES (?, ?, ?, ?, ?, 'mac')").run(device.deviceId, accountId, "Ayşe's Mac", device.devicePub, now);
+    return accountId;
+  } finally {
+    db.close();
+  }
+};
+
+const messagesIn = (host: Instance, threadId: string): number => {
+  const db = new DatabaseSync(join(host.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return (db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId) as { n: number }).n;
+  } finally {
+    db.close();
+  }
+};
+
+test("settings-org-invite-consent-accept-viewer-granted-project-only", async () => {
+  test.setTimeout(360_000);
+  mkdirSync(SHOTS, { recursive: true });
+  issuer = await startFakeIssuer({ teams: true });
+  browser = await captureBrowser();
+  const auth: PairingAuth = { issuer, browser };
+  const teams = issuer.teams!;
+  const owner = FAKE_ACCOUNTS.owner;
+  const ayse = FAKE_ACCOUNTS.ayse;
+  const stranger = FAKE_ACCOUNTS.stranger;
+  const env = {
+    ...accountEnv(issuer),
+    AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+    AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
+  };
+
+  // H: the team's host, with two projects. O: the owner's Mac. C: Ayşe's Mac.
+  const h = await launchInstance("A", { env });
+  instances.push(h);
+  const o = await launchInstance("B", { env });
+  instances.push(o);
+  const c = await launchInstance("C", { env });
+  instances.push(c);
+  await signInAccount(auth, h, "owner");
+  await signInAccount(auth, o, "owner");
+  await signInAccount(auth, c, "ayse");
+  const address = await turnOn(h);
+  const first = ((await streamValues(h.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS }))[0] as WorkspaceView).projects[0]!.project;
+  const betaRepo = makeBoardRepo();
+  scratch.push(dirname(betaRepo));
+  const beta = await addProjectRpc(h.page, betaRepo);
+  const alpha = first.id;
+  await pair(auth, h, o, address, "owner", []);
+
+  // The organization (made by the "Create an organization" flow) owns H; nothing else is seeded:
+  // no grant and no invite names a project yet.
+  const created = (await (await teams.api(owner.sub, "/cloud/teams", "POST", { name: "Acme" })).json()) as { team: { teamId: string } };
+  const teamId = created.team.teamId;
+  const controlToken = await teams.addTeamHost(teamId, address.hostId, owner.sub);
+  issuer.setCloudHost("owner", { hostId: address.hostId, name: "Team box", state: "running", stateDetail: null, limitsReached: [], owner: { kind: "team", id: teamId } });
+
+  // The owner's Settings › Organization on O.
+  let panel = await openSettings(o.page, "org");
+  const orgO = panel.getByTestId("settings-org");
+  await expect(orgO.getByTestId("org-name")).toHaveText("Acme", { timeout: UI_MS });
+  await expect(orgO.getByTestId("org-line")).toHaveText("1 member · you are an owner");
+  const me = orgO.locator(`[data-testid="org-member"][data-email="${owner.email}"]`);
+  await expect(me).toContainText(`${owner.email} (you)`);
+  await expect(me.getByTestId("org-member-projects")).toHaveText("Every project");
+
+  // Invite Ayşe as a Viewer of the first project: the dialog offers H's two projects, read from H.
+  const invite = async (email: string, role: "viewer" | "member", projectId: string) => {
+    await orgO.getByTestId("org-invite").click();
+    const dialog = o.page.getByTestId("org-invite-dialog");
+    await expect(dialog).toBeVisible({ timeout: UI_MS });
+    await expect(dialog.getByTestId("org-invite-project")).toHaveCount(2, { timeout: 20_000 });
+    await expect(dialog.locator(`[data-testid="org-invite-project"][data-project="${alpha}"]`)).toContainText(first.name);
+    await expect(dialog.locator(`[data-testid="org-invite-project"][data-project="${beta}"]`)).toBeVisible();
+    await expect(dialog.getByTestId("org-invite-unreachable")).toHaveCount(0);
+    await dialog.getByTestId("org-invite-email").fill(email);
+    await dialog.getByTestId("org-invite-role").click();
+    await o.page.getByTestId(`org-invite-role-${role}`).click();
+    await dialog.locator(`[data-testid="org-invite-project"][data-project="${projectId}"] [role="switch"]`).click();
+    await o.page.screenshot({ path: join(SHOTS, `owner-invite-${role}.png`) });
+    await dialog.getByTestId("org-invite-send").click();
+    await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  };
+  await invite(ayse.email, "viewer", alpha);
+  const invited = orgO.locator(`[data-testid="org-invited"][data-email="${ayse.email}"]`);
+  await expect(invited.getByTestId("org-invited-role")).toHaveText("Viewer", { timeout: UI_MS });
+  await expect(invited).toContainText(first.name);
+  // The email says what accepting allows, for the chosen project only.
+  const email = teams.mail.find((m) => m.to === ayse.email);
+  expect(email?.text).toContain(`Read chats, cards and their results in: ${first.name}`);
+  // A second invite (to withdraw later), for the other project.
+  await invite(stranger.email, "member", beta);
+  await expect(orgO.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toBeVisible({ timeout: UI_MS });
+  await o.page.screenshot({ path: join(SHOTS, "owner-members.png") });
+  await closeSettings(o.page);
+
+  // Ayşe's consent screen on C: what a Viewer may and may not do, then Accept.
+  panel = await openSettings(c.page, "org");
+  const orgC = panel.getByTestId("settings-org");
+  const consent = orgC.getByTestId("org-invite-consent");
+  await expect(consent).toBeVisible({ timeout: UI_MS });
+  await expect(consent).toContainText("Invitation to Acme");
+  await expect(consent).toContainText(`${owner.email} invited you as Viewer`);
+  await expect(consent.getByTestId("org-consent-allows")).toContainText(`Read chats, cards and their results in: ${first.name}`);
+  await expect(consent.getByTestId("org-consent-denies")).toContainText("Run commands, change files or use connected accounts");
+  await expect(consent.getByTestId("org-consent-denies")).toContainText("See projects you were not given");
+  // Nothing is shared before she accepts.
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE account_id = ?").get(ayse.sub)).toEqual({ n: 0 });
+  await c.page.screenshot({ path: join(SHOTS, "invitee-consent.png") });
+  await consent.getByTestId("org-invite-accept").click();
+
+  // A member now: a Viewer of that one project, offered no member management.
+  await expect(orgC.getByTestId("org-invite-consent")).toHaveCount(0, { timeout: UI_MS });
+  await expect(orgC.getByTestId("org-name")).toHaveText("Acme", { timeout: UI_MS });
+  await expect(orgC.getByTestId("org-line")).toContainText("you are a viewer");
+  const herself = orgC.locator(`[data-testid="org-member"][data-email="${ayse.email}"]`);
+  await expect(herself).toHaveAttribute("data-role", "viewer");
+  await expect(herself.getByTestId("org-member-projects")).toHaveText(first.name);
+  await expect(orgC.getByTestId("org-invite")).toHaveCount(0);
+  await expect(orgC.getByTestId("org-member-role")).toHaveCount(0);
+  await c.page.screenshot({ path: join(SHOTS, "invitee-member.png") });
+
+  // The roster H's heartbeat is given: Ayşe reads the first project, nothing else.
+  const roster = await teams.roster(controlToken);
+  const row = roster.find((m) => m.accountId === ayse.sub);
+  expect(row).toEqual({ accountId: ayse.sub, role: "viewer", permissions: ["project.read"], projects: [alpha] });
+
+  // H applies it as a team host's roster sync does; then a device of Ayşe's connects to H.
+  const device = makeDevice();
+  const hostAccount = seedTeamMemberDevice(h, ayse.sub, ayse.name, device);
+  await localValue(h.page, "SetGrants", { accountId: hostAccount, projectIds: row!.projects ?? [], permissions: row!.permissions });
+  const ownersChat = await createThread(h.page, alpha, "the owner's chat");
+  const s = await remoteSession({ port: address.port, hostId: address.hostId, device });
+  sessions.push(s);
+  // She sees only the granted project...
+  const seen = ok<WorkspaceView>(await s.call("WatchWorkspace", {}), "Ayşe's WatchWorkspace");
+  expect(seen.projects.map((p) => p.project.id)).toEqual([alpha]);
+  ok(await s.call("WatchBoard", { projectId: alpha }), "Ayşe reads the board");
+  // ...and, a Viewer, cannot send a message in it (refused as if the chat did not exist).
+  const sent = await s.call("SendMessage", { threadId: ownersChat.id, text: "hello from a viewer" });
+  expect(sent.ok, "a viewer's SendMessage is refused").toBe(false);
+  if (!sent.ok) expect(sent.tag).toBe("NotFound");
+  expect(messagesIn(h, ownersChat.id)).toBe(0);
+  // The other project is out of reach.
+  const other = await s.call("WatchBoard", { projectId: beta });
+  expect(other.ok, "the project she was not given").toBe(false);
+
+  // The owner sees her as a Viewer member and withdraws the other invite.
+  panel = await openSettings(o.page, "org");
+  const orgO2 = panel.getByTestId("settings-org");
+  const member = orgO2.locator(`[data-testid="org-member"][data-email="${ayse.email}"]`);
+  await expect(member).toHaveAttribute("data-role", "viewer", { timeout: UI_MS });
+  await expect(member.getByTestId("org-member-projects")).toHaveText(first.name);
+  await orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`).getByTestId("org-invite-withdraw").click();
+  await expect(orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toHaveCount(0, { timeout: UI_MS });
+  expect(teams.sqlite.prepare("SELECT status FROM team_invites WHERE team_id = ? AND email = ?").get(teamId, stranger.email)).toEqual({ status: "withdrawn" });
+  await expect(orgO2.getByTestId("org-line")).toHaveText("2 members · you are an owner");
+  await o.page.screenshot({ path: join(SHOTS, "owner-after.png") });
+});

@@ -63,6 +63,9 @@ export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
 
 const PERIODS = ["daily", "weekly", "monthly"] as const;
 
+/** The Worker routes `teamsRequest` may call: teams, their members and invites, the account's invites. */
+const TEAMS_PATH = /^\/cloud\/(teams(\/[A-Za-z0-9_-]+(\/(members|invites)(\/[A-Za-z0-9_-]+(\/resend)?)?)?)?|invites\/[A-Za-z0-9_-]+\/(accept|decline))$/;
+
 const teamOf = (owner: unknown): string | null => {
   const o = owner as Record<string, unknown> | null;
   return o !== null && typeof o === "object" && o.kind === "team" && typeof o.id === "string" ? o.id : null;
@@ -138,6 +141,12 @@ export interface AccountClient {
    * (checked by the caller), null when the team set none, undefined when it could not be read.
    */
   readonly teamPolicyToken: (teamId: string) => Promise<string | null | undefined>;
+  /**
+   * Settings › Organization: one call to the Worker's teams routes (`/cloud/teams…`,
+   * `/cloud/invites…` only) as the signed-in account. Undefined when not signed in or unreachable;
+   * otherwise the status and the JSON body (null when none).
+   */
+  readonly teamsRequest: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: unknown } | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
@@ -342,6 +351,18 @@ export const makeAccountClient = (opts: {
       const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
       const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
       return { ok: false as const, status: response?.status ?? 0, message };
+    },
+    teamsRequest: async (method, path, body) => {
+      if (!TEAMS_PATH.test(path)) return undefined;
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+      if (response === undefined) return undefined;
+      return { status: response.status, body: await response.json().catch(() => null) };
     },
     teamPolicyToken: async (teamId) => {
       const response = await withAccess((token) =>
