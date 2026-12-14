@@ -11,7 +11,8 @@ import { Switch } from "@/components/ui/switch";
 import { useAccounts } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { addProjectAndOpen, openBoard, openDraft } from "@/dock/dock-store";
+import { openBoard, openDraft } from "@/dock/dock-store";
+import { addLocalProject } from "@/shell/add-local-project";
 import { insertIntoComposer } from "@/chat/composer";
 import { cn } from "@/lib/utils";
 import { targetOf } from "@/settings/appearance-section";
@@ -388,7 +389,7 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
               variant="default"
               onClick={() => {
                 closeSummary();
-                void addProjectAndOpen(true);
+                addLocalProject(true);
               }}
             >
               <Icon name="folderAdd" size="sm" />

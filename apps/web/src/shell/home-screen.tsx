@@ -6,7 +6,8 @@ import { Icon } from "@/components/ui/icon";
 import { AftermathMark } from "@/chat/aftermath-mark";
 import { Composer, type ComposerFold, type ComposerTarget } from "@/chat/composer";
 import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
-import { addProjectAndOpen, openFromTerminal, openThread } from "@/dock/dock-store";
+import { openFromTerminal, openThread } from "@/dock/dock-store";
+import { addLocalProject } from "./add-local-project";
 import { useIsHostOwner } from "@/remote/remote-config";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import type { ProjectLists } from "./global-list-words";
@@ -129,7 +130,7 @@ export function HomeScreen({
             {hasProjects ? null : (
               <div className="relative mt-5 flex flex-col items-center gap-3">
                 <p className="text-ui-base text-text-muted">{NO_PROJECT_LINE}</p>
-                <Button data-testid="empty-thread-action" variant="secondary" size="sm" onClick={() => void addProjectAndOpen(true)}>
+                <Button data-testid="empty-thread-action" variant="secondary" size="sm" onClick={() => addLocalProject(true)}>
                   <Icon name="folderAdd" size="sm" />
                   {ADD_PROJECT}
                 </Button>
