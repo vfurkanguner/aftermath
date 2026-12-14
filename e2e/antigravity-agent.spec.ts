@@ -22,6 +22,7 @@ import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
 import { setBoardSettings } from "./helpers/pipeline";
+import { FIXTURES_DIR } from "./helpers/project";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -37,8 +38,9 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(() => writeReport());
 
-const setup = async (): Promise<P13Env> => {
-  const e = await setupP13(tr, e2eLaunchEnv());
+/** `env`: on top of the board's launch env (whose scripted agent reads `fixtures/agent/phase-13`). */
+const setup = async (env: Record<string, string> = {}): Promise<P13Env> => {
+  const e = await setupP13(tr, e2eLaunchEnv(env));
   await setBoardSettings(e.page, { autoPipeline: false });
   return e;
 };
@@ -115,7 +117,9 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
 test("antigravity-tool-calls-go-through-the-approval-gate", async () => {
   test.setTimeout(TURN_MS * 4);
   const t = "antigravity-tool-calls-go-through-the-approval-gate";
-  const e = await setup();
+  // The chat fixtures (`edit-inside`): the board's own fixture dir has none that calls a tool, and a
+  // missing fixture falls back to echo, which never reaches the gate.
+  const e = await setup({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR });
   await setWindowSize(e, WINDOW_WIDE);
   // An ask-mode Antigravity chat: its file edit (the `edit-inside` fixture's Edit of src/app.ts)
   // waits for the owner; ask mode asks for every write.
