@@ -1,6 +1,11 @@
 import {
   type BoardCard,
+  byAccountCopy,
   createdByCopy,
+  OWNER_VIEWER_NAME,
+  type Viewer,
+  viewerKey,
+  viewingCopy,
   NEEDS_YOU_KINDS,
   roundsText,
   sandboxSkipsCopy,
@@ -12,6 +17,8 @@ import {
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
 import { resumeCard, useBoardCard, useBoardGitBranch } from "@/data/board";
+import { useCardViewers } from "@/data/viewers";
+import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import { baseBehindText } from "./git-line";
 import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
@@ -93,6 +100,7 @@ type Segment = { readonly key: string; readonly node: ReactNode; readonly text: 
  */
 export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { card: BoardCard; maxRounds: number }) {
   const branch = useBoardGitBranch(card.projectId);
+  const viewers = useCardViewers(card.projectId, card.id, card.threadId);
   const {
     badge,
     queuePosition,
@@ -263,7 +271,7 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   }
 
   const lockShown = waitingText !== null && todoWaiting?.kind === "dependency";
-  const meta = hasMeta(card, maxRounds, lockShown);
+  const meta = hasMeta(card, maxRounds, lockShown) || viewers.length > 0;
   if (segments.length === 0 && !meta) return null;
   return (
     <div data-testid="card-status-row" className="mt-2.5 flex h-5 min-w-0 items-center gap-2 text-ui-xs text-text-muted">
@@ -279,7 +287,7 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
       ) : (
         <div className="flex-1" />
       )}
-      {meta ? <CardMeta card={card} maxRounds={maxRounds} lockShown={lockShown} /> : null}
+      {meta ? <CardMeta card={card} maxRounds={maxRounds} lockShown={lockShown} viewers={viewers} /> : null}
     </div>
   );
 });
@@ -344,13 +352,27 @@ const hasMeta = (card: BoardCard, maxRounds: number, lockShown: boolean): boolea
   (card.dependsOn.length > 0 && !lockShown) ||
   card.permissionMode !== "auto" ||
   card.imageCount > 0 ||
-  card.createdBy !== null;
+  card.createdBy !== null ||
+  card.createdByAccount !== undefined;
 
 /**
  * The meta icons at the end of the status row: quiet, icons and short numbers only. The goal and
  * the type are on the chip row; the source, priority and assignee in the footer (`CardFooter`).
  */
-function CardMeta({ card, maxRounds, lockShown }: { card: BoardCard; maxRounds: number; lockShown: boolean }) {
+/** Cloud 4b: a viewer's name as shown (the host owner as "Owner" until a UI v2 card names them). */
+const viewerName = (v: Viewer): string => (v.isOwner ? OWNER_VIEWER_NAME : (v.name ?? ""));
+
+function CardMeta({
+  card,
+  maxRounds,
+  lockShown,
+  viewers,
+}: {
+  card: BoardCard;
+  maxRounds: number;
+  lockShown: boolean;
+  viewers: readonly Viewer[];
+}) {
   const dependencyCount = card.dependsOn.length;
   const rounds = card.rounds ?? 0;
   return (
@@ -400,6 +422,31 @@ function CardMeta({ card, maxRounds, lockShown }: { card: BoardCard; maxRounds: 
         >
           <Icon name="image" size="auto" className="size-3" aria-hidden="true" />
           {card.imageCount}
+        </span>
+      ) : null}
+      {card.createdByAccount !== undefined ? (
+        <span
+          data-testid="card-created-by-account"
+          data-account={card.createdByAccount.accountId}
+          title={byAccountCopy(card.createdByAccount.name)}
+          className="inline-flex items-center gap-1"
+        >
+          <Avatar name={card.createdByAccount.name} seed={card.createdByAccount.accountId} size="xs" />
+          <span className="sr-only">{byAccountCopy(card.createdByAccount.name)}</span>
+        </span>
+      ) : null}
+      {viewers.length > 0 ? (
+        <span
+          data-testid="card-viewers"
+          data-viewers={viewers.map(viewerKey).join(" ")}
+          role="img"
+          aria-label={viewingCopy(viewers.map(viewerName))}
+          title={viewingCopy(viewers.map(viewerName))}
+          className="inline-flex items-center"
+        >
+          {viewers.slice(0, 3).map((v, i) => (
+            <Avatar key={viewerKey(v)} name={viewerName(v)} seed={viewerKey(v)} size="xs" className={i === 0 ? undefined : "-ml-1.5"} />
+          ))}
         </span>
       ) : null}
       {card.createdBy !== null ? (
