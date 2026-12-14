@@ -4,10 +4,10 @@ import {
   type DetectedAgent,
   type OnboardingPrefs,
   type OnboardingWorkspaceChoice,
+  type SignInOptions,
 } from "@aftermath/contracts";
 import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
-import { AccountAvatar } from "@/components/agent-mark";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
@@ -19,10 +19,11 @@ import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { cn } from "@/lib/utils";
 import { useAddAccount } from "@/settings/accounts-section";
-import { startAuth, useSignIn } from "@/settings/sign-in-section";
+import { useSignIn } from "@/settings/sign-in-section";
 import { planName } from "@/usage/plan-left";
 import { type AgentState, agentState, type OrgMatch, pickedWorkspace, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
+import { SignInScreens } from "./sign-in-screens";
 
 /*
  * The bodies of onboarding's steps (spec 2026-12-11, "Desktop"). Each is usable on its own and
@@ -455,75 +456,14 @@ export function AgentsStep() {
   );
 }
 
-const COPY_SIGN_IN = "Sign in";
-const COPY_SIGN_IN_META = "Apple, Google or an email link, in your browser.";
-const COPY_SIGNED_IN = "Signed in";
-const COPY_NOT_SIGNED_IN = "Not signed in";
-const COPY_WAITING = "Waiting for your browser…";
-const COPY_CANCEL = "Cancel";
-const COPY_DIDNT_FINISH = "Sign-in didn't finish. Try again, or skip it for now.";
-const COPY_REFUSED = "Only this Mac's owner can sign in here.";
-
-/** Sign in with the Aftermath account (only shown when this build has an auth Worker). */
-export function SignInStep() {
-  const { state, attempt } = useSignIn();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const pending = attempt === "pending";
-  const signIn = () => {
-    setBusy(true);
-    setFailed(null);
-    void startAuth("account", "sign-in")
-      .then(setFailed)
-      .finally(() => setBusy(false));
-  };
-  const message =
-    failed ?? (state.signedIn ? null : attempt === "expired" ? COPY_DIDNT_FINISH : attempt === "refused" ? COPY_REFUSED : null);
+/**
+ * Sign in with the Aftermath account (only shown when this build has an auth Worker): the sign-in
+ * screens (Apple, Google, an email link); the frame's "Skip for now" leaves it.
+ */
+export function SignInStep({ options }: { readonly options: SignInOptions }) {
   return (
     <div data-testid="onboarding-step-sign-in" className="flex flex-col gap-6">
-      <Rows>
-        <ListItem
-          className="rounded-none px-4 py-3"
-          icon={
-            state.signedIn ? (
-              <AccountAvatar name={state.name ?? state.email ?? "?"} seed={state.email ?? ""} className="size-8 text-ui-xs" />
-            ) : (
-              <RowIcon name="account" />
-            )
-          }
-          title={
-            <span data-testid="onboarding-sign-in-state" data-signed-in={state.signedIn ? "true" : "false"} className="font-medium">
-              {state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : COPY_NOT_SIGNED_IN}
-            </span>
-          }
-          meta={state.signedIn ? undefined : COPY_SIGN_IN_META}
-          trailing={
-            <StatusBadge tone={pending ? "running" : state.signedIn ? "success" : "neutral"} dot>
-              {pending ? "Waiting" : state.signedIn ? COPY_SIGNED_IN : COPY_NOT_SIGNED_IN}
-            </StatusBadge>
-          }
-        />
-      </Rows>
-      <div className="flex items-center justify-end gap-2">
-        {pending ? (
-          <span data-testid="onboarding-sign-in-pending" className="mr-auto text-ui-sm text-text-muted">
-            {COPY_WAITING}
-          </span>
-        ) : message !== null ? (
-          <span data-testid="onboarding-sign-in-failed" className="mr-auto text-ui-sm text-status-danger">
-            {message}
-          </span>
-        ) : null}
-        {pending ? (
-          <Button data-testid="onboarding-sign-in-cancel" variant="secondary" size="sm" onClick={() => void call((c) => c.AuthCancel({}))}>
-            {COPY_CANCEL}
-          </Button>
-        ) : state.signedIn ? null : (
-          <Button data-testid="onboarding-sign-in" variant="default" size="sm" disabled={busy} onClick={signIn}>
-            {COPY_SIGN_IN}
-          </Button>
-        )}
-      </div>
+      <SignInScreens options={options} />
     </div>
   );
 }
