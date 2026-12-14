@@ -1,0 +1,64 @@
+import { execFile } from "node:child_process";
+import { mkdir, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { CloneFailed, type FoundRepo, normalizeGitRemote } from "@aftermath/contracts";
+
+/*
+ * Onboarding's Projects step, "Clone from GitHub" (UI v2, V2OnbProjects): a GitHub repository
+ * cloned into the home's code folder, then added like a found one. Only github.com, only an
+ * `owner/repo` name (never a path or an option): git gets a URL built here, after `--`.
+ */
+
+/** Where a clone goes: the first of these that exists in the home, else `~/Developer` (made). */
+const CLONE_FOLDERS = ["Developer", "Development", "Projects", "Code", "code", "src", "dev", "repos"];
+const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+
+/** `owner/repo` from `owner/repo`, `https://github.com/owner/repo(.git)` or `git@github.com:owner/repo.git`; null otherwise. */
+export const parseGithubRepo = (input: string): { readonly owner: string; readonly name: string } | null => {
+  const text = input.trim();
+  const path =
+    /^(?:https?:\/\/)?(?:www\.)?github\.com\/(.+)$/i.exec(text)?.[1] ??
+    /^(?:ssh:\/\/)?git@github\.com[:/](.+)$/i.exec(text)?.[1] ??
+    (/^[^/:@\s]+\/[^/:@\s]+$/.test(text) ? text : null);
+  if (path === null) return null;
+  const [owner, raw, ...rest] = path.replace(/\/+$/, "").split("/");
+  if (owner === undefined || raw === undefined || rest.length > 0) return null;
+  const name = raw.replace(/\.git$/i, "");
+  if (!OWNER.test(owner) || !NAME.test(name) || name === "." || name === "..") return null;
+  return { owner, name };
+};
+
+const exists = (path: string) => stat(path).then(() => true, () => false);
+
+/** The folder clones go into: an existing usual code folder, else `~/Developer`. */
+export const cloneFolder = async (home: string): Promise<string> => {
+  for (const f of CLONE_FOLDERS) if (await exists(join(home, f))) return join(home, f);
+  const made = join(home, "Developer");
+  await mkdir(made, { recursive: true });
+  return made;
+};
+
+/** Clones `repo` into the code folder; fails with why. `git` is the binary (tests pass their own). */
+export const cloneRepo = async (repo: string, options: { readonly home?: string; readonly git?: string } = {}): Promise<FoundRepo> => {
+  const parsed = parseGithubRepo(repo);
+  if (parsed === null) throw new CloneFailed({ reason: "invalid" });
+  const folder = await cloneFolder(options.home ?? homedir());
+  const dest = join(folder, parsed.name);
+  if (await exists(dest)) throw new CloneFailed({ reason: "exists" });
+  const url = `https://github.com/${parsed.owner}/${parsed.name}.git`;
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      options.git ?? "git",
+      ["clone", "--quiet", "--", url, dest],
+      // No prompt: a private repository without credentials fails instead of hanging.
+      { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+      (error) => (error === null ? resolve() : reject(new CloneFailed({ reason: "failed" }))),
+    );
+  });
+  const path = await realpath(dest);
+  return { name: parsed.name, path, remote: normalizeGitRemote(url), changedAt: Date.now() };
+};

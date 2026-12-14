@@ -57,6 +57,8 @@ const INSTALL_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "f
 const TURN_MS = 120_000;
 const INSTALL_TOOL = "mcp__aftermath-device__device_install_app";
 
+// Serial on purpose: beforeAll sets up the simulator set that every test continues with (device
+// lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 
 let root: AppRoot | null = null;

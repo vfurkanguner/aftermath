@@ -175,6 +175,42 @@ describe("cloud hosts: lifecycle", () => {
     expect(await t.host(host.hostId)).toMatchObject({ state: "wake_failed", stateDetail: "It did not start within 10 minutes." });
   });
 
+  it("a sleep someone asked for that was cut off after its answer is finished by the next tick", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    t.w.deferred.cutOff = true;
+    expect((await t.api(t.ada, `/cloud/hosts/${host.hostId}/sleep`, "POST")).status).toBe(202);
+    t.w.deferred.cutOff = false;
+    expect((await t.host(host.hostId)).state).toBe("running");
+    // Not idle yet, and even reporting activity: the owner asked, so it goes to sleep.
+    await t.beat(t.controlToken(), { active: true });
+    await t.tick();
+    expect(await t.host(host.hostId)).toMatchObject({ state: "asleep", endpoint: null });
+    // Woken again, it is not put back to sleep by the old request.
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/wake`, "POST");
+    await awake(t);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("running");
+  });
+
+  it("during an image update the old server's heartbeats do not mark the host running", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    await awake(t);
+    t.w.env.CLOUD_IMAGE = "registry.example.test/aftermath-host:2026.12.2";
+    // The update is cut off before the new server is made; the old one still beats.
+    t.w.deferred.cutOff = true;
+    await t.api(t.ada, `/cloud/hosts/${host.hostId}/update`, "POST");
+    t.w.deferred.cutOff = false;
+    await t.beat(t.controlToken(), { active: false });
+    expect(await t.host(host.hostId)).toMatchObject({ state: "waking", endpoint: null });
+    // Nothing new ever reports in: the wake timeout catches it.
+    t.w.advance(10 * 60);
+    await t.tick();
+    expect((await t.host(host.hostId)).state).toBe("wake_failed");
+  });
+
   it("a host with a schedule due stays awake for it, and a sleeping one wakes when it is due", async () => {
     const t = await world();
     const { host } = await t.create();
@@ -235,6 +271,22 @@ describe("cloud hosts: lifecycle", () => {
     expect(t.fake.servers.size).toBe(0);
     expect(t.fake.volumes.size).toBe(0);
     expect((await t.beat(token)).status).toBe(401);
+  });
+
+  it("keeps the newest 3 snapshots per host: a fourth deletes the oldest at the provider", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    let listed: { snapshots: unknown[] } = { snapshots: [] };
+    for (let i = 0; i < 4; i++) {
+      t.w.advance(60);
+      listed = (await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/snapshot`, "POST")).json()) as { snapshots: unknown[] };
+    }
+    expect(listed.snapshots).toHaveLength(3);
+    const deleted = t.fake.calls.filter((c) => c.op === "deleteSnapshot");
+    expect(deleted).toHaveLength(1);
+    // The first snapshot's id (the fake names it after the call count at the time).
+    const first = t.fake.calls.findIndex((c) => c.op === "snapshot") + 1;
+    expect(deleted[0]!.id).toBe(`snap-${first}`);
   });
 
   it("at most 3 hosts per owner; regions are the provider's", async () => {

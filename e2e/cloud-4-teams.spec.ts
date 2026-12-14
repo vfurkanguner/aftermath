@@ -29,7 +29,7 @@ import { fakeHetzner, TOKEN } from "../infra/auth-worker/test/fake-hetzner";
 import { d1 } from "../infra/auth-worker/test/harness";
 
 const ROOT = join(import.meta.dirname, "..");
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql"].map((m) => new URL(`../infra/auth-worker/migrations/${m}`, import.meta.url));
 const IMAGE = "registry.example.test/aftermath-host:2026.12.1";
 const START_MS = Date.UTC(2026, 11, 13, 9, 0, 0);
 
@@ -243,7 +243,7 @@ test("cloud4-unit-suites-teams-and-admission", async () => {
     "invites by email > invite → email with what access allows → the invitee sees the consent → accepts → member of the projects chosen only",
     "invites by email > an invite is for its address only; declining leaves no membership",
     "permissions, not roles > a manager gives only permissions they hold and changes only members who hold no more; a team keeps an owner",
-    "migration 0003: roles become permissions > each stored role becomes its preset's permissions; a pending invite by account keeps its account and hides its email",
+    "migration 0004: roles become permissions > each stored role becomes its preset's permissions; a pending invite by account keeps its account and hides its email",
     "review round 1 > an existing member accepting another invite changes nothing: the only owner stays owner",
     "review round 2 > making and withdrawing invites again and again does not send more invite emails than the daily limit",
     "a team member's token admits it as a person, granted only its projects with its permissions",

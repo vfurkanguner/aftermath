@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { activityActor, activityStep, BURST_GAP_MS, burstLabel, timelineItems } from "./activity-kind";
+import { activityActor, activityStep, BURST_GAP_MS, burstLabel, newestFirst, timelineItems } from "./activity-kind";
 
 const step = (text: string) => {
   const { kind, icon, tone } = activityStep(text);
@@ -54,6 +54,18 @@ describe("activityStep: each kind of line gets its icon and its tone (UI 15)", (
     expect(activityActor("Edited by Claude")).toBe("agent");
     expect(activityActor("Merged as abc")).toBeNull();
   });
+
+  test("a line that waits for the owner is a gate, not the owner's action (UI 15 review finding)", () => {
+    // pipeline.ts RULE_FILE_LINE and MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE, word for word.
+    const ruleFiles = "Rule files changed → waiting for the owner";
+    const notStarted = "Automatic run to resolve the main conflict did not start → waits for the owner";
+    expect(activityStep(ruleFiles)).toEqual({ kind: "attention", icon: "important", tone: "warning", actor: "agent" });
+    expect(activityStep(notStarted)).toEqual({ kind: "attention", icon: "warning", tone: "warning", actor: "automatic" });
+    expect(activityActor(ruleFiles)).toBeNull();
+    expect(activityActor("Harness error (x) → no round spent, waiting for the owner")).not.toBe("owner");
+    expect(activityActor("Moved to Code Review by Claude for the owner (chat “c”); automatic rounds reset")).toBe("owner");
+    expect(activityActor("Let through by the owner")).toBe("owner");
+  });
 });
 
 describe("timelineItems: bursts fold, failures stand alone", () => {
@@ -92,6 +104,23 @@ describe("timelineItems: bursts fold, failures stand alone", () => {
       line("Tests failed → fix run 3/3", 2),
     ]);
     expect(items).toHaveLength(3);
+  });
+
+  test("newestFirst turns the timeline and each burst's lines newest first (UI v2)", () => {
+    const items = newestFirst(
+      timelineItems([
+        line("Created in To do", 0),
+        line("Moved to Review by Claude", 1),
+        line("Moved to Test by Claude", 2),
+        line("Moved to Merge by Claude", 3),
+        line("Merged as abc", 4),
+      ]),
+    );
+    expect(items.map((i) => (i.type === "line" ? i.entry.line.text : i.entries.map((e) => e.line.text).join(" | ")))).toEqual([
+      "Merged as abc",
+      "Moved to Merge by Claude | Moved to Test by Claude | Moved to Review by Claude",
+      "Created in To do",
+    ]);
   });
 
   test("burstLabel counts in words", () => {

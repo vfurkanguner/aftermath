@@ -107,6 +107,8 @@ const PUSH_BODY = "Needs approval: Bash `pnpm test`";
 type PhoneHost = { on: boolean; hostId: string | null; port: number | null; hostName: string; pairing: { phoneUrl?: string } | null };
 type Captured = { env: string; path: string; headers: Record<string, string>; body: { aps: { category?: string; alert?: unknown }; e: string } };
 
+// Serial on purpose: beforeAll builds and boots the iPhone app on one simulator that every test
+// continues with (device lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 test.skip(process.platform !== "darwin", "the iOS simulator needs macOS");
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and call Apple");
@@ -295,9 +297,14 @@ test("ios-sim-pair", async () => {
   const pairPhone = section.getByTestId("remote-pair-phone");
   await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
   await pairPhone.click();
+  // UI 14: "Pair a phone" opens the Add a device dialog on the phone path; the QR follows "Open the app".
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
   const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   const phoneUrl = opened.pairing!.phoneUrl!;
-  await expect(section.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-phone-qr");
 
   const { phone, simShot } = startFlow(t, "testPair", { AFTERMATH_E2E_THREAD_ID: listedId });
@@ -324,6 +331,10 @@ test("ios-sim-pair", async () => {
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await approve.click();
   await expect(prompt).toBeHidden({ timeout: UI_MS });
+  // The dialog ends on Done; closing it leaves the host page free for the next flows.
+  await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
   await phone.says("threads");
   simShot("threads");
   await phone.passed();

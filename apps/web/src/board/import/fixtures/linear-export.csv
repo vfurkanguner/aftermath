@@ -1,0 +1,9 @@
+ID,Team,Title,Description,Status,Estimate,Priority,Project ID,Project,Creator,Assignee,Labels,Cycle Number,Cycle Name,Cycle Start,Cycle End,Created,Updated,Started,Triaged,Completed,Canceled,Archived,Due Date,Parent issue,Initiatives,Project Milestone ID,Project Milestone,SLA Status,Roadmaps,UUID
+ENG-42,Engineering,Crash when opening an empty board,"The app crashes when a project has no cards.
+
+```
+TypeError: cannot read ""rank"" of undefined
+```
+Seen on 1.4.2, macOS 15.",Todo,2,Urgent,p1,Board,ana@acme.dev,kemal@acme.dev,"Bug, Desktop",14,Cycle 14,2026-12-08,2026-12-22,2026-12-10T09:00:00.000Z,2026-12-12T10:00:00.000Z,,,,,,,,,,,,,0f6c2a10-0000-4000-8000-000000000042
+ENG-43,Engineering,Keyboard shortcut for New card,Press N on the board to add a card.,Backlog,1,Medium,p1,Board,ana@acme.dev,,Feature,,,,,2026-12-11T09:00:00.000Z,2026-12-11T09:00:00.000Z,,,,,,,,,,,,,0f6c2a10-0000-4000-8000-000000000043
+ENG-44,Engineering,Tidy the settings copy,,Backlog,,No priority,p1,Board,kemal@acme.dev,,,,,,,2026-12-11T10:00:00.000Z,2026-12-11T10:00:00.000Z,,,,,,,,,,,,,0f6c2a10-0000-4000-8000-000000000044

@@ -265,13 +265,18 @@ export const settingsServiceLayer = (
             const current = SubscriptionRef.getUnsafe(ref);
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
-              // A sandbox patch without `newChats` (a client from before it) keeps the current choice.
+              // A sandbox patch without `newChats` or `newChatMode` (a client from before it) keeps
+              // the current choice.
               sandbox:
                 patch.sandbox === undefined
                   ? current.sandbox
-                  : patch.sandbox.newChats === undefined && current.sandbox.newChats !== undefined
-                    ? { ...patch.sandbox, newChats: current.sandbox.newChats }
-                    : patch.sandbox,
+                  : {
+                      ...patch.sandbox,
+                      ...(patch.sandbox.newChats === undefined && current.sandbox.newChats !== undefined ? { newChats: current.sandbox.newChats } : {}),
+                      ...(patch.sandbox.newChatMode === undefined && current.sandbox.newChatMode !== undefined
+                        ? { newChatMode: current.sandbox.newChatMode }
+                        : {}),
+                    },
               device: patch.device ?? current.device,
               browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
               computer: patch.computer ?? current.computer,

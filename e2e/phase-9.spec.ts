@@ -288,7 +288,8 @@ test("accounts-default-seeded", async () => {
   await shot(page, t, "settings-default");
   await closeSettings(page);
   await openThread(page, "Seeded before accounts");
-  await expect(page.getByTestId("account-chip").first()).toContainText(DEFAULT_ACCOUNT_NAME);
+  // UI v2: the header no longer repeats the account; the thread's composer picker names it.
+  await expect(page.locator('[data-panel-kind="thread"]').getByTestId("account-picker").first()).toContainText(DEFAULT_ACCOUNT_NAME);
   await shot(page, t, "thread-chip");
 
   // Review M2: the owner's real ~/.claude is never touched, not even stat-ed. Instead every symlink
@@ -393,7 +394,6 @@ test("accounts-composer-lock", async () => {
   await options.filter({ hasText: /^B$/ }).click();
   await page.getByTestId("composer-input").fill("echo-options");
   await page.getByTestId("composer-send").click();
-  await expect(page.getByTestId("account-chip").first()).toContainText("B", { timeout: UI_MS });
   // The thread keeps its picker (the owner switches a chat's account from it), showing B.
   await expect(page.locator('[data-panel-kind="thread"]').getByTestId("account-picker")).toContainText("B", { timeout: UI_MS });
   const [row] = dbAll<{ id: string; accountId: string }>(dataDir, "SELECT id, account_id AS accountId FROM threads ORDER BY created_at DESC LIMIT 1");
@@ -613,7 +613,7 @@ test("accounts-identity", async () => {
     JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
   );
   const settings = await openSettings(page, "accounts");
-  await expect(settings.getByTestId("account-add")).toContainText("Add account");
+  await expect(settings.getByTestId("account-add")).toContainText("Add an agent account");
   await settings.getByTestId(`account-check-${b.id}`).click();
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
@@ -853,14 +853,17 @@ test("accounts-add-opens-login", async () => {
   await again.getByTestId(`account-check-${second.id}`).click();
   await expect(again.getByTestId(`account-status-${second.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   const terminals = await accountTerminalTabs(page).count();
-  await again.getByTestId(`account-login-${second.id}`).click();
+  // UI v2: a signed-in account's Sign in again sits in its row's More menu.
+  await again.getByTestId(`account-more-${second.id}`).click();
+  await page.getByTestId(`account-login-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toBeVisible();
   await shot(page, t, "relogin-confirm");
   await again.getByTestId(`account-login-cancel-${second.id}`).click();
   await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toHaveCount(0);
   expect(await accountTerminalTabs(page).count()).toBe(terminals);
   // Confirming does open the login terminal.
-  await again.getByTestId(`account-login-${second.id}`).click();
+  await again.getByTestId(`account-more-${second.id}`).click();
+  await page.getByTestId(`account-login-${second.id}`).click();
   await again.getByTestId(`account-login-confirm-yes-${second.id}`).click();
   await expect.poll(async () => accountTerminalTabs(page).count(), { timeout: UI_MS }).toBe(terminals + 1);
   evidence(t, { createdByForm: true, loginTerminalOnNewDir: true, envKeyNames: keys, reloginAsks: true, cancelOpensNothing: true, replaceOpensTerminal: true });
@@ -904,19 +907,26 @@ test("accounts-ui13-add-default-remove", async () => {
   await expect(again.getByTestId(`account-status-${added.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
   await expect(again.getByTestId(`account-login-${added.id}`)).toHaveText("Sign in");
 
-  // Set default from its card: the marker moves, and the old default can now be removed.
-  await again.getByTestId(`account-default-${added.id}`).click();
+  // Set default from its row's menu: the marker moves.
+  await again.getByTestId(`account-more-${added.id}`).click();
+  await page.getByTestId(`account-default-${added.id}`).click();
   await expect.poll(async () => (await accountById(page, added.id)).isDefault, { timeout: UI_MS }).toBe(true);
   await expect(again.getByTestId(`account-default-badge-${added.id}`)).toBeVisible({ timeout: UI_MS });
   await expect(again.getByTestId(`account-default-badge-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
-  await expect(again.getByTestId(`account-remove-${added.id}`)).toHaveCount(0);
-  await expect(again.getByTestId(`account-remove-${DEFAULT_ACCOUNT_ID}`)).toBeVisible();
+  // The new default needs a sign-in, so Sign in is its only action (no menu, no Remove). The seeded
+  // account never offers Remove (the server refuses it), even once it is no longer the default: its
+  // menu offers Set default, not Remove.
+  await expect(again.getByTestId(`account-more-${added.id}`)).toHaveCount(0);
+  await again.getByTestId(`account-more-${DEFAULT_ACCOUNT_ID}`).click();
+  await expect(page.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`)).toBeVisible();
+  await expect(page.getByTestId(`account-remove-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
   await shot(page, t, "default-moved");
 
   // Back to the first default, then Remove asks first and removes on Remove account.
-  await again.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`).click();
+  await page.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`).click();
   await expect.poll(async () => (await accountById(page, DEFAULT_ACCOUNT_ID)).isDefault, { timeout: UI_MS }).toBe(true);
-  await again.getByTestId(`account-remove-${added.id}`).click();
+  await again.getByTestId(`account-more-${added.id}`).click();
+  await page.getByTestId(`account-remove-${added.id}`).click();
   await expect(again.getByTestId(`account-remove-confirm-${added.id}`)).toBeVisible();
   await shot(page, t, "remove-confirm");
   await again.getByTestId(`account-remove-confirm-yes-${added.id}`).click();
@@ -2340,9 +2350,9 @@ test("usage-per-account", async () => {
   const breakdown = page.getByTestId("usage-by-account");
   await expect(breakdown).toContainText("A");
   await expect(breakdown).toContainText("B");
-  // UI 3: a "Plan left" card per account, the share LEFT: 87 % used is 13 % left, 21 % used 79 %.
-  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("13% left");
-  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");
+  // A plan limits card per account, the share USED (Usage v2).
+  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("87% used");
+  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
   // The sidebar chip shows the SELECTED account (the default, which ran no turn here): "—", never

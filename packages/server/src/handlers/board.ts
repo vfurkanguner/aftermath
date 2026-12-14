@@ -37,6 +37,7 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
+import { importTickets } from "../kanban/ticket-import.js";
 import { GoalPlanner } from "../kanban/goal-planner.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
@@ -212,6 +213,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           return yield* board.cardView(cardId);
         }).pipe(Effect.provideContext(db), dbBoundary("SetCardRisk")),
       // Card fields (owner only): the card's priority (Urgent included) and type.
+      ImportTickets: ({ projectId, tickets, column }) =>
+        importTickets(board, { projectId, tickets, column }).pipe(Effect.provideContext(db), dbBoundary("ImportTickets")),
       SetCardFields: ({ cardId, priority, type }) =>
         board
           .setFields({ cardId, priority, type, by: "by the owner" })

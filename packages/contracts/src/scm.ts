@@ -195,6 +195,47 @@ export const ScmPr = Schema.Union([
 ]);
 export type ScmPr = typeof ScmPr.Type;
 
+/** UI v2 Pull requests: which of the owner's pull requests the screen lists. */
+export const ScmPrListState = Schema.Literals(["open", "merged", "closed"]);
+export type ScmPrListState = typeof ScmPrListState.Type;
+/** At most this many pull requests per project and state. */
+export const SCM_PR_LIST_LIMIT = 50;
+
+/** One pull request of the owner's, from `gh pr list` in its project's checkout. */
+export const ScmPrListItem = Schema.Struct({
+  projectId: Schema.String,
+  projectName: Schema.String,
+  number: NonNegativeInt,
+  url: Schema.String,
+  title: Schema.String,
+  head: Schema.String,
+  base: Schema.String,
+  /** OPEN, CLOSED, MERGED. */
+  prState: Schema.String,
+  isDraft: Schema.Boolean,
+  /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or "". */
+  reviewDecision: Schema.String,
+  /** MERGEABLE, CONFLICTING, UNKNOWN. */
+  mergeable: Schema.String,
+  /** The checks' rollup: none reported, all passed, some failed (`failing` of them), some still running. */
+  checks: Schema.Literals(["none", "passing", "failing", "pending"]),
+  failing: NonNegativeInt,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+  /** ISO time of the last update. */
+  updatedAt: Schema.String,
+  /** Its head branch is one of the project's card branches: an agent opened it. */
+  byAgent: Schema.Boolean,
+});
+export type ScmPrListItem = typeof ScmPrListItem.Type;
+
+export const ScmPrList = Schema.Struct({
+  items: Schema.Array(ScmPrListItem),
+  /** Projects whose pull requests could not be read (no `gh`, signed out, not on GitHub), with why. */
+  unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
+});
+export type ScmPrList = typeof ScmPrList.Type;
+
 export const ScmLaneSegment = Schema.Struct({ from: NonNegativeInt, to: NonNegativeInt, color: NonNegativeInt });
 export type ScmLaneSegment = typeof ScmLaneSegment.Type;
 export const ScmLogRow = Schema.Struct({
@@ -308,6 +349,8 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmDraftMessage", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   /** S5: the current branch's pull request through `gh` (project checkout only). */
   Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
+  /** UI v2 Pull requests: the owner's pull requests in every project, newest first. */
+  Rpc.make("ScmPrList", { payload: { state: ScmPrListState }, success: ScmPrList, error: Errors }),
   Rpc.make("ScmPrDraft", {
     payload: { projectId: Schema.String },
     success: Schema.Struct({ title: Schema.String, body: Schema.String, base: Schema.String }),

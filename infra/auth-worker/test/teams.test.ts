@@ -203,18 +203,19 @@ describe("permissions, not roles", () => {
   });
 });
 
-describe("migration 0003: roles become permissions", () => {
+describe("migration 0004: roles become permissions", () => {
   it("each stored role becomes its preset's permissions; a pending invite by account keeps its account and hides its email", () => {
     const db = new DatabaseSync(":memory:");
     const run = (file: string) => db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8"));
     run("0001_init.sql");
     run("0002_cloud.sql");
+    run("0003_cloud_requests.sql");
     db.exec(`INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('a', 'a@x.test', 1, 0), ('b', 'b@x.test', 1, 0), ('c', 'c@x.test', 1, 0), ('d', 'd@x.test', 1, 0);
       INSERT INTO teams (id, name, created_at) VALUES ('t-team0001', 'Lab', 0);
       INSERT INTO team_members (team_id, account_id, role, created_at) VALUES ('t-team0001', 'a', 'owner', 0), ('t-team0001', 'b', 'admin', 1), ('t-team0001', 'c', 'viewer', 2);
       INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('e', NULL, 0, 0), ('f', NULL, 0, 0);
       INSERT INTO team_invites (team_id, account_id, role, invited_by, created_at) VALUES ('t-team0001', 'd', 'member', 'a', 3), ('t-team0001', 'e', 'viewer', 'a', 4), ('t-team0001', 'f', 'viewer', 'a', 5);`);
-    run("0003_team_permissions.sql");
+    run("0004_team_permissions.sql");
     const members = db.prepare("SELECT account_id, permissions FROM team_members ORDER BY account_id").all();
     expect(members).toEqual([
       { account_id: "a", permissions: "project.read project.write board.manage machines.manage members.manage billing" },
