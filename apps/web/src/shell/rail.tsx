@@ -38,14 +38,23 @@ import {
   workspacesOf,
 } from "./workspace-store";
 import { useSignIn } from "@/settings/sign-in-section";
+import { useAppSettings } from "@/data/accounts";
+import { UPDATE_HINT, UPDATE_LABEL, idleHint, updateAvailable } from "./rail-update";
 
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
  * docs/design/ui-v2/Sidebar.dc.html, shown by V2HomeWorkspaces and V2HomeBell). The 56 px column
+<<<<<<< HEAD
  * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
  * the "+" that creates an organization, All, a tile per project, Add project; at the bottom Search, Skills, Plugins, then Scheduled,
  * Machines, the needs-you bell (its popover grows upward from the bell) and Settings. It stays on
  * screen while the panel is folded away.
+=======
+ * left of the sidebar panel, top to bottom: the Aftermath mark, the workspace tile and its menu,
+ * All, a tile per project, Add project; at the bottom Machines, Search, Skills, Plugins, then
+ * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the
+ * self-update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
+>>>>>>> 13340a4bb724aab65ce684a49a67e547f2647e32
  */
 
 /** Every rail entry: a 36 px square with the same radius, so the column lines up. */
@@ -428,6 +437,43 @@ function FromTerminalEntry({ projectIds }: { readonly projectIds: ReadonlyArray<
   );
 }
 
+/**
+ * Self-update, under Settings: a download icon on the signal's light tile, a dot while a new build
+ * on main is on its way (the self-update loop's own status line, `updateAvailable`). A click opens
+ * Settings › General, where the self-update section shows that state and its source repo; the
+ * loop itself rebuilds and restarts once the board is idle (it is not changed from here).
+ */
+function SelfUpdateTile() {
+  const settings = useAppSettings();
+  const repoPath = settings?.selfUpdate.repoPath;
+  const status = settings?.selfUpdateStatus;
+  const available = updateAvailable(repoPath, status);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-testid="rail-self-update"
+          data-update={available ? "true" : "false"}
+          aria-label={available ? UPDATE_LABEL : "Self-update"}
+          onClick={() => openSettingsTab("general")}
+          className={cn(TILE, "cursor-pointer bg-signal-soft text-tint", FOCUS)}
+        >
+          <Icon name="download" size="lg" />
+          {available ? (
+            <span
+              data-testid="rail-self-update-dot"
+              aria-hidden="true"
+              className="absolute top-1.5 right-1.5 size-2 rounded-full bg-tint ring-2 ring-sidebar"
+            />
+          ) : null}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">{available ? UPDATE_HINT : idleHint(repoPath, status)}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
@@ -513,6 +559,10 @@ export function Rail() {
           className="border border-border text-text-muted"
         />
         <span className="flex-1" />
+        {/* Machines heads the bottom group (design sync 2026-12-14): above Search. */}
+        {isRemoteWindow() ? null : (
+          <RailButton testId="open-machines" label="Machines" icon="computer" onClick={() => openSettingsTab("machines")} />
+        )}
         <RailButton
           testId="open-spotlight"
           label={`Search chats, ${formatShortcut(SPOTLIGHT_SHORTCUT_ID)}`}
@@ -530,11 +580,10 @@ export function Rail() {
         {RULE}
         {hostOwner ? <ScheduledEntry projectIds={projectIds} /> : null}
         {hostOwner ? <FromTerminalEntry projectIds={projectIds} /> : null}
-        {isRemoteWindow() ? null : (
-          <RailButton testId="open-machines" label="Machines" icon="computer" onClick={() => openSettingsTab("machines")} />
-        )}
         <NeedsYouBell waiting={waiting} />
         <RailButton testId="open-settings" label="Settings" hint="Settings ⌘," icon="settings" onClick={openSettings} />
+        {/* This Mac's own app: a host's window does not update the host (as in Settings › General). */}
+        {isRemoteWindow() ? null : <SelfUpdateTile />}
       </div>
     </nav>
   );

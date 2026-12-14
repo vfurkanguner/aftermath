@@ -1,33 +1,35 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
-import { BoardSources, shownSources, sourceChipLabel } from "./board-sources";
+import { BoardSources, importItemLabel } from "./board-sources";
 import {
   clearBoardFilters,
+  closeTicketImport,
   type FacetCard,
   getCardFacets,
   NO_FACETS,
+  openTicketImport,
   passesFacets,
   setWhose,
   shownCount,
-  sourceCounts,
-  toggleSource,
   unfilterFor,
 } from "./board-ui-store";
+import { forTracker, IMPORT_COPY } from "./import/ticket-import-dialog";
+import { parseTicketCsv } from "./import/ticket-csv";
 
-/* UI v2, Shared board card 1: one board for Aftermath, Jira and Linear cards. */
+/*
+ * UI v2, Shared board card 1: one board for Aftermath, Jira and Linear cards. Since the 2026-12-14
+ * design sync: one Import (Jira / Linear) button instead of the source chips.
+ */
 
 vi.mock("@/data/accounts", () => ({ useAccounts: () => [{ id: "me" }] }));
-// The row reads the board's cards through `useBoardSelect`: here, 8 Aftermath cards and 4 Jira ones.
-vi.mock("@/data/board", () => ({
-  useBoardSelect: <T,>(_p: string, select: (lists: Record<string, string[]>, card: (id: string) => unknown) => T): T => {
-    const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
-    const lists = { backlog: ids, todo: [], in_progress: [], review: [], test: [], merge: [], done: [] };
-    return select(lists, (id) => (Number(id.slice(1)) < 8 ? { accountId: "me" } : { source: "jira", accountId: "me" }));
-  },
-}));
+vi.mock("@/data/board", () => ({ importTickets: vi.fn() }));
 
 const P = "p-sources";
-afterEach(() => clearBoardFilters(P));
+afterEach(() => {
+  clearBoardFilters(P);
+  closeTicketImport(P);
+});
 
 const cards = new Map<string, FacetCard & { readonly title: string }>([
   ["a1", { title: "Mine, running", accountId: "me", threadId: "t1" }],
@@ -38,70 +40,93 @@ const cards = new Map<string, FacetCard & { readonly title: string }>([
 const card = (id: string) => cards.get(id);
 const ids = [...cards.keys()];
 
-describe("source chips", () => {
-  test("counts every card per source; a card without a source is Aftermath's", () => {
-    expect(sourceCounts([...ids, "gone"], card)).toEqual({ aftermath: 2, jira: 1, linear: 1 });
-  });
-
-  test("a chip turned off hides its source's cards, and on again shows them", () => {
-    toggleSource(P, "jira");
-    const f = getCardFacets(P);
-    expect(passesFacets(card("j1"), f)).toBe(false);
-    expect(passesFacets(card("a1"), f)).toBe(true);
-    expect(shownCount(ids, (id) => card(id)?.title, "", null, () => undefined, f, card)).toBe(3);
-    toggleSource(P, "jira");
-    expect(getCardFacets(P)).toBe(NO_FACETS);
-  });
-
-  test("the row: Aftermath always, a tracker once it has cards or is turned off", () => {
-    expect(shownSources({ aftermath: 0, jira: 0, linear: 0 }, NO_FACETS)).toEqual(["aftermath"]);
-    expect(shownSources({ aftermath: 8, jira: 4, linear: 3 }, NO_FACETS)).toEqual(["aftermath", "jira", "linear"]);
-    toggleSource(P, "linear");
-    expect(shownSources({ aftermath: 8, jira: 0, linear: 0 }, getCardFacets(P))).toEqual(["aftermath", "linear"]);
-  });
-
-  test("a chip's name says the source and its count", () => {
-    expect(sourceChipLabel("aftermath", 8)).toBe("Aftermath, 8 cards");
-    expect(sourceChipLabel("jira", 1)).toBe("Jira, 1 card");
-  });
-});
-
 describe("Everyone / Mine / My agents", () => {
+  test("every source's cards show: nothing hides a source", () => {
+    expect(ids.filter((id) => passesFacets(card(id), NO_FACETS))).toEqual(ids);
+    expect(shownCount(ids, (id) => card(id)?.title, "", null, () => undefined, NO_FACETS, card)).toBe(4);
+  });
+
   test("Mine: the cards on my accounts; My agents: those an agent has taken up", () => {
     setWhose(P, "mine", ["me"]);
     expect(ids.filter((id) => passesFacets(card(id), getCardFacets(P)))).toEqual(["a1", "a2", "l1"]);
+    expect(shownCount(ids, (id) => card(id)?.title, "", null, () => undefined, getCardFacets(P), card)).toBe(3);
     setWhose(P, "agents", ["me"]);
     expect(ids.filter((id) => passesFacets(card(id), getCardFacets(P)))).toEqual(["a1"]);
     setWhose(P, "everyone", ["me"]);
-    expect(ids.filter((id) => passesFacets(card(id), getCardFacets(P)))).toEqual(ids);
+    expect(getCardFacets(P)).toBe(NO_FACETS);
   });
 
   test("a new card the facets hide clears them so it shows", () => {
-    toggleSource(P, "aftermath");
+    setWhose(P, "agents", ["me"]);
     expect(unfilterFor(P, "New", undefined, { accountId: "me", threadId: null })).toBe(true);
     expect(getCardFacets(P)).toBe(NO_FACETS);
-    toggleSource(P, "jira");
+    setWhose(P, "mine", ["me"]);
     expect(unfilterFor(P, "New", undefined, { accountId: "me", threadId: null })).toBe(false);
-    expect(getCardFacets(P).hidden.has("jira")).toBe(true);
+    expect(getCardFacets(P).whose).toBe("mine");
   });
 });
 
 describe("the row", () => {
-  test("a local board: the source chips and + Source, no Everyone / Mine / My agents", () => {
+  test("a local board: one Import button (Jira and Linear logos, a caret), no source chips, no Everyone / Mine / My agents", () => {
     const html = renderToStaticMarkup(<BoardSources projectId={P} sharing={null} />);
-    expect(html).toContain('aria-label="Sources"');
-    expect(html).toContain('aria-label="Aftermath, 8 cards"');
-    expect(html).toContain('aria-label="Jira, 4 cards"');
-    // No Linear card yet: Linear is in the "+ Source" menu, not a chip.
-    expect(html).not.toContain('data-source="linear"');
-    expect(html).toContain('aria-pressed="true"');
-    expect(html).toContain('data-testid="board-source-add"');
+    expect(html).toContain('data-testid="board-import"');
+    expect(html).toContain('aria-label="Import from Jira or Linear"');
+    expect(html).toContain(">Import<");
+    expect(html).toContain('data-source-logo="jira"');
+    expect(html).toContain('data-source-logo="linear"');
+    expect(html).not.toContain('data-source-logo="aftermath"');
+    expect(html).not.toContain('data-testid="board-source"');
+    expect(html).not.toContain("board-source-add");
+    expect(html).not.toContain('aria-pressed="');
     expect(html).not.toContain("board-whose");
   });
 
-  test("a shared board adds Everyone / Mine / My agents", () => {
+  test("a shared board adds Everyone / Mine / My agents after the Import button", () => {
     const html = renderToStaticMarkup(<BoardSources projectId={P} sharing={{ people: [], agents: 0 }} />);
     expect(html).toContain('aria-label="Whose cards"');
     for (const label of ["Everyone", "Mine", "My agents"]) expect(html).toContain(label);
+    expect(html.indexOf("board-import")).toBeLessThan(html.indexOf("board-whose"));
+  });
+
+  test("the menu names each tracker", () => {
+    expect(importItemLabel("jira")).toBe("Jira");
+    expect(importItemLabel("linear")).toBe("Linear");
+  });
+});
+
+describe("the Import dialog for one tracker", () => {
+  const fixture = (name: string) => readFileSync(new URL(`./import/fixtures/${name}`, import.meta.url), "utf8");
+
+  test("names the tracker it was opened for", () => {
+    expect(IMPORT_COPY.title("jira")).toBe("Import from Jira");
+    expect(IMPORT_COPY.title("linear")).toBe("Import from Linear");
+    expect(IMPORT_COPY.title(null)).toBe("Import tickets");
+    expect(IMPORT_COPY.description("linear")).toContain("Linear (Export → CSV)");
+    expect(IMPORT_COPY.description("linear")).not.toContain("Jira");
+    expect(IMPORT_COPY.agent("jira")).toContain("Atlassian connector");
+  });
+
+  test("takes that tracker's CSV, refuses the other's, and takes either from the board menu", () => {
+    const jira = parseTicketCsv(fixture("jira-export.csv"));
+    const linear = parseTicketCsv(fixture("linear-export.csv"));
+    expect(forTracker(jira, "jira")).toBe(jira);
+    expect(forTracker(linear, null)).toBe(linear);
+    const refused = forTracker(linear, "jira");
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error).toBe("This is a Linear export, not a Jira one. Choose Linear under Import, or drop a Jira CSV.");
+  });
+
+  test("Import opens the dialog with the tracker chosen", async () => {
+    const { useTicketImport } = await import("./board-ui-store");
+    let seen: unknown = null;
+    const Probe = () => {
+      seen = useTicketImport(P);
+      return null;
+    };
+    renderToStaticMarkup(<Probe />);
+    expect(seen).toEqual({ open: false, tracker: null });
+    openTicketImport(P, "linear");
+    renderToStaticMarkup(<Probe />);
+    expect(seen).toEqual({ open: true, tracker: "linear" });
   });
 });

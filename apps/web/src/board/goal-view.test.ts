@@ -17,6 +17,7 @@ import {
   COLUMN_HUE,
   goalHue,
   goalsInColumn,
+  doneColumnOrder,
   MAX_PROGRESS_SEGMENTS,
   moreSubtasksText,
   progressSegments,
@@ -131,6 +132,47 @@ describe("parent cards", () => {
     expect(goalsInColumn(["g1", "g2", "g3"], "in_progress", (id) => cards.get(id))).toEqual(["g1", "g3"]);
     expect(goalsInColumn(["g1", "g2", "g3"], "backlog", (id) => cards.get(id))).toEqual(["g2"]);
     expect(goalsInColumn(["g1", "gone"], "done", (id) => cards.get(id))).toEqual([]);
+  });
+
+  test("Done is one list, newest finish first: a goal sits where its last card finished", () => {
+    const at = (day: number) => `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+    const cards = new Map([
+      ["gA", goal("gA", "done", 2, 2)],
+      ["gB", goal("gB", "done", 1, 2)],
+      // gA's cards finished on the 3rd and the 5th, gB's on the 2nd (its archived card, not in Done, never counts).
+      ["a1", make("a1", { column: "done", parentId: "gA", finishedAt: at(3) })],
+      ["a2", make("a2", { column: "done", parentId: "gA", finishedAt: at(5) })],
+      ["b1", make("b1", { column: "done", parentId: "gB", finishedAt: at(2) })],
+      ["b2", make("b2", { column: "backlog", parentId: "gB", badge: "cancelled", updatedAt: at(9) })],
+      ["x", make("x", { column: "done", finishedAt: at(7) })],
+      ["y", make("y", { column: "done", finishedAt: at(4) })],
+      // Ties break by id.
+      ["t2", make("t2", { column: "done", finishedAt: at(1) })],
+      ["t1", make("t1", { column: "done", finishedAt: at(1) })],
+    ]);
+    const order = doneColumnOrder(["y", "a1", "x", "b1", "t2", "a2", "t1"], ["gA", "gB"], (id) => cards.get(id));
+    expect(order.map((e) => (e.goal ? `goal:${e.id}` : e.id))).toEqual([
+      "x",
+      "goal:gA",
+      "a2",
+      "y",
+      "a1",
+      "goal:gB",
+      "b1",
+      "t1",
+      "t2",
+    ]);
+  });
+
+  test("a card just moved to Done (no finish time yet) and its goal go to the top", () => {
+    const cards = new Map([
+      ["g", goal("g", "done", 2, 2)],
+      ["old", make("old", { column: "done", finishedAt: "2026-12-10T10:00:00.000Z" })],
+      ["c1", make("c1", { column: "done", parentId: "g", finishedAt: "2026-12-01T10:00:00.000Z" })],
+      ["c2", make("c2", { column: "review", parentId: "g" })],
+    ]);
+    const order = doneColumnOrder(["old", "c1", "c2"], ["g"], (id) => cards.get(id));
+    expect(order.map((e) => e.id)).toEqual(["g", "c2", "old", "c1"]);
   });
 
   test("the subtasks leave out archived cards and cards not known yet", () => {

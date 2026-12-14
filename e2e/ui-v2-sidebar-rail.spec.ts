@@ -1,12 +1,21 @@
 // Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
+<<<<<<< HEAD
 //  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here), the
 //    "+" that creates an organization, All, a tile per
 //    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, From terminal,
 //    Machines, the bell and Settings. Scheduled and From terminal live in the rail only: the sidebar
 //    panel has no rows for them (Sidebar panel v2). There is no workspace menu: the "+" opens
 //    "Create an organization". A project tile narrows the sidebar panel to that project; All brings
+=======
+//  - rail-v2-layout: top to bottom the logo, the workspace tile (caret badge), All, a tile per
+//    project, Add project; at the bottom Machines, Search, Skills, Plugins, Scheduled, From
+//    terminal, the bell, Settings and the self-update tile (no dot without an update; it opens
+//    Settings › General's self-update section). Scheduled and From terminal live in the rail only: the sidebar
+//    panel has no rows for them (Sidebar panel v2). Hovering the workspace tile opens its menu with "Create an organization" and
+//    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
+>>>>>>> 13340a4bb724aab65ce684a49a67e547f2647e32
 //    every project back.
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
 //    and, when another project was picked in the rail, moves the pick to the chat's project.
@@ -70,14 +79,15 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("rail-all"),
     rail.getByTestId("rail-project").first(),
     rail.getByTestId("rail-add-project"),
+    rail.getByTestId("open-machines"),
     rail.getByTestId("open-spotlight"),
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
     rail.getByTestId("open-scheduled"),
     rail.getByTestId("open-from-terminal"),
-    rail.getByTestId("open-machines"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
+    rail.getByTestId("rail-self-update"),
   ];
   const ys: number[] = [];
   for (const l of order) {
@@ -99,7 +109,21 @@ test("rail-v2-layout", async () => {
   await expect(rail.getByTestId("open-from-terminal")).toHaveAttribute("aria-label", /^From terminal/);
   await screenshot(page, "rail-v2-layout", "rail");
 
+<<<<<<< HEAD
   // No workspace menu: hovering or clicking the tile opens nothing; the "+" opens Create an organization.
+=======
+  // The self-update tile: no source repo set in a scratch home, so no update and no dot. It opens
+  // Settings › General, where the self-update section is.
+  const update = rail.getByTestId("rail-self-update");
+  await expect(update).toHaveAttribute("data-update", "false");
+  await expect(update.getByTestId("rail-self-update-dot")).toHaveCount(0);
+  await update.click();
+  await expect(page.getByTestId("settings-self-update")).toBeVisible({ timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("settings-self-update")).toBeHidden({ timeout: UI_MS });
+
+  // Hover opens the workspace menu.
+>>>>>>> 13340a4bb724aab65ce684a49a67e547f2647e32
   await rail.getByTestId("rail-workspace").hover();
   await rail.getByTestId("rail-workspace").click();
   await page.waitForTimeout(300);

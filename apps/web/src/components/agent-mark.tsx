@@ -1,6 +1,7 @@
 import type { AccountKind } from "@aftermath/contracts";
 import { cn } from "@/lib/utils";
-import { Icon } from "@/components/ui/icon";
+import { agentLogoId } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
 import { initialsOf } from "@/components/ui/avatar";
 
 /*
@@ -9,29 +10,25 @@ import { initialsOf } from "@/components/ui/avatar";
  * holds one carries the name in its accessible text and tooltip.
  */
 
-/** An agent's logo in a round chip. */
+/** An agent's real logo in a round chip, from the shared logo set (Claude, OpenAI for Codex, Gemini, Antigravity). */
 export function AgentMark({
   kind,
   className,
 }: {
-  readonly kind: AccountKind | "codex" | "antigravity";
+  readonly kind: AccountKind | "codex" | "gemini" | "antigravity";
   readonly className?: string;
 }) {
-  return kind === "claude" ? (
-    <span
-      aria-hidden="true"
-      data-agent-mark="claude"
-      className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-brand-claude-bg", className)}
-    >
-      <Icon name="claude" className="text-brand-claude" />
-    </span>
-  ) : (
+  return (
     <span
       aria-hidden="true"
       data-agent-mark={kind}
-      className={cn("flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2", className)}
+      className={cn(
+        "flex size-6 shrink-0 items-center justify-center rounded-full",
+        kind === "claude" ? "bg-brand-claude-bg" : "bg-surface-2 text-text",
+        className,
+      )}
     >
-      <Icon name="code" size="sm" className="text-text-muted" />
+      <BrandLogo id={agentLogoId(kind)} size="md" />
     </span>
   );
 }
