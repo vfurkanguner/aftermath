@@ -5,7 +5,7 @@
 //    is this change's.
 // The steps that run the suite are passed in (board-e2e.mjs runs the real ones; the tests, fakes).
 import { MAIN_CHECK_MIN_MS, tooLateFor } from "./main-check.mjs";
-import { annotateFailures, failedTests, mainCheckNote, mainCheckResults, markPreExisting } from "./report.mjs";
+import { annotateFailures, failedTests, keyOf, mainCheckNote, mainCheckResults, markPreExisting } from "./report.mjs";
 import { markRetried, retryBudget } from "./retry.mjs";
 
 export const EXIT_PASSED = 0;
@@ -21,7 +21,7 @@ export const EXIT_FAILED = 1;
  * @param {() => number|null} p.remainingMs the run's time left now (null: no deadline known)
  * @param {(tests, limitMs: number|null) => Promise<{outcomes: Map}|{why: string}>} p.rerun the retry
  *   on this branch (`retriedOutcomes` of its lanes)
- * @param {(tests) => Promise<{sha: string, onMain: Map}|{error: string}>} p.onMain the main check
+ * @param {(tests) => Promise<{sha: string, onMain: Map, passedOnMain?: Set}|{error: string}>} p.onMain the main check
  * @param {(line: string) => void} [p.log]
  * @param {(doc) => void} [p.write] writes the report after each step
  * @returns {Promise<{doc: object, flaky: string[], exit: number}>} `exit`: 1 while a failure still
@@ -74,13 +74,20 @@ export async function judgeFailures(doc, { retry, mainCheck, base, sha, remainin
       doc = { ...doc, notes: [`Not checked against ${base}: ${atMain.error}. Every failure counts.`, ...(doc.notes ?? [])] };
       doc = annotateFailures(doc, `not checked against ${base}: ${atMain.error}`);
     } else {
-      const checked = mainCheckResults(doc, atMain.onMain, atMain.sha);
+      const passedOnMain = atMain.passedOnMain ?? new Set();
+      const checked = mainCheckResults(doc, atMain.onMain, atMain.sha, passedOnMain);
       const marked = markPreExisting(doc, atMain.onMain, atMain.sha);
       doc = { ...marked.doc, run: { ...marked.doc.run, mainCheck: checked } };
       const short = atMain.sha.slice(0, 10);
       log(`checked against ${base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
       if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, base, short), ...(doc.notes ?? [])] };
-      doc = annotateFailures(doc, `checked against ${base} ${short}: passes there, so this change's`);
+      // A failure that never ran at main (a spec main lacks, a title the --grep missed) still counts,
+      // but is not said to pass there.
+      doc = annotateFailures(doc, (r) =>
+        passedOnMain.has(keyOf(r.file, r.titlePath))
+          ? `checked against ${base} ${short}: passes there, so this change's`
+          : `checked against ${base} ${short}: did not run there, so this change's`,
+      );
     }
     write(doc);
   }

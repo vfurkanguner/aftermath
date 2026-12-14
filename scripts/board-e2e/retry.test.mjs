@@ -8,7 +8,7 @@ import { spawn as rawSpawn } from "node:child_process";
 import { afterEach, test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
 import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
-import { failedKeys, toHtml, toReportDocument } from "./report.mjs";
+import { failedKeys, passedKeys, toHtml, toReportDocument } from "./report.mjs";
 import {
   markRetried,
   RETRY_MARGIN_MS,
@@ -103,7 +103,8 @@ function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry
       onMain: async (tests) => {
         const titles = tests.map((t) => t.titlePath.at(-1));
         calls.onMain.push(titles);
-        return { sha: MAIN_SHA, onMain: failedKeys([lane(pick(2, titles))]) };
+        const atMain = [lane(pick(2, titles))];
+        return { sha: MAIN_SHA, onMain: failedKeys(atMain), passedOnMain: passedKeys(atMain) };
       },
     });
   return { first, calls, run };

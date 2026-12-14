@@ -25,6 +25,7 @@ import {
   annotateFailures,
   failedKeys,
   failedTests,
+  passedKeys,
   failureSignature,
   mainCheckNote,
   mainCheckResults,
@@ -131,18 +132,32 @@ test("failures that also fail at main's head are marked pre-existing, listed, an
 
 test("main's baseline (harness 2026-12-13): what the check saw at main's sha, by the board's test names", () => {
   // At main: the drawer failure fails the same way, the MCP one differently, the card's own passes.
-  const onMain = failedKeys([
+  const lanes = [
     lane([
       ["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"],
       ["phase-15-mcp-apps.spec.ts", "mcp-app-read-only", false, "something else"],
       ["phase-13-test-runs.spec.ts", "mine", true],
     ]),
-  ]);
-  assert.deepEqual(mainCheckResults(doc(), onMain, "7dbaccd7865ed0ab"), {
+  ];
+  assert.deepEqual(mainCheckResults(doc(), failedKeys(lanes), "7dbaccd7865ed0ab", passedKeys(lanes)), {
     sha: "7dbaccd7865ed0ab",
     passed: ["phase-13-test-runs.spec.ts › mine"],
     failed: ["phase-13-drawer-tests.spec.ts › badge-tests-failed"],
   });
+});
+
+test("main's baseline: a failure that never ran at main (a spec main lacks, a torn report) is in neither list", () => {
+  // Review f7ba5cd18: recorded as passed, it overwrote the nightly's red-on-main row, and every
+  // later card failing it got an "own" verdict for a test red on main.
+  // Main lacks phase-13-test-runs.spec.ts (rerunPlan drops it); the MCP spec's lane report is torn.
+  const lanes = [lane([["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"]])];
+  assert.deepEqual(mainCheckResults(doc(), failedKeys(lanes), "7dbaccd7865ed0ab", passedKeys(lanes)), {
+    sha: "7dbaccd7865ed0ab",
+    passed: [],
+    failed: ["phase-13-drawer-tests.spec.ts › badge-tests-failed"],
+  });
+  // No spec left to run at main: nothing at all is recorded.
+  assert.deepEqual(mainCheckResults(doc(), new Map(), "7dbaccd7865ed0ab", new Set()), { sha: "7dbaccd7865ed0ab", passed: [], failed: [] });
 });
 
 test("nothing fails at main: the report is unchanged", () => {

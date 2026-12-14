@@ -343,6 +343,16 @@ export function failedKeys(lanes) {
 }
 
 /**
+ * The tests that passed in these Playwright lane reports, by `keyOf` (a flaky pass, a skip or a
+ * failure is not one). The main check's proof that a test passes at main: a test it did not run
+ * there (a spec main lacks, a title the --grep missed, a torn lane report) is in neither list.
+ */
+export function passedKeys(lanes) {
+  const { doc } = toReportDocument(lanes);
+  return new Set(doc.run.results.filter((r) => r.status === "passed" && typeof r.file === "string").map((r) => keyOf(r.file, r.titlePath)));
+}
+
+/**
  * Marks the failures that also fail at main's head the same way (`onMain`: `failedKeys`, the same
  * `failureSignature`) as pre-existing: they stay listed as failed, with `preExistingOnMain`, and
  * leave `summary.failed` (counted in `summary.preExistingOnMain`). One that fails at main for
@@ -352,19 +362,22 @@ export function failedKeys(lanes) {
 /**
  * Harness 2026-12-13 (main's baseline, packages/server/src/kanban/main-baseline.ts): what the main
  * check saw at main's head, by the board's test names (`<file> › <title path>`): `passed`, the
- * re-run failures that pass there; `failed`, those that fail there the same way. One that fails
- * there differently is in neither (it still counts against the change). Read before
- * `markPreExisting`.
+ * re-run failures that ran there and passed (`passedOnMain`: `passedKeys` of main's lanes);
+ * `failed`, those that fail there the same way. One that fails there differently, or that never
+ * ran there (a spec main lacks, a title the --grep missed, a torn lane report), is in neither: the
+ * baseline must not record a pass main never had. Read before `markPreExisting`.
  */
-export function mainCheckResults(doc, onMain, mainSha) {
+export function mainCheckResults(doc, onMain, mainSha, passedOnMain = new Set()) {
   const passed = [];
   const failed = [];
   for (const r of doc.run.results) {
     if (!rerunnable(r)) continue;
     const name = [r.file, ...r.titlePath].filter((p) => p !== undefined && p !== "").join(" › ");
-    const atMain = onMain.get(keyOf(r.file, r.titlePath));
-    if (atMain === undefined) passed.push(name);
-    else if (atMain === signatureOf(r)) failed.push(name);
+    const key = keyOf(r.file, r.titlePath);
+    const atMain = onMain.get(key);
+    if (atMain === undefined) {
+      if (passedOnMain.has(key)) passed.push(name);
+    } else if (atMain === signatureOf(r)) failed.push(name);
   }
   return { sha: String(mainSha), passed, failed };
 }
@@ -409,7 +422,8 @@ export function markPreExisting(doc, onMain, mainSha) {
 /**
  * Says on each failure that still counts what the main check found for it (`text`): the card's
  * failure list shows only names and messages, so "fails only with this change" or "not checked
- * against main: why" must sit in the message itself.
+ * against main: why" must sit in the message itself. `text`: the same for every failure, or a
+ * function of the failure.
  */
 export function annotateFailures(doc, text) {
   const results = doc.run.results.map((r) => {
@@ -417,7 +431,7 @@ export function annotateFailures(doc, text) {
     if (!rerunnable(r) || r.preExistingOnMain === true || r.mainChecked === true) return r;
     const attempts = r.attempts ?? [];
     const last = attempts.at(-1) ?? {};
-    const message = `${last.error?.message ?? r.status}\n\n[${text}]`;
+    const message = `${last.error?.message ?? r.status}\n\n[${typeof text === "function" ? text(r) : text}]`;
     return { ...r, attempts: [...attempts.slice(0, -1), { ...last, error: { ...last.error, message } }] };
   });
   return { ...doc, run: { ...doc.run, results } };
