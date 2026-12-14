@@ -37,11 +37,15 @@ const SHUTDOWN_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 const log = (line: string): void => console.error(`[server] ${line}`);
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** One process as `ps` showed it. `startedAt`: epoch ms of `lstart` (one-second resolution). */
+/**
+ * One process as `ps` showed it. `startedAt`: epoch ms of `lstart` (one-second resolution).
+ * `cpuMs`: the CPU time it used so far (`ps time`, user + system); absent when `ps` gave none.
+ */
 export interface ProcRow {
   readonly ppid: number;
   readonly pgid: number;
   readonly startedAt: number;
+  readonly cpuMs?: number;
 }
 
 /** A recorded suite process. */
@@ -51,7 +55,39 @@ export interface SuiteProc {
   readonly startedAt: number;
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/;
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/;
+
+/**
+ * `ps time` as ms: macOS `M:SS.cc` (minutes may pass 59), procps `[DD-]HH:MM:SS`. Null: unreadable.
+ */
+export const psCpuMs = (text: string): number | null => {
+  const m = /^(?:(\d+)-)?((?:\d+:)*\d+(?:\.\d+)?)$/.exec(text);
+  if (m === null) return null;
+  const days = m[1] === undefined ? 0 : Number(m[1]);
+  let seconds = 0;
+  for (const part of (m[2] ?? "").split(":")) seconds = seconds * 60 + Number(part);
+  const ms = Math.round((days * 86_400 + seconds) * 1_000);
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** `ps -o pid=,ppid=,pgid=,time=,lstart=` output (`LC_ALL=C`) as a process table. */
+export const parsePsTable = (stdout: string): Map<number, ProcRow> => {
+  const table = new Map<number, ProcRow>();
+  for (const line of stdout.split("\n")) {
+    const match = ROW.exec(line);
+    if (match === null) continue;
+    const startedAt = Date.parse(match[5] ?? "");
+    if (!Number.isFinite(startedAt)) continue;
+    const cpuMs = psCpuMs(match[4] ?? "");
+    table.set(Number(match[1]), {
+      ppid: Number(match[2]),
+      pgid: Number(match[3]),
+      startedAt,
+      ...(cpuMs === null ? {} : { cpuMs }),
+    });
+  }
+  return table;
+};
 
 const psOnce = (): Promise<Map<number, ProcRow> | null> =>
   new Promise((resolve) => {
@@ -67,20 +103,12 @@ const psOnce = (): Promise<Map<number, ProcRow> | null> =>
 const psSpawn = (resolve: (table: Map<number, ProcRow> | null) => void) => {
     execFile(
       PS,
-      ["-axo", "pid=,ppid=,pgid=,lstart="],
+      ["-axo", "pid=,ppid=,pgid=,time=,lstart="],
       // A fixed locale so `lstart` parses ("Mon Nov 30 05:05:53 2026", local time).
       { timeout: PS_TIMEOUT_MS, maxBuffer: PS_MAX_BUFFER, env: { ...process.env, LC_ALL: "C" } },
       (error, stdout) => {
         if (error !== null) return resolve(null);
-        const table = new Map<number, ProcRow>();
-        for (const line of String(stdout).split("\n")) {
-          const match = ROW.exec(line);
-          if (match === null) continue;
-          const startedAt = Date.parse(match[4] ?? "");
-          if (!Number.isFinite(startedAt)) continue;
-          table.set(Number(match[1]), { ppid: Number(match[2]), pgid: Number(match[3]), startedAt });
-        }
-        resolve(table);
+        resolve(parsePsTable(String(stdout)));
       },
     );
 };

@@ -140,8 +140,8 @@ export interface SuiteSpec {
    */
   readonly plan?: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>;
   /**
-   * Harness 2026-12-13: the suite runner is hung once it printed nothing and had no child process
-   * for this long (`SUITE_IDLE_MS_DEFAULT` when absent): it is stopped like a run past its time
+   * Harness 2026-12-13: the suite runner is hung once it printed nothing and its process tree used
+   * almost no CPU (`SUITE_BUSY_CPU_SHARE`) for this long (`SUITE_IDLE_MS_DEFAULT` when absent): it is stopped like a run past its time
    * limit, with `stop: "hung"`. Never counted while the suite waits in the whole-suite queue.
    */
   readonly idleMs?: number;
@@ -371,7 +371,7 @@ export type SuiteOutcome =
     };
 /**
  * Harness 2026-12-13: why the board stopped a suite runner: `time-budget`, its time limit passed;
- * `hung`, it printed nothing and had no child process for `SuiteSpec.idleMs`. Its process tree is
+ * `hung`, it printed nothing and its tree used no CPU for `SuiteSpec.idleMs`. Its process tree is
  * killed either way, and a report it had written is kept.
  */
 export type SuiteStop = "time-budget" | "hung";
@@ -380,7 +380,7 @@ export type SuiteStop = "time-budget" | "hung";
 export const suiteStopOf = (outcome: SuiteOutcome): SuiteStop | null =>
   (outcome.kind === "incomplete" || outcome.kind === "error") && outcome.stop !== undefined ? outcome.stop : null;
 
-/** Harness 2026-12-13: a suite runner silent this long, with no child process, is hung (`board.watchdog`'s default). */
+/** Harness 2026-12-13: a suite runner silent this long, its tree using no CPU, is hung (`board.watchdog`'s default). */
 export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
 /**
  * The longest a suite waits for the whole-suite slot: two runs at the suite ceiling (the holder's
@@ -389,6 +389,36 @@ export const SUITE_IDLE_MS_DEFAULT = 10 * 60_000;
 export const SUITE_QUEUE_MAX_MS_DEFAULT = 240 * 60_000;
 /** How often a suite runner's progress is checked (at most; a short idle limit checks 4× per limit). */
 const IDLE_POLL_MS = 5_000;
+/**
+ * Harness follow-up 2026-12-14: the share of the idle limit the suite's process tree must spend on
+ * CPU to count as working (1%: 6 s of CPU in the default 10 min). A live process alone is not
+ * progress: behind a wrapper (`pnpm e2e`), the runner itself is a live child, and the Codex card's
+ * runner sat at 0% CPU. Running tests (a browser, an app, Playwright's workers) use far more; an
+ * idle Node process far less.
+ */
+export const SUITE_BUSY_CPU_SHARE = 0.01;
+
+/** When the suite last made progress, and the tree's CPU time (`cpuUsedMs`) then. */
+export interface SuiteProgressMark {
+  readonly at: number;
+  readonly cpuMs: number;
+}
+
+/**
+ * Harness follow-up 2026-12-14: one check of the no-progress watch. The tree is working once it
+ * used `idleMs × SUITE_BUSY_CPU_SHARE` of CPU since the mark (the mark moves to now); it is hung
+ * once `idleMs` passed since the mark without that. Output and the queue wait move the mark too
+ * (the caller's).
+ */
+export const suiteIdleCheck = (
+  mark: SuiteProgressMark,
+  now: number,
+  cpuMs: number,
+  idleMs: number,
+): { readonly mark: SuiteProgressMark; readonly hung: boolean } => {
+  if (cpuMs - mark.cpuMs >= idleMs * SUITE_BUSY_CPU_SHARE) return { mark: { at: now, cpuMs }, hung: false };
+  return { mark, hung: now - mark.at >= idleMs };
+};
 
 /** What the adapter's main check saw at main's head, by the report's test names. */
 export interface SuiteMainCheck {
@@ -465,6 +495,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  */
 class ProcessTree {
   private readonly seen = new Map<number, SuiteProc>();
+  /** Each recorded process's CPU time at the last scan, and the tree's total (`cpuUsedMs`). */
+  private readonly cpuSeen = new Map<number, number>();
+  private cpuUsed = 0;
   private scanning: Promise<void> | null = null;
   private readonly timer: NodeJS.Timeout;
   private readonly rootPid: number | undefined;
@@ -521,6 +554,13 @@ class ProcessTree {
           }
         }
         if (fresh.length > 0) recordProcs(fresh);
+        for (const pid of this.cpuSeen.keys()) if (!this.seen.has(pid)) this.cpuSeen.delete(pid);
+        for (const pid of this.seen.keys()) {
+          const cpuMs = table.get(pid)?.cpuMs;
+          if (cpuMs === undefined) continue;
+          this.cpuUsed += Math.max(0, cpuMs - (this.cpuSeen.get(pid) ?? 0));
+          this.cpuSeen.set(pid, cpuMs);
+        }
       })
       .finally(() => {
         this.scanning = null;
@@ -529,12 +569,12 @@ class ProcessTree {
   }
 
   /**
-   * Harness 2026-12-13: whether a process other than the root is recorded alive (as of the last
-   * scan). False where `ps` is refused: nothing is ever recorded there.
+   * Harness follow-up 2026-12-14: the CPU time the tree used while it was watched (every recorded
+   * process, the root included, summed over the scans; a process that ended keeps what it used).
+   * 0 where `ps` is refused: nothing is ever recorded there.
    */
-  hasDescendant(): boolean {
-    for (const pid of this.seen.keys()) if (pid !== this.rootPid) return true;
-    return false;
+  cpuUsedMs(): number {
+    return this.cpuUsed;
   }
 
   /** The recorded processes still alive as themselves; all of them when `ps` fails (M3). */
@@ -807,7 +847,7 @@ export const queueTimedOutCopy = (ms: number) =>
   `The test run waited ${durationCopy(ms)} for the whole-suite slot and was stopped.`;
 /** Harness 2026-12-13: a suite runner stopped as hung (`SuiteSpec.idleMs`). */
 export const hungCopy = (ms: number) =>
-  `The test runner was hung: no output and no test process for ${durationCopy(ms)}. It was stopped with every process it started.`;
+  `The test runner was hung: no output and no CPU use for ${durationCopy(ms)}. It was stopped with every process it started.`;
 export const APP_FAILED_COPY = "The app did not start.";
 export const APP_URL_BUSY_COPY = "Something else is already serving the App URL.";
 export const APP_STOPPED_COPY = "The app stopped during the test run.";
@@ -1286,16 +1326,21 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const idleMs = spec.idleMs ?? SUITE_IDLE_MS_DEFAULT;
     let suiteTree: ProcessTree | null = null;
     let lastProgressAt = Date.now();
+    let progressMark: SuiteProgressMark = { at: lastProgressAt, cpuMs: 0 };
     /** The board put the suite in the whole-suite queue: neither its limit nor its silence counts. */
     let slotWait = false;
     const idlePoll: NodeJS.Timeout = setInterval(() => {
       if (settled || suiteTree === null) return;
       const now = Date.now();
-      if (slotWait || suiteTree.hasDescendant()) {
-        lastProgressAt = now;
-        return;
+      const cpuMs = suiteTree.cpuUsedMs();
+      // Output (and the queue wait) move `lastProgressAt`; CPU use moves the mark in the check.
+      if (slotWait || lastProgressAt > progressMark.at) {
+        if (slotWait) lastProgressAt = now;
+        progressMark = { at: lastProgressAt, cpuMs };
       }
-      if (now - lastProgressAt >= idleMs) stopRun("hung", hungCopy(idleMs));
+      const check = suiteIdleCheck(progressMark, now, cpuMs, idleMs);
+      progressMark = check.mark;
+      if (check.hung) stopRun("hung", hungCopy(idleMs));
     }, Math.max(10, Math.min(IDLE_POLL_MS, Math.floor(idleMs / 4))));
     let deadline = Date.now() + spec.timeoutMs;
     let timer = timeOut(spec.timeoutMs);
