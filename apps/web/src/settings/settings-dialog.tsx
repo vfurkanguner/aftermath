@@ -11,6 +11,7 @@ import { AgentAccountSection } from "./agent-account-section";
 import { AppearanceSection } from "./appearance-section";
 import { BrowserSection } from "./browser-section";
 import { ComputerSection } from "./computer-section";
+import { SessionSearchSection } from "./session-search-section";
 import { DeviceSection } from "./device-section";
 import { DictationSection } from "./dictation-section";
 import { McpServersSection } from "./mcp-servers-section";
@@ -48,6 +49,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   browser: { label: "Browser", icon: "web", localOnly: false },
   // This Mac's apps and macOS permissions: the owner's own window only.
   computer: { label: "Computer use", icon: "monitor", localOnly: true },
+  // This Mac's own agent transcripts, indexed on this Mac only: the owner's own window only.
+  sessionSearch: { label: "Agent Session Search", icon: "history", localOnly: true },
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
   // Settings › Organization: this Mac's Aftermath account in its organizations.
@@ -139,6 +142,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
     device: () => (settings === null ? loading : <DeviceSection device={settings.device} />),
     browser: () => (settings === null ? loading : <BrowserSection browser={settings.browser} />),
     computer: () => (settings === null ? loading : <ComputerSection computer={settings.computer} />),
+    sessionSearch: () => (settings === null ? loading : <SessionSearchSection prefs={settings.sessionSearch} />),
     mcp: () => <McpServersSection />,
     accounts: () => (
       <>

@@ -8,7 +8,7 @@ import { StatusBadge, StatusDot } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { openThread } from "@/dock/dock-store";
+import { openFromTerminal, openThread } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { reloadOutsideSessions, useOutsideLists, useOutsidePanelOpen } from "./global-lists";
 
@@ -49,7 +49,29 @@ const sessionKey = (projectId: string, s: OutsideSession): string => `${projectI
 interface Picked {
   readonly projectId: string;
   readonly session: OutsideSession;
+  /** Opened from a search result: it may be older than the list's newest sessions, so never "gone". */
+  readonly fromSearch?: boolean;
 }
+
+/*
+ * Agent session search: a result opens this panel with its session picked (its read-only preview
+ * and Continue in Aftermath). Held until the panel takes it, so a panel mounting now sees it too.
+ */
+let pendingPick: Picked | null = null;
+const pickListeners = new Set<() => void>();
+
+/** Opens the From terminal panel with `session` of `projectId` previewed. */
+export const openOutsideSession = (projectId: string, session: OutsideSession): void => {
+  pendingPick = { projectId, session, fromSearch: true };
+  for (const l of pickListeners) l();
+  openFromTerminal();
+};
+
+const takePick = (): Picked | null => {
+  const next = pendingPick;
+  pendingPick = null;
+  return next;
+};
 
 /** The From terminal dock panel: the list on the left, the picked session's preview beside it. */
 export function FromTerminalPanel() {
@@ -67,7 +89,17 @@ export function FromTerminalPanel() {
     if (projectKey === "") return;
     for (const id of projectKey.split("\n")) reloadOutsideSessions(id);
   }, [projectKey]);
-  const [picked, setPicked] = useState<Picked | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(takePick);
+  useEffect(() => {
+    const listener = () => {
+      const next = takePick();
+      if (next !== null) setPicked(next);
+    };
+    pickListeners.add(listener);
+    return () => {
+      pickListeners.delete(listener);
+    };
+  }, []);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const accounts = useAccounts();
   const showAccount = (accounts?.filter((a) => a.kind === "claude").length ?? 0) > 1;
@@ -89,6 +121,7 @@ export function FromTerminalPanel() {
   const pickedList = picked === null ? undefined : lists.get(picked.projectId);
   const pickedGone =
     picked !== null &&
+    picked.fromSearch !== true &&
     (!projectIds.includes(picked.projectId) ||
       (pickedList?.error === null && pickedList.items !== null && !pickedList.items.some((s) => sessionKey(picked.projectId, s) === pickedKey)));
   useEffect(() => {

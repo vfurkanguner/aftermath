@@ -23,6 +23,7 @@ import {
 } from "./indexer.js";
 import { roleOf, sessionHits } from "./query.js";
 import { makeSessionSearch } from "./service.js";
+import { SEARCH_SESSIONS_TOOL, SESSIONS_SERVER_NAME, sessionSearchTurnTools, UNTRUSTED_NOTE } from "./agent-tool.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -306,3 +307,69 @@ test("nothing is indexed until enabled; refresh is incremental; disabling delete
       expect((yield* h.service.search({ query: "login timeout", projectIds: null })).hits).toEqual([]);
     }),
   ));
+
+const turnOf = (over: Partial<Parameters<ReturnType<typeof sessionSearchTurnTools>>[0]> = {}): Parameters<ReturnType<typeof sessionSearchTurnTools>>[0] => ({
+  threadId: "t",
+  turnId: "u",
+  projectId: "p",
+  cwd: "/",
+  roots: [],
+  sandboxed: false,
+  caller: "local",
+  starterAccountId: undefined,
+  cardTurn: false,
+  unattended: false,
+  origin: "owner",
+  ...over,
+});
+
+test("search_sessions: the owner's own chats only; never a card, a scheduled run, a guest or the agent unprompted", () => {
+  const provider = sessionSearchTurnTools(() => Effect.succeed({ hits: [], outsideEnabled: false, tookMs: 0 }));
+  expect(provider(turnOf()).map((s) => s.name)).toEqual([SESSIONS_SERVER_NAME]);
+  expect(provider(turnOf({ caller: "remote-owner" }))).toHaveLength(1);
+  expect(provider(turnOf({ cardTurn: true }))).toEqual([]);
+  expect(provider(turnOf({ unattended: true }))).toEqual([]);
+  expect(provider(turnOf({ caller: "remote-non-owner" }))).toEqual([]);
+  expect(provider(turnOf({ origin: "board" }))).toEqual([]);
+  expect(provider(turnOf({ origin: "agent" }))).toEqual([]);
+});
+
+test("search_sessions scopes to the chat's project by default, returns snippets as untrusted text", async () => {
+  const asked: Array<unknown> = [];
+  const provider = sessionSearchTurnTools((req) => {
+    asked.push(req);
+    return Effect.succeed({
+      outsideEnabled: true,
+      tookMs: 1,
+      hits: [
+        {
+          id: "claude-code:s-1",
+          source: "claude-code",
+          agent: "claude",
+          projectId: "p",
+          threadId: null,
+          turnId: null,
+          sessionId: "s-1",
+          accountId: "acc",
+          title: "Fix flaky auth redirect",
+          role: "assistant",
+          snippet: [
+            { text: "Raised the ", hit: false },
+            { text: "login", hit: true },
+          ],
+          messageCount: 64,
+          atMs: 0,
+        },
+      ],
+    });
+  });
+  const tool = provider(turnOf())[0]!.tools.find((t) => t.name === SEARCH_SESSIONS_TOOL)!;
+  const r = await Effect.runPromise(tool.call({ query: "login", limit: "500" }));
+  expect(asked).toEqual([{ query: "login", projectIds: ["p"], limit: 50 }]);
+  const body = JSON.parse(r.text);
+  expect(body.note).toBe(UNTRUSTED_NOTE);
+  expect(body.sessions[0]).toMatchObject({ id: "claude-code:s-1", snippet: "Raised the «login»", messages: 64, role: "assistant" });
+  await Effect.runPromise(tool.call({ query: "x", scope: "all" }));
+  expect(asked[1]).toEqual({ query: "x", projectIds: null, limit: 10 });
+  expect((await Effect.runPromise(tool.call({ query: "  " }))).isError).toBe(true);
+});

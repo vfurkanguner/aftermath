@@ -9,6 +9,7 @@ export const SETTINGS_TABS = [
   "device",
   "browser",
   "computer",
+  "sessionSearch",
   "mcp",
   "org",
   "accounts",

@@ -6,6 +6,7 @@ import {
 } from "@aftermath/contracts";
 import { Context, Duration, Effect, Exit, Fiber, Layer, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { ChatService } from "../chat/chat-service.js";
 import * as Projects from "../db/projects.js";
 import { OutsideSessionsService } from "../outside-sessions/service.js";
 import { currentProjectScope } from "../remote/caller.js";
@@ -21,6 +22,7 @@ import {
   outsideKey,
   writeOutsideSession,
 } from "./indexer.js";
+import { sessionSearchTurnTools } from "./agent-tool.js";
 import { sessionHits } from "./query.js";
 
 /*
@@ -191,6 +193,10 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
         Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),
         Effect.catchDefect(() => Effect.fail(new SearchFailed({ reason: "db" }))),
       );
+
+    // The owner's agents search it too (`search_sessions`, the owner's own chats only).
+    const chat = yield* Effect.serviceOption(ChatService);
+    if (chat._tag === "Some") chat.value.addTurnTools(sessionSearchTurnTools(search));
 
     return {
       search,
