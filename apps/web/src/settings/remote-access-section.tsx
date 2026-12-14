@@ -64,7 +64,8 @@ const COUNTDOWN_TICK_MS = 1000;
  * Done), the time left, Review for a pending request and Stop. A phone window's QR code lives in
  * the Add a device dialog ("Show the code" brings it back).
  */
-function PairingWindowRow({ host, onPairPhone }: { readonly host: RemoteHostState; readonly onPairPhone: () => void }) {
+/** `onShowCode`: an open phone window's code, so the dialog starts at its scan step. */
+function PairingWindowRow({ host, onPairPhone, onShowCode }: { readonly host: RemoteHostState; readonly onPairPhone: () => void; readonly onShowCode: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   // The account hint only when this build signs in with an Aftermath account (spec 2026-12-11).
   const [accountSignIn, setAccountSignIn] = useState(false);
@@ -114,7 +115,7 @@ function PairingWindowRow({ host, onPairPhone }: { readonly host: RemoteHostStat
                 </Button>
               ) : null}
               {phoneUrl !== undefined && host.pairing.pending === null ? (
-                <Button data-testid="remote-pair-show-code" variant="secondary" size="sm" onClick={onPairPhone}>
+                <Button data-testid="remote-pair-show-code" variant="secondary" size="sm" onClick={onShowCode}>
                   {ADD_DEVICE_COPY.phone.qrTitleOnly}
                 </Button>
               ) : null}
@@ -331,7 +332,7 @@ export function RemoteAccessSection() {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   /** UI 14: the Add a device dialog, open on a path (null: closed). */
-  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null } | null>(null);
+  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null; readonly atScan?: boolean } | null>(null);
   useEffect(
     () =>
       onConnected((client) =>
@@ -428,7 +429,7 @@ export function RemoteAccessSection() {
       </Section>
       {on && host !== null ? (
         <Section title="Pairing">
-          <PairingWindowRow host={host} onPairPhone={() => setAdding({ initial: "phone" })} />
+          <PairingWindowRow host={host} onPairPhone={() => setAdding({ initial: "phone" })} onShowCode={() => setAdding({ initial: "phone", atScan: true })} />
         </Section>
       ) : null}
       <RemoteAccounts />
@@ -438,7 +439,7 @@ export function RemoteAccessSection() {
           <AdvancedRows host={host} />
         </Section>
       ) : null}
-      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
+      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} phoneAtScan={adding?.atScan === true} onClose={() => setAdding(null)} />
       {host?.hostId != null ? (
         <Section title="Danger zone">
           <ResetIdentityRow />
