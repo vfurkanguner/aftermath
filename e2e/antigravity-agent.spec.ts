@@ -12,7 +12,11 @@
 //   section, the Install button (Google's installer) or Sign in with a code while signed out;
 // - a Gemini key or Vertex AI project is not stored, or the key comes back from the server
 //   (`GetAntigravitySignIn` must say only that one is set); choosing Google again does not clear it;
-// - a sign-in is accepted on another agent's account.
+// - a sign-in is accepted on another agent's account;
+// - the composer's agent pill does not list Antigravity, or picking it does not start the chat on
+//   Antigravity;
+// - an Antigravity tool call skips the approval gate: an ask-mode chat runs its command unasked,
+//   or a denied command still runs.
 import { expect, test } from "@playwright/test";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -70,6 +74,92 @@ test("antigravity-chat-runs-on-antigravity", async () => {
   expect(storedEvents(e.dataDir, thread.id).find((ev) => ev.type === "turn-started")?.body.agent).toBe("antigravity");
   await screenshot(e.page, "antigravity-chat-runs-on-antigravity", "chat");
   evidence("antigravity-chat-runs-on-antigravity", { threadId: thread.id, account: thread.accountId, agent: "antigravity" });
+});
+
+test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
+  test.setTimeout(TURN_MS * 3);
+  const t = "antigravity-picked-in-the-composer-runs-a-chat";
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+  // The draft the new project opened: its agent pill lists Antigravity beside Claude and Codex.
+  const draft = e.page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
+  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await draft.getByTestId("composer-controls").getByTestId("agent-picker").click();
+  const option = e.page.locator('[data-testid="agent-option"][data-agent="antigravity"]');
+  await expect(option).toHaveText("Antigravity", { timeout: UI_MS });
+  await expect(e.page.locator('[data-testid="agent-option"]')).toHaveCount(3);
+  await option.hover();
+  const models = e.page.locator('[data-testid="model-menu"][aria-label="Antigravity models"]');
+  await expect(models).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, t, "picker");
+  await models.getByRole("menuitemradio", { name: "Default", exact: true }).click();
+  await expect(draft.getByTestId("agent-picker")).toHaveAttribute("title", /^Antigravity · /, { timeout: UI_MS });
+
+  // Sent: the chat runs on Antigravity, on its seeded account, and its pill is fixed on it.
+  await draft.getByTestId("composer-input").fill("echo picked antigravity");
+  await draft.getByTestId("composer-send").click();
+  const panel = e.page.locator('[data-testid="chat-panel"][data-thread-id]');
+  await expect(panel).toHaveCount(1, { timeout: UI_MS });
+  await expect(panel.getByTestId("message-assistant").last()).toHaveText("You said: echo picked antigravity", { timeout: TURN_MS });
+  const pill = panel.getByTestId("composer-controls").getByTestId("agent-picker");
+  await expect(pill).toHaveAttribute("data-fixed", "true");
+  await expect(pill).toHaveAttribute("title", /Antigravity/);
+  const threadId = (await panel.getAttribute("data-thread-id"))!;
+  expect(storedEvents(e.dataDir, threadId).find((ev) => ev.type === "turn-started")?.body.agent).toBe("antigravity");
+  await screenshot(e.page, t, "chat");
+  evidence(t, { threadId, agent: "antigravity", picked: "composer" });
+});
+
+test("antigravity-tool-calls-go-through-the-approval-gate", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const t = "antigravity-tool-calls-go-through-the-approval-gate";
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+  // An ask-mode Antigravity chat: its command (the `card-ask` fixture runs `ls`) waits for the owner.
+  const thread = await rpcValue<{ id: string; accountId: string }>(e.page, "CreateThread", {
+    projectId: e.projectId,
+    agent: "antigravity",
+    model: "default",
+    permissionMode: "ask",
+    title: "antigravity ask chat",
+  });
+  expect(thread.accountId).toBe(ACCOUNT);
+  await e.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).first().click();
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`);
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  const results = () => storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "tool-result");
+
+  // Denied in the approval card: the command does not run, the agent reads the refusal.
+  const denied = await sendRpc(e.page, thread.id, "card-ask now");
+  const card = panel.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: TURN_MS });
+  await expect(card.getByTestId("approval-title")).toHaveAttribute("data-tool", "Bash");
+  await screenshot(e.page, t, "asked");
+  await card.getByTestId("approval-deny").click();
+  await waitTurnEnd(e.dataDir, thread.id, denied, TURN_MS);
+  await expect(card).toHaveCount(0, { timeout: UI_MS });
+  expect(results().map((r) => r.body.isError)).toEqual([true]);
+  expect(String(results()[0]!.body.output)).not.toContain("card.txt");
+
+  // Approved: it runs, and its output reaches the agent.
+  const approved = await sendRpc(e.page, thread.id, "card-ask again");
+  await expect(card).toBeVisible({ timeout: TURN_MS });
+  await card.getByTestId("approval-approve").click();
+  const end = await waitTurnEnd(e.dataDir, thread.id, approved, TURN_MS);
+  expect(end.type).toBe("turn-completed");
+  expect(results().map((r) => [r.body.isError, r.body.output])).toEqual([
+    [true, results()[0]!.body.output],
+    [false, "card.txt"],
+  ]);
+  // Both asks were the gate's, recorded on the thread, on Antigravity's turns.
+  const asks = storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "approval-request");
+  expect(asks.map((a) => a.body.toolName)).toEqual(["Bash", "Bash"]);
+  expect(storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "turn-started").map((ev) => ev.body.agent)).toEqual([
+    "antigravity",
+    "antigravity",
+  ]);
+  await screenshot(e.page, t, "approved");
+  evidence(t, { threadId: thread.id, asks: 2, denied: 1, approved: 1 });
 });
 
 test("antigravity-account-signs-in-three-ways", async () => {
