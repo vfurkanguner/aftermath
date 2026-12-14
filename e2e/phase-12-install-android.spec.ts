@@ -43,6 +43,7 @@ const TEST_MS = 1_200_000;
 const TURN_MS = 240_000;
 const AVD = avdName();
 
+// One test, in the device lane (one device test at a time): serial changes nothing here.
 test.describe.configure({ mode: "serial" });
 
 let sims: SimSet | null = null;

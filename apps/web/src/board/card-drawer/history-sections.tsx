@@ -4,6 +4,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { HUE_TEXT } from "@/components/ui/hue";
 import { STEP_TONE_HUE, STEP_TONE_LABEL, StepDot, type StepTone } from "@/components/ui/step-mark";
+import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { type ActivityActor, type ActivityEntry, type TimelineItem, burstLabel, newestFirst, timelineItems } from "./activity-kind";
 import { DrawerSection } from "./drawer-section";
@@ -214,17 +215,17 @@ export function ProgressSection({ progress }: ProgressSectionProps) {
 /**
  * A run's kind (UI v2 `CardDrawer` Activity): its words, its icon and the icon's colour, the same
  * for every run of the kind: the agent's own runs in the signal, reviews violet, fixes amber,
- * tests teal. `agent`: the card's agent ran it (a review or a test run names no agent).
+ * tests teal.
  */
-const RUN_KIND: Readonly<Record<CardRunKind, { readonly label: string; readonly icon: IconName; readonly color: string; readonly agent: boolean }>> = {
-  first: { label: "First run", icon: "play", color: "text-status-running", agent: true },
-  continue: { label: "Continue", icon: "play", color: "text-status-running", agent: true },
-  resume: { label: "Resume", icon: "play", color: "text-status-running", agent: true },
-  reply: { label: "Reply", icon: "chat", color: HUE_TEXT.blue, agent: true },
-  test: { label: "Tests", icon: "test", color: HUE_TEXT.teal, agent: false },
-  setup: { label: "E2E set-up", icon: "settings", color: "text-text-muted", agent: true },
-  review: { label: "Review", icon: "review", color: HUE_TEXT.violet, agent: false },
-  fix: { label: "Fix", icon: "edit", color: HUE_TEXT.amber, agent: true },
+const RUN_KIND: Readonly<Record<CardRunKind, { readonly label: string; readonly icon: IconName; readonly color: string }>> = {
+  first: { label: "First run", icon: "play", color: "text-status-running" },
+  continue: { label: "Continue", icon: "play", color: "text-status-running" },
+  resume: { label: "Resume", icon: "play", color: "text-status-running" },
+  reply: { label: "Reply", icon: "chat", color: HUE_TEXT.blue },
+  test: { label: "Tests", icon: "test", color: HUE_TEXT.teal },
+  setup: { label: "E2E set-up", icon: "settings", color: "text-text-muted" },
+  review: { label: "Review", icon: "review", color: HUE_TEXT.violet },
+  fix: { label: "Fix", icon: "edit", color: HUE_TEXT.amber },
 };
 
 /** A run that did not simply end says how it went; a completed one needs no word. */
@@ -249,18 +250,17 @@ export const runDuration = (run: Pick<CardRunSummary, "state" | "startedAt" | "e
 
 export interface RunsSectionProps {
   readonly runs: readonly CardRunSummary[];
-  /** The card's agent ("Claude"), named on the runs it made; null: none known. */
-  readonly agentName?: string | null;
 }
 
 /**
  * The card's runs (UI v2 `CardDrawer` Activity), in the order they ran: one row each with the
- * kind's icon in its colour, what it was, and who ran it and for how long. A run that failed,
- * stopped or is still going says so.
+ * kind's icon in its colour, what it was, how long it took and when. A run that failed, stopped or
+ * is still going says so. No agent is named: a run does not record which agent made it, and the
+ * card's agent may have changed since.
  */
-export function RunsSection({ runs, agentName = null }: RunsSectionProps) {
-  // Relative times as of the latest read: every snapshot change re-reads the card.
-  const now = useMemo(() => Date.now(), [runs]);
+export function RunsSection({ runs }: RunsSectionProps) {
+  // Ticks: a running run's duration and every "5 min ago" stay true while the drawer sits open.
+  const now = useNow();
   if (runs.length === 0) return null;
   // The server lists the newest first (at most `CARD_RUNS_SHOWN`); the list reads in run order.
   const shown = runs.slice(0, CARD_RUNS_SHOWN).reverse();
@@ -268,10 +268,10 @@ export function RunsSection({ runs, agentName = null }: RunsSectionProps) {
     <DrawerSection title="Runs" data-testid="drawer-runs">
       <ol className="flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
         {shown.map((run) => {
-          const kind = RUN_KIND[run.kind] ?? { label: run.kind, icon: "runs", color: "text-text-muted", agent: false };
+          const kind = RUN_KIND[run.kind] ?? { label: run.kind, icon: "runs", color: "text-text-muted" };
           const tone = RUN_STATE_TONE[run.state] ?? null;
           const at = run.endedAt ?? run.startedAt ?? run.requestedAt;
-          const meta = [kind.agent ? agentName : null, runDuration(run, now)].filter((s): s is string => s !== null && s !== "").join(" · ");
+          const duration = runDuration(run, now);
           return (
             <li
               key={run.id}
@@ -288,14 +288,12 @@ export function RunsSection({ runs, agentName = null }: RunsSectionProps) {
               />
               <span className="min-w-0 flex-1 truncate">{kind.label}</span>
               {tone !== null ? <StatusBadge tone={tone}>{RUN_STATE_LABEL[run.state] ?? run.state}</StatusBadge> : null}
-              <time
-                data-testid="drawer-run-meta"
-                dateTime={at}
-                title={fullTime(at)}
-                className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums"
-              >
-                {meta !== "" ? meta : relativeTime(at, now)}
-              </time>
+              <span data-testid="drawer-run-meta" className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">
+                {duration !== "" ? <span data-testid="drawer-run-duration">{`${duration} · `}</span> : null}
+                <time dateTime={at} title={fullTime(at)}>
+                  {relativeTime(at, now)}
+                </time>
+              </span>
             </li>
           );
         })}

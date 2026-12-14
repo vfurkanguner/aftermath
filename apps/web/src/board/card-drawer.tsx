@@ -133,6 +133,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const [merging, setMerging] = useState(false);
 
   const rounds = { used: detail?.autoRounds ?? 0, max: maxRounds };
+  // Segments only when there are some (rounds off: max 0 draws the plain bar, kept narrow).
+  const segmentedRounds = rounds.max > 0 && rounds.max <= ROUND_SEGMENTS_MAX;
   const running = live?.badge === "running" || live?.badge === "reviewing";
   const now = useNow(running);
   const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now, detail?.testReport ?? null) : null;
@@ -298,11 +300,11 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                     <Meter
                       value={Math.min(rounds.used, rounds.max)}
                       max={Math.max(rounds.max, 1)}
-                      segments={rounds.max <= ROUND_SEGMENTS_MAX ? rounds.max : undefined}
+                      segments={segmentedRounds ? rounds.max : undefined}
                       tone={rounds.max > 0 && rounds.used >= rounds.max ? "warning" : "info"}
                       aria-label="Automatic rounds used"
                       valueText={`${rounds.used} of ${rounds.max}`}
-                      className={rounds.max <= ROUND_SEGMENTS_MAX ? undefined : "max-w-32 flex-1"}
+                      className={segmentedRounds ? undefined : "max-w-32 flex-1"}
                     />
                     <span data-testid="drawer-meta-rounds" className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">{`${rounds.used}/${rounds.max}`}</span>
                   </DetailRow>
@@ -364,7 +366,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
           </TabsContent>
 
           <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
-            {detail !== null ? <RunsSection runs={detail.runs} agentName={agents.find((a) => a.id === live?.agent)?.label ?? null} /> : null}
+            {detail !== null ? <RunsSection runs={detail.runs} /> : null}
             {detail !== null ? <ActivitySection activity={activity} /> : null}
             {detail !== null && detail.runs.length === 0 && activity.length === 0 ? (
               <EmptyState icon="history" title={COPY.noActivity} description={COPY.noActivityHint} />
