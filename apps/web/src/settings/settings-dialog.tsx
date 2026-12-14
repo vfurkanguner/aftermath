@@ -211,7 +211,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
           <DialogClose
             data-testid="settings-close"
             aria-label="Close settings"
-            className="inline-flex size-7 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="inline-flex size-8 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <Icon name="close" size="md" />
           </DialogClose>

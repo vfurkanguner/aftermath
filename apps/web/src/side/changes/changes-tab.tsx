@@ -368,7 +368,7 @@ function ChangesBody({
         </ToolbarGroup>
       </Toolbar>
       {ok !== null ? (
-        <div data-testid="changes-summary" className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-ui-sm text-text-muted">
+        <div data-testid="changes-summary" className="flex h-7 shrink-0 items-center gap-2 border-b border-border px-4 text-ui-sm text-text-muted">
           <Icon name="diff" size="sm" className="text-hue-blue" />
           <span className="min-w-0 truncate" data-testid="changes-base-text" data-kind={baseKnown ?? undefined}>
             {`${ok.totals.files} ${ok.totals.files === 1 ? "file" : "files"} ${baseText(ok.base)}`}
@@ -412,7 +412,7 @@ function ChangesBody({
         <EmptyState data-testid="changes-empty" className="h-full" illustration="noChanges" title="No changes" description={emptyText(base, worktree)} />
       ) : (
         <>
-          <ul data-testid="changes-files" aria-label="Changed files" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-border p-1">
+          <ul data-testid="changes-files" aria-label="Changed files" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-border px-1.5 pt-0 pb-2">
             {dirs.flatMap((d) =>
               d.dir === ""
                 ? d.items.map((f) => <FileRow key={f.path} file={f} nested={false} selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />)
@@ -430,7 +430,7 @@ function ChangesBody({
           </ul>
           {selected !== null ? (
             <section data-testid="changes-file" data-path={selected.path} aria-label={`Diff of ${selected.path}`} className="flex min-h-0 flex-1 flex-col">
-              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+              <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4">
                 <FileIcon path={selected.path} size="sm" />
                 <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-text" title={selected.path}>
                   {selected.path}

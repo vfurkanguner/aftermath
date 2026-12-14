@@ -113,7 +113,7 @@ export function DescriptionSection({
         empty ? (
           <div
             data-testid="drawer-description-rendered"
-            className="flex items-center gap-1.5 rounded-xl border border-dashed border-border px-4 py-3.5 text-ui-base text-text-muted"
+            className="flex items-center gap-1.5 rounded-card border border-dashed border-border px-4 py-3.5 text-ui-base text-text-muted"
           >
             <span>{COPY.empty}</span>
             <button
@@ -125,7 +125,7 @@ export function DescriptionSection({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-1 rounded-xl border border-border bg-surface px-4 py-3.5">
+          <div className="flex flex-col gap-1 rounded-card border border-border bg-surface px-4 py-3.5">
             <div
               ref={renderedRef}
               data-testid="drawer-description-rendered"

@@ -92,7 +92,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   onClick={() => activateTab(chatKey, tab.id)}
                   className={cn(
                     // The right padding is the close button's room: its 24 px hit target (WCAG 2.5.8).
-                    "flex h-6 items-center gap-1 rounded-md pr-6 pl-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-border",
+                    "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base outline-none focus-visible:ring-1 focus-visible:ring-border",
                     selected ? "bg-bg text-text" : "text-text-muted hover:text-text",
                   )}
                 >

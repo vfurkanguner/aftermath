@@ -50,6 +50,7 @@ function Segmented<T extends string>({
 }) {
   return (
     <SegmentedControl
+      size="sm"
       data-testid={testId}
       data-value={value}
       aria-label={label}
