@@ -1177,6 +1177,8 @@ test("pin-thread", async () => {
   expect(await sidebarOrder(page)).toEqual([newer, older]);
 
   await threadMenu(page, older, "pin");
+  // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
+  await page.mouse.move(2, 2);
   await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([older, newer]);
   await expect(rowOf(page, older)).toHaveAttribute("data-pinned", "true");
   await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(1);
@@ -1201,6 +1203,7 @@ test("pin-thread", async () => {
   await rowOf(page, older).click({ button: "right" });
   await expect(page.getByTestId("thread-menu-pin")).toHaveText("Unpin");
   await page.getByTestId("thread-menu-pin").click();
+  await page.mouse.move(2, 2);
   await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([newer, older]);
   await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(0);
   await screenshot(page, "pin-thread", "unpinned");
