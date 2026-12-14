@@ -766,6 +766,20 @@ const cardFieldsMigration = Effect.gen(function* () {
   yield* sql`UPDATE cards SET priority = CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
 });
 
+/**
+ * 0071 (ticket import, 2026-12-14): `cards.source` (`jira`/`linear`; NULL: an Aftermath card),
+ * `cards.source_key` (the ticket's key, "ATT-123") and `cards.source_url` (its link), with one card
+ * per (project, source, key). Idempotent. Undone by e2e/helpers/later-migrations.ts.
+ */
+const cardSourceMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "source")) yield* sql`ALTER TABLE cards ADD COLUMN source TEXT`;
+  if (!columns.some((c) => c.name === "source_key")) yield* sql`ALTER TABLE cards ADD COLUMN source_key TEXT`;
+  if (!columns.some((c) => c.name === "source_url")) yield* sql`ALTER TABLE cards ADD COLUMN source_url TEXT`;
+  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS cards_source_key ON cards (project_id, source, source_key) WHERE source_key IS NOT NULL`;
+});
+
 const cardProgressMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
@@ -1357,4 +1371,5 @@ export const migrations = {
   "0068_card_comments": cardCommentsMigration,
   "0069_main_test_results": mainTestResultsMigration,
   "0070_test_quarantine": testQuarantineMigration,
+  "0071_card_source": cardSourceMigration,
 };

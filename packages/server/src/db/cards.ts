@@ -17,6 +17,7 @@ import {
   PermissionMode,
   RiskLevel,
   SandboxSkips,
+  TrackerSource,
 } from "@aftermath/contracts";
 
 /** The card's stored `attention` flag (`CARD_ATTENTIONS`): set by boot recovery, a failed run and a test run. */
@@ -109,6 +110,13 @@ export const CardRow = Schema.Struct({
   priority: CardPriority,
   cardType: Schema.NullOr(CardType),
   bugProof: Schema.NullOr(Schema.String),
+  /**
+   * Ticket import (0071): where the card came from (null: Aftermath), the ticket's key and its
+   * link. One card per (project, source, key).
+   */
+  source: Schema.NullOr(TrackerSource),
+  sourceKey: Schema.NullOr(Schema.String),
+  sourceUrl: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -146,7 +154,8 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
   parent_id AS parentId, risk, risk_raised AS riskRaised,
   COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
-  card_type AS cardType, bug_proof AS bugProof, created_at AS createdAt, updated_at AS updatedAt`;
+  card_type AS cardType, bug_proof AS bugProof,
+  source, source_key AS sourceKey, source_url AS sourceUrl, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -168,6 +177,12 @@ const byId = SqlSchema.findOneOption({
   Request: Schema.String,
   Result: CardRow,
   execute: (id) => query(`SELECT ${COLUMNS} FROM cards WHERE id = ?`, [id]),
+});
+const byTicketQuery = SqlSchema.findOneOption({
+  Request: Schema.Struct({ projectId: Schema.String, source: Schema.String, key: Schema.String }),
+  Result: CardRow,
+  execute: (r) =>
+    query(`SELECT ${COLUMNS} FROM cards WHERE project_id = ? AND source = ? AND source_key = ? LIMIT 1`, [r.projectId, r.source, r.key]),
 });
 const byThreadId = SqlSchema.findOneOption({
   Request: Schema.String,
@@ -276,6 +291,8 @@ export const insert = (c: {
   /** Card fields: absent → Low for a follow-up card, else Medium (`defaultPriority` decides the rest). */
   readonly priority?: CardPriority;
   readonly cardType?: CardType | null;
+  /** Ticket import: the tracker, key and link of an imported ticket. */
+  readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null };
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -284,11 +301,12 @@ export const insert = (c: {
     const task = c.createdByTask;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        parent_id, priority, card_type, created_at, updated_at)
+        parent_id, priority, card_type, source, source_key, source_url, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
-        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null}, ${now}, ${now})`;
+        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
+        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -583,6 +601,21 @@ export const setPriority = (id: string, priority: CardPriority) =>
 /** Card fields: the card's type (null: not set). */
 export const setCardType = (id: string, type: CardType | null) =>
   write((sql, now) => sql`UPDATE cards SET card_type = ${type}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Ticket import: the project's card for this ticket (any column, archived included), if any. */
+export const byTicket = (projectId: string, source: TrackerSource, key: string) =>
+  byTicketQuery({ projectId, source, key }).pipe(Effect.map(Option.getOrNull), Effect.orDie);
+
+/** Ticket import: sets (or, with null, clears) the card's ticket. */
+export const setTicket = (
+  id: string,
+  ticket: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | null,
+) =>
+  write(
+    (sql, now) =>
+      sql`UPDATE cards SET source = ${ticket?.source ?? null}, source_key = ${ticket?.key ?? null},
+        source_url = ${ticket?.url ?? null}, updated_at = ${now} WHERE id = ${id}`,
+  );
 
 /** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
 export const setBugProof = (id: string, json: string | null) =>
