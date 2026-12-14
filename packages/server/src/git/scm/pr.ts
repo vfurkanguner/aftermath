@@ -108,7 +108,8 @@ export const prList = (
     const r = yield* runGh(repo.dir, ["pr", "list", "--author", "@me", "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS]);
     if (!r.ok) return { hint: unavailable(r).hint };
     return yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
-      Effect.map((items) => ({ items })),
+      // `gh pr list --state closed` answers CLOSED and MERGED alike; merged ones have their own tab.
+      Effect.map((items) => ({ items: state === "closed" ? items.filter((i) => i.prState === "CLOSED") : items })),
       Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
     );
   });

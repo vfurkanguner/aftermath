@@ -473,7 +473,7 @@ function FooterIcon({
 /**
  * Pull requests (UI v2: every project's, in their own panel) and Docs, at the account row's right
  * end. Pull requests is the host owner's (its RPC is owner-only, like Scheduled). Docs opens the
- * Docs panel: every project's pages (docs/docs-panel.tsx).
+ * Docs panel: every project's pages (docs/docs-panel.tsx); its Editor* RPCs are owner-only too.
  */
 export function FooterIcons({ owner }: { readonly owner: boolean }) {
   return (
@@ -485,7 +485,13 @@ export function FooterIcons({ owner }: { readonly owner: boolean }) {
         disabled={!owner}
         onClick={openPullRequests}
       />
-      <FooterIcon testId="sidebar-docs" label="Docs" icon="docs" onClick={openDocs} />
+      <FooterIcon
+        testId="sidebar-docs"
+        label={owner ? "Docs" : "Docs (the host's owner only)"}
+        icon="docs"
+        disabled={!owner}
+        onClick={openDocs}
+      />
     </>
   );
 }
