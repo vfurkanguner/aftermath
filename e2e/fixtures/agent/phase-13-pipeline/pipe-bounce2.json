@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the test turn's change 2\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}
