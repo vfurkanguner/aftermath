@@ -15,6 +15,7 @@ import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import { rankAt } from "./ranks.js";
 import { HARNESS_CARD_FIELDS } from "./card-fields.js";
+import { type BisectResult, culpritCardLine, culpritLine } from "../scheduled/main-batch.js";
 
 /*
  * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
@@ -53,6 +54,12 @@ export interface MainRedInput {
   readonly permissionMode: PermissionMode;
   readonly accountId: string;
   readonly createdByTask: { readonly label: string; readonly runId: string };
+  /**
+   * 2026-12-13 (main batch): the bisection's answer. `found`: the merge that broke main (its card,
+   * if a board card merged it, is named and linked); `unknown`: why it could not tell. Absent: not
+   * bisected (the merges since the last green run stay the likely culprits).
+   */
+  readonly bisect?: BisectResult;
 }
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
@@ -81,12 +88,18 @@ export const mainRedNote = (count: number, sha: string): string =>
 const firstLine = (message: string): string => clip((message.split("\n").find((l) => l.trim() !== "") ?? "").trim(), MESSAGE_MAX);
 
 /** The card's description: what to do, where it ran, the failures, the report, the merges since the last green run. */
-export const mainRedDescription = (p: Pick<MainRedInput, "sha" | "branch" | "lastGreen" | "merges" | "failures" | "failuresOmitted" | "reportPath" | "at">): string => {
+export const mainRedDescription = (
+  p: Pick<MainRedInput, "sha" | "branch" | "lastGreen" | "merges" | "failures" | "failuresOmitted" | "reportPath" | "at" | "bisect">,
+  culpritCard: { readonly id: string; readonly title: string } | null = null,
+): string => {
   const count = p.failures.length + p.failuresOmitted;
   const head = [
     `The nightly run of the whole e2e suite failed on ${p.branch} at ${p.sha} (${p.at.slice(0, 16).replace("T", " ")} UTC): ${count} failing ${count === 1 ? "test" : "tests"}.`,
     "Card runs and merge checks run only the tests a change affects, so these failures are on main itself. Fix main so the whole suite passes again. Never skip a test, add retries, or raise a timeout to hide a failure.",
     p.reportPath === null ? "Report: the suite wrote no HTML report." : `Report: file://${encodeURI(p.reportPath)}`,
+    ...(p.bisect === undefined
+      ? []
+      : [p.bisect.kind === "found" ? culpritLine(p.bisect.merge, culpritCard) : `Bisection: the merge that broke main is not known (${p.bisect.reason}).`]),
   ].join("\n\n");
   const failures = [
     "",
@@ -156,7 +169,14 @@ export const mainRedWrite = (p: MainRedInput) =>
  */
 const recordNightlyRed = (p: MainRedInput, out: { readonly id: string; readonly opened: boolean } | null) =>
   Effect.gen(function* () {
-    const culprits = p.lastGreen === null ? [] : culpritsOf(p.merges.map((m) => m.sha), yield* Outcomes.mergedCards(p.projectId));
+    const merged = yield* Outcomes.mergedCards(p.projectId);
+    // A bisected batch names its one culprit; else every merge since main was last green.
+    const culprits =
+      p.bisect?.kind === "found"
+        ? culpritsOf([p.bisect.merge.sha], merged)
+        : p.lastGreen === null
+          ? []
+          : culpritsOf(p.merges.map((m) => m.sha), merged);
     const card = out === null ? null : Option.getOrNull(yield* Cards.get(out.id));
     yield* Outcomes.recordMainRed({
       projectId: p.projectId,
@@ -170,19 +190,102 @@ const recordNightlyRed = (p: MainRedInput, out: { readonly id: string; readonly 
     });
   });
 
-const mainRedCardWrite = (p: MainRedInput) =>
+/**
+ * Harness 2026-12-14 (card "main's test baseline is empty"): the same test failed the same way on
+ * two or more cards within a few hours, and main's check says it fails on main too. Instead of
+ * failing each card (they pass: red on main is not theirs), the project's one "main is red" card is
+ * opened or updated, naming the test and the cards it was seen on.
+ */
+export interface MainRedFromCardsInput {
+  readonly projectId: string;
+  /** Main's commit the test was seen failing at (the baseline's). */
+  readonly sha: string;
+  readonly failures: ReadonlyArray<TestFailure>;
+  /** The cards whose test runs hit it (this one included), at most a few named. */
+  readonly cards: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly at: string;
+  readonly agent: AgentId;
+  readonly model: string;
+  readonly permissionMode: PermissionMode;
+  readonly accountId: string;
+  readonly createdByTask: { readonly label: string; readonly runId: string };
+}
+
+/** How many hours back the same failure on another card counts (step 3 of the card). */
+export const SAME_FAILURE_WINDOW_HOURS = 3;
+
+/** The activity line of a red main seen on cards (exact copy). */
+export const mainRedCardsLine = (count: number, sha: string, cards: number): string =>
+  `Main is red at ${short(sha)}: ${count} ${count === 1 ? "test fails" : "tests fail"} on main and on ${cards} cards' test runs`;
+/** The card's Needs you note (exact copy). */
+export const mainRedCardsNote = (count: number, sha: string, cards: number): string =>
+  `${count} ${count === 1 ? "test fails" : "tests fail"} on main at ${short(sha)} and on ${cards} cards' test runs.`;
+
+export const mainRedCardsDescription = (p: Pick<MainRedFromCardsInput, "sha" | "failures" | "cards" | "at">): string => {
+  const head = [
+    `The same ${p.failures.length === 1 ? "test" : "tests"} failed the same way on ${p.cards.length} cards' test runs (${p.at.slice(0, 16).replace("T", " ")} UTC), and re-run at main's head (${p.sha}) ${p.failures.length === 1 ? "it fails" : "they fail"} there too: main is red, not the cards. Their rounds were not spent.`,
+    "Fix main so these tests pass again. Never skip a test, add retries, or raise a timeout to hide a failure.",
+  ].join("\n\n");
+  const failures = ["", "## Failing tests", ...p.failures.map((f) => `- ${f.name} · ${firstLine(f.message)}`)].join("\n");
+  const cards = ["", "## Seen on", ...p.cards.slice(0, 10).map((c) => `- ${clip(c.title, 200)} (${c.id.slice(0, 8)})`)].join("\n");
+  let out = head;
+  for (const part of [failures, cards]) {
+    if (Buffer.byteLength(`${out}\n${part}`, "utf8") > CARD_DESCRIPTION_MAX_BYTES) continue;
+    out = `${out}\n${part}`;
+  }
+  return out;
+};
+
+/** The "seen on cards" write (in a transaction, under the project lock): as `mainRedWrite`, its own copy. */
+export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
+  mainRedCardWrite(
+    {
+      projectId: p.projectId,
+      sha: p.sha,
+      failures: p.failures,
+      failuresOmitted: 0,
+      agent: p.agent,
+      model: p.model,
+      permissionMode: p.permissionMode,
+      accountId: p.accountId,
+      createdByTask: p.createdByTask,
+    },
+    {
+      description: mainRedCardsDescription(p),
+      note: mainRedCardsNote(p.failures.length, p.sha, p.cards.length),
+      line: mainRedCardsLine(p.failures.length, p.sha, p.cards.length),
+    },
+  );
+
+type MainRedCardFields = Pick<
+  MainRedInput,
+  "projectId" | "sha" | "failures" | "failuresOmitted" | "agent" | "model" | "permissionMode" | "accountId" | "createdByTask"
+>;
+
+const mainRedCardWrite = (
+  p: MainRedCardFields & Partial<MainRedInput>,
+  copy?: { readonly description: string; readonly note: string; readonly line: string },
+) =>
   Effect.gen(function* () {
     const count = p.failures.length + p.failuresOmitted;
     const title = mainRedTitle(p.failures);
-    const description = mainRedDescription(p);
+    const found = p.bisect?.kind === "found" ? p.bisect.merge.sha : null;
+    const culpritCard = found === null ? null : (culpritsOf([found], yield* Outcomes.mergedCards(p.projectId))[0] ?? null);
+    const description =
+      copy?.description ??
+      mainRedDescription(p as MainRedInput, culpritCard === null ? null : { id: culpritCard.cardId, title: culpritCard.title });
+    const note = copy?.note ?? mainRedNote(count, p.sha);
+    const line = copy?.line ?? mainRedLine(count, p.sha);
+    // The culprit's card hears of it (a line in its activity): the link back from the merge.
+    if (found !== null && culpritCard !== null) yield* CardActivity.add(culpritCard.cardId, culpritCardLine(found));
     const open = yield* openMainRedCards(p.projectId);
     const existing = open.find(waiting) ?? open[0];
     if (existing !== undefined) {
       if (waiting(existing)) {
         yield* Cards.update(existing.id, { title, description });
-        yield* Cards.setAttention(existing.id, "tests-failed", mainRedNote(count, p.sha));
+        yield* Cards.setAttention(existing.id, "tests-failed", note);
       }
-      yield* CardActivity.add(existing.id, mainRedLine(count, p.sha));
+      yield* CardActivity.add(existing.id, line);
       return { id: existing.id, opened: false };
     }
     if ((yield* Cards.countByProject(p.projectId)) >= BOARD_CARDS_MAX) return null;
@@ -204,8 +307,8 @@ const mainRedCardWrite = (p: MainRedInput) =>
       ...HARNESS_CARD_FIELDS,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
-    yield* Cards.setAttention(opened.value.id, "tests-failed", mainRedNote(count, p.sha));
+    yield* Cards.setAttention(opened.value.id, "tests-failed", note);
     yield* CardActivity.add(opened.value.id, MAIN_RED_OPENED_LINE);
-    yield* CardActivity.add(opened.value.id, mainRedLine(count, p.sha));
+    yield* CardActivity.add(opened.value.id, line);
     return { id: opened.value.id, opened: true };
   });

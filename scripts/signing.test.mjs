@@ -30,6 +30,12 @@ test("without the env: Developer ID, then the local certificate, then ad hoc", (
   assert.deepEqual(chooseIdentity({ env: {}, identities: [] }), { kind: "adhoc", source: "fallback" });
 });
 
+test("two valid identities with the chosen name are refused: the app and its helper must share one", () => {
+  const again = { ...LOCAL, hash: "C".repeat(40) };
+  assert.throws(() => chooseIdentity({ env: {}, identities: [LOCAL, again] }), /two valid code-signing identities are named/);
+  assert.throws(() => chooseIdentity({ env: { [SIGN_IDENTITY_ENV]: LOCAL.name }, identities: [LOCAL, again] }), /two valid/);
+});
+
 test("the env picks ad hoc, a name, a part of one or a hash; an unknown one fails", () => {
   for (const v of ["-", "adhoc", "AdHoc"]) assert.deepEqual(chooseIdentity({ env: { [SIGN_IDENTITY_ENV]: v }, identities: [DEV_ID] }), { kind: "adhoc", source: "env" });
   assert.equal(chooseIdentity({ env: { [SIGN_IDENTITY_ENV]: LOCAL.name }, identities: [DEV_ID, LOCAL] }).hash, LOCAL.hash);

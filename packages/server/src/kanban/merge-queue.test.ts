@@ -261,7 +261,14 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
   });
 
   test("affected e2e tests: the Test column's selector against the merge's base; a whole e2e suite runs as that", () => {
-    const selector = { label: "e2e tests: affected", dir: "", command: "node scripts/board-e2e.mjs --base abc123 --output .aftermath/merge-e2e" };
+    const selector = { label: "e2e tests: affected", dir: "", command: "node scripts/board-e2e.mjs --base abc123 --no-main-check --output .aftermath/merge-e2e" };
+    // Review 2026-12-14: the merge check never runs the adapter's main check (it cannot fit the
+    // check's limit; the merge queue asks main itself).
+    const adapterRuns = [...resolveChecks([AFFECTED_E2E_TESTS], paths, withSelector, BASE), ...resolveChecks(["pnpm e2e"], paths, withSelector, BASE)].filter(
+      (c) => c.command.includes("board-e2e.mjs"),
+    );
+    expect(adapterRuns).toHaveLength(2);
+    for (const c of adapterRuns) expect(c.command, c.label).toContain("--no-main-check");
     expect(resolveChecks([AFFECTED_E2E_TESTS], paths, withSelector, BASE)).toEqual([selector]);
     expect(resolveChecks(["npx vp run e2e:all"], paths, withSelector, BASE)).toEqual([
       { ...selector, label: "e2e tests: affected (affected only; configured: npx vp run e2e:all)" },

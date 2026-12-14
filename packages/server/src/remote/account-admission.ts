@@ -105,6 +105,11 @@ export interface ServerClaim {
   readonly owner: Effect.Effect<{ readonly sub: string; readonly name: string; readonly email: string } | undefined>;
   /** Redeems a one-time code for `account`; false when the code is wrong, used or expired. */
   readonly redeem: (code: string, account: { readonly sub: string; readonly name: string; readonly email: string }) => Effect.Effect<boolean>;
+  /**
+   * Undoes the claim `sub` just redeemed when its admission did not go through: the server is
+   * nobody's again and the printed code works again (until it expires).
+   */
+  readonly release: (sub: string) => Effect.Effect<void>;
 }
 
 /** What the reply tells a Mac about this host (Cloud 2), so it can keep an ordinary pairing row. */
@@ -229,14 +234,22 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       const verified = yield* verify(request.idToken, discoveryUrl, clientId, hostBound ? hostTokenNonce(noisePub) : undefined).pipe(Effect.option);
       if (verified._tag === "None") return yield* deny("invalid-token", request.deviceName);
       let account = owner;
+      let claimedNow = false;
       if (account === undefined) {
         const claimant = { sub: verified.value.sub, name: verified.value.name ?? verified.value.email ?? "Owner", email: verified.value.email ?? "" };
         if (!(yield* deps.server!.redeem(request.claim!, claimant))) return yield* deny("bad-claim", request.deviceName);
         account = claimant;
+        claimedNow = true;
       }
       if (verified.value.sub !== account.sub) return yield* deny("other-account", request.deviceName);
-      const registered = yield* register(noisePub, request, account, hostId);
-      if (registered.refused !== undefined) return yield* deny("removed", request.deviceName);
+      // A claim whose device is not admitted after all is undone: the server is not left owned by
+      // an account with no device on it, and its printed code still works.
+      const unclaim = claimedNow ? deps.server!.release(account.sub) : Effect.void;
+      const registered = yield* register(noisePub, request, account, hostId).pipe(Effect.onError(() => unclaim));
+      if (registered.refused !== undefined) {
+        yield* unclaim;
+        return yield* deny("removed", request.deviceName);
+      }
       const { deviceId, push } = registered;
       if (deps.notify !== undefined) yield* deps.notify(request.deviceName, account.name).pipe(Effect.ignore);
       const reply = Buffer.from(JSON.stringify({ v: ADMISSION_VERSION, deviceId, pairedAs: "owner", ...(push ?? {}), ...(facts ?? {}) }), "utf8");

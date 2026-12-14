@@ -23,6 +23,8 @@ export interface WatchdogLimitsMs {
   readonly implementMs: number;
   readonly reviewMs: number;
   readonly testMs: number;
+  /** Harness 2026-12-13: a suite runner with no output and no child process this long is hung. */
+  readonly suiteIdleMs: number;
 }
 
 const MIN_MS = 60_000;
@@ -31,6 +33,7 @@ export const limitsMs = (l: WatchdogLimits): WatchdogLimitsMs => ({
   implementMs: l.implementMin * MIN_MS,
   reviewMs: l.reviewMin * MIN_MS,
   testMs: l.testMin * MIN_MS,
+  suiteIdleMs: l.suiteIdleMin * MIN_MS,
 });
 
 /**
@@ -169,9 +172,16 @@ export const parseWatchdogLimits = (raw: Option.Option<string>): WatchdogLimits 
   if (typeof parsed !== "object" || parsed === null) return WATCHDOG_DEFAULTS;
   const o = parsed as Record<string, unknown>;
   const pick = (key: keyof WatchdogLimits) => (validMin(o[key]) ? o[key] : WATCHDOG_DEFAULTS[key]);
-  return { idleMin: pick("idleMin"), implementMin: pick("implementMin"), reviewMin: pick("reviewMin"), testMin: pick("testMin") };
+  return {
+    idleMin: pick("idleMin"),
+    implementMin: pick("implementMin"),
+    reviewMin: pick("reviewMin"),
+    testMin: pick("testMin"),
+    suiteIdleMin: pick("suiteIdleMin"),
+  };
 };
 
 /** `SetBoardSettings`' `watchdog`: true when any limit is out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX`. */
 export const watchdogInvalid = (l: WatchdogLimits | undefined): boolean =>
-  l !== undefined && !(validMin(l.idleMin) && validMin(l.implementMin) && validMin(l.reviewMin) && validMin(l.testMin));
+  l !== undefined &&
+  !(validMin(l.idleMin) && validMin(l.implementMin) && validMin(l.reviewMin) && validMin(l.testMin) && validMin(l.suiteIdleMin));

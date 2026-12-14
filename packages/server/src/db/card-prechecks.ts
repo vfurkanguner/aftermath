@@ -59,11 +59,16 @@ export const finish = (
       run_ms = ${p.runMs}, failed = ${p.failed} WHERE id = ${id}`;
   }).pipe(Effect.orDie);
 
-/** How many pre-review runs the card run `runId` (one round) started. */
+/**
+ * How many pre-review runs the card run `runId` (one round) used up: those that judged the change
+ * or are judging it. Harness 2026-12-14: a run that errored or was stopped (its turn's time ran
+ * out, its card run ended, the app quit) does not count against the round's cap.
+ */
 export const countForRun = (runId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM card_prechecks WHERE run_id = ${runId}`;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM card_prechecks
+      WHERE run_id = ${runId} AND outcome NOT IN ('error', 'stopped')`;
     return Number(rows[0]?.n ?? 0);
   }).pipe(Effect.orDie);
 

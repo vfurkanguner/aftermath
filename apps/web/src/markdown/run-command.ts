@@ -21,7 +21,9 @@
  *    comments only) gets no button;
  *  - an unlabeled fence gets ▶ only when it passes all of the above and every command word in it
  *    (`shellBlock().heads`) is a shell builtin or keyword, or an executable on the owner's PATH
- *    (asked of the server); a fence labeled with any other language never does.
+ *    (asked of the server), with at least one of the latter (`let x = 1`, `NAME=value` lines alone
+ *    are not shell), and it does not read as a sentence (`commandsToLookUp`); a fence labeled with
+ *    any other language never does.
  * When in doubt the block gets no ▶ (it can still be copied).
  */
 
@@ -311,17 +313,41 @@ const SHELL_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * For an unlabeled fence: the command words still to look up on the owner's PATH, or null when
- * one cannot be a command at all (quoted, expanded, a relative path). An empty list: all are
- * shell words, nothing to ask.
+ * Commands that are also English words: an unlabeled one-line fence starting with one and going on
+ * with a word only prose uses ("make sure the tests pass", "open the app") is a sentence.
  */
-export const commandsToLookUp = (heads: readonly string[]): string[] | null => {
+const PROSE_HEADS: ReadonlySet<string> = new Set(["make", "open", "say", "time", "yes", "file", "look", "which", "find", "write", "touch", "watch"]);
+const PROSE_WORDS: ReadonlySet<string> = new Set([
+  // Not `a`, `up`, `in`, `on`: `touch a`, `make up` are real commands.
+  "the", "an", "to", "sure", "your", "you", "it", "is", "this", "that", "of", "and", "with", "at", "for",
+]);
+
+/** Operators only shell uses: a pipe, `&&`/`||`, `;`, a substitution or a redirect. */
+const SHELL_SYNTAX = /&&|\|\||\||;|\$\(|`|>|</;
+
+const readsAsProse = (lines: readonly string[]): boolean => {
+  if (lines.length !== 1) return false;
+  const [head, ...rest] = lines[0]!.trim().split(/\s+/);
+  return head !== undefined && PROSE_HEADS.has(head) && rest.some((w) => PROSE_WORDS.has(w.toLowerCase()));
+};
+
+/**
+ * For an unlabeled fence: the command words to look up on the owner's PATH (never empty), or null
+ * when the block is not a command: a word that cannot be one (quoted, expanded, a relative path),
+ * no command at all (only `NAME=value` lines), only shell keywords and builtins (`let x = 1`,
+ * `type Foo = string` and `set up the project` read as code or prose, not shell), or, given its
+ * `lines`, a sentence starting with a command that is also an English word.
+ */
+export const commandsToLookUp = (heads: readonly string[], lines?: readonly string[]): string[] | null => {
   const names = new Set<string>();
   for (const head of heads) {
     if (SHELL_WORDS.has(head)) continue;
     if (/^[\w.+-]+$/.test(head) || /^(?:\/|~\/)[\w./+@-]+$/.test(head)) names.add(head);
     else return null;
   }
+  if (lines !== undefined && readsAsProse(lines)) return null;
+  // Builtins alone are shell only when the block uses shell's own syntax (`cd /tmp && pwd`).
+  if (names.size === 0) return heads.length > 0 && lines !== undefined && SHELL_SYNTAX.test(lines.join("\n")) ? [] : null;
   return [...names];
 };
 

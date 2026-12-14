@@ -57,7 +57,10 @@ import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
-test.describe.configure({ mode: "serial" });
+// Parallel: every test launches its own instances, issuer, browser and scratch dirs and the
+// afterEach disposes them, so no test reads what another left. (Serial stopped at the first
+// failure and hid the tests after it.)
+test.describe.configure({ mode: "parallel" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 // ---------------------------------------------------------------- spec values

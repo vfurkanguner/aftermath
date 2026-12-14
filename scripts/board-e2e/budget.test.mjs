@@ -18,7 +18,7 @@ const MIN = 60_000;
 test("the stop time leaves the main check's reserve and the report's margin before the deadline", () => {
   const deadline = Date.UTC(2026, 11, 8, 12, 0);
   assert.equal(stopAtOf({ deadline, reserveMs: 15 * MIN }), deadline - 15 * MIN - REPORT_MARGIN_MS);
-  // An affected run reserves nothing for the main check.
+  // A run that reserves nothing (the nightly, a probe, --no-main-check and --no-retry).
   assert.equal(stopAtOf({ deadline, reserveMs: 0 }), deadline - REPORT_MARGIN_MS);
   // No deadline (a run by hand): no stop time.
   assert.equal(stopAtOf({ deadline: Number.NaN }), null);

@@ -13,6 +13,8 @@ import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import * as TestFlakes from "../db/test-flakes.js";
 import type { TestFlake } from "../db/test-flakes.js";
+import * as TestQuarantine from "../db/test-quarantine.js";
+import { branchCandidates, quarantineName, quarantineWrite } from "./flaky-quarantine.js";
 import { rankAt } from "./ranks.js";
 
 /*
@@ -207,6 +209,19 @@ export const flakyLedgerWrite = (
     yield* CardActivity.add(card.id, flakyRunLine(Math.max(all.length, (report.flaky?.length ?? 0) + (report.flakyOmitted ?? 0))));
     const since = windowStart(now);
 
+    // Automatic quarantine (owner 2026-12-13): flaky on 2 branches within 24 h → quarantined, with
+    // its own fix card (flaky-quarantine.ts). A quarantined test leaves this policy's card to it.
+    const names = [...new Set(all.map((f) => f.name))];
+    const auto = yield* quarantineWrite(
+      card.projectId,
+      branchCandidates(yield* TestFlakes.since(card.projectId, since, names), now),
+      { agent: card.agent, model: card.model, permissionMode: card.permissionMode, accountId: card.accountId },
+      now,
+    );
+    const quarantined = new Set((yield* TestQuarantine.list(card.projectId)).map((q) => q.name));
+    const notQuarantined = (n: string) => !quarantined.has(quarantineName(n) ?? n);
+    const fixCard = auto.opened[0] ?? null;
+
     const policyCards = (yield* Cards.listByProject(card.projectId))
       .map((c) => ({ card: c, listed: flakyCardListed(c) }))
       .filter((c) => c.listed.length > 0);
@@ -218,8 +233,8 @@ export const flakyLedgerWrite = (
         for (const n of listed) if ((fixedAt.get(n) ?? "") < c.updatedAt) fixedAt.set(n, c.updatedAt);
     const sinceFix = (flakes: ReadonlyArray<TestFlake>) => flakes.filter((f) => f.at > (fixedAt.get(f.name) ?? ""));
 
-    const over = overThreshold(sinceFix(yield* TestFlakes.since(card.projectId, since, [...new Set(all.map((f) => f.name))])));
-    if (over.length === 0) return null;
+    const over = overThreshold(sinceFix(yield* TestFlakes.since(card.projectId, since, names))).filter(notQuarantined);
+    if (over.length === 0) return fixCard;
 
     const open = policyCards.filter(({ card: c }) => c.column !== "done" && c.attention !== "cancelled");
     const covered = new Set(open.filter(({ card: c }) => !waiting(c)).flatMap((c) => c.listed));
@@ -229,7 +244,7 @@ export const flakyLedgerWrite = (
 
     if (target !== undefined) {
       // A listed test that flaked again: its evidence is refreshed, with no "added" line.
-      if (fresh.length === 0 && !over.some((n) => listed.includes(n))) return null;
+      if (fresh.length === 0 && !over.some((n) => listed.includes(n))) return fixCard;
       const names = [...listed, ...fresh];
       const flakes = sinceFix(yield* TestFlakes.since(card.projectId, since, names));
       // Review of batch 4: the description is rewritten only while it is still the text the ledger
@@ -241,7 +256,7 @@ export const flakyLedgerWrite = (
         ? target.card.followUpKeys.includes(flakyTextKey(target.card.description))
         : target.card.description === flakyCardDescription(listed, flakes.filter((f) => f.runId !== runId));
       const description = ours ? flakyCardDescription(names, flakes) : withSectionsOf(target.card.description, fresh, flakes);
-      if (description === null) return null;
+      if (description === null) return fixCard;
       yield* Cards.update(target.card.id, { title: flakyCardTitle(names), description });
       // Not ours: the old (now unmatched) stamp stays, so the card stays the owner's.
       const stale = target.card.followUpKeys.filter((k) => k.startsWith(FLAKY_TEXT_KEY_PREFIX));
@@ -250,8 +265,8 @@ export const flakyLedgerWrite = (
       if (fresh.length > 0) yield* CardActivity.add(target.card.id, flakyCardUpdatedLine(fresh));
       return target.card.id;
     }
-    if (fresh.length === 0) return null;
-    if ((yield* Cards.countByProject(card.projectId)) >= BOARD_CARDS_MAX) return null;
+    if (fresh.length === 0) return fixCard;
+    if ((yield* Cards.countByProject(card.projectId)) >= BOARD_CARDS_MAX) return fixCard;
     const flakes = sinceFix(yield* TestFlakes.since(card.projectId, since, fresh));
     const description = flakyCardDescription(fresh, flakes);
     const ranks = yield* Cards.neighbours(card.projectId, "todo");
@@ -268,7 +283,7 @@ export const flakyLedgerWrite = (
       accountId: card.accountId,
       followUpKeys: flakyKeys(fresh, description),
     }).pipe(Effect.option);
-    if (Option.isNone(opened)) return null;
+    if (Option.isNone(opened)) return fixCard;
     yield* CardActivity.add(opened.value.id, FLAKY_CARD_OPENED_LINE);
     return opened.value.id;
   });

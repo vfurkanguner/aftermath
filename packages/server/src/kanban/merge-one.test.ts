@@ -225,6 +225,53 @@ test("a clean merge verifies the merge commit, moves main with --ff-only, and lo
   expect(git(f.root, "status", "--porcelain")).toBe("");
 });
 
+// Harness 2026-12-14 (card "main's test baseline is empty"): the merge check's affected e2e run is
+// main's result at the merged commit once it lands: every test it passed or failed is recorded.
+test("the merge check's affected e2e results are main's baseline at the merged commit, once merged", async () => {
+  const f = fixture();
+  await approve(f);
+  const e2e = "node scripts/board-e2e.mjs --base main --output .aftermath/merge-e2e";
+  const recorded: Array<{ projectId: string; sha: string; results: ReadonlyArray<{ name: string; failed: boolean }> }> = [];
+  const result = await run(
+    depsOf(f, {
+      checks: [e2e],
+      check: (command, cwd) => {
+        if (command === e2e) {
+          const out = join(cwd, ".aftermath", "merge-e2e");
+          mkdirSync(out, { recursive: true });
+          writeFileSync(
+            join(out, "report.json"),
+            JSON.stringify({
+              schemaVersion: "report-1",
+              run: {
+                results: [
+                  { file: "e2e/a.spec.ts", titlePath: ["passes"], status: "passed" },
+                  { file: "e2e/b.spec.ts", titlePath: ["red on main"], status: "failed", preExistingOnMain: true },
+                ],
+                summary: { selected: 2, passed: 1, failed: 0 },
+              },
+            }),
+          );
+        }
+        return { kind: "passed" } as const;
+      },
+      mergedTestResults: (projectId, sha, results) => Effect.sync(() => void recorded.push({ projectId, sha, results })),
+    }),
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(recorded).toEqual([
+    {
+      projectId: f.card.projectId,
+      sha: headOf(f.root),
+      results: [
+        { name: "e2e/a.spec.ts › passes", failed: false },
+        { name: "e2e/b.spec.ts › red on main", failed: true },
+      ],
+    },
+  ]);
+});
+
 test("the merge worktree is reused: a second merge resets it to the new merge commit", async () => {
   const f = fixture();
   await approve(f);

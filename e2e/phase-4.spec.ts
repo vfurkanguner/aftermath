@@ -557,7 +557,7 @@ test("four-chats-narrow", async () => {
       "attach-button",
       "agent-picker",
       "agent-scripted-badge",
-      "model-picker",
+      // The model is part of the agent and model pill (`agent-picker`, UI v2), measured with it.
       "permission-toggle",
       "composer-send",
       "composer-stop",
@@ -576,7 +576,7 @@ test("four-chats-narrow", async () => {
               ...clippedBy(el, panel),
             ],
             // Its own content overflows it (a label cut off, not an ellipsis by design).
-            contentCut: id === "agent-picker" || id === "model-picker" ? false : el.scrollWidth > el.clientWidth + 1,
+            contentCut: id === "agent-picker" ? false : el.scrollWidth > el.clientWidth + 1,
           },
         ];
       });
@@ -611,6 +611,16 @@ test("four-chats-narrow", async () => {
         // No mode badge in the header: the mode lives in the composer (unslop item 7).
         modeBadges: header.querySelectorAll('[data-testid="chat-mode-badge"]').length,
         heading,
+        // The controls row under the box (UI v2): inside the composer, wrapping rather than overflowing.
+        row: (() => {
+          const row = panel.querySelector('[data-testid="composer-controls"]');
+          if (row === null) return null;
+          return {
+            inComposer: inside(rect(row), rect(composer)),
+            belowBox: rect(row).top >= rect(panel.querySelector(".am-composer-frame")!).bottom - 1,
+            overflows: row.scrollWidth > row.clientWidth + 1,
+          };
+        })(),
       };
     });
   }, RECT_EPSILON_PX);
@@ -624,6 +634,7 @@ test("four-chats-narrow", async () => {
     expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
     expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
     expect(m.modeBadges).toBe(0);
+    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, belowBox: true, overflows: false });
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
       expect(m.heading!.lines).toBeLessThanOrEqual(HEADING_MAX_LINES);

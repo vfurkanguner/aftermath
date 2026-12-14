@@ -36,10 +36,3 @@ export const priorityTitle = (priority: CardPriority, aged: CardPriority | undef
   }`;
 
 export const typeTitle = (type: CardType): string => `${FIELDS_COPY.type}: ${CARD_TYPE_LABELS[type]}`;
-
-/**
- * Whether the card shows its priority icon: every priority but the default Medium (most cards; it
- * says nothing), unless aging raised it.
- */
-export const showsPriority = (priority: CardPriority, aged: CardPriority | undefined): boolean =>
-  priority !== "medium" || aged !== undefined;

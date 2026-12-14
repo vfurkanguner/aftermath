@@ -37,6 +37,21 @@ export const parseIdentities = (text) => {
  */
 const builderIdentityOf = (name) => (name.startsWith(DEVELOPER_ID_PREFIX) ? name.slice(DEVELOPER_ID_PREFIX.length) : name);
 
+/**
+ * The chosen identity, refused when another valid identity has its name: the helper is signed by
+ * hash but electron-builder finds the app's by name, so two same-named certificates (one made again
+ * with the doc's recipe) could sign the app and its helper differently.
+ */
+const unique = (found, identities) => {
+  const twins = identities.filter((i) => i.name === found.name && i.hash !== found.hash);
+  if (twins.length > 0) {
+    throw new Error(
+      `two valid code-signing identities are named "${found.name}" (${[found, ...twins].map((i) => i.hash).join(", ")}): delete the old one in Keychain Access, or the app and its helper may be signed with different certificates`,
+    );
+  }
+  return found;
+};
+
 const identity = (found, source) => ({
   kind: "identity",
   source,
@@ -59,12 +74,12 @@ export const chooseIdentity = ({ env, identities }) => {
     if (found === undefined) {
       throw new Error(`${SIGN_IDENTITY_ENV}=${asked}: no valid code-signing identity by that name or hash in the keychain (security find-identity -v -p codesigning)`);
     }
-    return identity(found, "env");
+    return identity(unique(found, identities), "env");
   }
   const developerId = identities.find((i) => i.name.startsWith(DEVELOPER_ID_PREFIX));
-  if (developerId !== undefined) return identity(developerId, "developer-id");
+  if (developerId !== undefined) return identity(unique(developerId, identities), "developer-id");
   const local = identities.find((i) => i.name === LOCAL_IDENTITY_NAME);
-  if (local !== undefined) return identity(local, "local");
+  if (local !== undefined) return identity(unique(local, identities), "local");
   return { kind: "adhoc", source: "fallback" };
 };
 
