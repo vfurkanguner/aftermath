@@ -22,6 +22,12 @@ export interface BatchState {
   readonly lastSha: string | null;
   /** When it started (ms; null: none yet). */
   readonly lastAtMs: number | null;
+  /**
+   * Review 2026-12-14: the last attempt could not finish (`lastSha` is still the batch's start, and
+   * `lastAtMs` that attempt's start): it is retried after the interval only, never at once when the
+   * queue is idle (a suite that errors at once would run again on every tick).
+   */
+  readonly lastErrored?: boolean;
   /** Merges into main since `lastSha` (first parent). */
   readonly merges: number;
   readonly nowMs: number;
@@ -40,7 +46,7 @@ export const batchDue = (s: BatchState): boolean => {
   if (s.lastSha === null || s.lastSha === s.head || s.merges <= 0) return false;
   const interval = s.intervalMs ?? MAIN_BATCH_INTERVAL_MS;
   const elapsed = s.lastAtMs === null || s.nowMs - s.lastAtMs >= interval;
-  return elapsed || s.testRunsQueued === 0;
+  return elapsed || (s.testRunsQueued === 0 && s.lastErrored !== true);
 };
 
 /** A probe's answer at one merge commit: its tests failed (red), passed (green), or could not tell. */
@@ -60,11 +66,16 @@ export type BisectResult =
  * on merge commits: at most 1 + ⌈log2 n⌉ probes. A probe that errors stops the search (never
  * guesses). `truncated`: the list is not every merge since the green start (git's cap), so its
  * oldest merge's parent is not known green: `unknown`, no probe.
+ *
+ * Review 2026-12-14: only merges are listed, so a commit pushed straight to main sits between two of
+ * them unprobed. Before a merge is named, its first parent (`MainRedMerge.parent`) must be the
+ * commit known green (the previous merge, or `start` for the oldest); when it is not, that first
+ * parent is probed too: red, main broke before the merge (a commit that is no merge): `unknown`.
  */
 export const bisectMerges = <E, R>(
   merges: ReadonlyArray<MainRedMerge>,
   probe: (merge: MainRedMerge) => Effect.Effect<ProbeResult, E, R>,
-  options: { readonly truncated?: boolean } = {},
+  options: { readonly truncated?: boolean; readonly start?: string } = {},
 ): Effect.Effect<BisectResult, E, R> =>
   Effect.gen(function* () {
     if (merges.length === 0) return { kind: "unknown", reason: "no merge since the last whole-suite run", probes: 0 } as const;
@@ -92,8 +103,59 @@ export const bisectMerges = <E, R>(
       if (r === "red") hi = mid;
       else lo = mid;
     }
-    return { kind: "found", merge: merges[hi]!, probes } as const;
+    const found = merges[hi]!;
+    const green = hi === 0 ? options.start : merges[hi - 1]!.sha;
+    if (found.parent !== undefined && green !== undefined && found.parent !== green) {
+      const parent = { sha: found.parent, subject: `the first parent of ${found.sha.slice(0, 10)}` };
+      probes += 1;
+      const r = yield* probe(parent);
+      if (r === "error") return { kind: "unknown", reason: `the run at ${parent.sha.slice(0, 10)} could not finish`, probes } as const;
+      if (r === "red")
+        return {
+          kind: "unknown",
+          reason: `main was already red at ${parent.sha.slice(0, 10)}, before the merge ${found.sha.slice(0, 10)}: a commit that is not a merge broke it`,
+          probes,
+        } as const;
+    }
+    return { kind: "found", merge: found, probes } as const;
   });
+
+export interface BisectScope {
+  /** The merges to bisect, oldest first. */
+  readonly merges: ReadonlyArray<MainRedMerge>;
+  /** The commit known green for `specs` (the oldest merge's first parent should be it). */
+  readonly start: string;
+  /** The failing specs the probes look for. */
+  readonly specs: ReadonlyArray<string>;
+  /** The list is cut (git's cap): its oldest merge's parent is not known green. */
+  readonly truncated: boolean;
+}
+
+/**
+ * What a red batch bisects (review 2026-12-14). By default every merge since main's last green run,
+ * for every failing spec. When main was already red at an earlier whole-suite run among those merges
+ * (`previousRed`), the specs failing then were bisected then: only the specs new since are bisected,
+ * over the merges after that run (it is green for them), so a second breakage is named, not the first
+ * again. No new spec: the default (the same failure, the same culprit).
+ */
+export const bisectScope = (p: {
+  /** Merges since main's last green run, newest first, at most `max + 1` (more: cut). */
+  readonly merges: ReadonlyArray<MainRedMerge>;
+  readonly green: string;
+  readonly head: string;
+  readonly specs: ReadonlyArray<string>;
+  readonly previousRed: { readonly sha: string; readonly specs: ReadonlyArray<string> } | null;
+  readonly max: number;
+}): BisectScope => {
+  const prev = p.previousRed;
+  const at = prev === null || prev.sha === p.head ? -1 : p.merges.findIndex((m) => m.sha === prev.sha);
+  if (prev !== null && at >= 0) {
+    const old = new Set(prev.specs.map(specKey));
+    const fresh = p.specs.filter((s) => !old.has(specKey(s)));
+    if (fresh.length > 0) return { merges: [...p.merges.slice(0, at)].reverse(), start: prev.sha, specs: fresh, truncated: false };
+  }
+  return { merges: [...p.merges.slice(0, p.max)].reverse(), start: p.green, specs: p.specs, truncated: p.merges.length > p.max };
+};
 
 /**
  * A probe run's answer for the batch's failure: red only when one of the batch's failing specs

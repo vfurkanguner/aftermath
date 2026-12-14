@@ -132,6 +132,13 @@ export const BOARD_MAIN_BATCH_HOURS_KEY_PREFIX = "board.mainBatchHours";
 /** The settings' line for the main batch (exact copy). */
 export const MAIN_BATCH_COPY =
   "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.";
+/**
+ * Review 2026-12-14: the main batch runs only as a run of the project's enabled “Nightly e2e on main”
+ * task, with the suite allowed outside the sandbox (`TestSettings.mainBatchOn`). Without them the
+ * settings say so instead of `MAIN_BATCH_COPY` (exact copy).
+ */
+export const MAIN_BATCH_OFF_COPY =
+  "The whole suite does not run on main: that needs the “Nightly e2e on main” scheduled task turned on and the suite allowed outside the sandbox. Cards run only their affected tests.";
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
@@ -802,6 +809,11 @@ export const TestSettings = Schema.Struct({
   mainBatchHours: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
   suiteUnsandboxed: Schema.Boolean,
+  /**
+   * Review 2026-12-14 (read only): whether the whole suite runs on main per batch of merges: the
+   * project has an enabled nightly (`main-e2e`) task and `suiteUnsandboxed` is on.
+   */
+  mainBatchOn: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
   testTurn: TestTurnMode,
   detected: Schema.NullOr(Schema.String),
@@ -820,6 +832,29 @@ export const BoardPresets = Schema.Struct({
   defaults: Schema.Struct({ implement: Schema.String, review: Schema.String, test: Schema.String }),
 });
 export type BoardPresets = typeof BoardPresets.Type;
+
+/**
+ * Codex as a second agent: a project's board agents. `defaultAgent` (`board.defaultAgent.<id>`):
+ * the agent a new card gets when its creator names none (default: the first registered, Claude).
+ * `reviewAgent` (`board.reviewAgent.<id>`): `same` reviews a card with its own agent; `other`
+ * with the other one (cross-model review), on that agent's default model and default account.
+ */
+export const BOARD_DEFAULT_AGENT_KEY_PREFIX = "board.defaultAgent";
+export const BOARD_REVIEW_AGENT_KEY_PREFIX = "board.reviewAgent";
+export const REVIEW_AGENT_MODES = ["same", "other"] as const;
+export const ReviewAgentMode = Schema.Literals(REVIEW_AGENT_MODES);
+export type ReviewAgentMode = typeof ReviewAgentMode.Type;
+export const REVIEW_AGENT_DEFAULT: ReviewAgentMode = "same";
+export const BoardAgentSettings = Schema.Struct({ defaultAgent: AgentId, reviewAgent: ReviewAgentMode });
+export type BoardAgentSettings = typeof BoardAgentSettings.Type;
+export const DEFAULT_AGENT_COPY = "Agent for new cards";
+export const REVIEW_AGENT_COPY = "Review with";
+export const REVIEW_AGENT_MODE_COPY: Record<ReviewAgentMode, string> = {
+  same: "The card's own agent",
+  other: "The other agent (cross-model review)",
+};
+export const REVIEW_AGENT_HINT_COPY =
+  "The other agent reviews on its default model and default account; a card whose agent has no other leaves it to its own.";
 
 /** A project's extra env names for its sandboxed agents (`agentEnvAllow.<projectId>`), parsed. */
 export const AgentEnvAllow = Schema.Struct({ names: Schema.Array(Schema.String) });
@@ -2599,6 +2634,22 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
     success: AgentEnvAllow,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /** Codex as a second agent: the project's default card agent and who reviews (`BoardAgentSettings`). */
+  Rpc.make("GetBoardAgents", {
+    payload: { projectId: Schema.String },
+    success: BoardAgentSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Writes the fields given; an agent that is not registered fails `NotFound("agent")`. */
+  Rpc.make("SetBoardAgents", {
+    payload: {
+      projectId: Schema.String,
+      defaultAgent: Schema.optionalKey(AgentId),
+      reviewAgent: Schema.optionalKey(ReviewAgentMode),
+    },
+    success: BoardAgentSettings,
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * Goals 3 (the owner's only): "Plan this goal" / "Re-plan". Starts the goal's planning run (a

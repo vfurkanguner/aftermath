@@ -41,7 +41,7 @@ export interface CommentInput {
 }
 
 /** The card's agent's name as a mention reads it ("Claude"). */
-const AGENT_NAMES: Readonly<Record<AgentId, string>> = { claude: "Claude" };
+const AGENT_NAMES: Readonly<Record<AgentId, string>> = { claude: "Claude", codex: "Codex" };
 export const agentName = (agent: AgentId): string => AGENT_NAMES[agent] ?? agent;
 
 /**

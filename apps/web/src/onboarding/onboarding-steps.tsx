@@ -319,31 +319,42 @@ function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | 
 /**
  * The agents found on this Mac: Claude Code, Codex, Gemini CLI and Antigravity, each with its real
  * logo, its state and what to do next (sign in, install), then the default for new chats. Claude
- * Code is the one Aftermath runs today, so it is the default agent; its state comes from its
- * accounts (the existing accounts feature): the default account's plan shows once signed in.
+ * Code and Codex run in Aftermath: each one's state comes from its accounts (the accounts
+ * feature), and Sign in opens that agent's own login. Claude Code stays the default agent; its
+ * default account's plan shows once signed in.
  */
 export function AgentsStep() {
   const accounts = useAccounts();
   const detected = useDetectedAgents();
   const defaultModel = useDefaultModel();
   const adder = useAddAccount("claude", accounts ?? []);
+  const codexAdder = useAddAccount("codex", accounts ?? []);
   // A fresh read on arrival: a login finished in a terminal while the step was away.
   useEffect(() => void refreshAccounts(), []);
-  const claudeAccounts = (accounts ?? []).filter((a) => a.kind === "claude");
+  const accountsOf = (kind: "claude" | "codex") => (accounts ?? []).filter((a) => a.kind === kind);
+  const claudeAccounts = accountsOf("claude");
   const foundOf = (id: DetectableAgent): boolean | null => detected.agents?.find((a) => a.id === id)?.found ?? (detected.agents === null ? null : false);
-  const claudeState = agentState("claude", foundOf("claude"), accounts === null ? null : claudeAccounts.map((a) => a.status));
+  const stateOf = (id: DetectableAgent): AgentState =>
+    id === "claude" || id === "codex"
+      ? agentState(id, foundOf(id), accounts === null ? null : accountsOf(id).map((a) => a.status))
+      : agentState(id, foundOf(id), null);
+  const claudeState = stateOf("claude");
   const ready = claudeState === "ready";
   // The account to sign in: the default one, else the first; none yet → a new account.
-  const toLogIn = claudeAccounts.find((a) => a.isDefault && a.status !== "ok") ?? claudeAccounts.find((a) => a.status !== "ok") ?? null;
+  const toLogInOf = (kind: "claude" | "codex") => {
+    const ofKind = accountsOf(kind);
+    return ofKind.find((a) => a.isDefault && a.status !== "ok") ?? ofKind.find((a) => a.status !== "ok") ?? null;
+  };
   const plan = planName((claudeAccounts.find((a) => a.isDefault && a.status === "ok") ?? claudeAccounts.find((a) => a.status === "ok"))?.identity?.plan);
-  const signIn = () => {
-    if (toLogIn !== null) {
-      openAccountTerminal(toLogIn.id, "login");
+  const signIn = (kind: "claude" | "codex") => {
+    const existing = toLogInOf(kind);
+    if (existing !== null) {
+      openAccountTerminal(existing.id, "login");
       pauseOnboarding();
       return;
     }
     // Steps aside for the login terminal; a refusal stays here, its reason shown.
-    void adder.add().then((made) => made && pauseOnboarding());
+    void (kind === "codex" ? codexAdder : adder).add().then((made) => made && pauseOnboarding());
   };
   const recheck = () => {
     detected.recheck();
@@ -366,10 +377,17 @@ export function AgentsStep() {
           {COPY_READY}
         </span>
       );
-    if (state === "needs-login")
+    if (state === "needs-login" && (id === "claude" || id === "codex"))
       return (
-        <Button data-testid="onboarding-agent-login" variant="outline" size="sm" title={COPY_ADD_AGENT_HINT} disabled={adder.busy} onClick={signIn}>
-          {toLogIn === null ? COPY_ADD_AGENT : COPY_LOG_IN}
+        <Button
+          data-testid="onboarding-agent-login"
+          variant="outline"
+          size="sm"
+          title={COPY_ADD_AGENT_HINT}
+          disabled={adder.busy || codexAdder.busy}
+          onClick={() => signIn(id)}
+        >
+          {toLogInOf(id) === null ? COPY_ADD_AGENT : COPY_LOG_IN}
         </Button>
       );
     if (state === "missing" || state === "absent")
@@ -386,7 +404,7 @@ export function AgentsStep() {
     <div data-testid="onboarding-step-agents" className="flex flex-col gap-6">
       <Rows>
         {DETECTABLE_AGENTS.map((id) => {
-          const state = id === "claude" ? claudeState : agentState(id, foundOf(id), null);
+          const state = stateOf(id);
           const path = detected.agents?.find((a) => a.id === id)?.path ?? null;
           const trailing = action(id, state);
           return (
@@ -424,9 +442,9 @@ export function AgentsStep() {
         </span>
       </div>
       <div className="flex items-center justify-end gap-2">
-        {adder.error === null ? null : (
+        {(adder.error ?? codexAdder.error) === null ? null : (
           <span data-testid="onboarding-agent-error" className="mr-auto text-ui-sm text-status-danger">
-            {adder.error}
+            {adder.error ?? codexAdder.error}
           </span>
         )}
         <Button data-testid="onboarding-agent-refresh" variant="ghost" size="sm" onClick={recheck}>

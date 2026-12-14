@@ -8,6 +8,7 @@ import {
   ACCOUNT_KINDS,
   ACCOUNT_NAME_MAX,
   ACCOUNTS_MAX,
+  countsTowardAccountsMax,
   type Account,
   type AccountContext,
   AccountInvalid,
@@ -20,6 +21,7 @@ import {
   type AccountTerminalAction,
   canonicalDir,
   DEFAULT_CLAUDE_ACCOUNT_ID,
+  DEFAULT_CODEX_ACCOUNT_ID,
   defaultAccountKey,
   SANDBOX_PATH_MAX,
   SANDBOX_SETTINGS_KEY,
@@ -60,7 +62,10 @@ const CONFIG_SUBDIR = "config";
 export const ACCOUNT_DIR_MODE = 0o700;
 const ACCOUNT_ID_PREFIX = "acc-";
 /** The seeded default account of each kind (migration `0009_accounts`). */
-const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
+const SEEDED_DEFAULT: Record<AccountKind, string> = {
+  claude: DEFAULT_CLAUDE_ACCOUNT_ID,
+  codex: DEFAULT_CODEX_ACCOUNT_ID,
+};
 const ROOT = "/";
 
 /** The agent's default home (`~/.claude` for Claude): its shareable setup lives there. */
@@ -409,7 +414,7 @@ export const accountServiceLayer = (
           Effect.gen(function* () {
             const name = yield* validName(input.kind, input.name);
             let live = 0;
-            for (const row of rows.values()) if (isLive(row)) live += 1;
+            for (const row of rows.values()) if (isLive(row) && countsTowardAccountsMax(row)) live += 1;
             if (live >= ACCOUNTS_MAX) return yield* Effect.fail(new AccountInvalid({ reason: "limit" }));
             const id = `${ACCOUNT_ID_PREFIX}${randomUUID()}`;
             const managed = input.configDir === undefined;
@@ -572,7 +577,7 @@ export const accountServiceLayer = (
           }
           // Outside the write lock: the check may take up to its timeout.
           const epoch = identityEpochs.get(id) ?? 0;
-          const status = yield* Effect.promise(() => runAuthStatus(command));
+          const status = yield* Effect.promise(() => runAuthStatus(command, row.kind));
           const { ok } = status;
           // `auth status` reports no name: the login's own cached profile does (same email only).
           const identity =

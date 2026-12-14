@@ -13,8 +13,8 @@ describe("AGENT_PROVIDERS", () => {
     }
   });
 
-  it("keeps Codex and Antigravity as providers still coming", () => {
-    for (const id of ["codex", "antigravity"] as const) {
+  it("keeps Antigravity as a provider still coming", () => {
+    for (const id of ["antigravity"] as const) {
       const p = AGENT_PROVIDERS.find((x) => x.id === id)!;
       expect(p.kind).toBeNull();
       expect(p.methods).toEqual([]);

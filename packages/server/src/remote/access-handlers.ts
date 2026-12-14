@@ -80,7 +80,7 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
           try: () => cloneRepo(repo),
           catch: (error) => (error instanceof CloneFailed ? error : new CloneFailed({ reason: "failed" })),
         }),
-      SetGrants: ({ accountId, projectIds }) => registry.setGrants(accountId, projectIds).pipe(dbBoundary("SetGrants")),
+      SetGrants: ({ accountId, projectIds, permissions }) => registry.setGrants(accountId, projectIds, permissions).pipe(dbBoundary("SetGrants")),
     };
   }),
 );
