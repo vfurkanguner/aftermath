@@ -358,7 +358,9 @@ export function BoardToolbar({
           ) : null}
           <BoardFilter projectId={projectId} />
         </ToolbarGroup>
-        <ToolbarGroup align="end" className="gap-2 @max-3xl:gap-1">
+        {/* The actions never shrink: a tight row takes its room from the start group (the title
+            and the running meta truncate), not by pushing the actions past the row's end. */}
+        <ToolbarGroup align="end" className="shrink-0 gap-2 @max-3xl:gap-1">
           <ResumeAllPaused projectId={projectId} meta={meta} />
           <ViewToggle projectId={projectId} />
           <Button

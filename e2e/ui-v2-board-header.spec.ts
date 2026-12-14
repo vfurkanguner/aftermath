@@ -7,7 +7,10 @@
 // - the header says nothing about where the board lives, or says it is shared when it is local;
 // - the badge or Share pushes the toolbar onto a second row;
 // - Share opens nothing (it must open the Share board dialog, as the `…` menu's item does).
+import { renameSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { makeBoardRepo } from "./helpers/board";
 import { disposeP13, newP13Tracker, p13, setupP13, setWindowSize, UI_MS } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -72,7 +75,13 @@ const FIT_WIDTHS = [1024, 1100, 1180, 1260, 1300, 1320, 1340, 1360, 1380, 1400, 
 
 test(FITS, async () => {
   test.setTimeout(180_000);
-  const e = await setupP13(tr);
+  // A long project name: the row is tight at every width, so the title must give way, never the actions.
+  const e = await setupP13(tr, {}, () => {
+    const repo = makeBoardRepo();
+    const long = join(dirname(repo), "a-project-whose-name-is-far-longer-than-any-board-header-has-room-for");
+    renameSync(repo, long);
+    return long;
+  });
   const page = e.page;
   const row = page.getByTestId("board-toolbar").locator('[data-slot="toolbar"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
@@ -87,7 +96,11 @@ test(FITS, async () => {
           .filter((c) => c.offsetParent !== null && !c.closest(".sr-only"))
           .map((c) => ({ id: c.dataset.testid ?? "", right: c.getBoundingClientRect().right }));
         const over = ends.filter((c) => c.right > box.right + 1).map((c) => c.id);
-        return { row: el.clientWidth, content: el.scrollWidth, over };
+        // What took the room, for the failure message: each group's width and its controls'.
+        const parts = Array.from(el.children)
+          .map((g) => `${Math.round(g.getBoundingClientRect().width)}[${Array.from(g.children).map((c) => Math.round(c.getBoundingClientRect().width)).join(",")}]`)
+          .join(" + ");
+        return { row: el.clientWidth, content: el.scrollWidth, over, parts };
       });
     // Polled: the row may take a frame or two to settle on the new width (container queries,
     // the window's own resize steps); an overflow that stays is what fails.
@@ -100,7 +113,7 @@ test(FITS, async () => {
       .toBe(true)
       .catch(() => undefined);
     seen.push({ window: width, row: m.row, content: m.content });
-    expect(m.content, `toolbar row at a ${width} px window: ${m.content} px of controls in ${m.row} px`).toBeLessThanOrEqual(m.row + 1);
+    expect(m.content, `toolbar row at a ${width} px window: ${m.content} px of controls in ${m.row} px (${m.parts})`).toBeLessThanOrEqual(m.row + 1);
     expect(m.over, `controls past the row's end at a ${width} px window`).toEqual([]);
   }
   await screenshot(page, FITS, "last-width");
