@@ -226,14 +226,7 @@ export function dnsSdProcessesFor(type: string): string[] {
 
 /** The guard of `type`'s advert: the group leader among our `dns-sd` guard processes (its stdin reader is a member). */
 export function guardPidsFor(type: string): number[] {
-  const out = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,command="], { encoding: "utf8" }).stdout;
-  const pids: number[] = [];
-  for (const line of out.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (m === null || m[1] !== m[2] || !m[3]!.includes(GUARD_ARGV0) || !m[3]!.includes(type)) continue;
-    pids.push(Number(m[1]));
-  }
-  return pids;
+  return guardsIn(psGroups(), type).map((g) => g.pid);
 }
 
 /**
@@ -242,11 +235,25 @@ export function guardPidsFor(type: string): number[] {
  * `guardPidsFor` also counts a signed-in host's own discovery browse.
  */
 export function advertGuardPidsFor(type: string): number[] {
-  const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
-  const commands = new Map<number, string>();
-  for (const line of out.split("\n")) {
-    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (m !== null) commands.set(Number(m[1]), m[2]!);
+  return advertGuardsIn(psGroups(), type);
+}
+
+const psGroups = (): string => spawnSync("/bin/ps", ["-axo", "pid=,pgid=,command="], { encoding: "utf8" }).stdout;
+
+/** From `ps -axo pid=,pgid=,command=` output: the guards of `type` (group leaders named `GUARD_ARGV0`). */
+export function guardsIn(ps: string, type: string): { pid: number; command: string }[] {
+  const guards: { pid: number; command: string }[] = [];
+  for (const line of ps.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m === null || m[1] !== m[2] || !m[3]!.includes(GUARD_ARGV0) || !m[3]!.includes(type)) continue;
+    guards.push({ pid: Number(m[1]), command: m[3]! });
   }
-  return guardPidsFor(type).filter((pid) => / -R /.test(commands.get(pid) ?? ""));
+  return guards;
+}
+
+/** From `ps -axo pid=,pgid=,command=` output: the guards of `type`'s advert (`-R`) only. */
+export function advertGuardsIn(ps: string, type: string): number[] {
+  return guardsIn(ps, type)
+    .filter((g) => / -R /.test(g.command))
+    .map((g) => g.pid);
 }

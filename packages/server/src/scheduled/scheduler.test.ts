@@ -5,6 +5,7 @@ import {
   BOARD_REPORT_TASK_TITLE,
   type BoardReport,
   FOLLOW_UPS_TASK_TITLE,
+  MAIN_E2E_TASK_TITLE,
   SCHEDULE_CONTINUE_TEXT,
   type ScheduledTaskInput,
 } from "@aftermath/contracts";
@@ -15,6 +16,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { toThread } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
+import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
 import * as Cards from "../db/cards.js";
 import { followUpsBatchWrite, followUpsWrite } from "../kanban/follow-ups.js";
@@ -727,7 +729,7 @@ test("main batch: due after merges (interval or idle), bisected when red, the cu
   );
 });
 
-test("main batch: a green batch feeds main's baseline (its last green); at most every 60 min while tests are queued", async () => {
+test("main batch: a green batch feeds main's baseline (its last green); while tests are queued, at least every mainBatchHours (default 3)", async () => {
   await boot(
     Effect.gen(function* () {
       const r = yield* rig;
@@ -742,12 +744,56 @@ test("main batch: a green batch feeds main's baseline (its last green); at most 
       r.main.queued = 3;
       yield* r.scheduler.tick;
       expect(yield* r.runsOf(task.id)).toEqual([]);
-      // 60 min after the last whole-suite run: due, queued runs or not.
-      r.clock.now += 30 * MINUTE;
+      // Harness 2026-12-14: 2 h after the last whole-suite run, the queue still busy: not yet (3 h).
+      r.clock.now += 90 * MINUTE;
+      yield* r.scheduler.tick;
+      expect(yield* r.runsOf(task.id)).toEqual([]);
+      // The project's own setting (2 h): due, queued runs or not.
+      yield* Settings.set(`board.mainBatchHours.${r.project.id}`, "2");
       yield* r.scheduler.tick;
       yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "the batch's end");
       expect(yield* Store.mainGreen(r.project.id)).toBe(B);
       expect(r.main.probes).toEqual([]);
+    }),
+  );
+});
+
+// Harness 2026-12-14: main's baseline stayed empty because no nightly task was ever added (the
+// owner's to add), so neither the nightly nor the main batch ran. It is seeded once per project with
+// cards whose suite may run outside the sandbox; deleted, it is never seeded again.
+test("the nightly e2e task is seeded once for a project whose suite runs outside the sandbox; deleted, it stays deleted", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* Cards.insert({
+        id: "card-n",
+        projectId: r.project.id,
+        column: "todo",
+        rank: "a0",
+        title: "Test me",
+        description: "",
+        agent: "claude",
+        model: "default",
+        permissionMode: "auto",
+        accountId: "acc-default",
+      });
+      const nightlies = () =>
+        r.scheduler.list(r.project.id).pipe(Effect.map((tasks) => tasks.filter((t) => t.action === "main-e2e")));
+      // The suite is sandboxed (the nightly would refuse to run): none.
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      expect(yield* nightlies()).toEqual([]);
+      // "Run the test suite outside the sandbox" on: seeded at the next hourly pass, on.
+      yield* Settings.set(`board.suiteUnsandboxed.${r.project.id}`, "1");
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      const [task] = yield* nightlies();
+      expect(task).toMatchObject({ title: MAIN_E2E_TASK_TITLE, words: "Every day at 03:00", enabled: true });
+      // Deleted: never seeded again.
+      yield* r.scheduler.remove(task!.id);
+      r.clock.now += 2 * HOUR;
+      yield* r.scheduler.tick;
+      expect(yield* nightlies()).toEqual([]);
     }),
   );
 });

@@ -72,6 +72,10 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  allScreenshotsOf,
+  KEEP_ALL_SCREENSHOTS,
+  KEEP_SCREENSHOTS_ENV,
+  listedScreenshotName,
   noLaneReportCopy,
   RESULTS_DIR,
   toHtml,
@@ -82,6 +86,7 @@ import {
   abandonMainCheck,
   failuresOnMain,
   MAIN_CHECK_MIN_MS,
+  mainCheckApplies,
   mainCheckStep,
   rerunPlan,
   sweepMainChecks,
@@ -394,28 +399,56 @@ function readLaneReports(dir) {
  * The last screenshot each test saved itself (`e2e/artifacts/<phase>/…`), keyed by spec file and
  * test title, from the records the suite's reporter writes (`e2e/test-results/<phase>-records.jsonl`).
  */
-function ownScreenshots() {
-  const dir = join(E2E_DIR, "test-results");
+function ownScreenshots(records) {
   const shots = new Map();
-  if (!existsSync(dir)) return shots;
-  for (const f of readdirSync(dir).filter((n) => n.endsWith("-records.jsonl"))) {
+  for (const r of records) {
+    const last = Array.isArray(r.screenshots) ? r.screenshots.at(-1) : undefined;
+    if (typeof r.test === "string" && typeof r.orderFile === "string" && typeof last === "string") {
+      shots.set(`${r.orderFile}\u0000${r.test}`, join(E2E_DIR, last));
+    }
+  }
+  return shots;
+}
+
+/** Every record the suite's reporter wrote this run (`e2e/test-results/<phase>-records.jsonl`), in file order. */
+function readRecords() {
+  const dir = join(E2E_DIR, "test-results");
+  const records = [];
+  if (!existsSync(dir)) return records;
+  for (const f of readdirSync(dir)
+    .filter((n) => n.endsWith("-records.jsonl"))
+    .sort()) {
     for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
       try {
         const r = JSON.parse(line);
-        const last = Array.isArray(r.screenshots) ? r.screenshots.at(-1) : undefined;
-        if (
-          typeof r.test === "string" &&
-          typeof r.orderFile === "string" &&
-          typeof last === "string"
-        ) {
-          shots.set(`${r.orderFile}\u0000${r.test}`, join(E2E_DIR, last));
-        }
+        if (r !== null && typeof r === "object") records.push(r);
       } catch {
         // A torn line is not a record.
       }
     }
   }
-  return shots;
+  return records;
+}
+
+/**
+ * A pre-review run (`E2E_KEEP_SCREENSHOTS=all`): every screenshot the tests saved, passing ones
+ * included, copied under results/ (before the artifact guard restores e2e/artifacts) and listed in
+ * the report's `screenshots`; one that cannot be copied is left out. The board checks each again.
+ */
+function listAllScreenshots(doc, records, output) {
+  const { shots, omitted } = allScreenshotsOf(records);
+  const listed = [];
+  for (const shot of shots) {
+    const to = listedScreenshotName(listed.length, shot.from);
+    try {
+      copyFileSync(join(E2E_DIR, shot.from), join(output, RESULTS_DIR, to));
+      listed.push({ name: shot.name, path: to });
+    } catch {
+      // Gone or unreadable: not listed.
+    }
+  }
+  doc.screenshots = listed;
+  if (omitted > 0) doc.screenshotsOmitted = omitted;
 }
 
 /** e2e/run.mjs's lane record (`e2e/test-results/lanes.json`) when this run wrote it, else null. */
@@ -436,7 +469,8 @@ function writeReport(lanes, output, selection, notes, runExit, checks, { budgetC
   // A run the time budget cut before any lane started reports what it has (marked incomplete).
   const laneless = budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit);
   if (laneless === null) fail(noLaneReportCopy(runExit));
-  const own = ownScreenshots();
+  const records = readRecords();
+  const own = ownScreenshots(records);
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,
     quarantined: selection.quarantined ?? [],
@@ -454,6 +488,7 @@ function writeReport(lanes, output, selection, notes, runExit, checks, { budgetC
       }
     }
   }
+  if (process.env[KEEP_SCREENSHOTS_ENV] === KEEP_ALL_SCREENSHOTS) listAllScreenshots(translated.doc, records, output);
   writeFileSync(join(output, "report.json"), `${JSON.stringify(translated.doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(translated.doc, { selected: selection.run }));
   return translated.doc;
@@ -591,9 +626,10 @@ if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
 // The board's slot (scripts/board-e2e/slot.mjs): a whole-suite run waits for the one whole-suite
 // slot before it installs, builds or runs anything; the go says its workers and its deadline.
 const wholeSuite = selection.whole.length > 0;
-// The main check (main's failures) is the whole suite's; the main check is off for the nightly (it
-// runs at main). A selection over 60 % of the suite loads the Mac like one: it takes that slot too.
-const mainCheck = wholeSuite && opts.mainCheck && !opts.nightly;
+// The main check (main's failures): any card run's, affected or whole (2026-12-14: it feeds main's
+// baseline); off for the nightly and a probe (they run at main). A selection over 60 % of the suite
+// loads the Mac like one: it takes that slot too.
+const mainCheck = mainCheckApplies({ wholeSuite, enabled: opts.mainCheck, nightly: opts.nightly, probe: opts.probe });
 // Reserved by the board up front: the retry of the failures on this branch (any run that retries),
 // and the main check after it (a failed whole-suite run re-runs what failed twice at main's head).
 // The tests stop starting before it (`stopAt`), so the checks after them keep their time.
