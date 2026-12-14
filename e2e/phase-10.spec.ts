@@ -457,6 +457,47 @@ test("markdown-mermaid", { tag: PERF_TAG }, async () => {
   evidence(t, { pendingWhileStreaming: true, states: ["rendered", "error"], rendersWhileStreaming: whileStreaming, copiedSourceHasDiagram: copied.includes("flowchart LR"), downloadControls: 0, tooLarge: 1 });
 });
 
+/*
+ * UI v2 audit follow-up (2026-12-14, §2): a diagram already on screen redraws in the new theme's
+ * colours when `<html data-theme>` changes, without remounting (it used to keep the old SVG).
+ */
+test("markdown-mermaid-theme-redraw", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-mermaid-theme-redraw";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Mermaid theme");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-mermaid go");
+  await mermaidSettled(c.panel);
+  const block = lastReply(c.panel).locator('[data-testid="md-mermaid"][data-state="rendered"]').first();
+  await expect(block.locator("svg")).toBeVisible({ timeout: UI_MS });
+  // A node's fill, and the live theme's --surface-2 (Mermaid's primaryColor), both as computed colours.
+  const nodeFill = () => block.locator("svg .node :is(rect, path, polygon)").first().evaluate((el) => getComputedStyle(el).fill);
+  const surface2 = () =>
+    e.page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--surface-2)";
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    });
+  const themeBefore = await e.page.evaluate(() => document.documentElement.dataset.theme ?? "");
+  expect(await nodeFill()).toBe(await surface2());
+  const fillBefore = await nodeFill();
+  // Marks this mount: a remount would drop it.
+  await block.evaluate((el) => el.setAttribute("data-e2e-mount", "first"));
+  const next = themeBefore === "daylight" ? "graphite" : "daylight";
+  await e.page.evaluate((id) => {
+    document.documentElement.dataset.theme = id;
+  }, next);
+  const expected = await surface2();
+  expect(expected).not.toBe(fillBefore);
+  await expect.poll(nodeFill, { timeout: UI_MS }).toBe(expected);
+  await expect(lastReply(c.panel).locator('[data-e2e-mount="first"]')).toHaveCount(1);
+  await shot(e.page, t, "redrawn");
+  evidence(t, { themeBefore, themeAfter: next, fillChanged: true, remounted: false });
+});
+
 test("markdown-adversarial", async () => {
   test.setTimeout(TEST_MS);
   const t = "markdown-adversarial";
