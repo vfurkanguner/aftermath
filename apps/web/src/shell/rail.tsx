@@ -116,10 +116,9 @@ const switchWorkspace = (id: string): void => {
  * organization, on a surface for Personal; a faint inner hairline. The current one has a ring
  * (sidebar gap, then the muted text colour) and a bar at the rail's left edge; the others a hairline.
  */
-const PICKER_TILE = "relative flex size-9 shrink-0 items-center justify-center rounded-[10px] p-0 text-ui-md font-semibold";
-const PICKER_ON =
-  "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.12),0_0_0_2px_var(--sidebar),0_0_0_4px_var(--text-muted)]";
-const PICKER_OFF = "shadow-[inset_0_0_0_1px_rgb(255_255_255/0.12),0_0_0_1px_var(--sidebar-line)]";
+const PICKER_TILE = "relative flex size-9 shrink-0 items-center justify-center rounded-lg p-0 text-ui-md font-semibold";
+const PICKER_ON = "shadow-workspace-on";
+const PICKER_OFF = "shadow-workspace-off";
 
 function WorkspacePickerTile({
   workspace,
@@ -161,7 +160,7 @@ function WorkspacePickerTile({
             aria-hidden="true"
             data-testid="rail-workspace-bar"
             className={cn(
-              "absolute top-2 -left-2.5 h-5 w-1 rounded-r-[3px] bg-text",
+              "absolute top-2 -left-2.5 h-5 w-1 rounded-r-xs bg-text",
               current ? "opacity-100" : "opacity-0",
             )}
           />
@@ -221,7 +220,6 @@ function WorkspacePicker({
       icon="add"
       onClick={() => setCreating(true)}
       iconSize="md"
-      className="rounded-[10px]"
     />
     <CreateOrgDialog
       open={creating}
