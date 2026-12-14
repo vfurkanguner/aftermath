@@ -10,7 +10,7 @@ export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
 /** Agents the app can run. */
-export const AgentId = Schema.Literals(["claude", "codex"]);
+export const AgentId = Schema.Literals(["claude", "codex", "antigravity"]);
 export type AgentId = typeof AgentId.Type;
 
 /**

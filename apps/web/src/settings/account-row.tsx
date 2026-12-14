@@ -4,10 +4,20 @@ import type {
   AccountInvalidReason,
   AccountMcpShare,
   AccountStatus,
+  AntigravitySignInMethod,
+  AntigravitySignInState,
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
-import { ACCOUNT_KIND_INFO, accountLabel, API_KEY_MAX, DEFAULT_CLAUDE_ACCOUNT_ID, DEFAULT_CODEX_ACCOUNT_ID } from "@aftermath/contracts";
+import {
+  ACCOUNT_KIND_INFO,
+  accountLabel,
+  API_KEY_MAX,
+  DEFAULT_CLAUDE_ACCOUNT_ID,
+  DEFAULT_CODEX_ACCOUNT_ID,
+  GCP_FIELD_MAX,
+  SEEDED_AGENT_ACCOUNT_IDS,
+} from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { AccountAvatar } from "@/components/agent-mark";
@@ -16,6 +26,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Meter } from "@/components/ui/progress";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -250,6 +261,153 @@ function CodexApiKey({ accountId, onError }: { accountId: string; onError: (copy
   );
 }
 
+/** Shown while an Antigravity account is not signed in: agy may simply be missing. */
+const INSTALL_AGY_HINT = "Not installed yet? Runs Google's own installer (antigravity.google/cli/install.sh) in a terminal; then Sign in.";
+const LOGIN_CODE_HINT = "On a remote server: agy prints a link; open it anywhere, then paste the code from Google's page into the terminal.";
+
+const AGY_COPY = {
+  title: "Sign in",
+  hint: "Google account: Antigravity's own login (Sign in). Or a Gemini API key, or a Vertex AI project. Aftermath never reads agy's credentials; a key is stored sealed and never shown again.",
+  rules:
+    "Antigravity applies its own permission rules and MCP servers (~/.gemini/config) before Aftermath's approvals, so it runs cards and reviews only with the sandbox on.",
+  methods: { google: "Google account", "gemini-api-key": "Gemini API key", vertex: "Vertex AI" } satisfies Record<AntigravitySignInMethod, string>,
+  key: "Gemini API key",
+  vertexKey: "API key (optional: else Application Default Credentials)",
+  project: "Google Cloud project",
+  location: "Location (us-central1, global…)",
+  keySet: "A key is set.",
+  save: "Save",
+} as const;
+
+/**
+ * An Antigravity account's sign-in: agy's own Google login, a Gemini API key, or a Vertex AI
+ * project. Keys are write-only (the server says only whether one is set).
+ */
+function AntigravitySignIn({ accountId, onError }: { accountId: string; onError: (copy: string | null) => void }) {
+  const [state, setState] = useState<AntigravitySignInState | null>(null);
+  const [method, setMethod] = useState<AntigravitySignInMethod>("google");
+  const [key, setKey] = useState("");
+  const [project, setProject] = useState("");
+  const [location, setLocation] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetAntigravitySignIn({ accountId })).then((r) => {
+      if (!live || !r.ok) return;
+      setState(r.value);
+      setMethod(r.value.method);
+      setProject(r.value.project ?? "");
+      setLocation(r.value.location ?? "");
+    });
+    return () => {
+      live = false;
+    };
+  }, [accountId]);
+  const save = async (next: AntigravitySignInMethod): Promise<void> => {
+    setBusy(true);
+    onError(null);
+    const r = await call((c) =>
+      c.SetAntigravitySignIn({
+        accountId,
+        method: next,
+        ...(key.trim() === "" ? {} : { apiKey: key }),
+        ...(next === "vertex" ? { project, location } : {}),
+      }),
+    );
+    setBusy(false);
+    if (!r.ok) {
+      onError(failureCopy(r.error));
+      return;
+    }
+    setState(r.value);
+    setKey("");
+  };
+  const pick = (value: string): void => {
+    const next = value as AntigravitySignInMethod;
+    setMethod(next);
+    // Back to the Google login: what was stored goes at once (nothing to fill in).
+    if (next === "google" && state !== null && state.method !== "google") void save("google");
+  };
+  const needsKey = method === "gemini-api-key" && state?.method !== "gemini-api-key";
+  const canSave =
+    method === "gemini-api-key" ? !needsKey || key.trim() !== "" : method === "vertex" ? project.trim() !== "" && location.trim() !== "" : false;
+  return (
+    <div data-testid={`account-agy-signin-${accountId}`} data-method={state?.method ?? "loading"} className="flex flex-col gap-1.5">
+      <span className="text-ui-sm text-text">{AGY_COPY.title}</span>
+      <span className="text-ui-xs text-text-muted">{AGY_COPY.hint}</span>
+      <span data-testid={`account-agy-rules-${accountId}`} className="text-ui-xs text-text-muted">
+        {AGY_COPY.rules}
+      </span>
+      <SegmentedControl aria-label="Antigravity sign-in" value={method} onValueChange={pick}>
+        {(Object.keys(AGY_COPY.methods) as AntigravitySignInMethod[]).map((m) => (
+          <SegmentedControlItem key={m} value={m} disabled={busy} data-testid={`account-agy-method-${accountId}-${m}`} className="h-6 px-2 text-ui-sm">
+            {AGY_COPY.methods[m]}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+      {method === "google" ? null : (
+        <div className="flex flex-col gap-1.5">
+          {method === "vertex" ? (
+            <div className="flex items-center gap-2">
+              <Input
+                data-testid={`account-agy-project-${accountId}`}
+                aria-label={AGY_COPY.project}
+                placeholder={AGY_COPY.project}
+                maxLength={GCP_FIELD_MAX}
+                spellCheck={false}
+                value={project}
+                disabled={busy}
+                onChange={(e) => setProject(e.target.value)}
+                className="h-7 flex-1 text-ui-sm"
+              />
+              <Input
+                data-testid={`account-agy-location-${accountId}`}
+                aria-label={AGY_COPY.location}
+                placeholder={AGY_COPY.location}
+                maxLength={GCP_FIELD_MAX}
+                spellCheck={false}
+                value={location}
+                disabled={busy}
+                onChange={(e) => setLocation(e.target.value)}
+                className="h-7 flex-1 text-ui-sm"
+              />
+            </div>
+          ) : null}
+          {state !== null && state.method === method && state.keySet ? (
+            <span data-testid={`account-agy-key-set-${accountId}`} className="text-ui-xs text-text-muted">
+              {AGY_COPY.keySet}
+            </span>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <Input
+              type="password"
+              data-testid={`account-agy-key-${accountId}`}
+              aria-label={method === "vertex" ? AGY_COPY.vertexKey : AGY_COPY.key}
+              placeholder={method === "vertex" ? AGY_COPY.vertexKey : AGY_COPY.key}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={API_KEY_MAX}
+              value={key}
+              disabled={busy}
+              onChange={(e) => setKey(e.target.value)}
+              className="h-7 flex-1 text-ui-sm"
+            />
+            <Button
+              data-testid={`account-agy-save-${accountId}`}
+              variant="secondary"
+              size="sm"
+              disabled={busy || !canSave}
+              onClick={() => void save(method)}
+            >
+              {AGY_COPY.save}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * One agent account as a row of the Agent accounts group (UI v2): avatar, name and the default
  * marker, then the agent, how it signs in, its status and who the agent says is signed in; Check
@@ -303,7 +461,11 @@ export const AccountRow = memo(function AccountRow({
   const signedIn = account.status === "ok";
   // The server never removes a seeded account (Claude's or Codex's; review finding on UI 13), nor
   // the current default.
-  const removable = !account.isDefault && account.id !== DEFAULT_CLAUDE_ACCOUNT_ID && account.id !== DEFAULT_CODEX_ACCOUNT_ID;
+  const removable =
+    !account.isDefault &&
+    account.id !== DEFAULT_CLAUDE_ACCOUNT_ID &&
+    account.id !== DEFAULT_CODEX_ACCOUNT_ID &&
+    !SEEDED_AGENT_ACCOUNT_IDS.includes(account.id);
   const askRelogin = (): void => {
     // A signed-in account asks first: this would replace its login, not add one.
     setError(null);
@@ -372,6 +534,7 @@ export const AccountRow = memo(function AccountRow({
       ) : null}
 
       {account.kind === "codex" ? <CodexApiKey accountId={account.id} onError={setError} /> : null}
+      {account.kind === "antigravity" ? <AntigravitySignIn accountId={account.id} onError={setError} /> : null}
 
       {error === null ? null : (
         <p data-testid={`account-error-${account.id}`} role="alert" className="text-ui-sm text-status-danger">
@@ -484,6 +647,28 @@ export const AccountRow = memo(function AccountRow({
           >
             Install Codex CLI
           </Button>
+        ) : null}
+        {account.kind === "antigravity" && !signedIn ? (
+          <>
+            <Button
+              data-testid={`account-login-code-${account.id}`}
+              variant="secondary"
+              size="sm"
+              title={LOGIN_CODE_HINT}
+              onClick={() => openAccountTerminal(account.id, "login-code")}
+            >
+              Sign in with a code
+            </Button>
+            <Button
+              data-testid={`account-install-${account.id}`}
+              variant="secondary"
+              size="sm"
+              title={INSTALL_AGY_HINT}
+              onClick={() => openAccountTerminal(account.id, "install")}
+            >
+              Install Antigravity CLI
+            </Button>
+          </>
         ) : null}
         <Button
           data-testid={`account-check-${account.id}`}

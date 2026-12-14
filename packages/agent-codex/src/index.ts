@@ -66,6 +66,9 @@ import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
 export * from "./map.js";
 export * from "./protocol.js";
 export { RpcClient, RpcError, type Transport } from "./rpc.js";
+// The loopback MCP bridge and Aftermath's proxied servers, shared with the ACP client.
+export { type BridgeGate, startToolBridge, type ToolBridge } from "./tool-bridge.js";
+export { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner } from "./mcp-proxy.js";
 
 export const CODEX_HOME_ENV = "CODEX_HOME";
 /**
@@ -79,7 +82,7 @@ export const CODEX_COMMAND = "codex";
 export const codexAccountRecipe: AccountRecipe = {
   env: (account: AccountContext): Record<string, string> =>
     account.configDir === null ? {} : { [CODEX_HOME_ENV]: account.configDir },
-  authArgv: (action) => (action === "status" ? ["login", "status"] : [action]),
+  authArgv: (action) => (action === "status" ? ["login", "status"] : action === "login-code" ? null : [action]),
   // Instructions and prompts only: never `auth.json`, never `config.toml` (it can hold secrets).
   sharedEntries: ["AGENTS.md", "prompts"],
 };

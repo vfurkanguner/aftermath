@@ -23,8 +23,10 @@ export const selectedClaudeAccount = (accounts: ReadonlyArray<Account> | null): 
 export const chipAccounts = (
   accounts: ReadonlyArray<Account> | null,
 ): { readonly primary: Account | undefined; readonly others: ReadonlyArray<Account> } => {
-  const claude = selectedAccountOf(accounts, "claude");
-  const codex = selectedAccountOf(accounts, "codex");
-  if (claude === undefined) return { primary: codex, others: [] };
-  return { primary: claude, others: codex === undefined ? [] : [codex] };
+  // Claude's first, then Codex's, then Antigravity's: the first is the chip's, the rest its tooltip's.
+  const selected = (["claude", "codex", "antigravity"] as const).flatMap((kind) => {
+    const account = selectedAccountOf(accounts, kind);
+    return account === undefined ? [] : [account];
+  });
+  return { primary: selected[0], others: selected.slice(1) };
 };

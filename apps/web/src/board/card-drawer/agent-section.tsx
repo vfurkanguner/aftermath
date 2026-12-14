@@ -105,7 +105,7 @@ export function AgentOwner({
   return (
     <span data-testid="drawer-agent-owner" title={text} className="inline-flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
       <span className="flex shrink-0 items-center">
-        <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5.5 ring-2 ring-surface [&_svg]:size-3.5" />
+        <AgentMark kind={card.agent} className="size-5.5 ring-2 ring-surface [&_svg]:size-3.5" />
         {owner !== null ? (
           <AccountAvatar name={owner} seed={card.accountId} className="-ml-1.5 size-4.5 ring-2 ring-surface" />
         ) : null}
@@ -146,7 +146,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
             const next = agents.find((a) => a.id === v);
             onChange({ agent: v as AgentInfo["id"], model: next?.models[0]?.id ?? card.model });
           }}
-          lead={<AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-4 [&_svg]:size-3" />}
+          lead={<AgentMark kind={card.agent} className="size-4 [&_svg]:size-3" />}
         >
           {agents.map((a) => (
             <SelectItem key={a.id} value={a.id}>

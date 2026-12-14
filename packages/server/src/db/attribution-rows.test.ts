@@ -58,7 +58,7 @@ const seedAccount = (id: string, name: string) =>
     sql.unsafe(`INSERT INTO remote_accounts (id, kind, name, created_at) VALUES (?, 'person', ?, '2026-01-01T00:00:00Z')`, [id, name]),
   ).pipe(Effect.orDie);
 
-test("0076 is the newest migration, right after 0075", () => {
+test("0076 comes right after 0075", () => {
   const keys = Object.keys(migrations);
   expect(keys[keys.indexOf("0075_account_api_keys") + 1]).toBe("0076_card_account_attribution");
 });
