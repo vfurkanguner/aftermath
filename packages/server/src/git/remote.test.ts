@@ -9,6 +9,7 @@ import {
   fetchRecord,
   fetchUpstream,
   isAllowedRemoteUrl,
+  originUrl,
   protocolFlags,
   RemoteError,
   refspecsWriteOnlyRemoteRefs,
@@ -242,4 +243,14 @@ test("allowed URLs: https and ssh only", () => {
   expect(isAllowedRemoteUrl("origin")).toBe(false);
   expect(isAllowedRemoteUrl("file:///srv/a.git", true)).toBe(true);
   expect(isAllowedRemoteUrl("/srv/a.git", true)).toBe(true);
+});
+
+test("originUrl: the configured origin, read locally; null without one or outside a checkout", async () => {
+  const path = project();
+  expect(await Effect.runPromise(originUrl(path))).toBe(bare);
+  git(path, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+  expect(await Effect.runPromise(originUrl(path))).toBe("git@github.com:acme/app.git");
+  git(path, "remote", "remove", "origin");
+  expect(await Effect.runPromise(originUrl(path))).toBeNull();
+  expect(await Effect.runPromise(originUrl(join(dir, "nowhere")))).toBeNull();
 });

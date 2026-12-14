@@ -1,0 +1,137 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+
+/*
+ * Joining a shared board from the repo (UI v2, Goal 5; spec
+ * docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md). A board starts local. When one of the
+ * owner's organizations shares a board for the same git remote as this project, the board shows
+ * "Acme shares a board for this repo" with Join board / Keep local. Joining keeps every local card
+ * (they come along); chats, worktrees, code, accounts and keys stay on this Mac. Keep local hides
+ * that offer for good (a different board for the same remote offers again).
+ *
+ * Browser-safe: Schema and RPC definitions and pure helpers only.
+ */
+
+/** The account Worker's shared boards: `GET ?remote=<key>` and `POST`. */
+export const ACCOUNT_CLOUD_BOARDS_PATH = "/cloud/boards";
+
+/** What `remoteKey` makes, and all the Worker accepts: `host/path`, lower case. */
+export const REMOTE_KEY_PATTERN = /^[a-z0-9.-]+(?:\/[a-z0-9._~-]+)+$/;
+export const REMOTE_KEY_MAX = 300;
+
+const URL_SCHEMES = new Set(["https", "http", "ssh", "git", "git+ssh", "ssh+git"]);
+/** scp-like `[user@]host:path` (no `/` before the first `:`, not `helper::address`). */
+const SCP_LIKE = /^(?:[^@/:\s]+@)?([^@/:\s]+):(?!:)(.+)$/;
+
+/**
+ * One key per repository, whatever URL a clone used: `git@github.com:Acme/App.git`,
+ * `https://user@github.com/acme/app` and `ssh://git@github.com:22/acme/app.git/` all give
+ * `github.com/acme/app`. Scheme, user, port, `.git` and slashes at either end go; the rest is lower
+ * cased (hosts are, and the common forges match paths without case). Null for a local path, a
+ * `file://` URL or anything else that names no hosted repository.
+ */
+export const remoteKey = (url: string): string | null => {
+  const s = url.trim();
+  let host: string;
+  let path: string;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\/([^/]*)\/(.*)$/i.exec(s);
+  if (scheme !== null) {
+    if (!URL_SCHEMES.has(scheme[1]!.toLowerCase())) return null;
+    host = scheme[2]!.replace(/^.*@/, "").replace(/:\d*$/, "");
+    path = scheme[3]!;
+  } else {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null;
+    const scp = SCP_LIKE.exec(s);
+    if (scp === null) return null;
+    host = scp[1]!;
+    path = scp[2]!;
+  }
+  const segments = path
+    .replace(/\.git\/*$/i, "")
+    .split("/")
+    .filter((p) => p !== "");
+  if (segments.length === 0) return null;
+  const key = `${host}/${segments.join("/")}`.toLowerCase().replace(/\.git$/, "");
+  return key.length <= REMOTE_KEY_MAX && REMOTE_KEY_PATTERN.test(key) ? key : null;
+};
+
+/** An organization's shared board, as the owner sees it. */
+export const SharedBoard = Schema.Struct({
+  boardId: Schema.String,
+  orgId: Schema.String,
+  orgName: Schema.String,
+  boardName: Schema.String,
+  /** The repository it is for (`remoteKey`, e.g. `github.com/acme/app`). */
+  remote: Schema.String,
+  /** How many people work on it (the organization's members). */
+  people: Schema.Number,
+  /** The first few of them (emails), for their faces. */
+  members: Schema.Array(Schema.String),
+});
+export type SharedBoard = typeof SharedBoard.Type;
+
+export const BOARD_SHARING_MODES = ["local", "shared"] as const;
+export type BoardSharingMode = (typeof BOARD_SHARING_MODES)[number];
+
+export const BoardSharing = Schema.Struct({
+  mode: Schema.Literals(BOARD_SHARING_MODES),
+  /** The board this project joined (`mode: "shared"`), else null. */
+  board: Schema.NullOr(SharedBoard),
+  /**
+   * `mode: "local"` only: an organization's board for this project's git remote that the owner has
+   * neither joined nor kept local. Null when there is none, or it could not be looked up (not signed
+   * in, no `origin`, the Worker did not answer).
+   */
+  offer: Schema.NullOr(SharedBoard),
+});
+export type BoardSharing = typeof BoardSharing.Type;
+
+export const BOARD_SHARING_FAILURE_REASONS = [
+  /** The database failed. */
+  "db",
+  /** No such project. */
+  "not-found",
+  /** `JoinSharedBoard`: the board is not offered to this project (any more). */
+  "no-offer",
+] as const;
+export type BoardSharingFailureReason = (typeof BOARD_SHARING_FAILURE_REASONS)[number];
+
+export class BoardSharingFailed extends Schema.TaggedError<BoardSharingFailed>()("BoardSharingFailed", {
+  reason: Schema.Literals(BOARD_SHARING_FAILURE_REASONS),
+}) {}
+
+/** The banner's words (sentence case). */
+export const BOARD_JOIN_COPY = {
+  join: "Join board",
+  keepLocal: "Keep local",
+  /** "4 people", "1 person". */
+  people: (n: number): string => `${n} ${n === 1 ? "person" : "people"}`,
+  /** "Your 4 local cards come along" (none: "Your local cards come along"). */
+  localCards: (n: number): string => (n === 0 ? "Your local cards come along" : `Your ${n} local card${n === 1 ? "" : "s"} come${n === 1 ? "s" : ""} along`),
+  joined: (orgName: string): string => `Joined ${orgName}'s board`,
+  failed: "Couldn't join the board",
+  saveFailed: "Couldn't keep the board local",
+} as const;
+
+export const boardJoinTitle = (orgName: string): string => `${orgName} shares a board for this repo`;
+
+export const BoardSharingRpcs = RpcGroup.make(
+  /** The project's board: local (with an organization's offer, if any) or joined. */
+  Rpc.make("GetBoardSharing", {
+    payload: { projectId: Schema.String },
+    success: BoardSharing,
+    error: BoardSharingFailed,
+  }),
+  /** Joins the offered board; the project's cards stay as they are and are now the shared board's. */
+  Rpc.make("JoinSharedBoard", {
+    payload: { projectId: Schema.String, boardId: Schema.String },
+    success: BoardSharing,
+    error: BoardSharingFailed,
+  }),
+  /** Keeps the board local: `boardId` is not offered to this project again. */
+  Rpc.make("KeepBoardLocal", {
+    payload: { projectId: Schema.String, boardId: Schema.String },
+    success: BoardSharing,
+    error: BoardSharingFailed,
+  }),
+);
