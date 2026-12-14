@@ -22,9 +22,20 @@ import { BOARD_WHY } from "./merge-queue.js";
  * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
  * so main can collect failures in specs nobody selected. The scheduled `main-e2e` task runs the
  * whole suite at main's head each night; when it is red, this opens the project's one "main is
- * red: <specs>" To do card, or updates it (never a second). The card waits in Needs you
- * (`tests-failed`) so the owner hears of it; its own run then fixes main.
+ * red: <specs>" To do card, or updates it (never a second). Its own run then fixes main.
+ *
+ * Harness 2026-12-14: the card is opened with no attention (`MAIN_RED_ATTENTION`), so the
+ * dispatcher pulls it at once: Urgent, first in To do, it takes the next free slot before any other
+ * card. It used to wait in Needs you (`tests-failed`), and the dispatcher never pulls a card with an
+ * attention, so it sat for hours while the merge queue held every merge for it. It shows in Needs
+ * you only if its run fails to start (the start path sets that attention).
  */
+
+/**
+ * The attention a "main is red" card is opened or refreshed with: none, so the dispatcher pulls it.
+ * The failing tests stay in its description and activity.
+ */
+export const MAIN_RED_ATTENTION = null;
 
 export const MAIN_RED_PREFIX = "main is red: ";
 const MESSAGE_MAX = 300;
@@ -84,9 +95,6 @@ export const mainRedTitle = (failures: ReadonlyArray<TestFailure>): string => {
 export const mainRedLine = (count: number, sha: string): string =>
   `Main is red at ${short(sha)}: ${count} ${count === 1 ? "test fails" : "tests fail"} in the nightly e2e run`;
 export const MAIN_RED_OPENED_LINE = "Opened by the nightly e2e run on main";
-/** The card's Needs you note. */
-export const mainRedNote = (count: number, sha: string): string =>
-  `The nightly e2e run found main red at ${short(sha)}: ${count} failing ${count === 1 ? "test" : "tests"}.`;
 
 const firstLine = (message: string): string => clip((message.split("\n").find((l) => l.trim() !== "") ?? "").trim(), MESSAGE_MAX);
 
@@ -179,7 +187,7 @@ export const openMainRedTitle = (projectId: string, cardId: string) =>
 
 /**
  * A red night's card write (in a transaction, under the project lock): the open "main is red"
- * card waiting in Backlog or To do gets the new title, description and Needs you note; one being
+ * card waiting in Backlog or To do gets the new title and description (and leaves Needs you); one being
  * worked on (In progress and on) gets only an activity line (its run is not rewritten under it).
  * None open: a new To do card. Returns its id, or null when the board is full.
  */
@@ -241,10 +249,6 @@ export const SAME_FAILURE_WINDOW_HOURS = 3;
 /** The activity line of a red main seen on cards (exact copy). */
 export const mainRedCardsLine = (count: number, sha: string, cards: number): string =>
   `Main is red at ${short(sha)}: ${count} ${count === 1 ? "test fails" : "tests fail"} on main and on ${cards} cards' test runs`;
-/** The card's Needs you note (exact copy). */
-export const mainRedCardsNote = (count: number, sha: string, cards: number): string =>
-  `${count} ${count === 1 ? "test fails" : "tests fail"} on main at ${short(sha)} and on ${cards} cards' test runs.`;
-
 export const mainRedCardsDescription = (p: Pick<MainRedFromCardsInput, "sha" | "failures" | "cards" | "at">): string => {
   const head = [
     `The same ${p.failures.length === 1 ? "test" : "tests"} failed the same way on ${p.cards.length} cards' test runs (${p.at.slice(0, 16).replace("T", " ")} UTC), and re-run at main's head (${p.sha}) ${p.failures.length === 1 ? "it fails" : "they fail"} there too: main is red, not the cards. Their rounds were not spent.`,
@@ -309,7 +313,6 @@ export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
       },
       {
         description: mainRedCardsDescription(p),
-        note: mainRedCardsNote(p.failures.length, p.sha, p.cards.length),
         line: mainRedCardsLine(p.failures.length, p.sha, p.cards.length),
         opened: MAIN_RED_CARDS_OPENED_LINE,
       },
@@ -322,7 +325,7 @@ type MainRedCardFields = Pick<MainRedInput, "projectId" | "sha" | "failures" | "
 
 const mainRedCardWrite = (
   p: MainRedCardFields & Partial<Omit<MainRedInput, "createdByTask">>,
-  copy?: { readonly description: string; readonly note: string; readonly line: string; readonly opened: string },
+  copy?: { readonly description: string; readonly line: string; readonly opened: string },
 ) =>
   Effect.gen(function* () {
     const count = p.failures.length + p.failuresOmitted;
@@ -332,7 +335,6 @@ const mainRedCardWrite = (
     const description =
       copy?.description ??
       mainRedDescription(p as MainRedInput, culpritCard === null ? null : { id: culpritCard.cardId, title: culpritCard.title });
-    const note = copy?.note ?? mainRedNote(count, p.sha);
     const line = copy?.line ?? mainRedLine(count, p.sha);
     // The culprit's card hears of it (a line in its activity): the link back from the merge.
     if (found !== null && culpritCard !== null) yield* CardActivity.add(culpritCard.cardId, culpritCardLine(found));
@@ -341,7 +343,9 @@ const mainRedCardWrite = (
     if (existing !== undefined) {
       if (waiting(existing)) {
         yield* Cards.update(existing.id, { title, description });
-        yield* Cards.setAttention(existing.id, "tests-failed", note);
+        // A card still parked in Needs you by the old rule is released to the dispatcher; any other
+        // attention (its run failed to start, say) stays the owner's.
+        if (existing.attention === "tests-failed") yield* Cards.setAttention(existing.id, MAIN_RED_ATTENTION, null);
       }
       yield* CardActivity.add(existing.id, line);
       return { id: existing.id, opened: false };
@@ -365,7 +369,6 @@ const mainRedCardWrite = (
       ...HARNESS_CARD_FIELDS,
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
-    yield* Cards.setAttention(opened.value.id, "tests-failed", note);
     yield* CardActivity.add(opened.value.id, copy?.opened ?? MAIN_RED_OPENED_LINE);
     yield* CardActivity.add(opened.value.id, line);
     return { id: opened.value.id, opened: true };
