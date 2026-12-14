@@ -6,7 +6,7 @@ import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
 import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
-import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
+import { NotifySettings, PRESENCE_THREADS_MAX, ProjectViewers, ShellEvent } from "./notify.js";
 
 /*
  * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
@@ -279,12 +279,27 @@ export const SettingsRpcs = RpcGroup.make(
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),
   }),
-  /** The thread panels visible right now. Sent only on change (debounced), never on a timer. */
+  /**
+   * The thread panels visible right now, and (Cloud 4b) the cards whose drawer is open and the
+   * projects whose board is shown. Sent only on change (debounced), never on a timer.
+   */
   Rpc.make("ReportPresence", {
     payload: {
       visibleThreadIds: Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX)),
+      visibleCardIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
+      visibleBoardProjectIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
     },
     error: DbError,
+  }),
+  /**
+   * Cloud 4b (presence): who is viewing the project's chats, cards and board, now and on every
+   * change (`ProjectViewers`). The caller's own presence is included.
+   */
+  Rpc.make("WatchViewers", {
+    payload: { projectId: Schema.String },
+    success: ProjectViewers,
+    error: DbError,
+    stream: true,
   }),
   /** Notification clicks to act on; emits only on a click. */
   Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),

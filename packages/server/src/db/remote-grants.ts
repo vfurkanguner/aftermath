@@ -144,6 +144,34 @@ export const projectsOfThreads = (threadIds: ReadonlyArray<string>) =>
     return new Map(rows.map((r) => [r.id, r.projectId]));
   }).pipe(Effect.orDie);
 
+/** The projects of `cardIds` that exist, by card id. */
+export const projectsOfCards = (cardIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (cardIds.length === 0) return new Map<string, string>();
+    const sql = yield* SqlClient.SqlClient;
+    const rows = (yield* sql.unsafe(
+      `SELECT id, project_id AS projectId FROM cards WHERE id IN (${cardIds.map(() => "?").join(", ")})`,
+      [...cardIds],
+    )) as ReadonlyArray<{ id: string; projectId: string }>;
+    return new Map(rows.map((r) => [r.id, r.projectId]));
+  }).pipe(Effect.orDie);
+
+/**
+ * Cloud 4b (attribution): the names this host stores for `accountIds` (`remote_accounts.name`), by
+ * account id; an unknown id is left out.
+ */
+export const accountNames = (accountIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const ids = [...new Set(accountIds)];
+    if (ids.length === 0) return new Map<string, string>();
+    const sql = yield* SqlClient.SqlClient;
+    const rows = (yield* sql.unsafe(
+      `SELECT id, name FROM remote_accounts WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      ids,
+    )) as ReadonlyArray<{ id: string; name: string }>;
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }).pipe(Effect.orDie);
+
 export interface AttachmentOwnerRow {
   /** The uploader's remote account; null for this Mac's own window. */
   readonly accountId: string | null;

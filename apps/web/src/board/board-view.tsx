@@ -48,6 +48,7 @@ import {
   setBoardFilter,
   useBoardView,
 } from "./board-ui-store";
+import { setOpenCardDrawer } from "@/shell/presence";
 import { CardDrawer } from "./card-drawer";
 import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -498,6 +499,11 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     },
     [projectId],
   );
+  // Cloud 4b (presence): the open drawer is reported, so others see who looks at the card.
+  useEffect(() => {
+    setOpenCardDrawer(projectId, drawerCardId);
+    return () => setOpenCardDrawer(projectId, null);
+  }, [projectId, drawerCardId]);
   const closeDrawer = useCallback(() => {
     const id = drawerCardId;
     setDrawerCardId(null);

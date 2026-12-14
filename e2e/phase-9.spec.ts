@@ -272,7 +272,7 @@ test("accounts-default-seeded", async () => {
   const launched = await launch(h);
   const { page } = launched;
   const all = await accounts(page);
-  // Beside Claude's default, the seeded default Codex (0074) and Antigravity (0076) accounts; this
+  // Beside Claude's default, the seeded default Codex (0074) and Antigravity (0077) accounts; this
   // test is about Claude's.
   expect(all.map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default"]);
   const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);

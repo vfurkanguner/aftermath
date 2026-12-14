@@ -100,6 +100,7 @@ export const PROJECT_READ_TAGS: ReadonlySet<string> = new Set([
   "GetProjectHead",
   "GetProjectGitStatus",
   "WatchBoard",
+  "WatchViewers",
   "GetCard",
   "ListOrphanWorktrees",
   "GetBoardAutoPull",

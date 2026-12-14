@@ -252,6 +252,23 @@ const previousStartedOf = SqlSchema.findOneOption({
 export const previousStarted = (cardId: string, runId: string) =>
   previousStartedOf({ cardId, runId }).pipe(Effect.orDie);
 
+/**
+ * Cloud 4b (attribution): who started each of `runIds` over a remote link
+ * (`card_runs.starter_account_id`), named as this host stores the account (`remote_accounts.name`),
+ * by run id. A run of this Mac's own window (or of an account this host no longer knows) is left out.
+ */
+export const startersOf = (runIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (runIds.length === 0) return new Map<string, { readonly accountId: string; readonly name: string }>();
+    const rows = (yield* query(
+      `SELECT r.id AS id, a.id AS accountId, a.name AS name FROM card_runs r
+         JOIN remote_accounts a ON a.id = r.starter_account_id
+       WHERE r.id IN (${runIds.map(() => "?").join(", ")})`,
+      [...runIds],
+    )) as ReadonlyArray<{ id: string; accountId: string; name: string }>;
+    return new Map(rows.map((r) => [r.id, { accountId: r.accountId, name: r.name }]));
+  }).pipe(Effect.orDie);
+
 /** Newest first. */
 export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
 
