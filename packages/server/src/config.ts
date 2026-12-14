@@ -255,13 +255,6 @@ export interface ServerConfig {
    * simulator reaper's idle time and its interval (`device/sim-reaper.ts`), instead of 10 min / 60 s.
    */
   readonly testSimReapMs: number | undefined;
-  /**
-   * E2E only (`AFTERMATH_TEST_SIMSLIM`): the `simslim` binary Lightweight mode runs (an absolute
-   * path: a fake), or `none` (simslim counts as not installed, whatever the host has). The e2e
-   * launcher sets `none` unless a spec asks otherwise, so a host's simslim never reconfigures a
-   * fixture simulator. Always `undefined` when packaged.
-   */
-  readonly testSimslim: string | undefined;
   /** E2E only (`AFTERMATH_TEST_PS_FAIL_FILE`): while this file exists, the device liveness check's `ps` gives no answer. */
   readonly testPsFailFile: string | undefined;
   /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, the device service has no adb. */
@@ -403,7 +396,6 @@ export const readConfig = (
       testComputerHelper: undefined,
       testXcrun: undefined,
       testSimReapMs: undefined,
-      testSimslim: undefined,
       testPsFailFile: undefined,
       testNoAdbFile: undefined,
       testAdbSourceProperties: undefined,
@@ -463,7 +455,6 @@ export const readConfig = (
     testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testSimReapMs: testPositiveMs(env, env.AFTERMATH_TEST_SIM_REAP_MS),
-    testSimslim: env.AFTERMATH_TEST_SIMSLIM === SIMSLIM_NONE ? SIMSLIM_NONE : testAbsolutePath(env.AFTERMATH_TEST_SIMSLIM),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
     testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),
@@ -600,9 +591,6 @@ const bundleIdOf = (raw: string | undefined): string | undefined =>
   raw !== undefined && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(raw) && raw.length <= 155 ? raw : undefined;
 
 /** An absolute, normalised path; else `undefined`. */
-/** `AFTERMATH_TEST_SIMSLIM=none`: simslim counts as not installed. */
-export const SIMSLIM_NONE = "none";
-
 const testAbsolutePath = (raw: string | undefined): string | undefined =>
   raw !== undefined && isAbsolute(raw) && normalize(raw) === raw ? raw : undefined;
 

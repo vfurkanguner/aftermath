@@ -79,6 +79,7 @@ import { setComputerUseBundle } from "./sandbox/policy.js";
 import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
 import { computerHandlersLayer } from "./handlers/computer.js";
 import { deviceAuditPath } from "./device/audit.js";
+import { simslimOverride } from "./device/simslim.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
@@ -206,8 +207,6 @@ export interface StartServerOptions {
   readonly testXcrun?: string | undefined;
   /** E2E only: the idle simulator reaper's idle time and interval (see `ServerConfig.testSimReapMs`). */
   readonly testSimReapMs?: number | undefined;
-  /** E2E only: the simslim binary, or `none` (see `ServerConfig.testSimslim`). */
-  readonly testSimslim?: string | undefined;
   /** E2E only: the device liveness check's forced `ps` failure file. */
   readonly testPsFailFile?: string | undefined;
   /** E2E only: while this file exists, the device service has no adb. */
@@ -658,7 +657,8 @@ export const startServer = (
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
         testSimReapMs: opts.testSimReapMs,
-        testSimslim: opts.testSimslim,
+        // Lightweight mode: E2E's simslim (a fake, or `none`; never in the packaged profile).
+        testSimslim: simslimOverride(opts.profile, process.env),
         testPsFailFile: opts.testPsFailFile,
         testNoAdbFile: opts.testNoAdbFile,
         testAdbSourceProperties: opts.testAdbSourceProperties,

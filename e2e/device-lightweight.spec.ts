@@ -2,8 +2,9 @@
 //
 // Nothing real is touched: a stand-in `xcrun` answers for a scratch simulator set (one shut-down
 // simulator that `boot` boots), a stand-in device helper streams it, and a fake `simslim` logs
-// every call (`AFTERMATH_TEST_SIMSLIM`; the e2e launcher sets `none` otherwise). The real simslim
-// on a real simulator is checked by hand.
+// every call (`AFTERMATH_TEST_SIMSLIM`; without it an e2e launch counts simslim as not installed,
+// whatever the host has). The real simslim on a real simulator is checked by hand. After each
+// test, nothing the stand-ins started (xcrun, helper, simslim, a shutdown guard) is left running.
 //
 // How this can fail (written before the code):
 // - simslim installed, but the Device picker shows no Lightweight switch (the list's `simslim`
@@ -14,6 +15,7 @@
 //   runtime that keeps a slim profile from before boot;
 // - the measured memory never shows on the row of the booted, slim simulator;
 // - simslim not installed: the switch shows anyway, or Settings gives no install hint.
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +27,8 @@ import { openColumn } from "./helpers/phase11";
 import { makeGitRepo } from "./helpers/project";
 
 const UI_MS = 15_000;
+/** After the app quits, everything the stand-ins started is gone within this. */
+const GONE_MS = 15_000;
 const OPEN_MS = 60_000;
 const TEST_MS = 180_000;
 const UDID = "5A1E5A1E-0000-4000-8000-00000000C0DE";
@@ -108,14 +112,35 @@ let rpc: DeviceRpc | null = null;
 let stand: StandIns | null = null;
 const repos: string[] = [];
 
+/**
+ * The processes still running whose command line names `dir`: the stand-in xcrun, helper and
+ * simslim (their scripts live there) and the shutdown guards (their command is the stand-in xcrun).
+ */
+function leftIn(dir: string): string[] {
+  const ps = spawnSync("/bin/ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", timeout: 10_000 });
+  return (ps.stdout ?? "")
+    .split("\n")
+    .filter((l) => l.includes(dir) && !l.includes("/bin/ps "))
+    .map((l) => l.trim());
+}
+
+// Review (Test stage): a finished test closes everything it started. After the app quits, nothing
+// the stand-ins started (xcrun, helper, simslim, a guard) may still run.
 test.afterEach(async () => {
-  rpc?.close();
-  rpc = null;
-  await app?.cleanup();
-  app = null;
-  if (stand !== null) rmSync(stand.dir, { recursive: true, force: true });
-  stand = null;
-  for (const r of repos.splice(0)) rmSync(r, { recursive: true, force: true });
+  try {
+    rpc?.close();
+    rpc = null;
+    await app?.cleanup();
+    app = null;
+    if (stand !== null) {
+      const dir = stand.dir;
+      await expect.poll(() => leftIn(dir), { timeout: GONE_MS, intervals: [250] }).toEqual([]);
+    }
+  } finally {
+    if (stand !== null) rmSync(stand.dir, { recursive: true, force: true });
+    stand = null;
+    for (const r of repos.splice(0)) rmSync(r, { recursive: true, force: true });
+  }
 });
 
 /** Launches with `env`, makes a chat and opens its Device tab on the picker. */
@@ -200,8 +225,9 @@ test("device-lightweight-switch-slims-the-boot", async () => {
 test("device-lightweight-hidden-without-simslim", async () => {
   test.setTimeout(TEST_MS);
   stand = standIns();
-  // simslim not installed (the launcher's default `none`, whatever the host has).
-  const page = await launchWithDeviceTab({ ...stand.env, AFTERMATH_TEST_SIMSLIM: "none" });
+  // simslim not installed: an e2e launch without the switch (whatever the host has).
+  const { AFTERMATH_TEST_SIMSLIM: _fake, ...withoutSimslim } = stand.env;
+  const page = await launchWithDeviceTab(withoutSimslim);
   await expect(row(page)).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("device-lightweight")).toHaveCount(0);
   await expect(page.getByTestId("device-memory")).toHaveCount(0);

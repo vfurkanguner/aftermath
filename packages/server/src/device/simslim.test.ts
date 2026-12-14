@@ -5,7 +5,16 @@ import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
 import { DeviceManager, type DeviceOpener, simslimSource, visibleDeviceList } from "./device-service.js";
 import { setXcrun } from "./discovery.js";
-import { findSimslim, LightweightPrefs, parseMeasure, SIMSLIM_KEEP, simslimOffArgs, simslimOnArgs, slimPersistsBeforeBoot } from "./simslim.js";
+import {
+  findSimslim,
+  LightweightPrefs,
+  parseMeasure,
+  SIMSLIM_KEEP,
+  simslimOffArgs,
+  simslimOnArgs,
+  simslimOverride,
+  slimPersistsBeforeBoot,
+} from "./simslim.js";
 
 /*
  * Card 2026-12-11: Lightweight mode through simslim, on a stand-in simctl set and a fake `simslim`
@@ -71,6 +80,18 @@ test("which simslim runs: the e2e switch, none under the e2e test set, else the 
   expect(simslimSource({ testSimslim: "none", testDeviceSet: "/s" })()).toBeNull();
   expect(simslimSource({ testSimslim: "/fake/simslim", testDeviceSet: "/s" })()).toBe("/fake/simslim");
   expect(simslimSource({ testDeviceSet: "/s" })()).toBeNull();
+});
+
+test("the e2e switch: a fake or none in dev; an e2e launch without it gets none; packaged ignores it", () => {
+  expect(simslimOverride("dev", { AFTERMATH_TEST_SIMSLIM: "/fake/simslim" })).toBe("/fake/simslim");
+  expect(simslimOverride("dev", { AFTERMATH_TEST_SIMSLIM: "none" })).toBe("none");
+  expect(simslimOverride("dev", { AFTERMATH_TEST_SIMSLIM: "relative/simslim" })).toBeUndefined();
+  expect(simslimOverride("dev", {})).toBeUndefined();
+  // Every app the e2e launcher starts: no host simslim unless a spec passes a fake.
+  expect(simslimOverride("dev", { AFTERMATH_E2E_HIDDEN: "1" })).toBe("none");
+  expect(simslimOverride("dev", { AFTERMATH_E2E_HIDDEN: "1", AFTERMATH_TEST_SIMSLIM: "/fake/simslim" })).toBe("/fake/simslim");
+  expect(simslimOverride("packaged", { AFTERMATH_TEST_SIMSLIM: "/fake/simslim" })).toBeUndefined();
+  expect(simslimOverride("packaged", { AFTERMATH_TEST_SIMSLIM: "/fake/simslim", AFTERMATH_E2E_HIDDEN: "1" })).toBe("none");
 });
 
 test("the choices persist per simulator", () => {

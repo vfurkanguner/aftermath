@@ -50,6 +50,7 @@ import {
   LightweightPrefs,
   parseMeasure,
   SIMSLIM_MEASURE_MS,
+  SIMSLIM_NONE,
   SIMSLIM_NO_REBOOT_MS,
   SIMSLIM_PRE_BOOT_MS,
   simslimMeasureArgs,
@@ -332,7 +333,7 @@ export interface DeviceTestSwitches {
  * one installed on PATH or in Homebrew's dirs.
  */
 export const simslimSource = (sw: { readonly testSimslim?: string | undefined; readonly testDeviceSet?: string | undefined }): (() => string | null) => {
-  if (sw.testSimslim === "none") return () => null;
+  if (sw.testSimslim === SIMSLIM_NONE) return () => null;
   if (sw.testSimslim !== undefined) {
     const fake = sw.testSimslim;
     return () => fake;

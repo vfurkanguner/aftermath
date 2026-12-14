@@ -1,5 +1,5 @@
 import { accessSync, constants, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, normalize } from "node:path";
 
 /*
  * Card 2026-12-11 (owner): "Lightweight mode" for iOS simulators, through simslim
@@ -56,6 +56,25 @@ export const findSimslim = (env: NodeJS.ProcessEnv, extra: ReadonlyArray<string>
     .filter((dir) => dir !== "")
     .map((dir) => join(dir, "simslim"));
   return [...onPath, ...extra].find(executable) ?? null;
+};
+
+/** `AFTERMATH_TEST_SIMSLIM=none`: simslim counts as not installed. */
+export const SIMSLIM_NONE = "none";
+const SIMSLIM_ENV = "AFTERMATH_TEST_SIMSLIM";
+/** Set on every app the e2e launcher starts (`e2e/helpers/launch.ts`). */
+const E2E_ENV = "AFTERMATH_E2E_HIDDEN";
+
+/**
+ * E2E only, never in the packaged profile: `AFTERMATH_TEST_SIMSLIM`, the simslim Lightweight mode
+ * runs (an absolute path: a fake) or `none`. An app the e2e launcher started without it (any
+ * profile) gets `none`, so a host's real simslim never reconfigures a fixture simulator (the
+ * device lane runs real simulators). Undefined otherwise: the installed one is found.
+ */
+export const simslimOverride = (profile: string, env: NodeJS.ProcessEnv): string | undefined => {
+  const raw = profile === "packaged" ? undefined : env[SIMSLIM_ENV];
+  if (raw === SIMSLIM_NONE) return SIMSLIM_NONE;
+  if (raw !== undefined && isAbsolute(raw) && normalize(raw) === raw) return raw;
+  return env[E2E_ENV] === "1" ? SIMSLIM_NONE : undefined;
 };
 
 /** `iOS 26.5` (a listed simulator's runtime) → whether a profile written before boot persists. */
