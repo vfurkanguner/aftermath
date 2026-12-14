@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0076_guest_links: `guest_messages`, then `guest_links` (their indexes go with them);
  * - 0075_account_api_keys: `account_api_keys`;
  * - 0074_codex_default: nothing (its `codex-default` account row and setting are inserted with
  *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);
@@ -99,8 +100,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0075_account_api_keys`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 75;
+/** The newest migration this helper undoes (`0076_guest_links`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 76;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -123,6 +124,13 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0076: its two tables (the messages first: they reference the links).
+  for (const table of ["guest_messages", "guest_links"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE ${table}`);
+      dropped.push(table);
+    }
+  }
   // 0075: its table.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
     db.exec("DROP TABLE account_api_keys");
