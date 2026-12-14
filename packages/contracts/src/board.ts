@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
+import { ImportColumn, ImportedTicket, ImportSummary } from "./ticket-import.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
 
 /**
@@ -1280,6 +1281,8 @@ export const BoardCard = Schema.Struct({
   source: Schema.optionalKey(CardSource),
   /** Shared board: a tracker card's issue key ("ATT-6988", "ENG-412"), shown instead of the branch. Absent: none. */
   issueKey: Schema.optionalKey(Schema.String),
+  /** Ticket import: the ticket's page in its tracker (an `http(s):` link). Absent: none. */
+  sourceUrl: Schema.optionalKey(Schema.String),
   /** Shared board: the pull request open for the card's branch. Absent: none. */
   pullRequest: Schema.optionalKey(Schema.Struct({ number: PositiveInt, url: Schema.String })),
   updatedAt: Schema.String,
@@ -2283,6 +2286,17 @@ export const BoardRpcs = RpcGroup.make(
     },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * Ticket import (the owner's only): Jira or Linear tickets read from a CSV become cards, one way
+   * and one shot. New ones go to `column` (Backlog or To do); one already on the board (same source
+   * and key) is updated while it is in Backlog or To do, else skipped as "already on the board".
+   * At most `IMPORT_MAX` tickets; the rest are skipped.
+   */
+  Rpc.make("ImportTickets", {
+    payload: { projectId: Schema.String, tickets: Schema.Array(ImportedTicket), column: ImportColumn },
+    success: ImportSummary,
+    error: Schema.Union([NotFound, DbError]),
   }),
   Rpc.make("UndoStart", {
     payload: { cardId: Schema.String, runId: Schema.String },
