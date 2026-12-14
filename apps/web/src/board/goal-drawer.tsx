@@ -143,7 +143,7 @@ const ChildRow = memo(function ChildRow({
           {owner !== null ? (
             <AccountAvatar name={owner} seed={card.accountId} className="size-5" />
           ) : (
-            <AgentMark kind={card.agent === "claude" ? "claude" : "codex"} className="size-5 [&_svg]:size-3" />
+            <AgentMark kind={card.agent} className="size-5 [&_svg]:size-3" />
           )}
         </span>
       </button>
