@@ -78,7 +78,19 @@ export interface StdioSpawner {
   (spec: { readonly command: string; readonly args: ReadonlyArray<string>; readonly env: Record<string, string>; readonly cwd: string }): {
     readonly client: RpcClient;
     readonly kill: () => void;
+    /** The child's pid (absent for an in-process fake, or a spawn that failed). */
+    readonly pid?: number;
   };
+}
+
+/**
+ * A proxied server's process, as the thread's agent children are (`agent-pids`): recorded at
+ * spawn, so a hard-killed server's next boot and a failed card turn's sweep end it too (the
+ * server, not the agent, is its parent: no walk down from the agent's pid finds it).
+ */
+export interface UpstreamChildHooks {
+  readonly onSpawned?: (pid: number) => void;
+  readonly onExited?: (pid: number) => void;
 }
 
 export const defaultStdioSpawner: StdioSpawner = (spec) => {
@@ -87,23 +99,37 @@ export const defaultStdioSpawner: StdioSpawner = (spec) => {
   child.on("error", (e) => exits.forEach((l) => l(e.message)));
   child.on("exit", (code, signal) => exits.forEach((l) => l(`MCP server exited (${signal ?? code ?? "?"})`)));
   const client = new RpcClient(stdioTransport(child.stdout, child.stdin, (l) => exits.push(l)));
-  return { client, kill: () => child.kill("SIGTERM") };
+  return { client, kill: () => child.kill("SIGTERM"), ...(child.pid === undefined ? {} : { pid: child.pid }) };
 };
 
-/** A stdio server, started on first use and initialized once. */
+/**
+ * A stdio server, started on first use and initialized once. A server that exits (a crash after
+ * a good start) is started again by the next call, not left dead for the rest of the session.
+ */
 export const stdioUpstream = (
   name: string,
   server: { readonly command: string; readonly args: ReadonlyArray<string>; readonly env: Readonly<Record<string, string>> },
   base: { readonly env: Record<string, string>; readonly cwd: string },
   spawner: StdioSpawner = defaultStdioSpawner,
+  hooks: UpstreamChildHooks = {},
 ): BridgeUpstream => {
   let started: Promise<RpcClient> | null = null;
   let kill: (() => void) | null = null;
   const client = (): Promise<RpcClient> => {
     if (started === null) {
-      started = (async () => {
+      const attempt: Promise<RpcClient> = (async () => {
         const spawned = spawner({ command: server.command, args: server.args, env: { ...base.env, ...server.env }, cwd: base.cwd });
         kill = spawned.kill;
+        const pid = spawned.pid;
+        if (pid !== undefined) hooks.onSpawned?.(pid);
+        spawned.client.onClose(() => {
+          if (pid !== undefined) hooks.onExited?.(pid);
+          // This start's child is gone: the next call starts a fresh one.
+          if (started === attempt) {
+            started = null;
+            kill = null;
+          }
+        });
         await withTimeout(
           spawned.client.request("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }),
           `MCP server ${name}`,
@@ -111,9 +137,14 @@ export const stdioUpstream = (
         spawned.client.notify("notifications/initialized");
         return spawned.client;
       })();
-      // A failed start is retried on the next use, not cached.
-      started.catch(() => {
-        started = null;
+      started = attempt;
+      // A failed start is retried on the next use, not cached; its child (if it still runs) ends.
+      attempt.catch(() => {
+        if (started === attempt) {
+          kill?.();
+          started = null;
+          kill = null;
+        }
       });
     }
     return started;
@@ -125,6 +156,7 @@ export const stdioUpstream = (
       resultOf(await withTimeout((await client()).request("tools/call", { name: tool, arguments: args }), `MCP server ${name}`)),
     close: () => {
       kill?.();
+      kill = null;
       started = null;
     },
   };
@@ -228,18 +260,18 @@ export const httpUpstream = (
 export const aftermathUpstreams = (
   servers: { readonly turn?: Readonly<Record<string, TurnMcpServer>>; readonly project?: Readonly<Record<string, McpConnection>> },
   base: { readonly env: Record<string, string>; readonly cwd: string },
-  deps: { readonly spawner?: StdioSpawner; readonly fetcher?: FetchLike } = {},
+  deps: { readonly spawner?: StdioSpawner; readonly fetcher?: FetchLike; readonly children?: UpstreamChildHooks } = {},
 ): { readonly upstreams: ReadonlyArray<BridgeUpstream>; readonly skipped: ReadonlyArray<string> } => {
   const byName = new Map<string, BridgeUpstream>();
   const skipped: string[] = [];
   for (const [name, connection] of Object.entries(servers.project ?? {})) {
-    if (connection.type === "stdio") byName.set(name, stdioUpstream(name, connection, base, deps.spawner));
+    if (connection.type === "stdio") byName.set(name, stdioUpstream(name, connection, base, deps.spawner, deps.children));
     else if (connection.type === "http") byName.set(name, httpUpstream(name, connection, deps.fetcher));
     else skipped.push(name);
   }
   for (const [name, server] of Object.entries(servers.turn ?? {})) {
     byName.get(name)?.close();
-    byName.set(name, stdioUpstream(name, server, base, deps.spawner));
+    byName.set(name, stdioUpstream(name, server, base, deps.spawner, deps.children));
   }
   return { upstreams: [...byName.values()], skipped };
 };

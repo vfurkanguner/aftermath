@@ -2,8 +2,8 @@ import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext }
 import { Effect, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import { FakeAppServer } from "./fake-app-server.js";
-import { API_KEY_ENV, codexEnv, makeCodexAdapter, USAGE_CHILD_PREFIX } from "./index.js";
-import type { FetchLike, StdioSpawner } from "./mcp-proxy.js";
+import { API_KEY_ENV, CODEX_OWN_MCP_UNKNOWN_NOTICE, codexEnv, makeCodexAdapter, ungatedOwnServersNotice, USAGE_CHILD_PREFIX } from "./index.js";
+import { type FetchLike, type StdioSpawner, stdioUpstream } from "./mcp-proxy.js";
 import { RpcClient, type Transport } from "./rpc.js";
 
 /*
@@ -67,7 +67,8 @@ const bridgeList = async (entry: Entry) => {
 };
 
 /** A stdio MCP server stand-in: an RpcClient whose other end answers initialize, tools/list, tools/call. */
-const fakeMcp = (calls: Array<Record<string, unknown>>): StdioSpawner => (spec) => {
+const fakeMcp = (calls: Array<Record<string, unknown>>): StdioSpawner => (spec) => ({ client: new RpcClient(fakeMcpTransport(calls, spec)), kill: () => {} });
+const fakeMcpTransport = (calls: Array<Record<string, unknown>>, spec: Parameters<StdioSpawner>[0], onClose: Transport["onClose"] = () => {}): Transport => {
   let listener: (line: string) => void = () => {};
   const transport: Transport = {
     send: (line) => {
@@ -84,10 +85,10 @@ const fakeMcp = (calls: Array<Record<string, unknown>>): StdioSpawner => (spec) 
     onLine: (l) => {
       listener = l;
     },
-    onClose: () => {},
+    onClose,
     close: () => {},
   };
-  return { client: new RpcClient(transport), kill: () => {} };
+  return transport;
 };
 
 describe("the account's own Codex MCP servers", () => {
@@ -102,8 +103,32 @@ describe("the account's own Codex MCP servers", () => {
 
     const owner = turnThen(new FakeAppServer()).on("config/read", () => ({ config: { mcp_servers: { ownerfs: { command: "x" } } } }));
     await collect(makeCodexAdapter({ spawnServer: owner.spawn, baseEnv: {} }).startTurn(ctxOf()));
-    expect(owner.requests("config/read")).toHaveLength(0);
     expect(threadConfig(owner)?.mcp_servers).toBeUndefined();
+  });
+
+  test("an owner chat that keeps them is told, once per session, that they run without the gate asking", async () => {
+    const owner = turnThen(new FakeAppServer()).on("config/read", () => ({
+      config: { mcp_servers: { github: { url: "https://x" }, off: { command: "x", enabled: false } } },
+    }));
+    const adapter = makeCodexAdapter({ spawnServer: owner.spawn, baseEnv: {} });
+    const first = await collect(adapter.startTurn(ctxOf()));
+    expect(first.filter((e) => e.type === "notice")).toEqual([{ type: "notice", text: ungatedOwnServersNotice(["github"]) }]);
+    const second = await collect(adapter.startTurn(ctxOf({ turnId: "turn-b", resumeSessionId: "codex-thread-1" })));
+    expect(second.filter((e) => e.type === "notice")).toEqual([]);
+    adapter.closeAll?.();
+
+    // Nothing of the account's own on: no note.
+    const none = turnThen(new FakeAppServer());
+    const quiet = await collect(makeCodexAdapter({ spawnServer: none.spawn, baseEnv: {} }).startTurn(ctxOf()));
+    expect(quiet.filter((e) => e.type === "notice")).toEqual([]);
+
+    // Unreadable on an owner chat: the turn runs, with a note that any of them run unasked.
+    const unreadable = turnThen(new FakeAppServer()).on("config/read", () => {
+      throw new Error("config unreadable");
+    });
+    const events = await collect(makeCodexAdapter({ spawnServer: unreadable.spawn, baseEnv: {} }).startTurn(ctxOf()));
+    expect(events.filter((e) => e.type === "notice")).toEqual([{ type: "notice", text: CODEX_OWN_MCP_UNKNOWN_NOTICE }]);
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
   });
 
   test("a card turn whose Codex config cannot be read never starts", async () => {
@@ -203,6 +228,58 @@ describe("Aftermath's own MCP servers are proxied through the gated bridge", () 
     // The secret header never reaches Codex.
     expect(JSON.stringify(server.sent)).not.toContain("Bearer secret");
     adapter.closeAll?.();
+  });
+});
+
+/** A stdio MCP stand-in with a pid, whose "process" can crash (its transport closes). */
+const crashableMcp = (pids: { next: number }) => {
+  const crashes: Array<() => void> = [];
+  const spawner: StdioSpawner = (spec) => {
+    let closeListener: (why: string) => void = () => {};
+    const pid = pids.next++;
+    const client = new RpcClient(
+      fakeMcpTransport([], spec, (l) => {
+        closeListener = l;
+      }),
+    );
+    crashes.push(() => closeListener("MCP server exited (SIGSEGV)"));
+    return { client, kill: () => closeListener("MCP server exited (SIGTERM)"), pid };
+  };
+  return { spawner, crashes };
+};
+
+describe("proxied stdio servers' processes", () => {
+  test("are recorded under the thread as its children (swept with it), and dropped from the record when they exit", async () => {
+    const pids = { next: 7001 };
+    const { spawner } = crashableMcp(pids);
+    const spawned: Array<[number, string]> = [];
+    const exited: number[] = [];
+    const server = new FakeAppServer();
+    turnThen(server, async () => {
+      await bridgeList((threadConfig(server)?.mcp_servers as Record<string, Entry>)["e2e"]!);
+    });
+    const adapter = makeCodexAdapter({
+      spawnServer: server.spawn,
+      baseEnv: {},
+      mcpSpawner: spawner,
+      onChildSpawned: (pid, threadId) => spawned.push([pid, threadId]),
+      onChildExited: (pid) => exited.push(pid),
+    });
+    await collect(adapter.startTurn(ctxOf({ turnMcpServers: { e2e: { type: "stdio", command: "e2e", args: [], env: {} } } })));
+    expect(spawned).toEqual([[7001, "t1"]]);
+    adapter.closeThread?.("t1");
+    expect(exited).toEqual([7001]);
+  });
+
+  test("one that crashes after a good start is started again by the next call", async () => {
+    const pids = { next: 1 };
+    const { spawner, crashes } = crashableMcp(pids);
+    const upstream = stdioUpstream("e2e", { command: "e2e", args: [], env: {} }, { env: {}, cwd: "/repo" }, spawner);
+    expect((await upstream.listTools()).map((t) => t.name)).toEqual(["write_file"]);
+    crashes[0]!();
+    expect((await upstream.listTools()).map((t) => t.name)).toEqual(["write_file"]);
+    expect(pids.next).toBe(3);
+    upstream.close();
   });
 });
 
