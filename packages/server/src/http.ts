@@ -752,7 +752,7 @@ export const startServer = (
       tester: makeKeyTester({ anthropicUrl: opts.testAnthropicUrl ?? "https://api.anthropic.com" }),
       dataDir: opts.dataDir,
     });
-    chatService.setAgentCredentialEnv(agentCredentials.turnEnv);
+    chatService.setAgentCredentialEnv(agentCredentials.turnEnv, agentCredentials.turnHold);
 
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(

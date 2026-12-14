@@ -643,9 +643,13 @@ export interface ChatServiceShape {
   /**
    * Internal (Settings › Agent account): the host's agent credential env every turn gets
    * (`TurnContext.agentCredentialEnv`, asked on each attempt; empty when the host uses the CLI's
-   * own login). Set once by the server; none before.
+   * own login). Set once by the server; none before. `hold`: why a default-account turn may not run
+   * (a managed host with Claude sign-in off and no key), asked before each attempt's adapter call.
    */
-  readonly setAgentCredentialEnv: (provider: Effect.Effect<Readonly<Record<string, string>>>) => void;
+  readonly setAgentCredentialEnv: (
+    provider: Effect.Effect<Readonly<Record<string, string>>>,
+    hold?: Effect.Effect<string | null>,
+  ) => void;
   /**
    * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
    * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
@@ -815,6 +819,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
     let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
+    let agentCredentialHold: Effect.Effect<string | null> | null = null;
     let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
     let modelAllowed: ((model: string) => boolean) | null = null;
     const inputPrefixFor = (threadId: string): string =>
@@ -1378,6 +1383,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
+            }
+            // Settings › Agent account: a managed host with Claude sign-in off runs no default-account
+            // turn on the CLI's own login (the owner's subscription); it needs the host's API key.
+            // Claude turns only: the other agents never sign in with a Claude subscription.
+            if (agentCredentialHold !== null && thread.agent === "claude" && ready.account.configDir === null) {
+              const credentialHeld = yield* agentCredentialHold;
+              if (credentialHeld !== null) {
+                yield* log(`turn ${turnId} held back: no agent API key (Claude sign-in off on this managed host)`);
+                return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(credentialHeld) as TerminalBody | undefined, refused: true };
+              }
             }
             ranOn = ready.account;
             let captured: TerminalBody | undefined;
@@ -2302,8 +2317,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setProjectEnv: (provider) => {
         projectEnvOf = provider;
       },
-      setAgentCredentialEnv: (provider) => {
+      setAgentCredentialEnv: (provider, hold) => {
         agentCredentialEnvOf = provider;
+        agentCredentialHold = hold ?? null;
       },
       setModelPolicy: (allowed) => {
         modelAllowed = allowed;
