@@ -5,7 +5,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { activeTab, panelOf, press, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
 import { type Launched, makeTempRoot, removeTempRoot } from "./helpers/launch";
 import { rawRpc, rpcSession } from "./helpers/observe";
-import { addProject, realPath, serverPid } from "./helpers/project";
+import { addProject, openBoardFromCard, realPath, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { cspViolations, statText } from "./helpers/review";
 import { media } from "./helpers/media";
@@ -283,13 +283,14 @@ test("board-open-key-and-button", async () => {
 
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
-  // The sidebar opens a board from the project's panel: its rail tile, then the Board button.
+  // The sidebar opens a board from its Board card: the card, then the board's row in the Boards menu.
   await page.locator(`[data-testid="rail-project"][data-project-id="${p1}"]`).click();
-  const rowBoard = page.locator(`[data-testid="sidebar-board"][data-project-id="${p1}"]`);
-  await rowBoard.click();
+  await openBoardFromCard(page, p1);
   await expect(readyBoard(page, p1)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  // The card names the open board, and its menu ticks it.
+  await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${p1}"]`)).toBeVisible();
   const tabsViaButton = await tabCount(page);
-  await rowBoard.click();
+  await openBoardFromCard(page, p1);
   await sleep(NOTHING_HAPPENS_MS);
   expect(await tabCount(page)).toBe(tabsViaButton);
   await expect(boardTabs(page)).toHaveCount(1);

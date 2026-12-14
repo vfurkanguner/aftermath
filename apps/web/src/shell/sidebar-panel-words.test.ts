@@ -2,6 +2,8 @@ import type { Thread } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import {
   allProjectsText,
+  boardCountsText,
+  boardMenuRows,
   chatActivity,
   fiveHourText,
   headerGitText,
@@ -15,6 +17,7 @@ import {
   runningChats,
   runningSubline,
   scheduledRecentItem,
+  selectedBoardId,
   shortUntil,
 } from "./sidebar-panel-words";
 
@@ -180,4 +183,37 @@ test("shortUntil reads a next run as in 5m / in 8h / in 2d, and now when due", (
   expect(shortUntil(now + 5 * 60_000, now)).toBe("in 5m");
   expect(shortUntil(now + 8 * 3_600_000 + 1, now)).toBe("in 8h");
   expect(shortUntil(now + 2 * 86_400_000, now)).toBe("in 2d");
+});
+
+test("boardMenuRows lists every project's board in order and ticks the selected one only", () => {
+  const projects = [
+    { id: "a", name: "aftermath" },
+    { id: "p", name: "posely-backend" },
+    { id: "w", name: "aftermath-web" },
+  ];
+  expect(boardMenuRows(projects, "p")).toEqual([
+    { projectId: "a", name: "aftermath", checked: false },
+    { projectId: "p", name: "posely-backend", checked: true },
+    { projectId: "w", name: "aftermath-web", checked: false },
+  ]);
+  expect(boardMenuRows(projects, null).some((r) => r.checked)).toBe(false);
+  expect(boardMenuRows([], "a")).toEqual([]);
+});
+
+test("selectedBoardId follows the active panel's project, else the panel's project, else the first", () => {
+  const ids = ["a", "p", "w"];
+  expect(selectedBoardId(ids, "w", "a")).toBe("w");
+  // A project of another workspace (or none) in front: the panel's own project.
+  expect(selectedBoardId(ids, "other", "p")).toBe("p");
+  expect(selectedBoardId(ids, null, "p")).toBe("p");
+  expect(selectedBoardId(ids, null, undefined)).toBe("a");
+  expect(selectedBoardId(ids, "other", "gone")).toBe("a");
+  expect(selectedBoardId([], "a", "a")).toBeNull();
+});
+
+test("boardCountsText reads cards, in progress and need you, leaving out the zeros", () => {
+  expect(boardCountsText({ cards: 15, inProgress: 3, needsYou: 2 })).toBe("15 cards · 3 in progress · 2 need you");
+  expect(boardCountsText({ cards: 9, inProgress: 1, needsYou: 0 })).toBe("9 cards · 1 in progress");
+  expect(boardCountsText({ cards: 1, inProgress: 0, needsYou: 1 })).toBe("1 card · 1 needs you");
+  expect(boardCountsText({ cards: 0, inProgress: 0, needsYou: 0 })).toBe("No cards");
 });

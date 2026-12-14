@@ -25,7 +25,8 @@ const selectorOf = (t: SidebarRevealTarget): string => {
     case "thread":
       return `[data-testid="thread-row"][data-thread-id="${CSS.escape(t.threadId)}"]`;
     case "board":
-      return `[data-testid="sidebar-board"][data-project-id="${CSS.escape(t.projectId)}"]`;
+      // The one Board card (every board's way in, whichever it names).
+      return '[data-testid="sidebar-board"]';
     case "project":
       // A project is its rail tile (the panel lists chats, not projects).
       return `[data-testid="rail-project"][data-project-id="${CSS.escape(t.projectId)}"]`;
