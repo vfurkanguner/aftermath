@@ -12,6 +12,7 @@
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { card } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
 
 const { screenshot, record, writeReport } = p13;
@@ -85,4 +86,43 @@ test("ticket-import-csv-cards-chips-and-reimport-without-duplicates", async () =
   await expect(description).toContainText('2. Click "Sign in"');
   await expect(description).toContainText("Blocks the release");
   await expect(description.locator("b, strong, script")).toHaveCount(0);
+});
+
+// A ticket that comes with its link (an agent passes `sourceUrl`; CSV exports carry none): the
+// card shows the key, the drawer links the ticket's page, and a script link never survives.
+test("ticket-import-link-in-drawer-and-to-do-column", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr);
+  const page = e.page;
+  const exit = await rawRpc(page, "ImportTickets", {
+    projectId: e.projectId,
+    column: "todo",
+    tickets: [
+      { source: "linear", key: "eng-77", url: "https://linear.app/acme/issue/ENG-77", title: "Linked ticket", priority: "Urgent", labels: ["Bug"] },
+      { source: "jira", key: "ATT-78", url: "javascript:alert(1)", title: "No script link" },
+    ],
+  });
+  expect(exit.ok).toBe(true);
+  if (exit.ok) expect(exit.value).toEqual({ added: ["ENG-77", "ATT-78"], updated: [], skipped: [] });
+
+  // Into To do, as asked; the key on the card.
+  const linked = card(page, "Linked ticket");
+  await expect(linked).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("board-column").and(page.locator('[data-column="todo"]')).getByText("Linked ticket")).toBeVisible();
+  await expect(linked.getByTestId("card-ref")).toHaveText("ENG-77");
+  await expect(linked.getByTestId("card-source")).toHaveAttribute("data-source", "linear");
+
+  // The drawer links the ticket's page.
+  await linked.click();
+  const ticket = page.getByTestId("card-drawer").getByTestId("drawer-ticket");
+  await expect(ticket).toContainText("ENG-77", { timeout: UI_MS });
+  await expect(ticket).toHaveAttribute("href", "https://linear.app/acme/issue/ENG-77");
+  await page.getByTestId("card-drawer").getByTestId("drawer-close").click();
+  await expect(page.getByTestId("card-drawer")).toBeHidden({ timeout: UI_MS });
+
+  // A non-http link is dropped: the key shows, nothing to click.
+  await card(page, "No script link").click();
+  const plain = page.getByTestId("card-drawer").getByTestId("drawer-ticket");
+  await expect(plain).toContainText("ATT-78", { timeout: UI_MS });
+  await expect(plain).not.toHaveAttribute("href", /.*/);
 });
