@@ -111,6 +111,7 @@ import { KeyIcon } from "@phosphor-icons/react/Key";
 import { LaptopIcon } from "@phosphor-icons/react/Laptop";
 import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
+import { LinkIcon } from "@phosphor-icons/react/Link";
 import { LinkSimpleIcon } from "@phosphor-icons/react/LinkSimple";
 import { ListChecksIcon } from "@phosphor-icons/react/ListChecks";
 import { TargetIcon } from "@phosphor-icons/react/Target";
@@ -319,6 +320,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   folderMissing: FolderDashedIcon,
   file: FileIcon,
   fileText: FileTextIcon,
+  audit: LinkIcon,
   fileCode: FileCodeIcon,
   fileData: BracketsCurlyIcon,
   fileConfig: FileIniIcon,

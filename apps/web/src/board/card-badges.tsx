@@ -274,7 +274,7 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   const meta = hasMeta(card, maxRounds, lockShown) || viewers.length > 0;
   if (segments.length === 0 && !meta) return null;
   return (
-    <div data-testid="card-status-row" className="mt-2.5 flex h-5 min-w-0 items-center gap-2 text-ui-xs text-text-muted">
+    <div data-testid="card-status-row" className="mt-2.5 flex h-5 min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
       {segments.length > 0 ? (
         <div data-testid="card-status" title={segments.map((s) => s.text).join(" · ")} className="min-w-0 flex-1 truncate">
           {segments.map((s, n) => (
@@ -319,7 +319,7 @@ export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId:
 }
 
 /** A chip on the card's chip row (22 px, `BoardCard.dc.html`). */
-const CHIP_CLASS = "inline-flex h-5.5 items-center rounded-md px-2 text-ui-xs whitespace-nowrap";
+const CHIP_CLASS = "inline-flex h-5.5 items-center rounded-sm px-2 text-ui-sm whitespace-nowrap";
 
 /**
  * UI v2: the row under the title: the card's goal (tinted in its hue) and its type ("feature",

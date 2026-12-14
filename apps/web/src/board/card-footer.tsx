@@ -56,12 +56,12 @@ export const CardFooter = memo(function CardFooter({ card }: { card: BoardCard }
   const shown = card.agedPriority ?? priority;
   const priorityLabel = priorityTitle(priority, card.agedPriority);
   return (
-    <div data-testid="card-footer" className="mt-2.5 flex min-w-0 items-center gap-2 text-text-muted">
+    <div data-testid="card-footer" className="mt-3 flex min-w-0 items-center gap-2 text-text-muted">
       <span data-testid="card-source" data-source={source} title={BOARD_SOURCE_NAME[source]} className="inline-flex shrink-0">
         <SourceGlyph source={source} />
         <span className="sr-only">{BOARD_SOURCE_NAME[source]}</span>
       </span>
-      <span data-testid="card-ref" title={ref ?? undefined} className="min-w-0 flex-1 truncate font-mono text-ui-xs">
+      <span data-testid="card-ref" title={ref ?? undefined} className="min-w-0 flex-1 truncate font-mono text-ui-sm">
         {ref ?? ""}
       </span>
       {card.pullRequest !== undefined ? (

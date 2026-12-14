@@ -53,7 +53,7 @@ const COPY = {
 } as const;
 
 const ROW_CLASS =
-  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-ui-xs outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50";
+  "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-ui-xs outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50";
 const FOOT_BUTTON =
   "inline-flex h-6 min-w-0 items-center gap-1 rounded-md px-1.5 text-ui-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -161,7 +161,7 @@ export function GoalProgressBar({
       aria-valuemax={total}
       aria-valuenow={done}
       aria-valuetext={valueText}
-      className="flex min-w-0 flex-1 gap-0.5"
+      className="flex min-w-0 flex-1 gap-0.75"
     >
       {segments.map((isDone, i) => (
         // Segments never reorder: the index is their identity.
@@ -242,7 +242,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
         {/* The tinted head: the goal's button (icon, "Goal", title and needs-you), then its progress
             outside the button (a meter inside a button is a nested target, as the goal lanes keep
             theirs apart). */}
-        <div data-testid="parent-card-head" className="board-parent-head flex min-w-0 flex-col gap-2 px-1.5 pt-1.5 pb-2.5">
+        <div data-testid="parent-card-head" className="board-parent-head flex min-w-0 flex-col gap-2.5 px-1.5 pt-2 pb-2.5">
           <button
             type="button"
             data-testid="parent-card-open"
@@ -263,7 +263,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
               </span>
               <span
                 data-testid="parent-card-title"
-                className="min-w-0 truncate text-ui-base font-semibold text-text underline-offset-2 group-hover/head:underline"
+                className="min-w-0 truncate text-ui-md font-semibold text-text underline-offset-2 group-hover/head:underline"
               >
                 {goal.title}
               </span>
@@ -306,7 +306,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
             ))}
           </ul>
         )}
-        <div data-testid="parent-card-foot" className="flex min-w-0 items-center gap-2 px-1.5 pt-1 pb-1.5">
+        <div data-testid="parent-card-foot" className="flex min-w-0 items-center gap-2 px-1.5 pt-1 pb-2.5">
           {more > 0 || expanded ? (
             <button
               type="button"
