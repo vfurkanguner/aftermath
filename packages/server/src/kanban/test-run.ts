@@ -1128,6 +1128,22 @@ const readReport = async (outputDir: string): Promise<Option.Option<ReportDocume
   }
 };
 
+/**
+ * Harness 2026-12-14: every test a kept run's report (`report.json` in `outputDir`) passed and
+ * failed, by its report name, uncapped (the merge check's affected e2e run feeds main's baseline).
+ * Null: no readable report.
+ */
+export const reportResultNames = async (
+  outputDir: string,
+): Promise<{ readonly passed: ReadonlyArray<string>; readonly failed: ReadonlyArray<string> } | null> => {
+  const doc = await readReport(outputDir);
+  if (Option.isNone(doc)) return null;
+  const failed = doc.value.run.results
+    .filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
+  return { passed: reportPassedAll(doc.value), failed };
+};
+
 /** The first line of the suite's output that names an e2e error code (`CODE: message`, `ERROR …`). */
 const errorLine = (tail: string): string | null => {
   for (const raw of tail.split("\n")) {
