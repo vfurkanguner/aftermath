@@ -3463,7 +3463,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
-              // Harness 2026-12-13: a runner silent (no output, no child process) this long is hung.
+              // Harness 2026-12-13: a runner silent (no output, no CPU use) this long is hung.
               idleMs: watchdogLimits().suiteIdleMs,
               ...(policy === null
                 ? {
