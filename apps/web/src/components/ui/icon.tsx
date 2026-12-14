@@ -119,6 +119,7 @@ import { MicrophoneIcon } from "@phosphor-icons/react/Microphone";
 import { MinusIcon } from "@phosphor-icons/react/Minus";
 import { MinusCircleIcon } from "@phosphor-icons/react/MinusCircle";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
+import { HardDrivesIcon } from "@phosphor-icons/react/HardDrives";
 import { MoonIcon } from "@phosphor-icons/react/Moon";
 import { NotePencilIcon } from "@phosphor-icons/react/NotePencil";
 import { PaletteIcon } from "@phosphor-icons/react/Palette";
@@ -342,6 +343,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   stream: BroadcastIcon,
   computer: LaptopIcon,
   monitor: MonitorIcon,
+  server: HardDrivesIcon,
   devices: DevicesIcon,
   key: KeyIcon,
   turn: QuotesIcon,
