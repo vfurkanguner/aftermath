@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CAPTURE_BROWSERS, prepareCaptureBrowser } from "./capture-browser.mjs";
+import { CAPTURE_BROWSERS, headlessShellRevision, prepareCaptureBrowser } from "./capture-browser.mjs";
 
 const temps = [];
 after(() => {
@@ -20,14 +20,14 @@ const temp = (prefix) => {
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe" });
 
 /** A repo whose main checkout has the capture browser installed (git-ignored), and a card worktree of it. */
-function repoWithCardWorktree({ mainHasBrowser }) {
+function repoWithCardWorktree({ mainHasBrowser, mainRevision = "1255" }) {
   const main = temp("capture-main-");
   git(main, "init", "-q", "-b", "main");
   writeFileSync(join(main, ".gitignore"), "e2e/.browsers/\n");
   git(main, "add", ".gitignore");
   git(main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init");
   if (mainHasBrowser) {
-    const shell = join(main, CAPTURE_BROWSERS, "chromium_headless_shell-1255", "chrome-headless-shell-mac-arm64");
+    const shell = join(main, CAPTURE_BROWSERS, `chromium_headless_shell-${mainRevision}`, "chrome-headless-shell-mac-arm64");
     mkdirSync(shell, { recursive: true });
     writeFileSync(join(shell, "chrome-headless-shell"), "");
     mkdirSync(join(main, CAPTURE_BROWSERS, "ffmpeg-1013"), { recursive: true });
@@ -37,11 +37,15 @@ function repoWithCardWorktree({ mainHasBrowser }) {
   return { main, card };
 }
 
+/** The revision and arch the tests' worktrees "launch" (auth-browser.ts's path). */
+const SHELL = { revision: "1255", arch: "arm64" };
+const SHELL_EXE = join(CAPTURE_BROWSERS, "chromium_headless_shell-1255", "chrome-headless-shell-mac-arm64", "chrome-headless-shell");
+
 test("a card worktree gets the main checkout's capture browser: the phase 14 specs can run", () => {
   const { card } = repoWithCardWorktree({ mainHasBrowser: true });
   assert.equal(existsSync(join(card, CAPTURE_BROWSERS)), false, "a fresh worktree has none (git-ignored)");
   const lines = [];
-  assert.equal(prepareCaptureBrowser({ root: card, log: (l) => lines.push(l) }), true);
+  assert.equal(prepareCaptureBrowser({ root: card, ...SHELL, log: (l) => lines.push(l) }), true);
   assert.ok(
     existsSync(
       join(card, CAPTURE_BROWSERS, "chromium_headless_shell-1255", "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
@@ -50,7 +54,7 @@ test("a card worktree gets the main checkout's capture browser: the phase 14 spe
   assert.equal(existsSync(join(card, CAPTURE_BROWSERS, "ffmpeg-1013")), false, "only the headless shell is copied");
   assert.match(lines.join("\n"), /copying the capture browser \(chromium_headless_shell-1255\)/);
   // Already there: nothing copied again.
-  assert.equal(prepareCaptureBrowser({ root: card, log: () => assert.fail("copied twice") }), true);
+  assert.equal(prepareCaptureBrowser({ root: card, ...SHELL, log: () => assert.fail("copied twice") }), true);
 });
 
 test("the adapter decides 'capture browser installed' after copying it, not from the worktree alone", () => {
@@ -60,15 +64,41 @@ test("the adapter decides 'capture browser installed' after copying it, not from
 
 test("no capture browser in the main checkout either: not installed (its specs are skipped)", () => {
   const { card } = repoWithCardWorktree({ mainHasBrowser: false });
-  assert.equal(prepareCaptureBrowser({ root: card, log: () => {} }), false);
+  assert.equal(prepareCaptureBrowser({ root: card, ...SHELL, log: () => {} }), false);
   assert.equal(existsSync(join(card, CAPTURE_BROWSERS)), false);
 });
 
 test("the main checkout itself: its own e2e/.browsers decides", () => {
   const { main } = repoWithCardWorktree({ mainHasBrowser: true });
-  assert.equal(prepareCaptureBrowser({ root: main, log: () => {} }), true);
+  assert.equal(prepareCaptureBrowser({ root: main, ...SHELL, log: () => {} }), true);
   // An empty e2e/.browsers (a failed install) is not an installed capture browser.
   const bare = temp("capture-bare-");
   mkdirSync(join(bare, CAPTURE_BROWSERS), { recursive: true });
-  assert.equal(prepareCaptureBrowser({ root: bare, mainCheckout: null, log: () => {} }), false);
+  assert.equal(prepareCaptureBrowser({ root: bare, mainCheckout: null, ...SHELL, log: () => {} }), false);
+});
+
+test("the main checkout has another revision than this worktree's Playwright launches: not copied, not installed", () => {
+  // A card bumped Playwright: the main checkout's older build would only make the specs fail with
+  // "executable doesn't exist" instead of being skipped.
+  const { card } = repoWithCardWorktree({ mainHasBrowser: true, mainRevision: "1200" });
+  const lines = [];
+  assert.equal(prepareCaptureBrowser({ root: card, ...SHELL, log: (l) => lines.push(l) }), false);
+  assert.equal(existsSync(join(card, CAPTURE_BROWSERS, "chromium_headless_shell-1200")), false);
+  assert.match(lines.join("\n"), /chromium_headless_shell-1200\) is not chromium_headless_shell-1255/);
+});
+
+test("a copy cut short (the dir without its executable) is copied again on the next run", () => {
+  const { card } = repoWithCardWorktree({ mainHasBrowser: true });
+  const partial = join(card, CAPTURE_BROWSERS, "chromium_headless_shell-1255");
+  mkdirSync(partial, { recursive: true });
+  writeFileSync(join(partial, "INSTALLATION_COMPLETE"), "");
+  assert.equal(prepareCaptureBrowser({ root: card, ...SHELL, log: () => {} }), true);
+  assert.ok(existsSync(join(card, SHELL_EXE)));
+  assert.equal(existsSync(join(partial, "INSTALLATION_COMPLETE")), false, "the partial dir was replaced");
+});
+
+test("the revision is the one this repo's Playwright names (auth-browser.ts reads the same browsers.json)", () => {
+  const repo = fileURLToPath(new URL("../..", import.meta.url));
+  assert.match(String(headlessShellRevision(repo)), /^\d+$/);
+  assert.equal(headlessShellRevision(temp("capture-noplaywright-")), null);
 });
