@@ -1,7 +1,7 @@
-import { APP_SCOPE, type GrantChange, NotFound } from "@aftermath/contracts";
+import { APP_SCOPE, type GrantChange, NotFound, type ProjectPermission } from "@aftermath/contracts";
 import { Context, Effect, Layer, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
-import { allProjectIds, findRemoteAccount, grantsOf, projectExists, replaceGrants } from "../db/remote-grants.js";
+import { allProjectIds, findRemoteAccount, grantPermissionsOf, grantsOf, projectExists, replaceGrants } from "../db/remote-grants.js";
 import { appendAudit } from "./audit.js";
 
 /*
@@ -31,8 +31,11 @@ export interface RemoteAccessRegistryShape {
   readonly revokeDevice: (deviceId: string) => Effect.Effect<void>;
   /** The account's project grants now: every project for the owner. */
   readonly grants: (accountId: string, isOwner: boolean) => Effect.Effect<ReadonlySet<string>>;
-  /** Is `projectId` an existing project `accountId` may use? */
-  readonly isGranted: (accountId: string, isOwner: boolean, projectId: string) => Effect.Effect<boolean>;
+  /**
+   * Is `projectId` an existing project `accountId` may use, for `need` (Cloud 4: the grant's
+   * permissions; `project.read` when omitted, which every grant holds)? The owner may do anything.
+   */
+  readonly isGranted: (accountId: string, isOwner: boolean, projectId: string, need?: ProjectPermission) => Effect.Effect<boolean>;
   /** The account's grants now, then again after each change of them. */
   readonly watchGrants: (accountId: string, isOwner: boolean) => Stream.Stream<ReadonlySet<string>>;
   /**
@@ -47,7 +50,11 @@ export interface RemoteAccessRegistryShape {
    * The owner sets a non-owner account's grants: the database first, then every stream in a
    * removed project ends and the change is published.
    */
-  readonly setGrants: (accountId: string, projectIds: ReadonlyArray<string>) => Effect.Effect<GrantChange, NotFound>;
+  readonly setGrants: (
+    accountId: string,
+    projectIds: ReadonlyArray<string>,
+    permissions?: ReadonlyArray<ProjectPermission>,
+  ) => Effect.Effect<GrantChange, NotFound>;
   /**
    * Announces grants already written by someone else's transaction (a pairing that adds projects
    * to an existing account): publishes `{ granted, removed: [] }`, nothing else. Never re-replaces.
@@ -104,8 +111,10 @@ export const remoteAccessRegistryLayer = Layer.effect(
     const grants: RemoteAccessRegistryShape["grants"] = (accountId, isOwner) =>
       withSql(isOwner ? allProjectIds : grantsOf(accountId)).pipe(Effect.map((ids) => new Set(ids)));
 
-    const isGranted: RemoteAccessRegistryShape["isGranted"] = (accountId, isOwner, projectId) =>
-      isOwner ? withSql(projectExists(projectId)) : grants(accountId, false).pipe(Effect.map((set) => set.has(projectId)));
+    const isGranted: RemoteAccessRegistryShape["isGranted"] = (accountId, isOwner, projectId, need = "project.read") =>
+      isOwner
+        ? withSql(projectExists(projectId))
+        : withSql(grantPermissionsOf(accountId, projectId)).pipe(Effect.map((permissions) => permissions.includes(need)));
 
     const forAccount = (accountId: string) => (p: Published) => p.accountId === accountId;
 
@@ -140,11 +149,11 @@ export const remoteAccessRegistryLayer = Layer.effect(
         }),
       );
 
-    const setGrants: RemoteAccessRegistryShape["setGrants"] = (accountId, projectIds) =>
+    const setGrants: RemoteAccessRegistryShape["setGrants"] = (accountId, projectIds, permissions) =>
       Effect.gen(function* () {
         const account = yield* withSql(findRemoteAccount(accountId));
         if (account === undefined || account.isOwner) return yield* new NotFound({ what: ACCOUNT_WHAT, id: accountId });
-        const change = yield* withSql(replaceGrants(accountId, projectIds));
+        const change = yield* withSql(replaceGrants(accountId, projectIds, permissions));
         // Database first (done), then every stream in a removed project ends, then the news.
         yield* Effect.forEach(change.removed, (projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId), {
           discard: true,

@@ -61,6 +61,8 @@ gitTest("main's head, the merges since the last green sha, and a fresh worktree 
       expect(yield* seams.head(project.id)).toEqual({ sha: head, branch: "main" });
       const merges = yield* seams.merges(project.id, green, head);
       expect(merges.map((m) => m.subject)).toEqual(["Merge feature: badges"]);
+      // Review 2026-12-14: each merge carries its first parent (here main's last green commit).
+      expect(merges[0]?.parent).toBe(green);
       // A sha not under main: no merges claimed.
       expect(yield* seams.merges(project.id, git(repo, "rev-parse", "feature"), green)).toEqual([]);
 

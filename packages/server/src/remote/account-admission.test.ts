@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
+import type { TeamMember } from "../cloud-host/team-roster.js";
 import { makeAccountAdmission } from "./account-admission.js";
 import { IkInitiator, x25519Generate } from "./noise.js";
 import { noisePrologue, respond } from "./noise-duplex.js";
@@ -67,7 +68,18 @@ interface Rows {
 }
 
 /** Runs one admission against a fresh database; what it answered, what was written, who was notified. */
-const admitOnce = async (opts: { token: (issuer: string) => string; connected?: boolean; payload?: (token: string) => unknown }) => {
+const admitOnce = async (opts: {
+  token: (issuer: string) => string;
+  connected?: boolean;
+  payload?: (token: string) => unknown;
+  team?: TeamMember[];
+  /** The roster as admission reads it, call by call (overrides `team`). */
+  rosterCalls?: (TeamMember[] | undefined)[];
+  /** The host has a team roster (it then decides for the host's own account too). */
+  rosterOn?: boolean;
+  /** Rows written before the admission (after the projects). */
+  seed?: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, unknown>;
+}) => {
   const worker = await startWorker();
   const notified: string[] = [];
   const noisePub = x25519Generate().publicKey.toString("base64url");
@@ -86,14 +98,25 @@ const admitOnce = async (opts: { token: (issuer: string) => string; connected?: 
         sealPushKey: (key) => Buffer.from(key).toString("base64"),
         notify: (deviceName, accountName) => Effect.sync(() => notified.push(`${deviceName} / ${accountName}`)),
         log: () => undefined,
+        team:
+          opts.rosterCalls !== undefined
+            ? (accountId) => opts.rosterCalls!.shift()?.find((m) => m.accountId === accountId)
+            : opts.team === undefined
+              ? undefined
+              : (accountId) => opts.team!.find((m) => m.accountId === accountId),
+        rosterActive: opts.rosterOn === undefined ? undefined : () => opts.rosterOn!,
       });
+      for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
+      if (opts.seed !== undefined) yield* opts.seed(sql).pipe(Effect.orDie);
       const admitted = yield* admission.admit(noisePub, Buffer.from(JSON.stringify(payload)));
       const rows: Rows = {
         devices: yield* sql<Rows["devices"][number]>`SELECT d.device_kind AS kind, d.key_alg AS keyAlg, d.noise_pub AS noisePub, a.kind AS accountKind,
           a.google_sub AS sub, d.name AS name FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id`,
         audit: yield* sql<Rows["audit"][number]>`SELECT event, detail FROM remote_audit ORDER BY rowid`,
       };
-      return { admitted, rows, notified, noisePub, token };
+      const grants = yield* sql<{ projectId: string; permissions: string }>`SELECT project_id AS projectId, permissions FROM remote_grants ORDER BY project_id`;
+      const accounts = yield* sql<{ id: string; kind: string; sub: string | null; team: number }>`SELECT id, kind, google_sub AS sub, team_member AS team FROM remote_accounts ORDER BY id`;
+      return { admitted, rows, notified, noisePub, token, grants, accounts };
     }).pipe(Effect.provide(dbLayer(tempDir()))),
   );
 };
@@ -229,4 +252,89 @@ test("a phone the owner removed is never admitted again by its account (same Noi
   expect(result.sameKey).toBeUndefined();
   expect(result.live).toBe(0);
   expect(result.reasons).toEqual(["account-removed", "account-removed"]);
+});
+
+// Cloud 4: a team's cloud host admits the team's members by their own tokens.
+
+test("a team member's token admits it as a person, granted only its projects with its permissions", async () => {
+  const team: TeamMember[] = [
+    { accountId: SUB, permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null },
+    { accountId: "acct-bob", permissions: ["project.read"], projects: ["web", "gone"] },
+  ];
+  const { admitted, rows, grants, notified } = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-bob", email: "bob@example.com", name: "Bob" })), team });
+  expect(admitted).toBeDefined();
+  expect(JSON.parse(admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(rows.devices).toEqual([expect.objectContaining({ accountKind: "person", sub: "acct-bob" })]);
+  expect(grants).toEqual([{ projectId: "web", permissions: "project.read" }]);
+  expect(JSON.parse(rows.audit[0]!.detail)).toMatchObject({ kind: "person", verification: "team", grants: ["web", "gone"] });
+  expect(notified).toEqual(["Deniz's iPhone / Bob"]);
+});
+
+test("a team member holding every permission is admitted as an owner; someone not in the team is still refused", async () => {
+  const team: TeamMember[] = [{ accountId: "acct-ann", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null }];
+  const ann = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-ann" })), team });
+  expect(JSON.parse(ann.admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "owner" });
+  expect(ann.grants).toEqual([]);
+  const eve = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-eve" })), team });
+  expect(eve.admitted).toBeUndefined();
+  expect(eve.rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
+});
+
+test("a member the roster dropped between reading the request and registering is not admitted", async () => {
+  const bob: TeamMember = { accountId: "acct-bob", permissions: ["project.read"], projects: ["web"] };
+  const { admitted, rows, grants } = await admitOnce({ token: (issuer) => jwt(claims(issuer, { sub: "acct-bob" })), rosterCalls: [[bob], []] });
+  expect(admitted).toBeUndefined();
+  expect(rows.devices).toEqual([]);
+  expect(grants).toEqual([]);
+});
+
+// Review round 2: on a host with a team roster, the roster decides for the host's own account too.
+
+test("with a roster, the host's own account demoted to Viewer is admitted as a person with its grant only", async () => {
+  const team: TeamMember[] = [
+    { accountId: "acct-ben", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null },
+    { accountId: SUB, permissions: ["project.read"], projects: ["web"] },
+  ];
+  const { admitted, rows, grants } = await admitOnce({ token: (issuer) => jwt(claims(issuer)), team, rosterOn: true });
+  expect(JSON.parse(admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(rows.devices).toEqual([expect.objectContaining({ accountKind: "person", sub: SUB })]);
+  expect(grants).toEqual([{ projectId: "web", permissions: "project.read" }]);
+});
+
+test("with a roster, the host's own account removed from the team is refused", async () => {
+  const team: TeamMember[] = [{ accountId: "acct-ben", permissions: ["project.read", "project.write", "board.manage", "machines.manage", "members.manage", "billing"], projects: null }];
+  const { admitted, rows } = await admitOnce({ token: (issuer) => jwt(claims(issuer)), team, rosterOn: true });
+  expect(admitted).toBeUndefined();
+  expect(rows.devices).toEqual([]);
+  expect(rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-other-account"]);
+});
+
+// Review round 3: before the first roster after a start or a wake, the host's own account is what the
+// last roster left in the access table; never a fresh owner.
+
+test("before the roster loads, the host's own account that a roster demoted stays a person with its grants", async () => {
+  const { admitted, grants, accounts } = await admitOnce({
+    token: (issuer) => jwt(claims(issuer)),
+    team: [],
+    rosterOn: false,
+    seed: (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO remote_accounts (id, kind, name, google_sub, verified, created_at, team_member) VALUES ('r-ada', 'person', 'Ada', ${SUB}, 1, 'x', 1)`;
+        yield* sql`INSERT INTO remote_grants (account_id, project_id, granted_at, permissions) VALUES ('r-ada', 'web', 'x', 'project.read')`;
+      }),
+  });
+  expect(JSON.parse(admitted!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(accounts).toEqual([{ id: "r-ada", kind: "person", sub: SUB, team: 1 }]);
+  expect(grants).toEqual([{ projectId: "web", permissions: "project.read" }]);
+});
+
+test("before the roster loads, the host's own account that a roster removed is refused (no fresh owner row)", async () => {
+  const { admitted, accounts } = await admitOnce({
+    token: (issuer) => jwt(claims(issuer)),
+    team: [],
+    rosterOn: false,
+    seed: (sql) => sql`INSERT INTO remote_accounts (id, kind, name, google_sub, verified, created_at, revoked_at, team_member) VALUES ('r-ada', 'person', 'Ada', ${SUB}, 1, 'x', 'y', 1)`,
+  });
+  expect(admitted).toBeUndefined();
+  expect(accounts).toEqual([{ id: "r-ada", kind: "person", sub: SUB, team: 1 }]);
 });
