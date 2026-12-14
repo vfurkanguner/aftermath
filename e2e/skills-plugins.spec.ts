@@ -100,6 +100,8 @@ test("skills-panel-list-filter-switch-new", async () => {
   const panel = page.getByTestId("skills-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(page.locator('[data-kind="skills"]').first()).toBeVisible();
+  // UI v2 audit: the page title is the shared 20 px screen title, as in the design.
+  await expect(panel.getByRole("heading", { level: 2, name: "Skills" })).toHaveCSS("font-size", "20px");
 
   // Project, Personal, then the enabled plugin's skill (named plugin:skill).
   const rows = panel.getByTestId("skills-row");
@@ -165,6 +167,16 @@ test("plugins-panel-installed-switch-discover", async () => {
   await expect(panel.locator('[data-key="github@team"]')).toContainText("MCP server");
   await expect(panel.getByTestId("plugins-discover").getByTestId("plugins-card")).toHaveCount(1);
   await expect(panel.locator('[data-key="linear@team"]')).toContainText("Turn issues into board cards");
+  // UI v2 audit: each plugin draws its brand's real logo from the shared set; a plugin of no
+  // known brand draws the one neutral fallback. No letter tiles, no Phosphor stand-ins.
+  await expect(panel.locator('[data-key="github@team"] [data-brand-logo="github"]')).toBeVisible();
+  await expect(panel.locator('[data-key="linear@team"] [data-brand-logo="linear"]')).toBeVisible();
+  await expect(kit.locator('[data-brand-logo="plugin"]')).toBeVisible();
+  await expect(panel.locator('[data-icon="github"]')).toHaveCount(0);
+  // The page title is the shared 20/26 screen title (design h2), as on Usage and Scheduled.
+  const title = panel.getByRole("heading", { level: 2, name: "Plugins" });
+  await expect(title).toHaveCSS("font-size", "20px");
+  await expect(title).toHaveCSS("line-height", "26px");
   await screenshot(page, "plugins-panel-installed-switch-discover", "installed");
 
   // The switch sets enabledPlugins and keeps the other keys.

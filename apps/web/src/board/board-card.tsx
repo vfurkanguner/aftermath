@@ -135,8 +135,8 @@ function observeNear(el: Element, onChange: (near: boolean) => void): () => void
 }
 
 export const CARD_CLASS =
-  "board-card group/card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
-export const HANDLE_CLASS = "block cursor-grab rounded-lg p-3.5 outline-none";
+  "board-card group/card relative rounded-card border border-border bg-surface text-left select-none hover:border-text-muted/40";
+export const HANDLE_CLASS = "block cursor-grab rounded-card p-3.5 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,

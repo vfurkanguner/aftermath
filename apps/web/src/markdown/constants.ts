@@ -20,18 +20,26 @@ export const MERMAID_IDLE_TIMEOUT_MS = 500;
 export const ALERT_KINDS = ["note", "tip", "important", "warning", "caution"] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
-/** Mermaid `base` theme variables from §7.8's tokens. */
-export const MERMAID_THEME_VARIABLES = {
-  background: "#1a1a1a",
-  primaryColor: "#232323",
-  primaryTextColor: "#ececec",
-  primaryBorderColor: "#2a2a2a",
-  lineColor: "#9b9b9b",
-  secondaryColor: "#1a1a1a",
-  tertiaryColor: "#121212",
+/**
+ * Mermaid `base` theme variables from §7.8's tokens, by token name: read from the live theme when
+ * a diagram renders, so the 11 themes (light ones included) each draw their own colours.
+ */
+export const MERMAID_THEME_TOKENS = {
+  background: "--surface",
+  primaryColor: "--surface-2",
+  primaryTextColor: "--text",
+  primaryBorderColor: "--border",
+  lineColor: "--text-muted",
+  secondaryColor: "--surface",
+  tertiaryColor: "--bg",
+} as const;
+
+/** The theme variables for Mermaid, each token's value as `read` gives it (computed style). */
+export const mermaidThemeVariables = (read: (token: string) => string): Record<string, string> => ({
+  ...Object.fromEntries(Object.entries(MERMAID_THEME_TOKENS).map(([k, token]) => [k, read(token).trim()])),
   // Nodes are a surface step plus a hairline: no drop shadow (mermaid 12 draws one by default).
   dropShadow: "none",
-} as const;
+});
 
 /**
  * Streamdown's per-word fade while a turn streams. Off until T10 proves phase 4b's

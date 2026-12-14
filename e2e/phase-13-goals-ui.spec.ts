@@ -127,7 +127,8 @@ test("goals-ui-new-goal-add-card-and-drawer", async () => {
   await expect(drawer.getByTestId("drawer-tab")).toHaveCount(0);
   // UI v2 (GoalDrawer.dc.html): 620 px, tinted in the goal's hue, "Approve goal plans automatically" last.
   await expect(drawer).toHaveAttribute("data-hue", /^(blue|teal|green|amber|orange|red|pink|violet)$/);
-  expect((await drawer.boundingBox())?.width).toBe(620);
+  // To a hundredth of a pixel: an edge on a sub-pixel position reads 620.00006, the same 620 px drawer.
+  expect((await drawer.boundingBox())?.width).toBeCloseTo(620, 2);
   await expect(drawer.getByTestId("goal-drawer-kind")).toHaveText("Goal");
   await expect(drawer.getByTestId("goal-plan-auto-row")).toContainText(COPY.auto);
 
