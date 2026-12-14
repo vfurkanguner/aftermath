@@ -12,7 +12,7 @@ import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
-import { problemReportsMigration } from "./problem-reports.js";
+import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -1372,4 +1372,5 @@ export const migrations = {
   "0069_main_test_results": mainTestResultsMigration,
   "0070_test_quarantine": testQuarantineMigration,
   "0071_card_source": cardSourceMigration,
+  "0072_problem_report_stale": problemReportStaleMigration,
 };
