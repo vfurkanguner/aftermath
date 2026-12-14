@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
+import { type FakeTeams, startFakeTeams } from "./fake-teams";
 
 /*
  * The fake auth Worker (spec 2026-12-11; it stood in for Google before): an `oidc-provider` issuer
@@ -62,6 +63,8 @@ export type FakeCloudHost = {
   state: "waking" | "running" | "asleep" | "wake_failed" | "failed" | "removing";
   stateDetail: string | null;
   limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
+  /** Cloud 4d: who owns it (a team's host names its team); absent: the account's own. */
+  owner?: { kind: "account" | "team"; id: string };
 };
 
 /** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
@@ -94,6 +97,11 @@ export type FakeIssuer = {
   cloudHosts(): FakeCloudHost[];
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
+  /**
+   * Settings › Organization: the real Worker's teams routes (`/cloud/teams…`, `/cloud/invites…`),
+   * present when started with `{ teams: true }` (`fake-teams.ts`).
+   */
+  teams: FakeTeams | undefined;
   /** Shared boards (UI v2, Goal 5): an organization board `account` is a member of, for the normalized `remote`. */
   setSharedBoard(account: FakeAccountName, remote: string, board: FakeSharedBoard): void;
   /** Every `remote` the app looked up with `GET /cloud/boards?remote=…`, in order. */
@@ -107,7 +115,7 @@ const waitingPage = (): string =>
   `<script>setInterval(async () => { const r = await fetch(location.pathname + "${READY_SUFFIX}").catch(() => null);` +
   ` if (r !== null && (await r.text()) === "1") location.reload(); }, ${WAIT_POLL_MS});</script>`;
 
-export async function startFakeIssuer(): Promise<FakeIssuer> {
+export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): Promise<FakeIssuer> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
   const { port } = server.address() as AddressInfo;
@@ -125,6 +133,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   const seen: string[] = [];
   const authorizeQueries: URLSearchParams[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
+  const teams = opts.teams === true ? await startFakeTeams(issuer, Object.values(FAKE_ACCOUNTS)) : undefined;
 
   const provider = new Provider(issuer, {
     clients: [
@@ -300,11 +309,29 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     json(res, 404, { error: "not_found" });
   };
 
+  /** The app's teams calls: its access token (this issuer's) names the account the Worker acts as. */
+  const teamsRoute = async (backend: FakeTeams, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
+    const body = await bodyOf(req);
+    if (token?.accountId === undefined) return json(res, 401, { error: "invalid_token" });
+    const answer = await backend.forward(req, body, token.accountId);
+    res.writeHead(answer.status, Object.fromEntries(answer.headers));
+    res.end(Buffer.from(await answer.arrayBuffer()));
+  };
+
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
     seen.push((req.url ?? "").split("?")[0] ?? "");
     const [reqPath = "", query = ""] = (req.url ?? "").split("?");
     if (reqPath === "/auth" || reqPath === "/authorize") authorizeQueries.push(new URLSearchParams(query));
     const path = (req.url ?? "").split("?")[0] ?? "";
+    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/"))) {
+      teamsRoute(teams, req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
     if (path.startsWith(CLOUD_PREFIX)) {
       controlPlane(req, res, path).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
@@ -361,6 +388,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
     cloudWakes: () => [...wakes],
+    teams,
     setSharedBoard: (account, remote, board) => {
       boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });
     },
