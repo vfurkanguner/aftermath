@@ -281,6 +281,39 @@ describe("proxied stdio servers' processes", () => {
     expect(pids.next).toBe(3);
     upstream.close();
   });
+
+  test("one whose pipe closes while the process runs on is killed, and leaves the record only when it exits", async () => {
+    let closePipe: (why: string) => void = () => {};
+    let exitProcess: () => void = () => {};
+    const killed: number[] = [];
+    let next = 501;
+    const spawner: StdioSpawner = (spec) => {
+      const pid = next++;
+      const client = new RpcClient(
+        fakeMcpTransport([], spec, (l) => {
+          closePipe = l;
+        }),
+      );
+      const exits: Array<() => void> = [];
+      exitProcess = () => exits.forEach((l) => l());
+      return { client, kill: () => killed.push(pid), pid, onExit: (l) => exits.push(l) };
+    };
+    const exited: number[] = [];
+    const upstream = stdioUpstream("e2e", { command: "e2e", args: [], env: {} }, { env: {}, cwd: "/repo" }, spawner, {
+      onExited: (pid) => exited.push(pid),
+    });
+    await upstream.listTools();
+    // stdout closed, the process still alive: it is ended, and still recorded until it exits.
+    closePipe("closed stdout");
+    expect(killed).toEqual([501]);
+    expect(exited).toEqual([]);
+    exitProcess();
+    expect(exited).toEqual([501]);
+    // The next call starts a fresh one.
+    await upstream.listTools();
+    expect(next).toBe(503);
+    upstream.close();
+  });
 });
 
 describe("the opened API key and file change paths", () => {

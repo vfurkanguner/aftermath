@@ -80,6 +80,12 @@ export interface StdioSpawner {
     readonly kill: () => void;
     /** The child's pid (absent for an in-process fake, or a spawn that failed). */
     readonly pid?: number;
+    /**
+     * Calls `listener` once the process itself has exited (not when its stdio merely closed: a
+     * server may close stdout and keep running). Absent (an in-process fake): the client's close
+     * stands for it.
+     */
+    readonly onExit?: (listener: () => void) => void;
   };
 }
 
@@ -99,7 +105,21 @@ export const defaultStdioSpawner: StdioSpawner = (spec) => {
   child.on("error", (e) => exits.forEach((l) => l(e.message)));
   child.on("exit", (code, signal) => exits.forEach((l) => l(`MCP server exited (${signal ?? code ?? "?"})`)));
   const client = new RpcClient(stdioTransport(child.stdout, child.stdin, (l) => exits.push(l)));
-  return { client, kill: () => child.kill("SIGTERM"), ...(child.pid === undefined ? {} : { pid: child.pid }) };
+  let exited = false;
+  const exitListeners: Array<() => void> = [];
+  child.once("exit", () => {
+    exited = true;
+    for (const l of exitListeners) l();
+  });
+  return {
+    client,
+    kill: () => child.kill("SIGTERM"),
+    ...(child.pid === undefined ? {} : { pid: child.pid }),
+    onExit: (listener) => {
+      if (exited) listener();
+      else exitListeners.push(listener);
+    },
+  };
 };
 
 /**
@@ -121,10 +141,17 @@ export const stdioUpstream = (
         const spawned = spawner({ command: server.command, args: server.args, env: { ...base.env, ...server.env }, cwd: base.cwd });
         kill = spawned.kill;
         const pid = spawned.pid;
-        if (pid !== undefined) hooks.onSpawned?.(pid);
+        if (pid !== undefined) {
+          hooks.onSpawned?.(pid);
+          // Out of the record only once the process is gone, never on a closed pipe alone.
+          const exit = spawned.onExit ?? ((l: () => void) => spawned.client.onClose(() => l()));
+          exit(() => hooks.onExited?.(pid));
+        }
         spawned.client.onClose(() => {
-          if (pid !== undefined) hooks.onExited?.(pid);
-          // This start's child is gone: the next call starts a fresh one.
+          // Its connection is gone (exit, closed stdout, a stdin error): this child is ended (a
+          // no-op once it exited; a process that outlived its pipes is not left running) and the
+          // next call starts a fresh one.
+          spawned.kill();
           if (started === attempt) {
             started = null;
             kill = null;
