@@ -161,7 +161,7 @@ export function HomeScreen({
                       data-testid="home-see-all"
                       variant="ghost"
                       size="sm"
-                      className="h-6 rounded-md px-1.5 text-ui-sm font-normal text-text-muted"
+                      className="h-6 rounded-sm px-1.5 text-ui-sm font-normal text-text-muted"
                       // Every chat, searchable: the chat search (Spotlight) the rail opens too.
                       onClick={() => openSpotlight()}
                     >

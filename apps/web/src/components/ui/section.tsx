@@ -51,7 +51,7 @@ function SectionHeader({
   return (
     <div data-slot="section-header" className={cn("flex gap-3", icon === undefined ? "items-end" : "items-center", className)} {...props}>
       {icon === undefined ? null : <span className="flex shrink-0 items-center">{icon}</span>}
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.75">
         <h3 className="text-ui-base font-semibold text-text">{title}</h3>
         {description === undefined ? null : <p className="text-ui-sm text-text-muted">{description}</p>}
       </div>
@@ -65,7 +65,7 @@ function SectionGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="section-group"
-      className={cn("flex flex-col divide-y divide-border rounded-xl border border-border bg-surface", className)}
+      className={cn("flex flex-col divide-y divide-border rounded-card border border-border bg-surface", className)}
       {...props}
     />
   );

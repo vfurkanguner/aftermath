@@ -234,7 +234,7 @@ export function SignInPanel(props: SignInPanelProps) {
         <span data-testid="sign-in-check-browser" className="text-ui-sm text-text-muted">
           {COPY_CHECK_BROWSER}
         </span>
-        <Button data-testid="sign-in-other-email" variant="ghost" size="sm" className="text-text-muted" onClick={props.onBack}>
+        <Button data-testid="sign-in-other-email" variant="ghost" size="compact" className="text-text-muted" onClick={props.onBack}>
           {COPY_OTHER_EMAIL}
         </Button>
       </div>
@@ -330,7 +330,7 @@ export function SignInPanel(props: SignInPanelProps) {
       {invite === null ? (
         <div className="flex flex-col items-center gap-1">
           {props.onSkip === undefined ? null : (
-            <Button data-testid="sign-in-skip" variant="ghost" size="sm" onClick={props.onSkip}>
+            <Button data-testid="sign-in-skip" variant="ghost" size="compact" onClick={props.onSkip}>
               {COPY_SKIP}
             </Button>
           )}

@@ -137,7 +137,7 @@ export const ToolHeader = ({
         </span>
       )}
       {label !== undefined ? (
-        <span className="min-w-0 truncate font-sans text-[13px] text-text">{label}</span>
+        <span className="min-w-0 truncate font-sans text-ui-base text-text">{label}</span>
       ) : prompt ? (
         <span className="min-w-0 truncate text-text">{text}</span>
       ) : (
