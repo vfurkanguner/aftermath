@@ -1,0 +1,259 @@
+import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext } from "@aftermath/contracts";
+import { AgentError } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { describe, expect, test } from "vite-plus/test";
+import { type AcpAgentSpec, makeAcpAdapter } from "./adapter.js";
+import { type FakeAgent, type FakeAgentOptions, fakeAcpAgent } from "./fake-agent.js";
+
+const account: AccountContext = { id: "acc-1", kind: "antigravity", configDir: null } as unknown as AccountContext;
+
+const ctxOf = (over: Partial<TurnContext> = {}, asks: ToolAsk[] = [], answer: ApproveOutcome = "allow"): TurnContext => ({
+  threadId: "t1",
+  turnId: "turn-a",
+  cwd: "/repo",
+  model: "default",
+  resumeSessionId: null,
+  usageBaseline: null,
+  input: { text: "hello", attachments: [] },
+  approve: (ask) =>
+    Effect.sync(() => {
+      asks.push(ask);
+      return answer;
+    }),
+  isOutsideCwd: () => false,
+  account,
+  sandbox: null,
+  agentEnv: {},
+  ...over,
+});
+
+const spec = (over: Partial<AcpAgentSpec> = {}): AcpAgentSpec => ({
+  info: { id: "antigravity", label: "Fake", models: [{ id: "default", label: "Default" }], scripted: false } as unknown as AcpAgentSpec["info"],
+  accountRecipe: { env: () => ({}), authArgv: () => null, sharedEntries: [] },
+  command: "fake",
+  args: ["acp"],
+  missingMessage: "missing",
+  signInMessage: "Sign in first",
+  env: async () => ({ PATH: "/bin" }),
+  authMethod: async () => null,
+  modeFor: (ctx) => (ctx.planMode === true ? "plan" : "default"),
+  ...over,
+});
+
+const collect = (stream: Stream.Stream<AgentEvent, unknown>) =>
+  Effect.runPromise(Stream.runCollect(stream)).then((events) => Array.from(events));
+
+const setup = (opts: FakeAgentOptions, over: Partial<AcpAgentSpec> = {}) => {
+  const agents: FakeAgent[] = [];
+  const spawned: Array<{ file: string; args: ReadonlyArray<string>; env: Readonly<Record<string, string>> }> = [];
+  const adapter = makeAcpAdapter(spec(over), {
+    version: "9.9.9",
+    spawnAgent: (req) => {
+      spawned.push(req);
+      const agent = fakeAcpAgent(opts);
+      agents.push(agent);
+      return { transport: agent.transport };
+    },
+  });
+  return { adapter, agents, spawned };
+};
+
+const text = (t: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
+
+describe("generic ACP adapter against a fake ACP agent", () => {
+  test("initializes as aftermath with no fs or terminal, opens a session, streams a turn", async () => {
+    const { adapter, agents } = setup({
+      prompts: [
+        {
+          steps: [
+            { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } } },
+            { update: text("Hi ") },
+            { update: text("there") },
+            { update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "ls", kind: "execute", status: "pending", rawInput: { command: "ls" } } },
+            { update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] } },
+          ],
+          usage: { inputTokens: 100, outputTokens: 10, thoughtTokens: 5, cachedReadTokens: 40 },
+        },
+      ],
+    });
+    const events = await collect(adapter.startTurn(ctxOf()));
+    const agent = agents[0]!;
+    expect(agent.received[0]).toEqual({
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: "aftermath", title: "Aftermath", version: "9.9.9" },
+      },
+    });
+    expect(agent.received.find((r) => r.method === "session/new")?.params).toEqual({ cwd: "/repo", mcpServers: [] });
+    expect(events).toEqual([
+      { type: "session", sessionId: "sess-1" },
+      { type: "reasoning-delta", partId: "turn-a-1", text: "hmm" },
+      { type: "text-delta", partId: "turn-a-2", text: "Hi " },
+      { type: "text-delta", partId: "turn-a-2", text: "there" },
+      { type: "tool-call", toolCallId: "c1", name: "Bash", input: { command: "ls", description: "ls" } },
+      { type: "tool-result", toolCallId: "c1", output: "a\nb", isError: false },
+      expect.objectContaining({ type: "usage", inputTokens: 100, outputTokens: 15, cacheReadTokens: 40, costUsd: null }),
+      { type: "turn-completed" },
+    ]);
+  });
+
+  test("a permission request goes to the gate as Claude's tool and selects allow_once only", async () => {
+    const asks: ToolAsk[] = [];
+    const { adapter, agents } = setup({
+      prompts: [
+        {
+          steps: [
+            { permission: { toolCall: { toolCallId: "e1", title: "Edit two", kind: "edit", locations: [{ path: "/repo/a.ts" }, { path: "/repo/b.ts" }] } } },
+            { permission: { toolCall: { toolCallId: "x1", title: "rm -rf build", kind: "execute", rawInput: { command: "rm -rf build" } } } },
+          ],
+        },
+      ],
+    });
+    await collect(adapter.startTurn(ctxOf({}, asks, "allow")));
+    expect(asks.map((a) => [a.toolCallId, a.toolName, (a.input as Record<string, unknown>)["file_path"] ?? (a.input as Record<string, unknown>)["command"]])).toEqual([
+      ["e1", "Edit", "/repo/a.ts"],
+      ["e1#1", "Edit", "/repo/b.ts"],
+      ["x1", "Bash", "rm -rf build"],
+    ]);
+    expect(agents[0]!.decisions).toEqual(["allow-once", "allow-once"]);
+  });
+
+  test("a denied ask rejects; a file change naming no file is refused unasked", async () => {
+    const asks: ToolAsk[] = [];
+    const { adapter, agents } = setup({
+      prompts: [
+        {
+          steps: [
+            { permission: { toolCall: { toolCallId: "x1", kind: "execute", rawInput: { command: "curl x" } } } },
+            { permission: { toolCall: { toolCallId: "e1", kind: "edit" } } },
+          ],
+        },
+      ],
+    });
+    await collect(adapter.startTurn(ctxOf({}, asks, "deny")));
+    expect(asks.map((a) => a.toolCallId)).toEqual(["x1"]);
+    expect(agents[0]!.decisions).toEqual(["reject-once", "reject-once"]);
+  });
+
+  test("an agent offering only allow_always is refused (never a standing allow)", async () => {
+    const { adapter, agents } = setup({
+      prompts: [{ steps: [{ permission: { toolCall: { toolCallId: "x1", kind: "execute" }, options: [{ optionId: "always", kind: "allow_always" }] } }] }],
+    });
+    await collect(adapter.startTurn(ctxOf()));
+    expect(agents[0]!.decisions).toEqual(["cancelled"]);
+  });
+
+  test("plan mode: the plan mode is set and writes are refused without asking", async () => {
+    const asks: ToolAsk[] = [];
+    const { adapter, agents } = setup({
+      modes: ["default", "plan"],
+      prompts: [
+        {
+          steps: [
+            { permission: { toolCall: { toolCallId: "r1", kind: "read", locations: [{ path: "/repo/a.ts" }] } } },
+            { permission: { toolCall: { toolCallId: "x1", kind: "execute", rawInput: { command: "make" } } } },
+          ],
+        },
+      ],
+    });
+    await collect(adapter.startTurn(ctxOf({ planMode: true }, asks)));
+    expect(agents[0]!.received.find((r) => r.method === "session/set_mode")?.params).toEqual({ sessionId: "sess-1", modeId: "plan" });
+    expect(asks.map((a) => a.toolName)).toEqual(["Read"]);
+    expect(agents[0]!.decisions).toEqual(["allow-once", "reject-once"]);
+  });
+
+  test("models come from the session; a chosen model is set through the config option", async () => {
+    const { adapter, agents } = setup({
+      models: [
+        { value: "gemini-3-pro", name: "Gemini 3 Pro" },
+        { value: "claude-x", name: "Claude X" },
+      ],
+      prompts: [{ steps: [] }],
+    });
+    await collect(adapter.startTurn(ctxOf({ model: "claude-x" })));
+    expect(adapter.info.models).toEqual([
+      { id: "default", label: "Default" },
+      { id: "gemini-3-pro", label: "Gemini 3 Pro" },
+      { id: "claude-x", label: "Claude X" },
+    ]);
+    expect(agents[0]!.received.find((r) => r.method === "session/set_config_option")?.params).toEqual({
+      sessionId: "sess-1",
+      configId: "model",
+      value: "claude-x",
+    });
+  });
+
+  test("sign-in: an API-key account authenticates with its method when the agent asks", async () => {
+    const { adapter, agents } = setup(
+      { authMethods: [{ id: "gemini-api-key", name: "Key" }], requireAuth: ["gemini-api-key"], prompts: [{ steps: [] }] },
+      { authMethod: async () => "gemini-api-key" },
+    );
+    const events = await collect(adapter.startTurn(ctxOf()));
+    expect(agents[0]!.received.filter((r) => r.method === "authenticate").map((r) => r.params)).toEqual([{ methodId: "gemini-api-key" }]);
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+  });
+
+  test("sign-in: a Google-login account the agent has no login for fails with the sign-in message (no browser opened)", async () => {
+    const { adapter, agents } = setup({ authMethods: [{ id: "oauth-personal", name: "Google" }], requireAuth: ["oauth-personal"], prompts: [] });
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(adapter.startTurn(ctxOf()))));
+    expect(error).toBeInstanceOf(AgentError);
+    expect((error as AgentError).message).toBe("Sign in first");
+    expect(agents[0]!.received.some((r) => r.method === "authenticate")).toBe(false);
+  });
+
+  test("interrupt sends session/cancel and the stream ends without a terminal event", async () => {
+    const { adapter, agents } = setup({ prompts: [{ steps: [{ update: text("working") }, { waitCancel: true }] }] });
+    const ctx = ctxOf();
+    const done = collect(adapter.startTurn(ctx));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Effect.runPromise(adapter.interrupt("t1"));
+    const events = await done;
+    expect(agents[0]!.received.some((r) => r.method === "session/cancel")).toBe(true);
+    expect(events.map((e) => e.type)).toEqual(["session", "text-delta"]);
+  });
+
+  test("a second turn reuses the session; a restart reloads it and drops the replayed history", async () => {
+    const { adapter, agents } = setup({ loadSession: true, prompts: [{ steps: [{ update: text("one") }] }, { steps: [{ update: text("two") }] }] });
+    await collect(adapter.startTurn(ctxOf()));
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-b" })));
+    expect(agents).toHaveLength(1);
+    expect(agents[0]!.received.filter((r) => r.method === "session/new")).toHaveLength(1);
+
+    const restarted = setup({ loadSession: true, prompts: [{ steps: [{ update: text("new") }] }] });
+    const events = await collect(restarted.adapter.startTurn(ctxOf({ resumeSessionId: "sess-9" })));
+    expect(restarted.agents[0]!.received.find((r) => r.method === "session/load")?.params).toEqual({ cwd: "/repo", mcpServers: [], sessionId: "sess-9" });
+    expect(events.filter((e) => e.type === "text-delta").map((e) => (e as { text: string }).text)).toEqual(["new"]);
+  });
+
+  test("an agent that cannot reload sessions asks the engine for a fresh one", async () => {
+    const { adapter } = setup({ prompts: [] });
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(adapter.startTurn(ctxOf({ resumeSessionId: "sess-9" })))));
+    expect((error as AgentError).resumeNotFound).toBe(true);
+  });
+
+  test("a sandboxed turn runs the agent confined, and is refused when it cannot be", async () => {
+    const sandbox = { allowWrite: ["/repo"], denyWrite: [], denyRead: ["/home/.ssh"], allowRead: [] };
+    const confined = setup({ prompts: [{ steps: [] }] }, { confine: (_policy, file, args) => ["/usr/bin/sandbox-exec", ["-p", "(profile)", file, ...args]] });
+    await collect(confined.adapter.startTurn(ctxOf({ sandbox })));
+    expect(confined.spawned[0]).toMatchObject({ file: "/usr/bin/sandbox-exec", args: ["-p", "(profile)", "fake", "acp"] });
+
+    const refused = setup({ prompts: [] });
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(refused.adapter.startTurn(ctxOf({ sandbox })))));
+    expect((error as AgentError).reason).toBe("sandbox-unavailable");
+    expect(refused.spawned).toHaveLength(0);
+  });
+
+  test("an unfinished tool call is closed as an error when the turn ends; refusal fails the turn", async () => {
+    const { adapter } = setup({
+      prompts: [{ steps: [{ update: { sessionUpdate: "tool_call", toolCallId: "c1", kind: "read", locations: [{ path: "/repo/x" }] } }], stopReason: "refusal" }],
+    });
+    const events = await collect(adapter.startTurn(ctxOf()));
+    expect(events.slice(1)).toEqual([
+      { type: "tool-call", toolCallId: "c1", name: "Read", input: { file_path: "/repo/x" } },
+      { type: "tool-result", toolCallId: "c1", output: "The turn ended before this tool call finished.", isError: true },
+      { type: "turn-failed", message: "Fake refused to continue." },
+    ]);
+  });
+});
