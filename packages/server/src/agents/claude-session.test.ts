@@ -1,4 +1,6 @@
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { REVIEW_SERVER_NAME, REVIEW_TOOL_NAME, type AgentEvent, type SubagentSignal, type TurnContext } from "@aftermath/contracts";
 import { makeClaudeAdapter, type ClaudeAdapterOptions } from "@aftermath/agent-claude";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -854,4 +856,94 @@ test("a tree end that rejects still closes the card turn's session", async () =>
   const adapter = makeClaudeAdapter({ query: cli.query, endProcessTree: () => Promise.reject(new Error("ps gone")) });
   await cutTurn(adapter, cli, { cardTurn: true });
   expect(cli.children[0]?.closed()).toBe(true);
+});
+
+/*
+ * R9-2: a login failure ends the attempt at once, and the CLI sends nothing more. The real CLI
+ * shuts down gracefully on SIGTERM (~0.6 s, exit 143) and its 401 retry timer still fires in that
+ * time, so a SIGTERM let one more request reach the API after the turn had failed (the flaky e2e
+ * `cli-login-required-no-fallback`). The stand-in child here outlives SIGTERM the same way: only a
+ * SIGKILL ends it.
+ */
+const OUTLIVES_SIGTERM = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.stdout.write('ready');";
+
+/** A 401 `api_retry` frame, as the CLI reports a rejected credential while it backs off. */
+const loginRetry = () => ({
+  type: "system",
+  subtype: "api_retry",
+  attempt: 1,
+  max_retries: 10,
+  retry_delay_ms: 2_000,
+  error_status: 401,
+  error: "authentication_failed",
+  ...frameIds(),
+});
+
+/** The fake CLI, with a real child spawned through the adapter's own `spawnClaudeCodeProcess`. */
+const makeSpawningCli = () => {
+  const procs: ChildProcess[] = [];
+  const cli = makeFakeCli((child) => {
+    // The credential is refused once the child runs (its SIGTERM handler is in place).
+    const proc = procs.at(-1)!;
+    proc.stdout!.once("data", () => child.emit(loginRetry()));
+  });
+  const query: QueryFn = (args) => {
+    const spawnChild = args.options?.spawnClaudeCodeProcess;
+    if (spawnChild === undefined) throw new Error("the adapter passed no spawnClaudeCodeProcess");
+    const signal = args.options?.abortController?.signal ?? new AbortController().signal;
+    const proc = spawnChild({ command: process.execPath, args: ["-e", OUTLIVES_SIGTERM], cwd: tmpdir(), env: { PATH: process.env.PATH }, signal }) as unknown as ChildProcess;
+    // As the SDK does: the session's abort reports an `AbortError` on the child, never thrown.
+    proc.on("error", () => undefined);
+    procs.push(proc);
+    return cli.query(args);
+  };
+  return { ...cli, query, procs };
+};
+
+/** How the child ended, or `alive` when it still runs after `ms`. */
+const exitOf = (proc: ChildProcess, ms: number): Promise<NodeJS.Signals | number | "alive"> =>
+  proc.exitCode !== null || proc.signalCode !== null
+    ? Promise.resolve(proc.signalCode ?? proc.exitCode!)
+    : new Promise((resolve) => {
+        const timer = setTimeout(() => resolve("alive"), ms);
+        proc.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          resolve(signal ?? code ?? "alive");
+        });
+      });
+
+const failedTurn = (adapter: ReturnType<typeof makeClaudeAdapter>, over: Partial<TurnContext> = {}) =>
+  Effect.runPromise(Stream.runCollect(adapter.startTurn(ctxFor(over))).pipe(Effect.exit));
+
+test("a login failure SIGKILLs the claude child before the turn ends: a CLI shutting down on SIGTERM cannot retry", async () => {
+  const cli = makeSpawningCli();
+  try {
+    const adapter = makeClaudeAdapter({ query: cli.query });
+    const exit = await failedTurn(adapter);
+    expect(exit._tag).toBe("Failure");
+    const proc = cli.procs[0]!;
+    // The turn's stream has ended: by now the child was signalled, so it can send nothing more.
+    expect(await exitOf(proc, 3_000)).toBe("SIGKILL");
+  } finally {
+    for (const p of cli.procs) p.kill("SIGKILL");
+  }
+});
+
+test("a login failure in an owner chat ends the process tree while the child runs, then SIGKILLs the child", async () => {
+  const cli = makeSpawningCli();
+  try {
+    const walked: Array<{ threadId: string; childAlive: boolean }> = [];
+    const adapter = makeClaudeAdapter({
+      query: cli.query,
+      endProcessTree: async (threadId) => {
+        const proc = cli.procs[0]!;
+        walked.push({ threadId, childAlive: proc.exitCode === null && proc.signalCode === null });
+      },
+    });
+    await failedTurn(adapter);
+    expect(walked).toEqual([{ threadId: THREAD, childAlive: true }]);
+    expect(await exitOf(cli.procs[0]!, 3_000)).toBe("SIGKILL");
+  } finally {
+    for (const p of cli.procs) p.kill("SIGKILL");
+  }
 });

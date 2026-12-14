@@ -450,8 +450,10 @@ interface TurnProcess {
   /** Set when the spawn was refused because the child env held an unexpected stripped key. */
   readonly envRefused: () => boolean;
   /**
-   * SIGTERMs the live child now, without the SDK's stdin-EOF grace: an account or sandbox failure
+   * SIGKILLs the live child now, without the SDK's stdin-EOF grace: an account or sandbox failure
    * ends the attempt at once (R9-2), and the CLI must not send its own retries in the meantime.
+   * Not SIGTERM: the CLI shuts down gracefully on it (~0.6 s, exit 143) and its 401 retry timer
+   * still fires during that shutdown, so one more request went out after the failure.
    */
   readonly killNow: () => void;
 }
@@ -545,7 +547,7 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions, threadId: string): TurnProc
     const child = live;
     if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
     try {
-      child.kill("SIGTERM");
+      child.kill("SIGKILL");
     } catch {
       // Already gone.
     }
@@ -1180,15 +1182,22 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
             // reason: the child goes (the next turn starts a new one). A turn that ended on its
             // own result leaves the session open for the next turn and its background work.
-            const closing = !Exit.isSuccess(exit) || state.failedWith !== null;
+            const onReason = state.failedWith !== null;
+            const closing = !Exit.isSuccess(exit) || onReason;
             // C1 §8: a card turn's whole tree goes with it. The tree is walked while the child
             // still runs (once it exits, what it spawned is reparented to launchd and cannot be
-            // found), so the session closes only after every process in it was signalled.
-            const endTree = closing && ctx.cardTurn === true ? opts.endProcessTree : undefined;
+            // found), so the session closes only after every process in it was signalled. An
+            // account or sandbox reason walks it in any chat: the child is SIGKILLed below and
+            // cannot end what it spawned itself.
+            const endTree = closing && (ctx.cardTurn === true || onReason) ? opts.endProcessTree : undefined;
             // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
-            // is retried with backoff) is ended now, not after the SDK's grace (R9-2). The tree
-            // end signals the child itself.
-            if (state.failedWith !== null && endTree === undefined) child.killNow();
+            // is retried with backoff) is ended now, not after the SDK's grace (R9-2). SIGKILL,
+            // after the tree walk when there is one: before the session closes, so before the
+            // turn's terminal is stored, the child can send nothing more.
+            const killOnReason = (): void => {
+              if (onReason) child.killNow();
+            };
+            if (endTree === undefined) killOnReason();
             // The engine stopped pulling (its terminal arrived, or it cut the turn).
             detach(s, turn);
             if (!closing) return Effect.void;
@@ -1200,7 +1209,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
                   const name = cause instanceof Error ? cause.name : typeof cause;
                   console.error(`[server] agent claude: process tree not ended (${name})`);
                 }),
-            ).pipe(Effect.ensuring(Effect.sync(() => closeSession(s))));
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  killOnReason();
+                  closeSession(s);
+                }),
+              ),
+            );
           }),
         ),
       );
