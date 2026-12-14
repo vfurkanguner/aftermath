@@ -1,9 +1,12 @@
-import type { Thread } from "@aftermath/contracts";
+import type { ScheduledTask, Thread } from "@aftermath/contracts";
 import {
   Fragment,
   type KeyboardEvent,
+  type RefObject,
   type ReactNode,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +19,7 @@ import {
   activeProjectId,
   closeThreadPanels,
   openDraft,
+  openScheduled,
   openThread,
   useDockState,
 } from "@/dock/dock-store";
@@ -32,11 +36,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { RunIcon, RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
+import { RunIcon, RunLamp, type RunLampState, StatusGlyph, type StatusGlyphState } from "@/components/run-lamp";
 import { StatusBadge } from "@/components/ui/status";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import {
-  activityOf,
   chatHoverText,
   needsYouChats,
   nextNeedsYou,
@@ -52,7 +55,6 @@ import {
   NewChatButton,
   PanelSection,
   ProjectHeader,
-  RunningList,
   UsageBar,
 } from "./sidebar-panel";
 import {
@@ -77,7 +79,19 @@ import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
 import { getRailProject, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
-import { recentChats, runningChats } from "./sidebar-panel-words";
+import {
+  chatRecentItem,
+  holdOrder,
+  recentChats,
+  recentOrder,
+  isRunning as isRunningThread,
+  runningChats,
+  runningSubline,
+  scheduledRecentId,
+  scheduledRecentItem,
+  shortUntil,
+} from "./sidebar-panel-words";
+import { useScheduledLists } from "./global-lists";
 import {
   PERSONAL_WORKSPACE,
   currentWorkspaceOf,
@@ -232,14 +246,22 @@ const useMinuteNow = (): number => useSyncExternalStore(subscribeMinute, () => m
  * text stays its title. Hidden from assistive tech: the row's hover line says it in words.
  */
 function RowTime({ iso, className }: { iso: string; className?: string }) {
-  const text = shortAgo(iso, useMinuteNow());
+  return <MetaTime text={shortAgo(iso, useMinuteNow())} className={className} />;
+}
+
+/** A scheduled row's next run on its right ("in 8h"), ticking like `RowTime`. */
+function UntilTime({ at }: { at: number }) {
+  return <MetaTime text={shortUntil(at, useMinuteNow())} />;
+}
+
+function MetaTime({ text, className }: { text: string; className?: string }) {
   if (text === "") return null;
   return (
     <span
       data-testid="thread-time"
       data-time={text}
       aria-hidden="true"
-      className={cn("am-row-time shrink-0 text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
+      className={cn("am-row-time shrink-0 font-mono text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
     />
   );
 }
@@ -265,12 +287,106 @@ const moveAcrossRows = (e: KeyboardEvent<HTMLElement>): void => {
   next.focus();
 };
 
+/**
+ * A Recent row's leading glyph (Sidebar.dc.html `.st`): a spinner while it runs, needs-you while
+ * it waits for the owner, a ringed cross when its card's run failed, else a hollow dot.
+ */
+const rowGlyph = (thread: Thread): StatusGlyphState =>
+  thread.status === "running"
+    ? "running"
+    : thread.status === "awaiting-approval"
+      ? "needs-you"
+      : thread.card !== undefined && childState(thread).failed
+        ? "failed"
+        : "idle";
+
+/** Tells Recent a row is held (its menu, rename or delete is open): the list keeps its order. */
+type HoldRow = (id: string, held: boolean) => void;
+
+const useHold = (id: string, held: boolean, hold: HoldRow): void => {
+  useEffect(() => {
+    if (!held) return;
+    hold(id, true);
+    return () => hold(id, false);
+  }, [id, held, hold]);
+};
+
+/**
+ * A row's muted meta on the right (Sidebar.dc.html `.sb-meta`, mono 11 px): a parent's card chat
+ * count (and a lamp while one runs, folded), the pin, then the relative time. Hovering the row (or
+ * its open menu) hides it and shows the menu in its place.
+ */
+function RowMeta({ thread, parent, menuOpen }: { thread: Thread; parent: ParentProps | undefined; menuOpen: boolean }) {
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center gap-1.5 font-mono text-ui-xs text-text-muted tabular-nums group-hover/thread:opacity-0",
+        menuOpen && "opacity-0",
+      )}
+    >
+      {parent === undefined ? null : (
+        <span aria-hidden="true" className="flex items-center gap-1.5">
+          {parent.collapsedLamp === null ? null : (
+            <RunLamp
+              state={parent.collapsedLamp}
+              data-child-running={parent.collapsedLamp === "running" ? "true" : undefined}
+              data-testid="thread-child-running"
+            />
+          )}
+          <span data-testid="thread-child-count" data-thread-id={thread.id}>
+            {parent.childCount}
+          </span>
+        </span>
+      )}
+      {thread.pinnedAt === undefined ? null : (
+        <Icon name="pin" size="auto" data-testid="thread-pinned-icon" aria-label="Pinned" className="size-3.5" />
+      )}
+      <RowTime iso={thread.updatedAt} />
+    </span>
+  );
+}
+
+/**
+ * A scheduled task in Recent (Sidebar.dc.html: "Nightly dependency check · in 8h"): a muted clock,
+ * its title and when it runs next. It opens the Scheduled panel, where the task is edited.
+ */
+function ScheduledRow({ task, tree }: { task: ScheduledTask & { nextRunAt: number }; tree: TreeItemProps }) {
+  return (
+    <div className="group/thread relative ml-3">
+      <button
+        type="button"
+        data-testid="recent-scheduled-row"
+        data-task-id={task.id}
+        data-tree-id={scheduledRecentId(task.id)}
+        data-nav-row=""
+        role="treeitem"
+        aria-level={1}
+        title={`${task.title}\nScheduled · ${task.words}`}
+        tabIndex={tree.tabIndex}
+        onKeyDown={tree.onKeyDown}
+        onFocus={tree.onFocus}
+        onClick={openScheduled}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-ui-base text-text hover:bg-surface",
+          ROW_FOCUS,
+        )}
+      >
+        <StatusGlyph state="scheduled" className="size-3.5" />
+        <span className="min-w-0 flex-1 truncate">{task.title}</span>
+        <UntilTime at={task.nextRunAt} />
+      </button>
+    </div>
+  );
+}
+
 function ThreadRow({
   thread,
   active,
   open,
   tree,
   parent,
+  subline,
+  hold,
 }: {
   thread: Thread;
   /** The thread of the single active panel. */
@@ -279,11 +395,16 @@ function ThreadRow({
   open: boolean;
   tree: TreeItemProps;
   parent?: ParentProps;
+  /** A running chat's second line: "<project> · <what it does>" (the project in All only). */
+  subline?: string;
+  hold: HoldRow;
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  useHold(thread.id, menuOpen || editing || confirming, hold);
+  const twoLine = subline !== undefined;
   /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
   const renaming = useRef(false);
   const pending = useRef(false);
@@ -335,6 +456,7 @@ function ThreadRow({
       data-testid="thread-row"
       data-nav-row=""
       data-thread-id={thread.id}
+      data-tree-id={thread.id}
       data-status={thread.status}
       data-pinned={pinned ? "true" : "false"}
       // The full title (truncated in the row), status, agent and last activity on hover.
@@ -366,16 +488,18 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-8 pl-2 text-left text-[13px] text-text hover:bg-surface",
+        // Sidebar.dc.html `.sb-row`: 32 px one-line rows; a running row grows to two lines.
+        "flex w-full gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
+        twoLine ? "items-start py-2" : "h-8 items-center",
         ROW_FOCUS,
-        // Room for the caret on the left and the count before the menu slot.
-        parent !== undefined && "pr-14 pl-6",
+        // Room for the caret on the left.
+        parent !== undefined && "pl-6",
         active ? "bg-selected-row hover:bg-transparent" : open && "bg-surface/50",
         menuOpen && !active && "bg-surface",
       )}
     >
-      {/* A fixed slot: a quiet chat shows a muted chat glyph, so every title lines up. */}
-      <RunIcon state={threadLampState(thread.status)} idleIcon="chat" />
+      {/* A fixed slot: spinner, needs-you, failed or a hollow dot, so every title lines up. */}
+      <StatusGlyph state={rowGlyph(thread)} className={cn("size-3.5", twoLine && "mt-px")} />
       {thread.scheduledTask !== undefined ? (
         <span
           data-testid="thread-scheduled-glyph"
@@ -406,8 +530,26 @@ function ThreadRow({
           )}
         </span>
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{thread.title}</span>
-      <RowTime iso={thread.updatedAt} />
+      {twoLine ? (
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span data-testid="thread-row-title" className="min-w-0 flex-1 truncate">
+              {thread.title}
+            </span>
+            <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
+          </span>
+          <span data-testid="thread-row-activity" className="truncate text-ui-sm text-text-muted">
+            {subline}
+          </span>
+        </span>
+      ) : (
+        <>
+          <span data-testid="thread-row-title" className="min-w-0 flex-1 truncate">
+            {thread.title}
+          </span>
+          <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
+        </>
+      )}
     </button>
       {parent === undefined ? null : (
         <>
@@ -422,7 +564,8 @@ function ThreadRow({
             aria-label={parent.expanded ? "Hide card chats" : "Show card chats"}
             aria-controls={parent.groupId}
             onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
-            className="absolute top-1/2 left-0.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:text-text"
+            // On the first line (16 px down), so a two-line running row keeps it beside its title.
+            className="absolute top-1.5 left-0.5 flex size-5 items-center justify-center rounded text-text-muted hover:text-text"
           >
             <Icon
               name="chevronRight"
@@ -437,37 +580,8 @@ function ThreadRow({
           <span id={`${parent.groupId}-summary`} hidden>
             {parent.summary}
           </span>
-          {/* Left of the pin and menu slot, so pinning or hovering never moves it. */}
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 right-8 flex -translate-y-1/2 items-center gap-1.5 text-[11px] text-text-muted tabular-nums"
-          >
-            {parent.collapsedLamp === null ? null : (
-              <RunLamp
-                state={parent.collapsedLamp}
-                data-child-running={parent.collapsedLamp === "running" ? "true" : undefined}
-                data-testid="thread-child-running"
-              />
-            )}
-            <span data-testid="thread-child-count" data-thread-id={thread.id}>
-              {parent.childCount}
-            </span>
-          </span>
         </>
       )}
-      {/* A pinned chat shows its pin at rest; hovering the row (or the open menu) swaps in the menu. */}
-      {pinned ? (
-        <Icon
-          name="pin"
-          size="auto"
-          data-testid="thread-pinned-icon"
-          aria-label="Pinned"
-          className={cn(
-            "pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-text-muted group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
-            menuOpen && "opacity-0",
-          )}
-        />
-      ) : null}
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
       <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
@@ -480,8 +594,9 @@ function ThreadRow({
             tabIndex={-1}
             aria-hidden="true"
             aria-label={`Chat options for ${thread.title}`}
+            // Over the meta, on the first line: hovering swaps the time (and pin) for the menu.
             className={cn(
-              "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
+              "absolute top-1 right-1 size-6 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
               menuOpen && "opacity-100",
             )}
           >
@@ -552,6 +667,7 @@ function ChildRow({
   tree,
   posInSet,
   setSize,
+  hold,
 }: {
   thread: Thread;
   active: boolean;
@@ -559,9 +675,11 @@ function ChildRow({
   tree: TreeItemProps;
   posInSet: number;
   setSize: number;
+  hold: HoldRow;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  useHold(thread.id, menuOpen || confirming, hold);
   const state = childState(thread);
   const deletable = childDeletable(thread);
   const title = thread.card?.title ?? thread.title;
@@ -579,6 +697,7 @@ function ChildRow({
         data-testid="thread-row"
         data-nav-row=""
         data-thread-id={thread.id}
+        data-tree-id={thread.id}
         data-parent-id={thread.parentThreadId ?? undefined}
         data-child-status={state.key}
         data-badge={state.badge ?? undefined}
@@ -729,31 +848,104 @@ const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) 
 
 const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
+/** A scheduled task Recent shows: one with a next run. */
+type UpcomingTask = ScheduledTask & { nextRunAt: number };
+
+/** One Recent row: a chat with its card chats, or a scheduled task. */
+type RecentEntry =
+  | { readonly kind: "chat"; readonly id: string; readonly node: SidebarNode }
+  | { readonly kind: "scheduled"; readonly id: string; readonly task: UpcomingTask };
+
 /**
- * One project's chats as a WAI-ARIA tree: roots in the workspace's order (pinned first), each
- * card chat under the chat that made it. One row is the tab stop (the last focused, else the
- * active chat, else the first); the arrow keys move and fold as `treeKeyAction` says. A parent
- * follows the owner's last choice, else opens while a child runs or waits for approval.
+ * Recent's order, held still while the pointer is on the list or a row's menu, rename or delete is
+ * open (owner 2026-12-14: no row jumps under the pointer). Native pointer events on purpose: a row's
+ * menu is a React portal, and React's enter/leave would count the pointer on the menu as on the list.
  */
-function ThreadTree({
-  label,
+function useRecentOrder(entries: ReadonlyArray<RecentEntry>, ref: RefObject<HTMLDivElement | null>) {
+  const [hovered, setHovered] = useState(false);
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const hold = useCallback<HoldRow>(
+    (id, on) =>
+      setHeld((prev) => {
+        if (prev.has(id) === on) return prev;
+        const next = new Set(prev);
+        if (on) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+    [],
+  );
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const enter = () => setHovered(true);
+    const leave = () => setHovered(false);
+    el.addEventListener("pointerenter", enter);
+    el.addEventListener("pointerleave", leave);
+    return () => {
+      el.removeEventListener("pointerenter", enter);
+      el.removeEventListener("pointerleave", leave);
+    };
+  }, [ref]);
+  const sorted = useMemo(
+    () =>
+      recentOrder(
+        entries.map((e) => (e.kind === "chat" ? chatRecentItem(e.node.thread, e.node.children) : scheduledRecentItem(e.task))),
+      ),
+    [entries],
+  );
+  const shown = useRef<ReadonlyArray<string>>(sorted);
+  const order = hovered || held.size > 0 ? holdOrder(shown.current, sorted) : sorted;
+  useLayoutEffect(() => {
+    shown.current = order;
+  });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  return { ordered: order.map((id) => byId.get(id)).filter((e) => e !== undefined), hold };
+}
+
+/**
+ * Recent (owner 2026-12-14: the panel's one list) as a WAI-ARIA tree: running chats first, then
+ * pinned ones, then the rest by their latest activity (`recentOrder`), with scheduled tasks that
+ * have a next run among them (Sidebar.dc.html); each card chat under the chat that made it. One
+ * row is the tab stop (the last focused, else the active chat, else the first); the arrow keys move
+ * and fold as `treeKeyAction` says. A parent follows the owner's last choice, else opens while a
+ * child runs or waits for approval.
+ */
+function RecentTree({
   threads,
+  scheduled,
+  projectNames,
   activeThreadId,
   openThreadIds,
 }: {
-  label: string;
   threads: ReadonlyArray<Thread>;
+  scheduled: ReadonlyArray<UpcomingTask>;
+  /** All projects: a running row's second line names its project first. `null` in one project's view. */
+  projectNames: ReadonlyMap<string, string> | null;
   activeThreadId: string | null | undefined;
   openThreadIds: ReadonlySet<string>;
 }) {
   const nodes = useMemo(() => buildSidebarTree(threads), [threads]);
+  const entries = useMemo<ReadonlyArray<RecentEntry>>(
+    () => [
+      ...nodes.map((node): RecentEntry => ({ kind: "chat", id: node.thread.id, node })),
+      ...scheduled.map((task): RecentEntry => ({ kind: "scheduled", id: scheduledRecentId(task.id), task })),
+    ],
+    [nodes, scheduled],
+  );
   const choices = useExpandedChoices();
   const [focusId, setFocusId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const { ordered, hold } = useRecentOrder(entries, ref);
   const expandedOf = (node: SidebarNode): boolean =>
     node.children.length > 0 && (choices[node.thread.id] ?? defaultExpanded(node.children));
   const items: VisibleItem[] = [];
-  for (const node of nodes) {
+  for (const entry of ordered) {
+    if (entry.kind === "scheduled") {
+      items.push({ id: entry.id, parentId: null, expandable: false, expanded: false });
+      continue;
+    }
+    const { node } = entry;
     const expanded = expandedOf(node);
     items.push({ id: node.thread.id, parentId: null, expandable: node.children.length > 0, expanded });
     if (expanded) {
@@ -781,18 +973,22 @@ function ThreadTree({
       }
       setFocusId(action.focus);
       ref.current
-        ?.querySelector<HTMLElement>(`[role="treeitem"][data-thread-id="${CSS.escape(action.focus)}"]`)
+        ?.querySelector<HTMLElement>(`[role="treeitem"][data-tree-id="${CSS.escape(action.focus)}"]`)
         ?.focus();
     },
   });
   return (
-    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" className="flex flex-col gap-0.5">
-      {nodes.map((node) => {
-        const { thread, children } = node;
-        const expanded = expandedOf(node);
+    <div ref={ref} role="tree" aria-label="Recent" data-testid="thread-tree" className="flex flex-col gap-0.5">
+      {ordered.map((entry) => {
+        if (entry.kind === "scheduled") return <ScheduledRow key={entry.id} task={entry.task} tree={treeItem(entry.id)} />;
+        const { thread, children } = entry.node;
+        const expanded = expandedOf(entry.node);
         const groupId = `thread-children-${thread.id}`;
         const states = children.map(childState);
         const collapsedLamp: RunLampState | null = expanded ? null : collapsedLampOf(states);
+        const subline = isRunningThread(thread)
+          ? runningSubline(thread, projectNames === null ? null : (projectNames.get(thread.projectId) ?? ""))
+          : undefined;
         return (
           <div key={thread.id} className="flex flex-col">
             <ThreadRow
@@ -800,6 +996,8 @@ function ThreadTree({
               active={activeThreadId === thread.id}
               open={openThreadIds.has(thread.id)}
               tree={treeItem(thread.id)}
+              hold={hold}
+              {...(subline === undefined ? {} : { subline })}
               {...(children.length === 0
                 ? {}
                 : {
@@ -833,6 +1031,7 @@ function ThreadTree({
                         active={activeThreadId === child.id}
                         open={openThreadIds.has(child.id)}
                         tree={treeItem(child.id)}
+                        hold={hold}
                       />
                       <SubagentLines thread={child} nested />
                     </Fragment>
@@ -883,8 +1082,9 @@ function ThreadListScroller({ children }: { children: ReactNode }) {
 }
 
 /**
- * UI 10: what moves right now, beside "Projects": the chats waiting for the owner (a button that
- * opens the next one, every press walks on) and how many run. Nothing while all is quiet.
+ * UI 10: the chats waiting for the owner, beside "Recent": a button that opens the next one, every
+ * press walks on. Nothing while none waits. (No running count: running chats sit on top of Recent
+ * with their spinners, and All projects' header counts them.)
  */
 function ActivitySummary({
   projects,
@@ -894,8 +1094,7 @@ function ActivitySummary({
   activeThreadId: string | null | undefined;
 }) {
   const waiting = needsYouChats(projects);
-  const { running } = activityOf(projects.flatMap(({ threads }) => threads));
-  if (waiting.length === 0 && running === 0) return null;
+  if (waiting.length === 0) return null;
   return (
     <div data-testid="sidebar-activity" className="flex items-center gap-1">
       {waiting.length === 0 ? null : (
@@ -923,21 +1122,20 @@ function ActivitySummary({
           <TooltipContent side="right">Open the next chat waiting for you</TooltipContent>
         </Tooltip>
       )}
-      {running === 0 ? null : (
-        <StatusBadge
-          data-testid="sidebar-running"
-          data-count={running}
-          aria-label={`${running} running`}
-          tone="running"
-          className="tabular-nums"
-        >
-          <Icon name="running" />
-          {running}
-        </StatusBadge>
-      )}
     </div>
   );
 }
+
+/** Every shown project's scheduled tasks that have a next run (none for a non-owner). */
+const upcomingTasks = (
+  lists: ReadonlyMap<string, { readonly items: ReadonlyArray<ScheduledTask> | null }>,
+  owner: boolean,
+): ReadonlyArray<UpcomingTask> => {
+  if (!owner) return [];
+  const out: UpcomingTask[] = [];
+  for (const { items } of lists.values()) for (const t of items ?? []) if (t.nextRunAt !== null) out.push(t as UpcomingTask);
+  return out;
+};
 
 /** + beside "Recent": add a project (the same action as the empty state's button). */
 function AddProjectButton() {
@@ -1004,7 +1202,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       inWorkspace.map(({ project }) => project.id),
     ) === null;
   const runningCount = runningChats(projects).length;
-  const recent = recentChats(projects);
+  const recent = useMemo(() => recentChats(projects), [projects]);
+  const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
+  // Scheduled tasks with a next run sit in Recent too (Sidebar.dc.html); the host owner's only,
+  // as the rail's Scheduled entry (its RPC is owner-only).
+  const scheduledLists = useScheduledLists(
+    projects.map(({ project }) => project.id),
+    hostOwner,
+  );
+  const upcoming = useMemo(() => upcomingTasks(scheduledLists, hostOwner), [scheduledLists, hostOwner]);
   const newChat = (worktree: boolean) => {
     const projectId = current?.project.id;
     if (projectId === undefined) addLocalProject(true);
@@ -1113,20 +1319,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : (
           <ThreadListScroller>
-            <RunningList
-              projects={projects}
-              activeThreadId={dock.activeThreadId}
-              time={(iso) => <RowTime iso={iso} className="pt-px" />}
-              showProject={all}
-            />
             <PanelSection title="Recent" testId="sidebar-recent">
               <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
               <AddProjectButton />
             </PanelSection>
-            {/* One flat list of chats (no project groups): pinned first, then the newest. */}
-            <ThreadTree
-              label="Recent"
+            {/* The one list (no Running section, no project groups): running chats on top. */}
+            <RecentTree
               threads={recent}
+              scheduled={upcoming}
+              projectNames={all ? projectNames : null}
               activeThreadId={dock.activeThreadId}
               openThreadIds={dock.openThreadIds}
             />
