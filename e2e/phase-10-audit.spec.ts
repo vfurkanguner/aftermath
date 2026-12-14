@@ -148,23 +148,6 @@ test("ui-audit", async () => {
       await sleep(SETTLE_MS);
       await page.screenshot({ path: join(artifactDir, screenshotRel(screen.name, vp.name)) });
       if (reached[key]) findings.push(...(await runAudit(page, screen.name, vp.name)));
-      // TEMP DIAG (not committed): name the clipped element and what sticks out of it.
-      if (reached[key] && (screen.name.startsWith("board-menu") || screen.name.startsWith("editor-mist"))) {
-        const diag = await page.evaluate(() => {
-          const out: string[] = [];
-          for (const el of Array.from(document.body.querySelectorAll<HTMLElement>("*"))) {
-            const s = getComputedStyle(el);
-            if (!(s.overflowX === "hidden" || s.overflowX === "clip") || el.clientWidth <= 1 || s.textOverflow === "ellipsis") continue;
-            if (el.closest(".xterm, svg, [aria-hidden='true'], .sr-only")) continue;
-            if (el.scrollWidth <= el.clientWidth + 2 || (el.textContent ?? "").trim() === "") continue;
-            const r = el.getBoundingClientRect().right;
-            const wide = Array.from(el.querySelectorAll<HTMLElement>("*")).filter((c) => c.getBoundingClientRect().right > r + 2).slice(0, 6).map((c) => `${c.tagName}.${String(c.className).slice(0, 160)}[tid=${c.getAttribute("data-testid")}]w${Math.round(c.getBoundingClientRect().width)}`);
-            out.push(`EL ${el.tagName}.${String(el.className).slice(0, 200)} tid=${el.getAttribute("data-testid")} ${el.scrollWidth}>${el.clientWidth} PARENT ${String(el.parentElement?.className).slice(0, 120)} WIDE ${wide.join(" || ")}`);
-          }
-          return out;
-        });
-        findings.push({ id: `diag-${screen.name}-${vp.name}`, rule: "diag", severity: "major", screen: screen.name, viewport: vp.name, selector: "diag", detail: diag.join(" #### ") || "none", screenshot: screenshotRel(screen.name, vp.name) } as Finding);
-      }
       for (const m of manual.filter((x) => x.screen === screen.name && (x.viewport === undefined || x.viewport === vp.name))) {
         const f = await checkManual(page, m, screen.name, vp.name);
         if (f !== null) findings.push(f);
