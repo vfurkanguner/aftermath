@@ -244,3 +244,66 @@ test("antigravity-account-signs-in-three-ways", async () => {
   await screenshot(e.page, "antigravity-account-signs-in-three-ways", "add-antigravity");
   evidence("antigravity-account-signs-in-three-ways", { methods: ["google", "gemini-api-key", "vertex"], keyReturned: false });
 });
+
+// Follow-up (review finding f01df81dd): Settings never sees a stored key, so a save with the key
+// field empty must keep it. Before the fix, changing a Vertex project dropped the key (agy fell back
+// to Application Default Credentials) and re-saving a Gemini sign-in failed with an error.
+test("antigravity-save-without-a-new-key-keeps-the-stored-key", async () => {
+  test.setTimeout(TURN_MS * 2);
+  const t = "antigravity-save-without-a-new-key-keeps-the-stored-key";
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+  const settings = await openSettings(e.page, "accounts");
+  const card = settings.getByTestId(`account-row-${ACCOUNT}`);
+  await expect(card).toBeVisible({ timeout: UI_MS });
+  const signIn = card.getByTestId(`account-agy-signin-${ACCOUNT}`);
+  await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
+  const key = signIn.getByTestId(`account-agy-key-${ACCOUNT}`);
+  const save = signIn.getByTestId(`account-agy-save-${ACCOUNT}`);
+  const keySet = signIn.getByTestId(`account-agy-key-set-${ACCOUNT}`);
+  const project = signIn.getByTestId(`account-agy-project-${ACCOUNT}`);
+  const location = signIn.getByTestId(`account-agy-location-${ACCOUNT}`);
+  const stored = async () => {
+    const r = await rawRpc(e.page, "GetAntigravitySignIn", { accountId: ACCOUNT });
+    return r.ok ? r.value : null;
+  };
+
+  // Vertex AI with a key.
+  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-vertex`).click();
+  await project.fill("first-project");
+  await location.fill("us-central1");
+  await key.fill("vertex-e2e-key");
+  await save.click();
+  await expect(signIn).toHaveAttribute("data-method", "vertex", { timeout: UI_MS });
+  await expect(keySet).toHaveText("A key is set.", { timeout: UI_MS });
+  await expect(key).toHaveValue("");
+
+  // Only the project and location change; the key field stays empty: the key is kept.
+  await project.fill("second-project");
+  await location.fill("global");
+  await save.click();
+  await expect
+    .poll(stored, { timeout: UI_MS, intervals: [250] })
+    .toEqual({ method: "vertex", project: "second-project", location: "global", keySet: true });
+  await expect(keySet).toHaveText("A key is set.");
+  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
+  await screenshot(e.page, t, "vertex-kept");
+
+  // A Gemini key: a re-save with the field empty succeeds and keeps it (no error shown).
+  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-gemini-api-key`).click();
+  // Another method's key is never carried over: the Gemini sign-in asks for its own.
+  await expect(keySet).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await key.fill("AIza-e2e-kept");
+  await save.click();
+  await expect(signIn).toHaveAttribute("data-method", "gemini-api-key", { timeout: UI_MS });
+  await expect(keySet).toBeVisible({ timeout: UI_MS });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toBeEnabled({ timeout: UI_MS });
+  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
+  await expect(keySet).toBeVisible();
+  expect(await stored()).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
+  await screenshot(e.page, t, "gemini-kept");
+  evidence(t, { vertexKeyKept: true, geminiResave: "ok" });
+});

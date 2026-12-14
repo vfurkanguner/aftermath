@@ -102,6 +102,11 @@ export const bwrapArgs = (
   }
   const reopened = unique(policy.allowRead).filter((path) => policy.denyRead.some((d) => atOrUnder(path, d)));
   for (const path of reopened) args.push(writable(path) ? "--bind-try" : "--ro-bind-try", path, path);
+  // A write root inside a re-opened path was hidden by the denial, then covered by the re-open
+  // (read-only when the re-opened path is not itself writable): bind it writable again on top.
+  for (const path of unique(policy.allowWrite)) {
+    if (writable(path) && reopened.some((r) => atOrUnder(path, r) && path !== r)) args.push("--bind-try", path, path);
+  }
   for (const path of unique(policy.denyWrite)) {
     if (reopened.some((r) => atOrUnder(path, r) && path !== r)) args.push("--ro-bind-try", path, path);
   }

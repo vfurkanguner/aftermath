@@ -131,6 +131,29 @@ describe("CodexKeys: an Antigravity account's sign-in", () => {
     );
   });
 
+  test("a same-method save with no new key keeps the stored key (a Vertex project change; a Gemini re-save)", async () => {
+    await withKeys(true, (keys, source) =>
+      Effect.gen(function* () {
+        yield* keys.setAntigravity("antigravity-default", { method: "vertex", apiKey: "vk-1", project: "p1", location: "us-central1" });
+        const moved = yield* keys.setAntigravity("antigravity-default", { method: "vertex", apiKey: "", project: "p2", location: "global" });
+        expect(moved).toEqual({ method: "vertex", project: "p2", location: "global", keySet: true });
+        expect(JSON.parse((yield* Effect.promise(() => source()!(agy)))!)).toEqual({ method: "vertex", project: "p2", location: "global", apiKey: "vk-1" });
+
+        // Another method's key is never carried over.
+        const gemini = yield* Effect.flip(keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: "", project: "", location: "" }));
+        expect(gemini).toBeInstanceOf(AccountInvalid);
+        yield* keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: "AIza-1", project: "", location: "" });
+        expect(yield* keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: "", project: "", location: "" })).toEqual({
+          method: "gemini-api-key",
+          project: null,
+          location: null,
+          keySet: true,
+        });
+        expect(JSON.parse((yield* Effect.promise(() => source()!(agy)))!)).toEqual({ method: "gemini-api-key", apiKey: "AIza-1" });
+      }),
+    );
+  });
+
   test("refused: a key-less Gemini sign-in, a bad project, another kind's account, no data key", async () => {
     await withKeys(true, (keys) =>
       Effect.gen(function* () {

@@ -166,6 +166,23 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     expect(agents[0]!.decisions).toEqual(["allow-once", "reject-once"]);
   });
 
+  test("a tool kind with no Claude tool is gated as `Tool`, never under the agent's title (a read-only turn refuses it unasked)", async () => {
+    const asks: ToolAsk[] = [];
+    const steps = [
+      { permission: { toolCall: { toolCallId: "o1", title: "Read", kind: "other", rawInput: { anything: 1 } } } },
+      { permission: { toolCall: { toolCallId: "o2", title: "mcp__aftermath-board__board_list_cards", kind: "other" } } },
+    ];
+    const planned = setup({ modes: ["default", "plan"], prompts: [{ steps }] });
+    await collect(planned.adapter.startTurn(ctxOf({ planMode: true }, asks)));
+    expect(asks).toEqual([]);
+    expect(planned.agents[0]!.decisions).toEqual(["reject-once", "reject-once"]);
+
+    const open = setup({ prompts: [{ steps }] });
+    await collect(open.adapter.startTurn(ctxOf({}, asks, "allow")));
+    expect(asks.map((a) => a.toolName)).toEqual(["Tool", "Tool"]);
+    expect(asks[1]!.input).toEqual({ description: "mcp__aftermath-board__board_list_cards" });
+  });
+
   test("models come from the session; a chosen model is set through the config option", async () => {
     const { adapter, agents } = setup({
       models: [
