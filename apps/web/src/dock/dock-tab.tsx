@@ -134,7 +134,7 @@ export function DockTab({ api, title, label, attrs, leading, trailing, icon, sho
               ? "group/tab flex h-full items-center gap-1 px-2.5"
               : cn(
                   "group/tab flex h-full max-w-50 items-center gap-2 pl-2.5 text-ui-base",
-                  shown ? "pr-1" : "pr-2.5 group-hover/tab:pr-1 group-data-[state=open]/tab:pr-1",
+                  shown ? "pr-1" : "pr-2.5 hover:pr-1 data-[state=open]:pr-1",
                 )
           }
           onMouseDown={(e) => {

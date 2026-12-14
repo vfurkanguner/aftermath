@@ -156,6 +156,10 @@ test("chat-header-dock-tabs-v2", async () => {
       expect(m.tabMaxWidth, `${theme.id}: tab max width`).toBe("200px");
       await hostOf(page, waiting.id).hover();
       await expect(tabOf(page, waiting.id).getByTestId("dock-tab-close"), theme.id).toBeVisible();
+      // Hovered, the inactive tab narrows its right inset to the shown tab's 4 px around the close mark.
+      await expect
+        .poll(() => tabOf(page, waiting.id).evaluate((el) => getComputedStyle(el).paddingRight), { message: `${theme.id}: hovered tab inset` })
+        .toBe("4px");
       perTheme[theme.id] = m;
     }
     evidence("chat-header-dock-tabs-v2", { themes: DS_THEMES.length, perTheme });

@@ -66,7 +66,7 @@ async function setup(): Promise<{ app: ElectronApplication; page: Page; seed: De
 }
 
 const openMenu = async (page: Page) => {
-  // Hover opens it (a click right after would toggle it shut again).
+  // Hover opens it (a click right after keeps it open).
   await page.mouse.move(0, 0);
   await page.getByTestId("rail-workspace").hover();
   const menu = page.getByTestId("rail-workspace-menu");

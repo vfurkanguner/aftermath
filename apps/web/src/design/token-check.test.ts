@@ -390,7 +390,10 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
       }
       // The selected row (ui.css `.sb-sel`): the signal at its start, over the sidebar: visible, yet quiet.
       const sidebar = resolveColor("--sidebar", vars);
-      const row = over(parseColor(substitute("color-mix(in srgb, var(--signal) 14%, transparent)", vars)), sidebar);
+      // The gradient's first stop, as the theme defines it (a scheme may override --selected-row).
+      const firstStop = /linear-gradient\(\s*[^,]+,\s*(color-mix\((?:[^()]|\([^()]*\))*\))/.exec(vars.get("--selected-row") ?? "")?.[1];
+      expect(firstStop, `${theme.id} --selected-row starts with a color-mix stop`).toBeDefined();
+      const row = over(parseColor(substitute(firstStop!, vars)), sidebar);
       expect(contrast(row, sidebar), `${theme.id} selected row`).toBeGreaterThan(1.05);
       expect(contrast(row, sidebar), `${theme.id} selected row stays quiet`).toBeLessThan(2);
       // Running wears the signal: the theme's tint, toward the text (it reads at 4.5:1 above).
