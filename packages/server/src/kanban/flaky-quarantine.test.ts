@@ -247,6 +247,31 @@ describe("quarantine and fix cards", () => {
     );
   });
 
+  test("quarantined with no fix card (the board was full): the next branch flake opens it; a done one is not reopened", async () => {
+    await boot(
+      Effect.gen(function* () {
+        // The row was written but its card could not be opened (BOARD_CARDS_MAX, or the insert failed).
+        yield* TestQuarantine.add({ projectId, name: Q_WOBBLY, reason: branchesReason(2), source: "branches", runIds: ["r0"], since: at(0).toISOString() });
+        yield* flakyLedgerWrite(yield* card("card-1"), "r1", report(WOBBLY), at(1));
+        const id = yield* flakyLedgerWrite(yield* card("card-2"), "r2", report(WOBBLY), at(2));
+        expect(id).not.toBeNull();
+        let cards = yield* fixCards();
+        expect(cards.map((c) => [c.id, c.followUpKeys])).toEqual([[id, [fixKey(Q_WOBBLY)]]]);
+        // More branch flakes while it is open: no second card, and the open one is not spammed.
+        const lines = (yield* CardActivity.list(id ?? "", 20)).length;
+        yield* flakyLedgerWrite(yield* card("card-3"), "r3", report(WOBBLY), at(3));
+        expect(yield* fixCards()).toHaveLength(1);
+        expect((yield* CardActivity.list(id ?? "", 20)).length).toBe(lines);
+        // Done, yet the 24 h window still holds the old flakes: no new card from them (main's
+        // still-failing path opens one if it really still fails).
+        yield* Cards.move(id ?? "", "done", "a0");
+        yield* flakyLedgerWrite(yield* card("card-1"), "r4", report(WOBBLY), at(4));
+        cards = yield* fixCards();
+        expect(cards).toHaveLength(1);
+      }),
+    );
+  });
+
   test("a done fix card does not stop a new one when the test is quarantined again", async () => {
     await boot(
       Effect.gen(function* () {

@@ -222,7 +222,8 @@ const ensureFixCard = (
 
 /**
  * Quarantines the candidates the project has not quarantined yet, and opens each one's fix card in
- * To do (`ensureFixCard`). Returns the newly quarantined names and the cards opened.
+ * To do (`ensureFixCard`); an already quarantined one that never got its card gets it then. Returns
+ * the newly quarantined names and the cards opened.
  */
 export const quarantineWrite = (
   projectId: string,
@@ -243,7 +244,17 @@ export const quarantineWrite = (
         runIds: c.runIds,
         since: now.toISOString(),
       });
-      if (!added) continue;
+      if (!added) {
+        // Review 2026-12-14: quarantined earlier but its fix card could not be opened (the board was
+        // full, or the insert failed): it gets one now. Only when the test never had one: a Done card
+        // with the window's older flakes is not reopened (main's still-failing path covers that), and
+        // an open one is not told again on every flake.
+        cards.list ??= yield* Cards.listByProject(projectId);
+        if (cards.list.some((k) => k.followUpKeys.includes(fixKey(c.name)))) continue;
+        const id = yield* ensureFixCard(projectId, c, template, cards, quarantinedLine(c.name, c.reason));
+        if (id !== null) opened.push(id);
+        continue;
+      }
       quarantined.push(c.name);
       const id = yield* ensureFixCard(projectId, c, template, cards, quarantinedLine(c.name, c.reason));
       if (id !== null) opened.push(id);
