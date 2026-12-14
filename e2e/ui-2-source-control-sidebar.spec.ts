@@ -82,6 +82,14 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   await expect(line.getByTestId("project-git-ahead")).toHaveCount(0);
   await expect(line.getByTestId("project-git-behind")).toHaveCount(0);
   await expect(line).toHaveAttribute("aria-label", /: main, clean$/);
+  // A 24 px hit target (WCAG 2.5.8; main was red: phase-10-audit hit-target on project-git), its
+  // text still the one 14 px mono line.
+  const box = await line.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height };
+  });
+  expect(box.height, "the git line's hit target is at least 24 px tall").toBeGreaterThanOrEqual(24);
+  expect(box.width, "the git line's hit target is at least 24 px wide").toBeGreaterThanOrEqual(24);
 
   // A new file: the window's focus re-reads it, the dirty dot shows.
   writeFileSync(join(e.repo, "notes.md"), "hello\n");
