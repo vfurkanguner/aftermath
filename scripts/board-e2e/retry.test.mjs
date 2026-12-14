@@ -78,7 +78,7 @@ const lane = (outcomes) => ({
  * A fake suite: `attempts` is what each test does on the first run, on the retry and at main
  * (`[first, retry, main]`, each "pass" or a message). Records what was re-run where.
  */
-function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true, serial = false } = {}) {
+function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true, serial = false, notAtMain = [] } = {}) {
   const pick = (i, only) =>
     Object.fromEntries(
       Object.entries(attempts)
@@ -103,7 +103,8 @@ function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry
       onMain: async (tests) => {
         const titles = tests.map((t) => t.titlePath.at(-1));
         calls.onMain.push(titles);
-        const atMain = [lane(pick(2, titles))];
+        // `notAtMain`: tests main's run never reports (a spec main lacks, a title the --grep missed).
+        const atMain = [lane(pick(2, titles.filter((t) => !notAtMain.includes(t))))];
         return { sha: MAIN_SHA, onMain: failedKeys(atMain), passedOnMain: passedKeys(atMain) };
       },
     });
@@ -144,6 +145,27 @@ test("fails twice and passes on main: a real failure, this change's", async () =
   assert.match(r.attempts.at(-1).error.message, /\[checked against main fedcba9876: passes there, so this change's\]/);
   assert.equal(doc.run.summary.failed, 1);
   assert.ok(doc.notes.some((n) => n.startsWith("Failed twice on this branch")));
+});
+
+test("fails twice and never runs at main: still this change's, said to have not run there (not to pass there)", async () => {
+  const suite = fakeSuite(
+    {
+      broken: ["expect(x).toBe(1)", "expect(x).toBe(1)", "pass"],
+      unseen: ["expect(y).toBe(2)", "expect(y).toBe(2)", "pass"],
+    },
+    { notAtMain: ["unseen"] },
+  );
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(suite.calls.onMain, [["broken", "unseen"]]);
+  const broken = byTitle(doc, "broken").attempts.at(-1).error.message;
+  const unseen = byTitle(doc, "unseen").attempts.at(-1).error.message;
+  assert.match(broken, /\[checked against main fedcba9876: passes there, so this change's\]/);
+  assert.doesNotMatch(broken, /did not run there/);
+  assert.match(unseen, /\[checked against main fedcba9876: did not run there, so this change's\]/);
+  assert.doesNotMatch(unseen, /passes there/);
+  assert.deepEqual(doc.run.mainCheck, { sha: MAIN_SHA, passed: [`${SPEC} › broken`], failed: [] });
+  assert.equal(doc.run.summary.failed, 2);
 });
 
 test("fails twice and fails on main the same way: pre-existing on main, the run passes", async () => {
