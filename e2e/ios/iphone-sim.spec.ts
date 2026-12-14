@@ -107,6 +107,8 @@ const PUSH_BODY = "Needs approval: Bash `pnpm test`";
 type PhoneHost = { on: boolean; hostId: string | null; port: number | null; hostName: string; pairing: { phoneUrl?: string } | null };
 type Captured = { env: string; path: string; headers: Record<string, string>; body: { aps: { category?: string; alert?: unknown }; e: string } };
 
+// Serial on purpose: beforeAll builds and boots the iPhone app on one simulator that every test
+// continues with (device lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 test.skip(process.platform !== "darwin", "the iOS simulator needs macOS");
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and call Apple");

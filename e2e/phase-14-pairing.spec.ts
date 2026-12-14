@@ -53,7 +53,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, request, test } from "@playwright/test";
 import { CAPTURE_BROWSERS_DIR, captureBrowser, captureBrowserExecutable, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, streamValues } from "./helpers/board";
-import { macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { type MacNames, macNameGuard, macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { DESKTOP_CLIENT_ID, FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer, IOS_CLIENT_ID, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapPairMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
@@ -134,7 +134,13 @@ const PEER_FAILURES = "peer-failures";
 /** Deny-and-timeout: long enough for an account round, short enough to wait out. */
 const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it.
+// The rename guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive
+// the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-pairing";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type Pairing = { closesAt: number; connecting: boolean; pending: unknown } | null;
@@ -154,14 +160,13 @@ const track = (inst: Instance): Instance => {
 
 // The owner's Mac must keep its names (2026-12-01: a self-run mDNS responder once made it rename
 // itself). Read before the first test; checked after every test's teardown and once at the end.
-let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -175,13 +180,12 @@ test.afterEach(async () => {
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  guard().check(info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(async () => {
   const final = macNames();
-  evidence("phase-14-pairing-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  evidence("phase-14-pairing-mac-names", { before: namesBefore, perTest: guard().checks(), final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed() });
   writeReport();
   expect(final, "this Mac's names changed by the end of the spec").toEqual(namesBefore);
 });

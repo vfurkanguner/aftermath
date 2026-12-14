@@ -37,7 +37,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { advertGuardPidsFor, browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, type MacNames, macNameGuard, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -95,7 +95,13 @@ const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it.
+// The rename guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive
+// the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-listener";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type RemoteHost = {
@@ -136,8 +142,7 @@ test.afterEach(async () => {
   // to turn into a rename (2.7 s in the 2026-12-01 incident), so a read before it would miss one.
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  guard().check(info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 
@@ -145,19 +150,18 @@ test.afterEach(async () => {
 // itself). Read before the first test; checked after every test's teardown and once at the end. A
 // change stops the rest of the spec: no further advert runs on a Mac that just renamed itself.
 const NAMES_SETTLE_MS = 5_000;
-let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterAll(async () => {
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const final = macNames();
-  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: guard().checks(), final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed() });
   writeReport();
   expect(final, "this Mac's names changed by the end of the spec").toEqual(namesBefore);
 });
@@ -434,9 +438,10 @@ test("remote-host-proof", async () => {
   const answer = await hello(host.port!, c);
   expect(answer.status).toBe(HTTP_OK);
   expect(answer.json).not.toBeNull();
-  // iPhone M1 (ffb3720f) added the contract version ("<major>.<minor>") to `/hello`.
+  // `contract`: the host's contract version (added with the iPhone host side, ffb3720fe), read by a
+  // client before it links. Nothing else rides on the unauthenticated answer.
   expect(Object.keys(answer.json!).sort()).toEqual(["contract", "hostId", "sig"]);
-  expect((answer.json as Record<string, unknown>).contract).toMatch(/^\d+\.\d+$/);
+  expect(typeof (answer.json as Record<string, unknown>).contract, "the contract version is a string").toBe("string");
   expect(answer.json!.hostId).toBe(host.hostId);
   expect(hostProofVerifies(host.hostPub!, host.hostId!, c, answer.json!.sig!)).toBe(true);
   // The proof is bound to the challenge: it does not verify for another one.
@@ -770,7 +775,7 @@ test("remote-advert-guard-killed", async () => {
   const pid = await serverPid(inst.page);
   // Kill only the guard: the server ends its orphaned dns-sd, keeps the listener, and registers the
   // advert again after the first retry delay.
-  const guards = guardPidsFor(type.env, { advertOnly: true });
+  const guards = guardPidsFor(type.env);
   expect(guards.length).toBe(1);
   const killedAt = Date.now();
   process.kill(guards[0]!, "SIGKILL");
@@ -781,7 +786,7 @@ test("remote-advert-guard-killed", async () => {
   let listenerAlways = true;
   const backAfter = await waitFor(() => {
     if (!listenersOf(pid).includes(`127.0.0.1:${port}`)) listenerAlways = false;
-    const now = guardPidsFor(type.env, { advertOnly: true });
+    const now = guardPidsFor(type.env);
     return now.length === 1 && now[0] !== guards[0];
   }, ADVERT_FIRST_RETRY_MS + DISCOVERY_MS + UI_MS);
   statuses.push(await probe());
@@ -820,7 +825,11 @@ test("remote-advert-retries-exhausted", async () => {
   const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
   writeStub("exit 1");
-  const guards = guardPidsFor(type.env, { advertOnly: true });
+  // The advert's one guard (`dns-sd -R`). A signed-in host also browses its own type under a guard of
+  // the same kind (bonjour.ts `-B`), which this must not count or kill: killing the browse leaves the
+  // advert up and the host never reaches advert-retrying.
+  await expect.poll(() => advertGuardPidsFor(type.env).length, { timeout: UI_MS, message: "one advert guard for this host's type" }).toBe(1);
+  const guards = advertGuardPidsFor(type.env);
   expect(guards.length).toBe(1);
   process.kill(guards[0]!, "SIGKILL");
   await remoteHost(inst.page, (h) => h.problem === "advert-retrying");

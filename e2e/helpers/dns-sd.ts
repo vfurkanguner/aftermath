@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 /*
@@ -161,6 +163,60 @@ export function macNames(): { computerName: string; localHostName: string } {
   return { computerName: get("ComputerName"), localHostName: get("LocalHostName") };
 }
 
+export type MacNames = ReturnType<typeof macNames>;
+export type MacNameCheck = { test: string; before: MacNames; after: MacNames };
+
+/**
+ * One spec's Mac-name guard, kept in files in the lane's output dir (`testInfo.project.outputDir`,
+ * cleared at each run's start) instead of module variables. A spec that runs in "default" mode
+ * gets a new worker after a failed test, and the new worker must keep all three:
+ * - the baseline: the names read before the spec's first test. A later worker reads it from the
+ *   file, never again from the Mac, so a rename that no afterEach caught (a hook that threw before
+ *   its check) still shows;
+ * - the flag ("this Mac renamed itself during one of the spec's tests: no further adverts"), set
+ *   by a check that differs, and by a later worker that finds the names already changed;
+ * - every test's check, for the spec's evidence (each worker's afterAll writes it whole).
+ */
+export function macNameGuard(outputDir: string, spec: string) {
+  const file = (what: string): string => join(outputDir, `${spec}.mac-${what}`);
+  const baselineFile = file("names-before.json");
+  const renamedFile = file("renamed.json");
+  const checksFile = file("name-checks.jsonl");
+  const same = (a: MacNames, b: MacNames): boolean => a.computerName === b.computerName && a.localHostName === b.localHostName;
+  const mark = (before: MacNames, after: MacNames): void => {
+    if (!existsSync(renamedFile)) writeFileSync(renamedFile, JSON.stringify({ before, after }));
+  };
+  return {
+    /** beforeAll: the spec's baseline (read and stored by its first worker; read back by later ones). */
+    baseline(): MacNames {
+      mkdirSync(outputDir, { recursive: true });
+      const now = macNames();
+      if (!existsSync(baselineFile)) {
+        writeFileSync(baselineFile, JSON.stringify(now));
+        return now;
+      }
+      const before = JSON.parse(readFileSync(baselineFile, "utf8")) as MacNames;
+      if (!same(before, now)) mark(before, now);
+      return before;
+    },
+    /** beforeEach: true once any of the spec's tests (in any worker) saw the names change. */
+    renamed(): boolean {
+      return existsSync(renamedFile);
+    },
+    /** afterEach: record the test's check, and flag a change. */
+    check(test: string, before: MacNames, after: MacNames): void {
+      mkdirSync(outputDir, { recursive: true });
+      appendFileSync(checksFile, `${JSON.stringify({ test, before, after } satisfies MacNameCheck)}\n`);
+      if (!same(before, after)) mark(before, after);
+    },
+    /** afterAll: every check of the spec so far, from every worker. */
+    checks(): MacNameCheck[] {
+      if (!existsSync(checksFile)) return [];
+      return readFileSync(checksFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as MacNameCheck);
+    },
+  };
+}
+
 /** Our `dns-sd` processes (by service type in their argv) still alive anywhere on the machine. */
 export function dnsSdProcessesFor(type: string): string[] {
   const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
@@ -168,20 +224,29 @@ export function dnsSdProcessesFor(type: string): string[] {
   return out.split("\n").filter((l) => (l.includes(DNS_SD) || l.includes(GUARD_ARGV0)) && l.includes(type) && !l.includes(" -B ") && !l.includes(" -L "));
 }
 
-/**
- * Our `dns-sd` guards of `type`: each the group leader (its stdin reader is a member). Every guard by
- * default (leak checks). `advertOnly`: the advert's guard alone — a browse (`-B`, Settings' Local
- * Network check and discovery) or a lookup (`-L`) of the same type runs under the same guard and is
- * left out, as in `dnsSdProcessesFor`.
- */
-export function guardPidsFor(type: string, opts: { readonly advertOnly?: boolean } = {}): number[] {
+/** The guard of `type`'s advert: the group leader among our `dns-sd` guard processes (its stdin reader is a member). */
+export function guardPidsFor(type: string): number[] {
   const out = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,command="], { encoding: "utf8" }).stdout;
   const pids: number[] = [];
   for (const line of out.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     if (m === null || m[1] !== m[2] || !m[3]!.includes(GUARD_ARGV0) || !m[3]!.includes(type)) continue;
-    if (opts.advertOnly === true && (m[3]!.includes(" -B ") || m[3]!.includes(" -L "))) continue;
     pids.push(Number(m[1]));
   }
   return pids;
+}
+
+/**
+ * The guards of `type`'s advert only (`dns-sd -R`). The server runs its browse (`-B`) and lookup
+ * (`-L`) of the same type under the same guard (packages/server/src/remote/bonjour.ts), so
+ * `guardPidsFor` also counts a signed-in host's own discovery browse.
+ */
+export function advertGuardPidsFor(type: string): number[] {
+  const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
+  const commands = new Map<number, string>();
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m !== null) commands.set(Number(m[1]), m[2]!);
+  }
+  return guardPidsFor(type).filter((pid) => / -R /.test(commands.get(pid) ?? ""));
 }

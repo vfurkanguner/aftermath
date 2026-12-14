@@ -50,9 +50,6 @@ import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
-
-/** The host answered a signed request with `Aftermath-Refusal: unpaired`: this pairing is gone (final). */
-class HostUnpaired extends Error {}
 /**
  * Remote final wave I1: set (to the sign-out's ISO time) before a sign-out unpairs this Mac, cleared
  * once every host paired before then is unpaired and its pin and device key deleted. While set, the
@@ -97,6 +94,8 @@ export const UNPAIR_PENDING_KEY = "remote.unpairAllPending";
 const B64URL = "base64url";
 const NONCE_BYTES = REMOTE_NONCE_BITS / 8;
 const HTTP_UNAUTHORIZED = 401;
+/** The host said this device was ended (`401` + `Aftermath-Refusal: unpaired`) before any socket: `removed`. */
+class Unpaired extends Error {}
 const APP_INFO_REQUEST_ID = "1";
 /** The control socket's workspace subscription (fix round 1, I1): the host's threads, as this account may see them. */
 const WORKSPACE_REQUEST_ID = "2";
@@ -464,7 +463,7 @@ const makeLink = (
   const register = async (): Promise<void> => {
     const { socket, route } = await connect(true, false);
     const body = JSON.stringify(signBinding(deviceKey, row.deviceId, noiseStatic.publicKey));
-    const answer = await new Promise<{ status: number; text: string; refusal: unknown }>((resolve, reject) => {
+    const answer = await new Promise<{ status: number; refusal: unknown; text: string }>((resolve, reject) => {
       const req = httpRequest(
         {
           createConnection: (() => socket) as never,
@@ -482,7 +481,7 @@ const makeLink = (
             text += c;
             if (text.length > NOISE_ANSWER_MAX) req.destroy();
           });
-          res.once("end", () => resolve({ status: res.statusCode ?? 0, text, refusal: res.headers[HEADER_REFUSAL.toLowerCase()] }));
+          res.once("end", () => resolve({ status: res.statusCode ?? 0, refusal: res.headers[HEADER_REFUSAL.toLowerCase()], text }));
           res.once("error", reject);
         },
       );
@@ -490,10 +489,9 @@ const makeLink = (
       req.once("error", reject);
       req.end(body);
     }).finally(() => socket.destroy());
-    // The host ended this device (revoked, or its account): it drew the refusal with this device's own,
-    // ended key. Over Noise the handshake of an ended static is dropped silently, so this signed
-    // registration is where the client learns it (as the plaintext upgrade's `unpaired` did).
-    if (answer.status === HTTP_UNAUTHORIZED && answer.refusal === REFUSAL_UNPAIRED) throw new HostUnpaired();
+    // The host's explicit answer that this device was ended (a revoked or unpaired device signing
+    // with its own key): final, like the upgrade's; a bare refusal stays transient.
+    if (answer.status === HTTP_UNAUTHORIZED && answer.refusal === REFUSAL_UNPAIRED) throw new Unpaired();
     if (answer.status !== HTTP_OK) throw new DialError({ reason: "refused" });
     let parsed: { pub?: unknown; sig?: unknown } = {};
     try {
@@ -556,7 +554,7 @@ const makeLink = (
       verified = await dial(true);
     } catch (e) {
       if (e instanceof IdentityChanged) return { kind: "final", state: "identity-changed" };
-      if (e instanceof HostUnpaired) return { kind: "final", state: "removed" };
+      if (e instanceof Unpaired) return { kind: "final", state: "removed" };
       if (e instanceof ClockSkew) return { kind: "down", wasOnline: false, skew: true };
       return { kind: "down", wasOnline: false };
     }
