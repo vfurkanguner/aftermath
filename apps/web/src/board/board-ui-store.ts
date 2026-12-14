@@ -342,3 +342,27 @@ export const useCollapsedLanes = (projectId: string): ReadonlySet<string> => {
   const sub = useCallback((cb: Listener) => listen(laneListeners, projectId, cb), [projectId]);
   return useSyncExternalStore(sub, () => collapsedLanes.get(projectId) ?? NO_LANES);
 };
+
+/*
+ * Ticket import (2026-12-14): the Import dialog's open state per project, asked by "+ Source" and
+ * the board menu's "Import tickets…".
+ */
+const importOpen = new Set<string>();
+const importListeners = new Map<string, Set<Listener>>();
+
+export const openTicketImport = (projectId: string): void => {
+  if (importOpen.has(projectId)) return;
+  importOpen.add(projectId);
+  notify(importListeners, projectId);
+};
+
+export const closeTicketImport = (projectId: string): void => {
+  if (!importOpen.delete(projectId)) return;
+  notify(importListeners, projectId);
+};
+
+export const useTicketImportOpen = (projectId: string): boolean => {
+  const sub = useCallback((cb: Listener) => listen(importListeners, projectId, cb), [projectId]);
+  const snap = () => importOpen.has(projectId);
+  return useSyncExternalStore(sub, snap, snap);
+};

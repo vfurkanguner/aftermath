@@ -2,29 +2,26 @@ import { BOARD_COLUMNS, CARD_SOURCES, type CardSourceId } from "@aftermath/contr
 import { useEffect } from "react";
 import { BOARD_SOURCE_NAME, SourceGlyph } from "@/components/source-logos";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { useAccounts } from "@/data/accounts";
 import { useBoardSelect } from "@/data/board";
 import { cn } from "@/lib/utils";
 import type { BoardSharing } from "./board-presence";
-import { type CardFacets, clearCardFacets, setWhose, sourceCounts, toggleSource, useCardFacets, type Whose } from "./board-ui-store";
+import { type CardFacets, clearCardFacets, openTicketImport, setWhose, sourceCounts, toggleSource, useCardFacets, type Whose } from "./board-ui-store";
 
 /*
  * UI v2, Goal 3 "Shared board", card 1 (`docs/design/ui-v2/Board.dc.html`, the row under the
  * header): one board for every source's cards, no source tabs. Each source is a chip with its
  * real logo and how many cards it has ("Aftermath 8 · Jira 4 · Linear 3"); a chip turned off hides
- * that source's cards. "+ Source" names the trackers the board has no cards from yet. A shared
+ * that source's cards. "+ Source" opens the Import dialog (Jira or Linear tickets from a CSV). A shared
  * board adds whose cards show: Everyone, Mine or My agents.
  */
 
 export const SOURCES_COPY = {
   group: "Sources",
   add: "Source",
-  addLabel: "Add a source",
-  /** A tracker in the "+ Source" menu: its cards come in once it is connected. */
-  connect: (name: string) => `${name}: connect it for your organization to bring its cards in`,
+  addLabel: "Import Jira or Linear tickets",
   whose: "Whose cards",
 } as const;
 
@@ -83,33 +80,22 @@ function SourceChip({ projectId, source, count, on }: { projectId: string; sourc
   );
 }
 
-/** "+ Source": the trackers with no chip yet; each says how its cards come in. */
-function AddSource({ missing }: { missing: readonly CardSourceId[] }) {
-  if (missing.length === 0) return null;
+/** "+ Source": opens the Import dialog (Jira or Linear tickets from a CSV export). */
+function AddSource({ projectId }: { projectId: string }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          data-testid="board-source-add"
-          aria-label={SOURCES_COPY.addLabel}
-          className="h-7 gap-1.5 px-2 text-ui-sm font-normal text-text-muted"
-        >
-          <Icon name="add" aria-hidden="true" />
-          {SOURCES_COPY.add}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent data-testid="board-source-menu" align="start" className="max-w-72">
-        {missing.map((s) => (
-          <DropdownMenuItem key={s} data-testid="board-source-option" data-source={s} disabled className="text-ui-base">
-            <SourceGlyph source={s} />
-            <span className="whitespace-normal">{SOURCES_COPY.connect(BOARD_SOURCE_NAME[s])}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      data-testid="board-source-add"
+      aria-label={SOURCES_COPY.addLabel}
+      title={SOURCES_COPY.addLabel}
+      onClick={() => openTicketImport(projectId)}
+      className="h-7 gap-1.5 px-2 text-ui-sm font-normal text-text-muted"
+    >
+      <Icon name="add" aria-hidden="true" />
+      {SOURCES_COPY.add}
+    </Button>
   );
 }
 
@@ -146,14 +132,13 @@ export function BoardSources({ projectId, sharing }: { projectId: string; sharin
   useEffect(() => () => clearCardFacets(projectId), [projectId]);
   const counts = useSourceCounts(projectId);
   const shown = shownSources(counts, facets);
-  const missing = CARD_SOURCES.filter((s) => !shown.includes(s));
   return (
     <div data-testid="board-sources" className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
       <div role="group" aria-label={SOURCES_COPY.group} className="flex flex-wrap items-center gap-1.5">
         {shown.map((s) => (
           <SourceChip key={s} projectId={projectId} source={s} count={counts[s]} on={!facets.hidden.has(s)} />
         ))}
-        <AddSource missing={missing} />
+        <AddSource projectId={projectId} />
       </div>
       {sharing !== null ? (
         <>

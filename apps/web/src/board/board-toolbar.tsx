@@ -20,7 +20,8 @@ import {
 } from "./board-settings";
 import { BoardPresence, useBoardSharing } from "./board-presence";
 import { BoardSources } from "./board-sources";
-import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
+import { TicketImportDialog } from "./import/ticket-import-dialog";
+import { type BoardView, openTicketImport, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
@@ -201,6 +202,9 @@ function BoardFilter({ projectId }: { projectId: string }) {
   );
 }
 
+/** Ticket import: the menu's way to the Import dialog ("+ Source" is the other). */
+const IMPORT_ITEM = "Import tickets…";
+
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
   { key: "share", label: "Share board…", icon: "cloud", testId: "board-share-open" },
   { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
@@ -269,6 +273,17 @@ function BoardMenu({ projectId, maxRunning, onOpenDialog }: { projectId: string;
         </DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
+      <DropdownMenuItem
+        data-testid="board-import-open"
+        onSelect={() => {
+          toDialog.current = true;
+          openTicketImport(projectId);
+        }}
+        className="text-ui-base"
+      >
+        <Icon name="fileData" size="sm" aria-hidden="true" />
+        {IMPORT_ITEM}
+      </DropdownMenuItem>
       {DIALOG_ITEMS.map((item) => (
         <DropdownMenuItem
           key={item.key}
@@ -379,6 +394,7 @@ export function BoardToolbar({
         </ToolbarGroup>
       </Toolbar>
       <BoardSources projectId={projectId} sharing={sharing} />
+      <TicketImportDialog projectId={projectId} />
       <BoardSettingsDialogs projectId={projectId} signals={signals} />
       <GoalsStrip projectId={projectId} />
       {meta.stale ? (
