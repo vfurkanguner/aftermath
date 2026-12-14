@@ -226,3 +226,18 @@
   background: color-mix(in srgb, var(--goal-fg) 9%, var(--surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--goal-fg) 16%, transparent);
 }
+
+/*
+ * UI v2, Goal 5 (`docs/design/ui-v2/Board.dc.html`, scope "join"): the offer to join an
+ * organization's board, a soft wash of the theme's accent with a hairline ring of it.
+ */
+.board-join-banner {
+  background: color-mix(in srgb, var(--tint) 9%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 28%, transparent);
+}
+.board-join-faces > * + * {
+  margin-left: -6px;
+}
+.board-join-faces > * {
+  box-shadow: 0 0 0 2px var(--surface);
+}

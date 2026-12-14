@@ -413,6 +413,11 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
   });
   expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state open --limit 50 --json");
 
+  // `--state closed` answers merged PRs too: the Closed tab keeps only the closed ones.
+  fakeGh(`echo '${JSON.stringify([{ ...pr, number: 8, state: "MERGED" }, { ...pr, number: 9, state: "CLOSED" }])}'`);
+  const closed = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "closed", new Set()));
+  expect("items" in closed ? closed.items.map((i) => [i.number, i.prState]) : closed).toEqual([[9, "CLOSED"]]);
+
   fakeGh(`echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4`);
   expect(await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set()))).toEqual({ hint: GH_HINTS["no-auth"] });
   fakeGh(`echo 'not json'`);

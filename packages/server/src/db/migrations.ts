@@ -15,6 +15,7 @@ import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
+import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -1405,4 +1406,5 @@ export const migrations = {
   "0074_codex_default": codexDefaultAccountMigration,
   "0075_account_api_keys": accountApiKeysMigration,
   "0076_card_account_attribution": cardAccountAttributionMigration,
+  "0077_guest_links": guestLinksMigration,
 };

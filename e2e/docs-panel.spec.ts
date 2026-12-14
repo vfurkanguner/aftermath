@@ -101,3 +101,34 @@ test("docs-panel-read-search-edit-new", async () => {
   await expect(doc).toHaveAttribute("data-path", "docs/untitled.md");
   expect(readFileSync(join(repo, "docs", "untitled.md"), "utf8")).toBe("# Untitled\n\n");
 });
+
+// A docs/untitled.md the list does not show (gitignored here; past the file cap in a huge repo)
+// still exists: + must not silently do nothing, but take the next free name.
+test("docs-panel-new-page-skips-an-unlisted-name", async () => {
+  test.setTimeout(90_000);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  writeFileSync(join(repo, "README.md"), "# My project\n");
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, ".gitignore"), "docs/untitled.md\n");
+  writeFileSync(join(repo, "docs", "untitled.md"), "# Hidden\n");
+
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  await addProject(launched, repo);
+
+  await page.getByTestId("sidebar-docs").click();
+  const panel = page.getByTestId("docs-panel");
+  await expect(panel.getByTestId("docs-page")).toHaveAttribute("data-path", "README.md", { timeout: UI_MS });
+  await expect(panel.locator('[data-testid="docs-page-row"][data-path="docs/untitled.md"]')).toHaveCount(0);
+
+  await panel.getByTestId("docs-new-page").click();
+  await expect(panel.getByTestId("docs-editor")).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("docs-page")).toHaveAttribute("data-path", "docs/untitled-2.md");
+  await expect(panel.getByTestId("docs-new-page-error")).toHaveCount(0);
+  expect(readFileSync(join(repo, "docs", "untitled-2.md"), "utf8")).toBe("# Untitled\n\n");
+  expect(readFileSync(join(repo, "docs", "untitled.md"), "utf8")).toBe("# Hidden\n");
+  // The project's list is complete here: no truncation note.
+  await expect(panel.getByTestId("docs-truncated")).toHaveCount(0);
+});

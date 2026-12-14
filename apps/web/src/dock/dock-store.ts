@@ -47,6 +47,9 @@ export const FROM_TERMINAL_COMPONENT = "from-terminal";
 /** UI v2: the Docs panel, a singleton like Scheduled (component, tab component and panel id). */
 export const DOCS_COMPONENT = "docs";
 export const PULL_REQUESTS_COMPONENT = "prs";
+/** UI v2: the Skills and Plugins panels, singletons like Docs. */
+export const SKILLS_COMPONENT = "skills";
+export const PLUGINS_COMPONENT = "plugins";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
 /**
@@ -154,7 +157,7 @@ export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams 
  */
 type ProjectlessParams = Extract<
   DockPanelParams,
-  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "settings" | "account-terminal" }
+  { kind: "usage" | "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins" | "settings" | "account-terminal" }
 >;
 export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "usage" ||
@@ -162,6 +165,8 @@ export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "from-terminal" ||
   p.kind === "docs" ||
   p.kind === "prs" ||
+  p.kind === "skills" ||
+  p.kind === "plugins" ||
   p.kind === "settings" ||
   p.kind === "account-terminal";
 
@@ -1070,7 +1075,7 @@ export const openUsage = (): void => {
 };
 
 /** The sidebar's Scheduled / From terminal: activates the singleton panel, or adds it (as Usage). */
-const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs"): void => {
+const openSingleton = (kind: "scheduled" | "from-terminal" | "docs" | "prs" | "skills" | "plugins"): void => {
   const api = dockApi;
   if (api === null) return;
   const existing = api.getPanel(kind);
@@ -1086,6 +1091,9 @@ export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONEN
 export const openDocs = (): void => openSingleton(DOCS_COMPONENT);
 /** The sidebar's Pull requests (UI v2): every project's pull requests in one singleton panel. */
 export const openPullRequests = (): void => openSingleton(PULL_REQUESTS_COMPONENT);
+/** The rail's Skills and Plugins (UI v2): one singleton panel each. */
+export const openSkills = (): void => openSingleton(SKILLS_COMPONENT);
+export const openPlugins = (): void => openSingleton(PLUGINS_COMPONENT);
 
 /**
  * ⌘, and the sidebar's gear: opens the Settings modal (on General, or on its shown tab when it is

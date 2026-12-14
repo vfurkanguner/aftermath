@@ -82,9 +82,11 @@ function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMembe
 /**
  * The header's mono subline, "main ↑2 · uncommitted": the project's branch, ahead/behind and
  * whether its checkout is clean. It is the project's Source Control entry: a click opens it.
+ * The panel shows this project, so it reads as an open one: on window focus and every 30 s, not
+ * at the folded 5-minute pace.
  */
 function HeaderGitLine({ projectId, projectName }: { readonly projectId: string; readonly projectName: string }) {
-  const view = sidebarGitView(useProjectGit(projectId));
+  const view = sidebarGitView(useProjectGit(projectId, true));
   const text = headerGitText(view);
   if (view === null || text === null) return null;
   return (
@@ -473,7 +475,7 @@ function FooterIcon({
 /**
  * Pull requests (UI v2: every project's, in their own panel) and Docs, at the account row's right
  * end. Pull requests is the host owner's (its RPC is owner-only, like Scheduled). Docs opens the
- * Docs panel: every project's pages (docs/docs-panel.tsx).
+ * Docs panel: every project's pages (docs/docs-panel.tsx); its Editor* RPCs are owner-only too.
  */
 export function FooterIcons({ owner }: { readonly owner: boolean }) {
   return (
@@ -485,7 +487,13 @@ export function FooterIcons({ owner }: { readonly owner: boolean }) {
         disabled={!owner}
         onClick={openPullRequests}
       />
-      <FooterIcon testId="sidebar-docs" label="Docs" icon="docs" onClick={openDocs} />
+      <FooterIcon
+        testId="sidebar-docs"
+        label={owner ? "Docs" : "Docs (the host's owner only)"}
+        icon="docs"
+        disabled={!owner}
+        onClick={openDocs}
+      />
     </>
   );
 }

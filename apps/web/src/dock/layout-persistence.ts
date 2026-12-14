@@ -25,6 +25,8 @@ import {
   FROM_TERMINAL_COMPONENT,
   DOCS_COMPONENT,
   PULL_REQUESTS_COMPONENT,
+  SKILLS_COMPONENT,
+  PLUGINS_COMPONENT,
   asRestore,
   boardPanelId,
   scmPanelId,
@@ -168,6 +170,8 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
     "from-terminal": { component: FROM_TERMINAL_COMPONENT, tab: FROM_TERMINAL_COMPONENT },
     docs: { component: DOCS_COMPONENT, tab: DOCS_COMPONENT },
     prs: { component: PULL_REQUESTS_COMPONENT, tab: PULL_REQUESTS_COMPONENT },
+    skills: { component: SKILLS_COMPONENT, tab: SKILLS_COMPONENT },
+    plugins: { component: PLUGINS_COMPONENT, tab: PLUGINS_COMPONENT },
     board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
     scm: { component: SCM_COMPONENT, tab: SCM_COMPONENT },
     settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
@@ -239,7 +243,7 @@ const prune = (
       continue;
     }
     // UI 1: Scheduled, From terminal and (UI v2) Pull requests and Docs are singletons under their kind's id, like Usage.
-    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs" || p.kind === "docs") {
+    if (p.kind === "scheduled" || p.kind === "from-terminal" || p.kind === "prs" || p.kind === "docs" || p.kind === "skills" || p.kind === "plugins") {
       if (panel.id !== p.kind || seenSingletons.has(p.kind)) doomed.push(panel);
       else seenSingletons.add(p.kind);
       continue;
@@ -279,14 +283,14 @@ const prune = (
 };
 
 /**
- * UI 1: Scheduled, From terminal and Pull requests are the host owner's (their RPCs are owner-only, and the
+ * UI 1: Scheduled, From terminal, Pull requests, Skills and Plugins are the host owner's (their RPCs are owner-only, and the
  * sidebar hides their entries for anyone else). A layout restored in a paired non-owner's window
  * drops them, silently, once the host has said who this caller is.
  */
 export const dropOwnerOnlyPanels = (api: DockviewApi): void => {
   const doomed = api.panels.filter((panel) => {
     const kind = panelParams(panel)?.kind;
-    return kind === "scheduled" || kind === "from-terminal" || kind === "prs";
+    return kind === "scheduled" || kind === "from-terminal" || kind === "prs" || kind === "skills" || kind === "plugins";
   });
   if (doomed.length === 0) return;
   for (const panel of doomed) closeSilently(panel);

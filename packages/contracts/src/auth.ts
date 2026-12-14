@@ -102,6 +102,20 @@ export const AUTH_ATTEMPT_STATUSES = ["idle", "pending", "expired", "refused"] a
 export const AuthAttemptState = Schema.Struct({ status: Schema.Literals(AUTH_ATTEMPT_STATUSES) });
 export type AuthAttemptState = typeof AuthAttemptState.Type;
 
+/**
+ * The ways in the auth Worker offers (its discovery's `aftermath_providers`): the app's own sign-in
+ * screens show one button per way and hand the choice to the Worker as its `provider` hint, so the
+ * browser goes straight to Apple or Google, or sends the email link at once.
+ */
+export const ACCOUNT_PROVIDERS = ["apple", "google", "email"] as const;
+export const AccountProvider = Schema.Literals(ACCOUNT_PROVIDERS);
+export type AccountProvider = typeof AccountProvider.Type;
+/** The Worker's hint parameters on `/authorize`: which way in, and the address an email link goes to. */
+export const ACCOUNT_PROVIDER_PARAM = "provider";
+export const ACCOUNT_LOGIN_HINT_PARAM = "login_hint";
+/** An email address the sign-in screens send a link to, at most this long (as the Worker's form). */
+export const ACCOUNT_EMAIL_MAX = 254;
+
 export const SignInOptions = Schema.Struct({
   /** Account sign-in is offered: this build (or this run) knows the auth Worker's URL. */
   account: Schema.Boolean,
@@ -111,6 +125,8 @@ export const SignInOptions = Schema.Struct({
   accountLinked: Schema.Boolean,
   /** This Mac holds a Worker refresh token: it is in the account's directory, and phones of the account are admitted. */
   accountConnected: Schema.Boolean,
+  /** The ways in the Worker offers, once read from its discovery; absent until then (show them all). */
+  providers: Schema.optionalKey(Schema.Array(AccountProvider)),
 });
 export type SignInOptions = typeof SignInOptions.Type;
 
@@ -144,7 +160,14 @@ export class PasskeyDeleteRefused extends Schema.TaggedError<PasskeyDeleteRefuse
 export const AuthRpcs = RpcGroup.make(
   /** Opens a single-use attempt (`AUTH_ATTEMPT_TTL_MS`) and returns `http://localhost:<port>/auth/begin?attempt=<id>`. */
   Rpc.make("AuthStart", {
-    payload: { method: AuthMethod, purpose: Schema.optionalKey(AuthPurpose) },
+    payload: {
+      method: AuthMethod,
+      purpose: Schema.optionalKey(AuthPurpose),
+      /** Account sign-in only: the way in the owner picked on the app's sign-in screen. */
+      provider: Schema.optionalKey(AccountProvider),
+      /** With `provider: "email"`: the address the Worker sends the link to. */
+      email: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(ACCOUNT_EMAIL_MAX))),
+    },
     success: Schema.Struct({ url: Schema.String }),
     error: Schema.Union([AuthUnavailable, DbError]),
   }),

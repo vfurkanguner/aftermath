@@ -23,6 +23,8 @@ declare global {
       openRemoteWindow?: (hostId: string) => Promise<boolean>;
       /** Opens System Settings › Privacy & Security › Local Network (pairing could not reach a Mac). */
       openLocalNetworkSettings?: () => Promise<boolean>;
+      /** Opens the Mail app (sign-in, "Check your email"). */
+      openMailApp?: () => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
       dictation?: DictationBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */
