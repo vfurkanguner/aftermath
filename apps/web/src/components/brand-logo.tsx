@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { AftermathMark } from "@/chat/aftermath-mark";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -182,11 +182,40 @@ export function BrandLogo({ id, size = "md", className }: { readonly id: BrandLo
   }
 }
 
+/** Only an inline image is drawn: the server sends a plugin's icon as a `data:image/…` URL. */
+const PLUGIN_ICON_RE = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i;
+
 /**
- * A plugin's mark: its brand's logo when it is for one (`pluginLogoFor`), else the neutral
- * fallback, the plugin glyph in the muted text colour, the same everywhere a plugin shows.
+ * A plugin's mark: its own icon (the `data:image/…` URL its manifest or marketplace entry gives,
+ * `PluginItem.icon`), else its brand's logo when it is for one (`pluginLogoFor`), else the neutral
+ * fallback, the plugin glyph in the muted text colour, the same everywhere a plugin shows. An icon
+ * that fails to load falls back the same way.
  */
-export function PluginLogo({ name, size = "md", className }: { readonly name: string; readonly size?: BrandLogoSize; readonly className?: string }) {
+export function PluginLogo({
+  name,
+  icon,
+  size = "md",
+  className,
+}: {
+  readonly name: string;
+  readonly icon?: string | undefined;
+  readonly size?: BrandLogoSize;
+  readonly className?: string;
+}) {
+  const [broken, setBroken] = useState<string | null>(null);
+  if (icon !== undefined && broken !== icon && PLUGIN_ICON_RE.test(icon)) {
+    return (
+      <img
+        data-brand-logo="plugin-icon"
+        aria-hidden="true"
+        alt=""
+        src={icon}
+        draggable={false}
+        onError={() => setBroken(icon)}
+        className={cn("shrink-0 object-contain", size === "auto" ? undefined : SIZE[size], className)}
+      />
+    );
+  }
   const id = pluginLogoFor(name);
   if (id !== null) return <BrandLogo id={id} size={size} className={className} />;
   return (
