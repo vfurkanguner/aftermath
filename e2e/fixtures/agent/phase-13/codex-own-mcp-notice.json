@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "type": "notice",
+      "text": "Codex's own MCP servers from its config.toml (github) run without Aftermath asking, whatever this chat's permission mode. Turn them off there (enabled = false) to keep every call behind approval."
+    },
+    { "type": "text", "text": "Done with the Codex MCP servers on." }
+  ]
+}

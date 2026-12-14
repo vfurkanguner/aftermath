@@ -1,7 +1,27 @@
-import { OWNER_VIEWER, type Viewer } from "@aftermath/contracts";
-import { Effect, Fiber, Stream } from "effect";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type GrantChange, OWNER_VIEWER, type Viewer } from "@aftermath/contracts";
+import { Effect, Fiber, PubSub, Stream } from "effect";
 import { expect, test } from "vite-plus/test";
-import { type PresenceEntry, Presence, presenceLayer, viewersOf } from "./presence.js";
+import * as Cards from "../db/cards.js";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import { followUngrants, type PresenceEntry, Presence, presenceLayer, viewersOf } from "./presence.js";
+
+const card = (projectId: string, id: string, rank: string) =>
+  ({
+    id,
+    projectId,
+    column: "todo",
+    rank,
+    title: id,
+    description: "",
+    agent: "claude",
+    model: "m",
+    permissionMode: "ask",
+    accountId: "claude-default",
+  }) as const;
 
 /** Cloud 4b (presence): who views which chat, card and board, narrowed to one project. */
 
@@ -95,4 +115,48 @@ test("reports hold their viewer; ticks fire once now and on each change; a dropp
   expect(out.both).toEqual([ada, OWNER_VIEWER]);
   expect(out.visible).toBe(true);
   expect(out.after).toEqual([OWNER_VIEWER]);
+});
+
+test("an ungrant narrows the person's held presence at once, without waiting for their next report", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "presence-ungrant-"));
+  try {
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        const presence = yield* Presence;
+        const alpha = yield* Projects.insertOrGet({ name: "alpha", path: join(dir, "alpha") });
+        const beta = yield* Projects.insertOrGet({ name: "beta", path: join(dir, "beta") });
+        yield* Cards.insert(card(alpha.id, "c-alpha", "a0"));
+        yield* Cards.insert(card(beta.id, "c-beta", "a0"));
+        // Ada views alpha's board and card and beta's card; Bob and the owner view alpha too.
+        yield* presence.report(1, { threadIds: [], cardIds: ["c-alpha", "c-beta"], boardProjectIds: [alpha.id, beta.id] }, ada);
+        yield* presence.report(2, { threadIds: [], cardIds: ["c-alpha"], boardProjectIds: [alpha.id] }, bob);
+        yield* presence.report(3, { threadIds: [], boardProjectIds: [alpha.id] });
+        const changes = yield* PubSub.unbounded<{ readonly accountId: string; readonly change: GrantChange }>();
+        const grants = new Map<string, ReadonlySet<string>>([[ada.accountId!, new Set([beta.id])]]);
+        const follower = yield* followUngrants(presence, Stream.fromPubSub(changes), (id) => Effect.succeed(grants.get(id) ?? new Set())).pipe(
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        // The owner takes alpha away from Ada; she sends no new report.
+        yield* PubSub.publish(changes, { accountId: ada.accountId!, change: { granted: [], removed: [alpha.id] } });
+        for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+        yield* Fiber.interrupt(follower);
+        const byViewer = (v: Viewer) => presence.snapshot().find((e) => e.viewer.accountId === v.accountId && e.viewer.isOwner === v.isOwner);
+        const cardProject = new Map([["c-alpha", alpha.id], ["c-beta", beta.id]]);
+        return {
+          ada: byViewer(ada),
+          bob: byViewer(bob),
+          alphaPeople: viewersOf(alpha.id, presence.snapshot(), new Map(), cardProject).people,
+          betaPeople: viewersOf(beta.id, presence.snapshot(), new Map(), cardProject).people,
+        };
+      }).pipe(Effect.provide(presenceLayer), Effect.provide(dbLayer(dir)), Effect.scoped, Effect.orDie),
+    );
+    expect([...out.ada!.cardIds]).toEqual(["c-beta"]);
+    expect(out.ada!.boardProjectIds.size).toBe(1);
+    expect([...out.bob!.cardIds]).toEqual(["c-alpha"]);
+    expect(out.alphaPeople).toEqual([OWNER_VIEWER, bob]);
+    expect(out.betaPeople).toEqual([ada]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

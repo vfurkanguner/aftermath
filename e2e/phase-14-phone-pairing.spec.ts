@@ -180,13 +180,15 @@ const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Pro
   const pairPhone = section.getByTestId("remote-pair-phone");
   await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
   await pairPhone.click();
-  // UI 14: "Pair a phone" opens the Add a device flow on the phone path; its window opens at once.
+  // UI 14: "Pair a phone" opens the Add a device flow on the phone path; its window opens at
+  // "Scan or sign in" (Next), not while the owner only reads "Open the app".
   const dialog = a.page.getByTestId("add-device-dialog");
   await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
   await expect(dialog).toHaveAttribute("data-step", "open");
-  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  expect((await remoteHost(a.page, () => true)).pairing).toBeNull();
   await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   const qr = dialog.getByTestId("remote-phone-pairing");
   await expect(qr).toBeVisible({ timeout: UI_MS });
   await expect(qr.getByTestId("remote-phone-qr")).toBeVisible();
@@ -198,6 +200,12 @@ const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Pro
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
   await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
+  // "Scan the code" on that open window shows its code at once (no "Open the app" first).
+  await section.getByTestId("remote-pair-show-code").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
   const raw = host.pairing!.phoneUrl!;
   expect(raw.startsWith(PHONE_URL_PREFIX)).toBe(true);
   return { a, section, url: new URL(raw), host };
@@ -353,8 +361,7 @@ test("phone-pairing-qr-owner", async () => {
 test("ui14-phone-guided-flow", async () => {
   // UI 14: Remote access › Add a device › Phone walks Open the app → Scan or sign in → Confirm the
   // code → Done. The account path is offered first when signed in (the QR stays as the fallback);
-  // the host's prompt shows the same steps, a countdown and who is asking (name, device, short key
-  // fingerprint); the paired phone is listed with its phone icon and Remove. Every theme screenshotted.
+  // the host's prompt shows the same steps, a countdown and who is asking (name, device); the paired phone is listed with its phone icon and Remove. Every theme screenshotted.
   const t = "ui14-phone-guided-flow";
   const a = await launchHost();
   await signInOwner(a);
@@ -376,9 +383,9 @@ test("ui14-phone-guided-flow", async () => {
   await expect(dialog).toHaveAttribute("data-step", "open", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-device-stepper").locator('[data-slot="stepper-step"]')).toHaveCount(4);
   await expect(dialog.locator('[data-slot="illustration"][data-illustration="phonePairing"]')).toBeVisible();
-  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   // Signed in with an account: the account path comes before the QR code.
   const accountPath = dialog.getByTestId("add-device-account-path");
   if ((await accountPath.count()) > 0) {
@@ -418,7 +425,6 @@ test("ui14-phone-guided-flow", async () => {
   await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
   await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
   await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
-  await expect(prompt.getByTestId("pairing-prompt-fingerprint")).toHaveText(/^Key [A-Z2-7]{4} [A-Z2-7]{4}$/);
   // Behind the prompt, the dialog is at the same step with the same code.
   await expect(dialog).toHaveAttribute("data-step", "confirm", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-device-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));

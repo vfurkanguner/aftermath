@@ -9,7 +9,10 @@ import {
   BOARD_KEPT_LOCAL_KEY_PREFIX,
   BOARD_SHARED_KEY_PREFIX,
   boardSharingOf,
+  currentJoin,
+  joinedRow,
   parseJoined,
+  parseJoinedAccount,
   parseKeptLocal,
   withKeptLocal,
 } from "../kanban/board-sharing.js";
@@ -18,7 +21,8 @@ import { projectKey } from "../kanban/e2e-config.js";
 /**
  * Shared-board RPCs (UI v2, Goal 5: "Join a shared board from the repo"). The project's `origin`
  * is normalized (`remoteKey`) and looked up among the account's organizations' boards at the
- * Worker; the owner's choice (joined, or kept local) is stored in `settings`. A join leaves every
+ * Worker; the owner's choice (joined, or kept local) is stored in `settings`, the join with the
+ * account that made it. A join leaves every
  * card where it is: the local cards come along. Logs carry the RPC name only, never a URL, a name
  * or an id.
  */
@@ -56,16 +60,31 @@ export const boardSharingHandlersLayer = BoardSharingRpcs.toLayer(
 
     const stored = (projectId: string) =>
       Effect.all({
-        joined: Settings.get(projectKey(BOARD_SHARED_KEY_PREFIX, projectId)).pipe(Effect.map(parseJoined)),
+        joinedRaw: Settings.get(projectKey(BOARD_SHARED_KEY_PREFIX, projectId)),
         kept: Settings.get(projectKey(BOARD_KEPT_LOCAL_KEY_PREFIX, projectId)).pipe(Effect.map(parseKeptLocal)),
+      });
+
+    /** The signed-in Worker account's `sub` (undefined: signed out). */
+    const account = auth.connectedAccount.pipe(Effect.map((a) => a?.sub));
+
+    /**
+     * The join that holds for the signed-in account, checked against the organizations' boards
+     * each read: a join another account made reads as local, and one the lookup no longer lists
+     * (left or removed from the team, board deleted) is dropped.
+     */
+    const resolved = (projectId: string, path: string) =>
+      Effect.gen(function* () {
+        const { joinedRaw, kept } = yield* stored(projectId);
+        const boards = yield* boardsFor(path);
+        const now = currentJoin(parseJoined(joinedRaw), parseJoinedAccount(joinedRaw), yield* account, boards);
+        if (now.stale) yield* Settings.remove(projectKey(BOARD_SHARED_KEY_PREFIX, projectId));
+        return { joined: now.joined, kept, boards };
       });
 
     const sharing = (rpc: string, projectId: string) =>
       Effect.gen(function* () {
         const path = yield* projectPath(rpc, projectId);
-        const { joined, kept } = yield* stored(projectId);
-        // Joined: no lookup (the board is the organization's now).
-        const boards = joined === null ? yield* boardsFor(path) : undefined;
+        const { joined, kept, boards } = yield* resolved(projectId, path);
         return boardSharingOf(joined, kept, boards);
       });
 
@@ -74,12 +93,12 @@ export const boardSharingHandlersLayer = BoardSharingRpcs.toLayer(
       JoinSharedBoard: ({ projectId, boardId }) =>
         Effect.gen(function* () {
           const path = yield* projectPath("JoinSharedBoard", projectId);
-          const { joined } = yield* stored(projectId);
+          const { joined, boards } = yield* resolved(projectId, path);
           if (joined?.boardId === boardId) return boardSharingOf(joined, [], undefined);
           // Only a board the account's organization shares for this repo right now.
-          const board = (yield* boardsFor(path))?.find((b) => b.boardId === boardId);
+          const board = boards?.find((b) => b.boardId === boardId);
           if (board === undefined) return yield* failed("JoinSharedBoard", "no-offer");
-          yield* Settings.set(projectKey(BOARD_SHARED_KEY_PREFIX, projectId), JSON.stringify(board));
+          yield* Settings.set(projectKey(BOARD_SHARED_KEY_PREFIX, projectId), joinedRow(board, yield* account));
           yield* Settings.remove(projectKey(BOARD_KEPT_LOCAL_KEY_PREFIX, projectId));
           return boardSharingOf(board, [], undefined);
         }).pipe(provide, boundary("JoinSharedBoard")),

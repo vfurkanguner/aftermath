@@ -8,6 +8,7 @@ import {
   type GuestChat,
   type GuestChatLine,
   type GuestLink,
+  type GuestUnreachable,
   type HeldGuestMessage,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
@@ -134,6 +135,30 @@ export const guestLinkUrls = (routes: ReadonlyArray<string>, token: string): Rea
     urls.push(`http://${host}:${port}${GUEST_PATH_PREFIX}/${token}`);
   }
   return [...new Set(urls)];
+};
+
+/** Where a guest's browser reaches this host (`address:port` routes), or why nowhere. */
+export interface GuestReach {
+  readonly routes: ReadonlyArray<string>;
+  readonly unreachable: GuestUnreachable | null;
+}
+
+/**
+ * The routes a guest link names. A direct (cloud/server) host binds its LAN listener on loopback:
+ * none. Tailnet routes are left out while "Only my Tailscale devices" is on: the listener's
+ * `admit` refuses another person's device at accept, before a byte (a path) is read, and a guest
+ * is by definition another person.
+ */
+export const guestReach = (input: {
+  readonly direct: boolean;
+  readonly sameUserCheck: boolean;
+  readonly lan: ReadonlyArray<string>;
+  readonly tailnet: ReadonlyArray<string>;
+}): GuestReach => {
+  if (input.direct) return { routes: [], unreachable: "host" };
+  const routes = [...new Set([...input.lan, ...(input.sameUserCheck ? [] : input.tailnet)])];
+  if (routes.length > 0) return { routes, unreachable: null };
+  return { routes, unreachable: input.tailnet.length > 0 ? "same-user-only" : "remote-off" };
 };
 
 // ---------------------------------------------------------------- the store

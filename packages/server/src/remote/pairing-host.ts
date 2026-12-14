@@ -30,7 +30,6 @@ import { SqlClient } from "effect/sql";
 import type { AuthServiceShape } from "../auth/auth-service.js";
 import { verifyAccountIdToken, type VerifiedAccount } from "./account-verify.js";
 import type { HostIdentity } from "./identity.js";
-import { fingerprintOf } from "../machines/fingerprint.js";
 import { commit, derivePushKey, idTokenNonce, makePushKex, qrMac, qrMacMatches, sas, sasV2 } from "./sas.js";
 
 /*
@@ -627,8 +626,6 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         // Review M5: the owner is told this verified account was revoked here before.
         previouslyRevoked: holders.some((h) => h.revoked === 1),
         deviceName: hello.deviceName,
-        // UI 14: who is asking, as a key the owner can compare with the other device's Settings.
-        deviceFingerprint: fingerprintOf(hello.devicePub),
         code,
         clientConfirmed: false,
         accounts,
