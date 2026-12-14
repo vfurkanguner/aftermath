@@ -1,4 +1,4 @@
-import { APP_SCOPE, type GrantChange, NotFound, type ProjectPermission } from "@aftermath/contracts";
+import { APP_SCOPE, type GrantChange, NotFound, type ProjectPermission, projectPart } from "@aftermath/contracts";
 import { Context, Effect, Layer, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { allProjectIds, findRemoteAccount, grantPermissionsOf, grantsOf, projectExists, replaceGrants } from "../db/remote-grants.js";
@@ -48,13 +48,14 @@ export interface RemoteAccessRegistryShape {
   ) => Stream.Stream<{ readonly _tag: "initial"; readonly grants: ReadonlySet<string> } | { readonly _tag: "change"; readonly change: GrantChange }>;
   /**
    * The owner sets a non-owner account's grants: the database first, then every stream in a
-   * removed project ends and the change is published.
+   * removed project ends and the change is published (a change of a kept grant's permissions
+   * too, with `changed` naming those projects; logged like a grant).
    */
   readonly setGrants: (
     accountId: string,
     projectIds: ReadonlyArray<string>,
     permissions?: ReadonlyArray<ProjectPermission>,
-  ) => Effect.Effect<GrantChange, NotFound>;
+  ) => Effect.Effect<GrantChange & { readonly changed?: ReadonlyArray<string> }, NotFound>;
   /**
    * Announces grants already written by someone else's transaction (a pairing that adds projects
    * to an existing account): publishes `{ granted, removed: [] }`, nothing else. Never re-replaces.
@@ -153,16 +154,22 @@ export const remoteAccessRegistryLayer = Layer.effect(
       Effect.gen(function* () {
         const account = yield* withSql(findRemoteAccount(accountId));
         if (account === undefined || account.isOwner) return yield* new NotFound({ what: ACCOUNT_WHAT, id: accountId });
-        const change = yield* withSql(replaceGrants(accountId, projectIds, permissions));
+        const { granted, removed, changed } = yield* withSql(replaceGrants(accountId, projectIds, permissions));
+        const change: GrantChange = { granted, removed };
         // Database first (done), then every stream in a removed project ends, then the news.
-        yield* Effect.forEach(change.removed, (projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId), {
+        yield* Effect.forEach(removed, (projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId), {
           discard: true,
         });
-        if (change.granted.length > 0 || change.removed.length > 0) yield* PubSub.publish(published, { accountId, change });
-        // The access log (Task 10): one row per project granted or ungranted.
-        yield* Effect.forEach(change.granted, (projectId) => withSql(appendAudit("grant", accountId, null, { projectId })), { discard: true });
-        yield* Effect.forEach(change.removed, (projectId) => withSql(appendAudit("ungrant", accountId, null, { projectId })), { discard: true });
-        return change;
+        // Permissions changed on kept projects only (a downgrade, say) is news too: the owner's
+        // accounts view re-reads, and the account's own app hears `access-changed`.
+        if (granted.length > 0 || removed.length > 0 || changed.length > 0) yield* PubSub.publish(published, { accountId, change });
+        // The access log (Task 10): one row per project granted or ungranted, or whose grant now
+        // allows something else (with what it allows).
+        yield* Effect.forEach(granted, (projectId) => withSql(appendAudit("grant", accountId, null, { projectId })), { discard: true });
+        yield* Effect.forEach(removed, (projectId) => withSql(appendAudit("ungrant", accountId, null, { projectId })), { discard: true });
+        const now = permissions === undefined ? undefined : projectPart(permissions);
+        yield* Effect.forEach(changed, (projectId) => withSql(appendAudit("grant", accountId, null, { projectId, permissions: now })), { discard: true });
+        return { ...change, changed };
       });
 
     return {

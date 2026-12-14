@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expandRole } from "@aftermath/contracts";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
@@ -50,16 +50,18 @@ const owner: TeamMember = { accountId: "acct-ada", permissions: expandRole("owne
 
 test("grants follow the roster; a member who left is revoked; others untouched", async () => {
   const revoked: string[] = [];
+  const ended: string[] = [];
+  const endSessions = (id: string) => Effect.sync(() => void ended.push(id));
   const result = await run(
     Effect.gen(function* () {
       yield* seed;
       const registry = yield* RemoteAccessRegistry;
       const roster: TeamMember[] = [owner, { accountId: "acct-bob", permissions: expandRole("viewer"), projects: ["web", "api"] }];
-      const result = yield* syncRoster(roster, { registry, revoke: (id) => Effect.sync(() => void revoked.push(id)), endSessions: () => Effect.die("never") });
+      const result = yield* syncRoster(roster, { registry, revoke: (id) => Effect.sync(() => void revoked.push(id)), endSessions });
       expect(yield* grantsOf("r-bob")).toEqual(["api", "web"]);
       expect(yield* grantPermissionsOf("r-bob", "web")).toEqual(["project.read"]);
       // Viewer → member: the same grants, now writing.
-      yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("member"), projects: ["api"] }], { registry, revoke: () => Effect.void, endSessions: () => Effect.die("never") });
+      yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("member"), projects: ["api"] }], { registry, revoke: () => Effect.void, endSessions });
       expect(yield* grantsOf("r-bob")).toEqual(["api"]);
       expect(yield* registry.isGranted("r-bob", false, "api", "project.write")).toBe(true);
       return result;
@@ -67,6 +69,46 @@ test("grants follow the roster; a member who left is revoked; others untouched",
   );
   expect(result.revoked).toEqual(["r-cy"]);
   expect(revoked).toEqual(["r-cy"]);
+  // Both syncs changed what a kept grant allows (web: member's to viewer's; api: viewer's to member's).
+  expect(result.repermitted).toEqual(["r-bob"]);
+  expect(ended).toEqual(["r-bob", "r-bob"]);
+});
+
+test("a member lowered on the same projects is told: its sessions end, the access log records it, its app hears the change", async () => {
+  const ended: string[] = [];
+  const endSessions = (id: string) => Effect.sync(() => void ended.push(id));
+  await run(
+    Effect.scoped(Effect.gen(function* () {
+      yield* seed;
+      const registry = yield* RemoteAccessRegistry;
+      const member: TeamMember = { accountId: "acct-bob", permissions: expandRole("member"), projects: ["web"] };
+      const cy: TeamMember = { accountId: "acct-cy", permissions: ["project.read"], projects: [] };
+      yield* syncRoster([owner, member, cy], { registry, revoke: () => Effect.void, endSessions });
+      ended.length = 0;
+      // Same projects, same permissions: nothing to tell.
+      const same = yield* syncRoster([owner, member, cy], { registry, revoke: () => Effect.void, endSessions });
+      expect(same.repermitted).toEqual([]);
+      expect(ended).toEqual([]);
+      const sql = yield* SqlClient.SqlClient;
+      const before = (yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM remote_audit WHERE event = 'grant' AND account_id = 'r-bob'`)[0]!.n;
+      const heard = yield* registry.allChanges.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
+      yield* Effect.yieldNow;
+      // Member → Viewer on the same project.
+      const lowered = yield* syncRoster([owner, { ...member, permissions: expandRole("viewer") }, cy], {
+        registry,
+        revoke: () => Effect.void,
+        endSessions,
+      });
+      expect(lowered.repermitted).toEqual(["r-bob"]);
+      expect(ended).toEqual(["r-bob"]);
+      expect(yield* registry.isGranted("r-bob", false, "web", "project.write")).toBe(false);
+      const audit = yield* sql<{ detail: string }>`SELECT detail FROM remote_audit WHERE event = 'grant' AND account_id = 'r-bob' ORDER BY rowid`;
+      expect(audit.length).toBe(before + 1);
+      expect(JSON.parse(audit.at(-1)!.detail)).toEqual({ projectId: "web", permissions: ["project.read"] });
+      const [news] = yield* Fiber.join(heard);
+      expect(news?.accountId).toBe("r-bob");
+    })),
+  );
 });
 
 test("a member made owner becomes an owner account; an empty roster changes nothing", async () => {
@@ -76,7 +118,7 @@ test("a member made owner becomes an owner account; an empty roster changes noth
       yield* seed;
       const registry = yield* RemoteAccessRegistry;
       const none = yield* syncRoster([], { registry, revoke: () => Effect.die("never"), endSessions: () => Effect.die("never") });
-      expect(none).toEqual({ revoked: [], regranted: [], rekinded: [] });
+      expect(none).toEqual({ revoked: [], regranted: [], rekinded: [], repermitted: [] });
       const result = yield* syncRoster([owner, { accountId: "acct-bob", permissions: expandRole("owner"), projects: null }, { accountId: "acct-cy", permissions: ["project.read"], projects: [] }], {
         registry,
         revoke: () => Effect.die("never"),

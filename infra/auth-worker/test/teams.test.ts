@@ -42,7 +42,7 @@ const world = async () => {
       })
     ).json()) as { members: { accountId: string; role: string; permissions: string[]; projects: string[] | null }[] };
   const invite = (user: User, body: Record<string, unknown>) => api(user, `/cloud/teams/${team}/invites`, "POST", body);
-  return { w, ada, signIn, api, team, host, beat, invite };
+  return { w, fake, ada, signIn, api, team, host, beat, invite };
 };
 
 type Received = {
@@ -301,5 +301,83 @@ describe("review round 2", () => {
     // A day later it is allowed again.
     t.w.advance(INVITE_EMAIL_WINDOW_S + 1);
     expect((await t.invite(t.ada, { email: "victim@example.com", role: "viewer" })).status).toBe(201);
+  });
+});
+
+describe("follow-ups: an invite gives only what its inviter may give when it is accepted", () => {
+  const p = (host: string, projectId: string) => ({ hostId: host, projectId, name: projectId });
+
+  it("an inviter lowered since sending gives only what they still hold; one removed (or no longer a manager) gives nothing", async () => {
+    const t = await world();
+    const join = async (sub: string, email: string, body: Record<string, unknown>, by = t.ada) => {
+      const { invite } = (await (await t.invite(by, { email, ...body })).json()) as { invite: Sent };
+      const user = await t.signIn(sub, email);
+      expect((await t.api(user, `/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(200);
+      return user;
+    };
+    const ann = await join("g-ann", "ann@example.com", { role: "admin", projects: [p(t.host, "web"), p(t.host, "api")] });
+    // ann invites bob as an admin to both of her projects, and cy as a member to web.
+    const { invite: toBob } = (await (await t.invite(ann, { email: "bob@example.com", role: "admin", projects: [p(t.host, "web"), p(t.host, "api")] })).json()) as { invite: Sent };
+    const { invite: toCy } = (await (await t.invite(ann, { email: "cy@example.com", role: "member", projects: [p(t.host, "web")] })).json()) as { invite: Sent };
+    // The owner lowers ann to a member manager without machines and takes api from her.
+    expect(
+      (await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "PUT", { permissions: ["project.read", "project.write", "members.manage"], projects: [p(t.host, "web")] })).status,
+    ).toBe(200);
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const res = await t.api(bob, `/cloud/invites/${toBob.inviteId}/accept`, "POST");
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { member: { permissions: string[] } }).member.permissions).toEqual(["project.read", "project.write", "members.manage"]);
+    const bobThere = (await t.beat()).members.find((m) => m.accountId === bob.id)!;
+    expect(bobThere).toMatchObject({ permissions: ["project.read", "project.write", "members.manage"], projects: ["web"] });
+
+    // ann is removed from the team: her pending invite to cy gives nothing and is withdrawn.
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "DELETE")).status).toBe(204);
+    const cy = await t.signIn("g-cy", "cy@example.com");
+    const stale = await t.api(cy, `/cloud/invites/${toCy.inviteId}/accept`, "POST");
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { error: string }).error).toBe("invite_stale");
+    expect((await t.beat()).members.map((m) => m.accountId)).not.toContain(cy.id);
+    expect(((await (await t.api(cy, "/cloud/teams")).json()) as Teams).invites).toEqual([]);
+  });
+
+  it("a project whose host is no longer the team's is not given; an owner's invite is otherwise given as sent", async () => {
+    const t = await world();
+    const second = ((await (await t.api(t.ada, "/cloud/hosts", "POST", { name: "Second box", teamId: t.team })).json()) as { host: { hostId: string } }).host.hostId;
+    const { invite } = (await (await t.invite(t.ada, { email: "bob@example.com", role: "member", projects: [p(t.host, "web"), p(second, "api")] })).json()) as { invite: Sent };
+    // The second host leaves the team (here: its row is gone, as after a removal).
+    t.w.sqlite.prepare("DELETE FROM cloud_hosts WHERE id = ?").run(second);
+    const bob = await t.signIn("g-bob", "bob@example.com");
+    const res = await t.api(bob, `/cloud/invites/${invite.inviteId}/accept`, "POST");
+    expect(res.status).toBe(200);
+    const { member } = (await res.json()) as { member: { permissions: string[]; projects: { hostId: string; projectId: string }[] } };
+    expect(member.permissions).toEqual(["project.read", "project.write"]);
+    expect(member.projects).toEqual([{ hostId: t.host, projectId: "web", name: "web" }]);
+  });
+});
+
+describe("follow-ups: a host's creator keeps every project of it while they manage machines", () => {
+  it("an admin who creates a team host is admitted there as its owner; once they no longer manage machines, by their grants", async () => {
+    const t = await world();
+    const { invite } = (await (await t.invite(t.ada, { email: "ann@example.com", role: "admin" })).json()) as { invite: Sent };
+    const ann = await t.signIn("g-ann", "ann@example.com");
+    expect((await t.api(ann, `/cloud/invites/${invite.inviteId}/accept`, "POST")).status).toBe(200);
+    const theirs = ((await (await t.api(ann, "/cloud/hosts", "POST", { name: "Ann's box", teamId: t.team })).json()) as { host: { hostId: string } }).host.hostId;
+    const spec = t.fake.specs().find((s) => s.hostId === theirs)!;
+    const beatOf = async () =>
+      (
+        (await (
+          await t.w.call("/cloud/host/heartbeat", {
+            method: "POST",
+            headers: { authorization: `Bearer ${spec.secret.AFTERMATH_CONTROL_TOKEN!}`, "content-type": "application/json" },
+            body: JSON.stringify({ active: false }),
+          })
+        ).json()) as { members: { accountId: string; projects: string[] | null }[] }
+      ).members;
+    expect((await beatOf()).find((m) => m.accountId === ann.id)!.projects).toBeNull();
+    // On the team's other host, which ann did not create, she has only her grants (none).
+    expect((await t.beat()).members.find((m) => m.accountId === ann.id)!.projects).toEqual([]);
+    // Lowered to a member: her own host admits her by her grants only.
+    expect((await t.api(t.ada, `/cloud/teams/${t.team}/members/${ann.id}`, "PUT", { role: "member" })).status).toBe(200);
+    expect((await beatOf()).find((m) => m.accountId === ann.id)!.projects).toEqual([]);
   });
 });

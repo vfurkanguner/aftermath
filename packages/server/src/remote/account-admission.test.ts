@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
+import { revokeAccountRow } from "../db/remote-accounts.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
 import { makeAccountAdmission } from "./account-admission.js";
 import { IkInitiator, x25519Generate } from "./noise.js";
@@ -289,6 +290,52 @@ test("a member the roster dropped between reading the request and registering is
   expect(admitted).toBeUndefined();
   expect(rows.devices).toEqual([]);
   expect(grants).toEqual([]);
+});
+
+test("a member removed from the team and invited back is admitted again from the same device; a device removed on its own is not", async () => {
+  const worker = await startWorker();
+  const bob: TeamMember = { accountId: "acct-bob", permissions: ["project.read"], projects: ["web"] };
+  let roster: TeamMember[] = [bob];
+  const token = jwt(claims(worker.issuer, { sub: "acct-bob", email: "bob@example.com", name: "Bob" }));
+  const request = (pub: string) => Buffer.from(JSON.stringify({ v: 1, idToken: token, deviceName: "Bob's iPhone", devicePub: pub }));
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES ('web', 'web', '/tmp/web', '2026-01-01T00:00:00Z')`;
+      const admission = makeAccountAdmission({
+        auth: {
+          connectedAccount: Effect.succeed({ sub: SUB, userId: "u1", name: "Deniz", email: "deniz@example.com" }),
+          accountVerification: Effect.succeed({ discoveryUrl: worker.discoveryUrl }),
+        },
+        sql,
+        hostId: () => "host-0123456789",
+        log: () => undefined,
+        team: (accountId) => roster.find((m) => m.accountId === accountId),
+        rosterActive: () => true,
+      });
+      const phone = { noise: x25519Generate().publicKey.toString("base64url"), pub: p256Point() };
+      const first = yield* admission.admit(phone.noise, request(phone.pub));
+      const accountOf = (deviceId: string) => sql<{ accountId: string }>`SELECT account_id AS accountId FROM paired_devices WHERE id = ${deviceId}`;
+      // Removed from the team: the roster sync revokes the account and its devices together.
+      roster = [];
+      yield* revokeAccountRow((yield* accountOf(first!.deviceId))[0]!.accountId);
+      const whileOut = yield* admission.admit(phone.noise, request(phone.pub));
+      // Invited back and accepted: the same phone, the same keys.
+      roster = [bob];
+      const back = yield* admission.admit(phone.noise, request(phone.pub));
+      // A device removed on its own (Settings → devices) stays removed, member or not.
+      yield* sql`UPDATE paired_devices SET revoked_at = '2000-01-01T00:00:00.000Z' WHERE id = ${back!.deviceId}`;
+      const removedOnItsOwn = yield* admission.admit(phone.noise, request(phone.pub));
+      const grants = yield* sql<{ projectId: string }>`SELECT g.project_id AS projectId FROM remote_grants g JOIN remote_accounts a ON a.id = g.account_id WHERE a.revoked_at IS NULL`;
+      return { first, whileOut, back, removedOnItsOwn, grants };
+    }).pipe(Effect.provide(dbLayer(tempDir()))),
+  );
+  expect(result.first).toBeDefined();
+  expect(result.whileOut).toBeUndefined();
+  expect(result.back).toBeDefined();
+  expect(JSON.parse(result.back!.reply.toString("utf8"))).toMatchObject({ pairedAs: "person" });
+  expect(result.grants).toEqual([{ projectId: "web" }]);
+  expect(result.removedOnItsOwn).toBeUndefined();
 });
 
 // Review round 2: on a host with a team roster, the roster decides for the host's own account too.

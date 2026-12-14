@@ -483,7 +483,7 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     owner,
     // Each member's permissions and, Cloud 4, the projects of this host it was given (`null`: an
     // owner, every project). The host fills its own access table (`remote_grants`) from these.
-    members: await withProjects(db, owner, row.id, members),
+    members: await withProjects(db, owner, row, members),
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
     // Cloud 4d: a team's host gets the team's policy, signed (null: the team set none; absent on a
     // personal host). The host checks the signature before acting on it.
@@ -493,15 +493,24 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   });
 };
 
-const withProjects = async (db: D1Database, owner: Owner, hostId: string, members: MemberGrant[]) => {
+/**
+ * Every project of the host (`null`) goes to an owner (every permission) and to the member who
+ * created the host while they may still manage the team's machines: projects are made on a host by
+ * its owner, so without this a manager who created (or, before Cloud 4, used) a team host would be
+ * shut out of it until an owner granted them its projects one by one.
+ */
+const withProjects = async (db: D1Database, owner: Owner, host: { id: string; created_by: string }, members: MemberGrant[]) => {
   if (owner.kind === "account") return members.map((m) => ({ ...m, projects: null }));
   const { results } = await db
     .prepare("SELECT account_id, project_id FROM team_grants WHERE team_id = ? AND host_id = ? ORDER BY project_id")
-    .bind(owner.id, hostId)
+    .bind(owner.id, host.id)
     .all<{ account_id: string; project_id: string }>();
   return members.map((m) => ({
     ...m,
-    projects: isFullOwner(m.permissions) ? null : results.filter((r) => r.account_id === m.accountId).map((r) => r.project_id),
+    projects:
+      isFullOwner(m.permissions) || (m.accountId === host.created_by && allows(m.permissions, "manage"))
+        ? null
+        : results.filter((r) => r.account_id === m.accountId).map((r) => r.project_id),
   }));
 };
 
