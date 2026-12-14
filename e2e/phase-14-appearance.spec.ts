@@ -433,3 +433,45 @@ test("composer-model-versions", async () => {
   await screenshot(page, t, "sent");
   evidence(t, { options: MODEL_LABELS, stored: "claude-opus-5-5" });
 });
+
+/*
+ * UI v2 audit follow-up (2026-12-14, §2): a Mermaid diagram already on screen redraws in the new
+ * theme's colours when `<html data-theme>` changes, without remounting. It used to keep the old
+ * theme's SVG (a graphite node on a daylight page) until the message remounted.
+ */
+test("mermaid-redraws-on-theme-change", async () => {
+  test.setTimeout(120_000);
+  const t = "mermaid-redraws-on-theme-change";
+  const { page } = await withDraft();
+  await send(page, "mermaid-theme");
+  const reply = page.getByTestId("message-assistant").last();
+  await expect(reply).toContainText("Diagram done.", { timeout: TURN_MS });
+  const block = reply.locator('[data-testid="md-mermaid"][data-state="rendered"]');
+  await expect(block.locator("svg")).toBeVisible({ timeout: TURN_MS });
+  // A node's fill, and the live theme's --surface-2 (Mermaid's primaryColor), as computed colours.
+  const nodeFill = () => block.locator("svg .node :is(rect, path, polygon)").first().evaluate((el) => getComputedStyle(el).fill);
+  const surface2 = () =>
+    page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--surface-2)";
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    });
+  expect(await rootTheme(page)).toBe("graphite");
+  const before = await nodeFill();
+  expect(before).toBe(await surface2());
+  // Marks this mount: a remount would drop it.
+  await block.evaluate((el) => el.setAttribute("data-e2e-mount", "first"));
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "daylight";
+    document.documentElement.dataset.scheme = "light";
+  });
+  const after = await surface2();
+  expect(after).not.toBe(before);
+  await expect.poll(nodeFill, { timeout: UI_MS }).toBe(after);
+  await expect(reply.locator('[data-testid="md-mermaid"][data-e2e-mount="first"]')).toHaveCount(1);
+  await screenshot(page, t, "daylight");
+  evidence(t, { before, after, remounted: false });
+});
