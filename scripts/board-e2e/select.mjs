@@ -249,8 +249,9 @@ function hunksOf(patch) {
  * declaration of the module using one of those (followed to a fixpoint: a component calling a
  * changed function is changed), and the names declared on removed lines (an export renamed or
  * deleted: its callers still name it). Not changed: added imports, comments, and entries added to a
- * literal table (a new icon name, a new glyph): what used the module before never looks them up,
- * and what does is in the change itself. Null: unknown, treat every name as changed (no diff, a
+ * literal table the module only looks up (a new icon name, a new glyph; `onlyLookedUp`): what used
+ * the module before never looks them up, and what does is in the change itself. A table that is
+ * iterated renders its new entry: changed. Null: unknown, treat every name as changed (no diff, a
  * deleted file, or a changed statement that declares nothing, such as a top-level call).
  */
 export function changedNamesOf(source, patch) {
@@ -270,14 +271,19 @@ export function changedNamesOf(source, patch) {
     }
     const lines = h.count === 0 ? [Math.max(1, h.start)] : Array.from({ length: h.count }, (_, i) => h.start + i);
     const owners = lines.map(at);
-    // Only added: imports, comments, or entries of a literal table it does not otherwise touch.
+    // Only added: imports, comments, or entries of a literal table it does not otherwise touch and
+    // that the module only looks up.
     const inert =
       h.removed.length === 0 &&
       h.added.every(
         (l, i) =>
           BLANK_OR_COMMENT.test(l) ||
           IMPORT_LINE.test(l) ||
-          (TABLE_ENTRY.test(l) && owners[i] !== null && owners[i].table && lines[i] !== owners[i].first),
+          (TABLE_ENTRY.test(l) &&
+            owners[i] !== null &&
+            owners[i].table &&
+            lines[i] !== owners[i].first &&
+            onlyLookedUp(owners[i], statements)),
       );
     if (inert) continue;
     for (let i = 0; i < lines.length; i++) {
@@ -305,6 +311,33 @@ export function changedNamesOf(source, patch) {
     }
   }
   return [...changed];
+}
+
+/**
+ * Whether a literal table is only looked up in its module (`X[key]`, `X?.[key]`) or named as a
+ * type (`typeof X`), and is used there at least once: then a new entry changes nothing that used
+ * it before. A table that is iterated (`X.map`, `Object.keys(X)`, `...X`, `for (… of X)`) or passed
+ * on renders its new entry, so the entry changes it (review of 2026-12-14: a new tab added to
+ * `TABS` changed no name, and the screens rendering the tab bar were skipped). One used nowhere
+ * in its module is used elsewhere, unseen here: changed.
+ */
+function onlyLookedUp(table, statements) {
+  if (table.name === null) return false;
+  const name = escapeRegExp(table.name);
+  // Not a property of something else (`a.X`), but a spread (`...X`) is a use.
+  const use = new RegExp(`(?<![\\w$])(?<!(?<!\\.\\.)\\.)${name}(?![\\w$])`, "g");
+  const lookup = new RegExp(`^${name}\\s*(?:\\?\\.)?\\[`);
+  const typeOf = /\btypeof\s+$/;
+  let uses = 0;
+  for (const s of statements) {
+    if (s === table || s.kind === "import") continue;
+    const code = s.text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+    for (const m of code.matchAll(use)) {
+      uses++;
+      if (!lookup.test(code.slice(m.index)) && !typeOf.test(code.slice(0, m.index))) return false;
+    }
+  }
+  return uses > 0;
 }
 
 /**
