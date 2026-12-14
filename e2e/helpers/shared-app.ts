@@ -24,7 +24,9 @@
 // Measured 2026-12-14 (board affected-tests runs of these 8 tests, same 8 passed both times):
 // before (an app per test) wall 44.4 s, summed test time 38.1 s (test-results/phase-10-records.jsonl);
 // after (one app per worker) wall 17.8 s, summed test time 14.5 s plus one 0.9 s worker launch
-// (test-results/shared-app-launches.jsonl).
+// (test-results/shared-app-launches.jsonl). Since then main's "E2E speed 3" moved the per-theme
+// checks to vitest: ui-8 and ui-v2 keep one smoke each (ds-color-smoke, ui-v2-polish-smoke), still
+// on the shared app.
 //
 // Isolation: the reset runs before and after every test, so a test never sees what the one before
 // it opened, and `expectAtStart` then checks it (route, theme, scheme, motion, nothing open)
