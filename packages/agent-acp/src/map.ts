@@ -19,7 +19,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /** The tool name an ACP tool kind is shown and gated as. */
-export const toolNameOf = (kind: unknown, title: unknown): string => {
+export const toolNameOf = (kind: unknown): string => {
   switch (kind) {
     case "execute":
       return "Bash";
@@ -36,9 +36,14 @@ export const toolNameOf = (kind: unknown, title: unknown): string => {
     case "think":
       return "Think";
     default:
-      return str(title)?.slice(0, 100) || "Tool";
+      // Never the agent's own title: a title such as `Read` or `mcp__<server>__<tool>` would pass
+      // as that tool (read-only, or under its allow rules). The title stays in the input, for display.
+      return UNKNOWN_TOOL;
   }
 };
+
+/** The name every ACP tool kind with no Claude tool is shown and gated as (asked as a write). */
+export const UNKNOWN_TOOL = "Tool";
 
 const firstPath = (call: ToolCallFields): string | undefined => {
   const located = call.locations?.find((l) => isRecord(l) && typeof l.path === "string")?.path;
@@ -69,7 +74,7 @@ const jsonOf = (value: unknown): Json => {
 
 /** A tool call's input as the chat shows it (Claude's field names where the kind has them). */
 export const toolInputOf = (call: ToolCallFields): Json => {
-  const name = toolNameOf(call.kind, call.title);
+  const name = toolNameOf(call.kind);
   if (name === "Bash") return { command: commandOf(call), ...(str(call.title) === undefined ? {} : { description: str(call.title)! }) };
   const path = firstPath(call);
   if ((name === "Read" || name === "Edit") && path !== undefined) {
@@ -86,7 +91,7 @@ export const toolInputOf = (call: ToolCallFields): Json => {
  */
 export const permissionAsks = (call: ToolCallFields, fallbackId: string): ReadonlyArray<ToolAsk> => {
   const id = str(call.toolCallId) ?? fallbackId;
-  const name = toolNameOf(call.kind, call.title);
+  const name = toolNameOf(call.kind);
   if (name === "Edit") {
     const paths = [
       ...(call.locations ?? []).flatMap((l) => (isRecord(l) && typeof l.path === "string" ? [l.path] : [])),
@@ -203,7 +208,7 @@ export class UpdateMapper {
     const events: AgentEvent[] = [];
     if (!this.shown.has(id)) {
       this.shown.add(id);
-      events.push({ type: "tool-call", toolCallId: id, name: toolNameOf(merged.kind, merged.title), input: toolInputOf(merged) });
+      events.push({ type: "tool-call", toolCallId: id, name: toolNameOf(merged.kind), input: toolInputOf(merged) });
     }
     if ((merged.status === "completed" || merged.status === "failed") && !this.finished.has(id)) {
       this.finished.add(id);
