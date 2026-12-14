@@ -10,6 +10,7 @@ import {
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
+import { HomeScreen } from "@/shell/home-screen";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
@@ -86,14 +87,22 @@ export function ChatArea({
         />
       </div>
       {threadId === null ? (
-        <div
-          data-testid="draft-thread"
-          className="flex w-full flex-1 items-center justify-center px-6 @max-[480px]/panel:px-4"
-        >
-          <h2 className="text-center text-[clamp(18px,6cqi,28px)] font-medium tracking-tight text-balance text-text">
-            What should we build in {project?.name ?? "this project"}?
-          </h2>
-        </div>
+        // A new chat, before its first message: Home's screen, its composer preset to this project
+        // (the chip and the Worktree toggle write the panel's params). The first send turns the panel
+        // into the thread, which shows its conversation below.
+        <HomeScreen
+          testId="draft-thread"
+          target={{
+            kind: "draft",
+            projectId,
+            draft: fallbackDraft,
+            onDraft: setDraft,
+            // The draft panel's "Worktree" toggle lives in its params (phase 10 T12).
+            worktree: params.kind === "draft" && params.worktree === true,
+            onThreadStarted,
+            onThreadCreated,
+          }}
+        />
       ) : (
         <ThreadConversation
           threadId={threadId}
@@ -103,43 +112,23 @@ export function ChatArea({
           composerHidden={composerHidden}
         />
       )}
-      {thread?.move !== undefined ? (
+      {threadId === null ? null : thread?.move !== undefined ? (
         <MoveBanner thread={thread} />
       ) : (
         <Composer
           agents={agents}
           fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-          above={
-            threadId === null ? null : (
-              <PendingApprovals
-                threadId={threadId}
-                agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-              />
-            )
-          }
-          target={
-            threadId === null
-              ? {
-                  kind: "draft",
-                  projectId,
-                  draft: fallbackDraft,
-                  onDraft: setDraft,
-                  // The draft panel's "Worktree" toggle lives in its params (phase 10 T12).
-                  worktree: params.kind === "draft" && params.worktree === true,
-                  onThreadStarted,
-                  onThreadCreated,
-                }
-              : {
-                  kind: "thread",
-                  threadId,
-                  agent: thread?.agent ?? fallbackDraft.agent,
-                  model: modelId,
-                  mode,
-                  running,
-                  accountId: thread?.accountId,
-                  movable: thread !== undefined && thread.parentThreadId === null,
-                }
-          }
+          above={<PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />}
+          target={{
+            kind: "thread",
+            threadId,
+            agent: thread?.agent ?? fallbackDraft.agent,
+            model: modelId,
+            mode,
+            running,
+            accountId: thread?.accountId,
+            movable: thread !== undefined && thread.parentThreadId === null,
+          }}
         />
       )}
     </div>

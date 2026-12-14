@@ -371,6 +371,29 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await page.keyboard.press("Meta+KeyW");
     },
   },
+  // New chat screen: a project's draft chat is Home v2 (the tile, the pill, the title, the
+  // composer, the chats to pick up), in every theme; the other themes at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `new-chat-home-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        await page.getByTestId("new-chat").first().click();
+        const draft = draftPanel(page).getByTestId("draft-thread");
+        await expect(draft.getByRole("heading", { name: "What should we build?" })).toBeVisible({ timeout: UI_MS });
+        await expect(draft.getByTestId("home-recent")).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        await page.keyboard.press("Meta+KeyW");
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
   {
     name: "review-pane",
     reach: async (ctx) => {

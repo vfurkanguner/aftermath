@@ -93,3 +93,48 @@ test("home-v2-composer-and-pick-up", async () => {
   await card.click();
   await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
 });
+
+test("new-chat-draft-is-home-v2", async () => {
+  test.setTimeout(90_000);
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+
+  // The draft the new project opened: Home v2's screen, not a bare heading.
+  const draftPanel = page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last();
+  const draft = draftPanel.getByTestId("draft-thread");
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("empty-thread-illustration").locator("svg")).toBeVisible();
+  await expect(draft.getByTestId("home-glow")).toBeAttached();
+  await expect(draft.getByRole("heading", { name: "What should we build?" })).toBeVisible();
+  await expect(draft.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
+  await expect(draft.getByText(/What should we build in/)).toHaveCount(0);
+  // One composer, inside the screen, its project chip preset to this panel's project.
+  await expect(draftPanel.getByTestId("composer")).toHaveCount(1);
+  const controls = draft.getByTestId("composer-controls");
+  await expect(controls.getByTestId("composer-project")).toContainText(basename(repo));
+  await expect(controls.getByTestId("agent-picker")).toBeVisible();
+  await expect(controls.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "false");
+  await expect(controls.getByTestId("permission-toggle")).toBeVisible();
+  await screenshot(page, "new-chat-draft-is-home-v2", "draft");
+
+  // The first message: the panel turns into the chat, its conversation and composer as today.
+  await draft.getByTestId("composer-input").fill(TEXT);
+  await draft.getByTestId("composer-input").press("Enter");
+  const panel = page.locator('[data-testid="chat-panel"][data-thread-id]');
+  await expect(panel).toHaveCount(1, { timeout: UI_MS });
+  await expect(panel.getByTestId("message-assistant").last()).toHaveText(`You said: ${TEXT}`, { timeout: TURN_MS });
+  await expect(panel.getByTestId("draft-thread")).toHaveCount(0);
+  await expect(panel.getByTestId("composer")).toHaveCount(1);
+  const threadId = (await panel.getAttribute("data-thread-id"))!;
+
+  // A new chat after it: the same screen, the chat just made under "Pick up where you left off".
+  await page.getByTestId("new-chat").first().click();
+  const next = page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last().getByTestId("draft-thread");
+  await expect(next.locator(`[data-testid="home-recent-card"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(next.getByTestId("home-see-all")).toBeVisible();
+  await screenshot(page, "new-chat-draft-is-home-v2", "pick-up");
+});
