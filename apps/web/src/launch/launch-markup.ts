@@ -34,3 +34,15 @@ export const themeBootScript = (storageKey: string, themes: readonly { id: strin
     `if(t&&Object.prototype.hasOwnProperty.call(s,t)){var d=document.documentElement;d.dataset.theme=t;d.dataset.scheme=s[t];}}catch(e){}})();`
   );
 };
+
+/** Set on `window` once the app's entry has run (main.tsx): later errors are the app's own to show. */
+export const BOOTED_FLAG = "__aftermathBooted";
+
+/**
+ * With the theme boot script: an error before the app's entry has run (an import that fails to
+ * load or evaluate, `#root` missing) takes the launch screen away, so the window shows its failure
+ * instead of a loading mark animating for ever. Only the app dismisses it otherwise.
+ */
+export const launchFailScript = (): string =>
+  `(function(){function f(){if(window[${JSON.stringify(BOOTED_FLAG)}])return;var e=document.getElementById(${JSON.stringify(LAUNCH_ID)});if(e)e.remove();}` +
+  `window.addEventListener("error",f,true);window.addEventListener("unhandledrejection",f);})();`;

@@ -362,12 +362,13 @@ public actor HostConnection {
     /// signing key to register a new static with, and plaintext would be a downgrade.
     func dialAccountHost(_ route: String) async throws -> RpcClient {
         guard let noise, let secure = noise.transport(for: host) else {
-            throw HostError.unreachable("This iPhone's key for \(host.hostName) is gone. Connect to it again from your account's Macs.")
+            throw HostError.unreachable("This iPhone's key for \(host.hostName) is gone. Unpair it here, then connect to it again from your account's Macs.")
         }
         do {
             return try await dial(route, over: secure)
         } catch is NoiseRefused {
-            throw HostError.unreachable("\(host.hostName) didn't accept this iPhone. Check it is signed in with your account, or connect again from your account's Macs.")
+            // An added Mac is not offered again in the account's list: re-admission starts with Unpair.
+            throw HostError.unreachable("\(host.hostName) didn't accept this iPhone. Check it is signed in with your account. If it was removed or reinstalled, unpair it here, then connect again from your account's Macs.")
         }
     }
 

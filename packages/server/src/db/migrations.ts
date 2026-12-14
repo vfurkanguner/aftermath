@@ -12,7 +12,7 @@ import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
-import { problemReportsMigration } from "./problem-reports.js";
+import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -735,11 +735,6 @@ const runRetryMigration = Effect.gen(function* () {
 });
 
 /**
- * 0031 (C1 unattended §7): `cards.progress`, the note a card's runs keep across runs
- * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
- * Idempotent.
- */
-/**
  * 0062 (risk policy, 2026-12-12): `cards.risk`, the level the project's risk policy gave the card's
  * change at its last review's start (JSON `ChangeRisk`; NULL: never read), and `cards.risk_raised`,
  * the owner's raise (`light`/`normal`/`strict`; NULL: none). Idempotent.
@@ -780,6 +775,11 @@ const cardSourceMigration = Effect.gen(function* () {
   yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS cards_source_key ON cards (project_id, source, source_key) WHERE source_key IS NOT NULL`;
 });
 
+/**
+ * 0031 (C1 unattended §7): `cards.progress`, the note a card's runs keep across runs
+ * (`board_set_progress`, at most `CARD_PROGRESS_MAX` characters; the tool checks it). NULL: none.
+ * Idempotent.
+ */
 const cardProgressMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
@@ -1372,4 +1372,5 @@ export const migrations = {
   "0069_main_test_results": mainTestResultsMigration,
   "0070_test_quarantine": testQuarantineMigration,
   "0071_card_source": cardSourceMigration,
+  "0072_problem_report_stale": problemReportStaleMigration,
 };

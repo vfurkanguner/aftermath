@@ -248,6 +248,9 @@ export const startMergeQueue = (
             column: "todo",
             title: fix.title,
             description: fix.body,
+            // Card fields: a reverted merge's fix is a bug (Metrics traces it to the reverted card).
+            priority: "high",
+            cardType: "bug",
           });
           yield* CardActivity.add(card.id, `Fix card opened: ${fix.title}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
           yield* board.changed(card.projectId);

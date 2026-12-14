@@ -409,7 +409,7 @@ import {
   riskLine,
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
-import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, runTypeSection } from "./card-fields.js";
+import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, reviewChoreSection, runTypeSection } from "./card-fields.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -1446,9 +1446,24 @@ export const landingStillHolds = (
  * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
  * queue (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`:
  * `owner` for the owner's own move (skips the approval check later), else `pipeline`.
+ * Risk policy: a strict change the policy holds for the owner is never queued by anyone else (an
+ * agent's move, an Undo back into Merge): it waits in Merge for the owner's Merge, as
+ * `placeHeadedDone`'s hold does.
  */
 export const enqueueOnMerge = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
-  Cards.enqueueMerge(card.id, by).pipe(Effect.asVoid);
+  Effect.gen(function* () {
+    if (by !== "owner") {
+      const row = yield* Cards.get(card.id);
+      if (Option.isSome(row) && strictHeldForOwner(row.value)) return;
+    }
+    yield* Cards.enqueueMerge(card.id, by);
+  });
+
+/** A strict change the risk policy holds for the owner's Approve & merge. */
+export const strictHeldForOwner = (row: Pick<CardRow, "risk" | "riskRaised">): boolean => {
+  const risk = cardRiskOfRow(row);
+  return risk !== null && risk.level === "strict" && risk.ownerApproval;
+};
 
 /**
  * The pipeline's own route into Done (a passed suite): the card goes to Merge and joins the queue
@@ -2757,8 +2772,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   run.review.anchor,
                   isFollowUpCard(card.value),
                   run.review.risk,
-                  // Card fields: a bug's review checks its recorded regression test.
-                  card.value.cardType === "bug" ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced) : null,
+                  // Card fields: a bug's review checks its recorded regression test; a chore's, that
+                  // its light path (no e2e) is earned (its agent may have set the type itself).
+                  card.value.cardType === "bug"
+                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced)
+                    : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
@@ -3778,8 +3796,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 } else if (outcome.kind === "passed") {
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
                   // Risk policy: a strict change the policy holds waits in Merge for the owner.
-                  const risk = cardRiskOfRow(card);
-                  const hold = risk !== null && risk.level === "strict" && risk.ownerApproval;
+                  const hold = strictHeldForOwner(card);
                   const into = yield* placeHeadedDone(card, "pipeline", mergeHooks !== null, hold);
                   if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_LINE);
                   decided.done = true;
@@ -6756,7 +6773,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (refusal !== null) return { refused: refusal };
         // Taken with no yield since the check above: a second call of the same card is refused.
         if (prechecks.has(run.cardId)) return { refused: PRECHECK_BUSY };
-        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> } = { runId: run.id };
+        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome>; id?: string; finished?: boolean } = { runId: run.id };
         prechecks.set(run.cardId, entry);
         return yield* Effect.gen(function* () {
           const w = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
@@ -6800,6 +6817,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }),
           );
           entry.fiber = fiber;
+          entry.id = id;
           // The card's run ended while the suite was being set up: it never runs.
           if (!alive()) yield* Fiber.interrupt(fiber);
           // Harness 2026-12-14: never past the turn's deadline (its wait for a slot included):
@@ -6811,6 +6829,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
           const exit = Option.getOrNull(waited);
           const outcome = exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          entry.finished = true;
           yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
           const runsLeft = cap - (yield* CardPrechecks.countForRun(run.id).pipe(withDb));
           const result =
@@ -6823,9 +6842,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* changed(run.projectId);
           return { result };
         }).pipe(
-          // The card may ask again once this run (and its suite's tree) is over.
+          // The card may ask again once this run (and its suite's tree) is over. This call cut off
+          // (the tool call aborted, the card run still live): its suite is stopped and its row closed
+          // first, so a second call never runs beside it in the same report folder.
           Effect.ensuring(
-            Effect.sync(() => {
+            Effect.gen(function* () {
+              if (entry.fiber !== undefined && entry.finished !== true) {
+                entry.finished = true;
+                yield* Fiber.interrupt(entry.fiber);
+                if (entry.id !== undefined) yield* CardPrechecks.finish(entry.id, { at: now(), ...precheckRowOf(null) }).pipe(withDb, Effect.ignore);
+              }
               if (prechecks.get(run.cardId) === entry) prechecks.delete(run.cardId);
             }),
           ),

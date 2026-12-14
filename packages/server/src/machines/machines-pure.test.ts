@@ -115,6 +115,14 @@ describe("staged diagnosis", () => {
     expect(stages.slice(1).map((s) => s.status)).toEqual(["skipped", "skipped", "skipped"]);
   });
 
+  it("a listed machine this Mac never connected to says so, not that its access was removed", () => {
+    const host = diagnose({ ...good, host: "not-connected" })[2]!;
+    expect(host).toMatchObject({ stage: "host", status: "failed" });
+    expect(host.text).toContain("has not connected to it yet");
+    expect(host.fix).toContain("Connect");
+    expect(host.text).not.toContain("any more");
+  });
+
   it("Local Network does not matter for a direct route", () => {
     expect(diagnose({ ...good, device: { online: true, localNetwork: "denied" } })[0]!.status).toBe("ok");
   });

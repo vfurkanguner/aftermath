@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
 import { PHOSPHOR_DEFS, stripPhosphorWeights } from "./src/components/ui/icon-weights";
-import { launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
+import { launchFailScript, launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
 import { THEME_STORAGE_KEY, THEMES } from "./src/settings/theme-list";
 
 const DEFAULT_DEV_PORT = 5173;
@@ -11,7 +11,7 @@ const DEFAULT_DEV_PORT = 5173;
 const DEV_PORT = Number(process.env.AFTERMATH_DEV_PORT) || DEFAULT_DEV_PORT;
 
 /** The launch screen's head script: the saved theme on `<html>` before the first paint. */
-const THEME_BOOT = themeBootScript(THEME_STORAGE_KEY, THEMES);
+const THEME_BOOT = themeBootScript(THEME_STORAGE_KEY, THEMES) + launchFailScript();
 /** Its file, beside index.html: a same-origin classic script, so the CSP stays `script-src 'self'`. */
 const THEME_BOOT_FILE = "theme-boot.js";
 

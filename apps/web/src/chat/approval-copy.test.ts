@@ -9,7 +9,7 @@ test("folderLine names the folder and that writes stop asking too", () =>
 // "Always allow all worktrees of this repo": the `.claude/worktrees` folder, later worktrees too.
 test("worktreesLine names the worktrees folder and that new worktrees stop asking", () =>
   expect(worktreesLine("/r/.claude/worktrees")).toBe(
-    "All worktrees remembers /r/.claude/worktrees, new ones included.",
+    "All worktrees: remembers /r/.claude/worktrees, new worktrees included.",
   ));
 
 test.each([

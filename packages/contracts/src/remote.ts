@@ -231,10 +231,10 @@ export const PAIRING_COPY = {
   openLocalNetwork: "Open Local Network settings",
   localNetworkTitle: "Local Network",
   localNetwork: {
-    unknown: "Not checked yet: no other Mac was found on this network.",
+    unknown: "Couldn't tell yet: no other Mac on this network answered.",
     allowed: "Aftermath can reach other Macs on this network.",
     denied:
-      "macOS is blocking Aftermath from reaching Macs on this network. Turn Aftermath on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath. If it is already on, turn it off and on again: after an update macOS may treat Aftermath as a new app.",
+      "macOS or this network is blocking Aftermath from reaching Macs here. Check that Aftermath is on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath; if it is already on, turn it off and on again (after an update macOS may treat Aftermath as a new app). If that is not it, this network may keep devices apart (guest Wi-Fi often does), or the other Mac's firewall drops the connection.",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",
@@ -319,7 +319,7 @@ export const ADD_DEVICE_COPY = {
     title: "What to check",
     localNetwork: {
       label: "Local Network permission",
-      denied: "macOS blocks Aftermath from reaching Macs on this network.",
+      denied: "macOS or this network blocks Aftermath from reaching Macs here.",
       allowed: "Aftermath may reach Macs on this network.",
       unknown: "Make sure Aftermath is allowed under Local Network on both Macs.",
     },

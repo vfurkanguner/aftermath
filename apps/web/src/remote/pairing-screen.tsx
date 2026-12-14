@@ -163,7 +163,16 @@ export function PairingScreen({
     // One pairing per mount: a reconnect of this window's own server link does not start another.
     let ran = false;
     return onConnected((client) => {
-      if (ran) return Effect.sync(() => setView({ phase: "failed", reason: "unexpected", detail: "this window lost its connection to Aftermath" }));
+      // Only a pairing still under way was cut off: a finished one (paired, refused, failed) keeps its view.
+      if (ran) {
+        return Effect.sync(() =>
+          setView((prev) =>
+            prev.phase === "paired" || prev.phase === "refused" || prev.phase === "failed" || prev.phase === "error"
+              ? prev
+              : { phase: "failed", reason: "unexpected", detail: "this window lost its connection to Aftermath" },
+          ),
+        );
+      }
       ran = true;
       return Stream.runForEach(client.StartPairing({ address, port }), (next) =>
         Effect.sync(() => {

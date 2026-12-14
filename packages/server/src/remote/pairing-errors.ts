@@ -41,8 +41,7 @@ export const connectErrorOf = (error: unknown): { readonly error: ConnectError; 
 export type OpenFailure =
   | { readonly kind: "error"; readonly error: unknown }
   /** The host answered HTTP instead of upgrading. */
-  | { readonly kind: "http"; readonly status: number }
-  | { readonly kind: "timeout" };
+  | { readonly kind: "http"; readonly status: number };
 
 /**
  * The phase for a socket that did not open. A `401` is the host's own gate: its pairing window is
@@ -53,7 +52,6 @@ export const phaseOfOpenFailure = (failure: OpenFailure): PairingPhase => {
   if (failure.kind === "http") {
     return failure.status === HTTP_UNAUTHORIZED ? { phase: "refused", reason: "closed" } : { phase: "failed", reason: "incompatible", detail: `HTTP ${failure.status}` };
   }
-  if (failure.kind === "timeout") return { phase: "failed", reason: "unreachable", error: "timeout" };
   const { error, detail } = connectErrorOf(failure.error);
   return detail === undefined ? { phase: "failed", reason: "unreachable", error } : { phase: "failed", reason: "unreachable", error, detail };
 };

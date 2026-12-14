@@ -5,7 +5,7 @@ import { COMPUTER_SERVER_NAME, type TurnToolServer } from "@aftermath/contracts"
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vite-plus/test";
 import { auditComputer, computerState, grantComputerApps, grantedTier, revokeComputerApp, revokeComputerChat, resetComputerUse, setComputerAuditFile, setComputerEnabled } from "./grants.js";
-import { type ComputerHelper, HANDSHAKE_PREFIX, handshakeReply, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer } from "./helper.js";
+import { type ComputerHelper, HANDSHAKE_PREFIX, handshakeReply, type HelperAnswer, makeComputerHelper, resumeComputer, stopComputer, stopComputerApp } from "./helper.js";
 import { COMPUTER_TOOL_COPY, type ComputerToolsTurn, computerToolsProvider } from "./mcp-tools.js";
 
 const TURN: ComputerToolsTurn = { threadId: "t1", caller: "local", cardTurn: false, unattended: false, sandboxed: false };
@@ -209,6 +209,41 @@ describe("screenshots and the audit", () => {
     // Settings reads the newest first.
     expect(computerState().audit[0]?.action).toBe("click");
     auditComputer({ threadId: "t", bundleId: "x.y", action: "click", ok: true });
+  });
+});
+
+describe("the audit file at start", () => {
+  test("only its end is read back, and a file grown too large is set aside", () => {
+    const file = join(dir, "big-audit.log");
+    const line = (i: number) => JSON.stringify({ at: new Date(i * 1000).toISOString(), threadId: "t", bundleId: "com.linear", action: "click", ok: true, detail: "x".repeat(200) });
+    // About 6 MB: past the rotation size.
+    writeFileSync(file, Array.from({ length: 24_000 }, (_, i) => line(i)).join("\n") + "\n");
+    setComputerAuditFile(file);
+    expect(computerState().audit[0]?.at).toBe(new Date(23_999 * 1000).toISOString());
+    expect(existsSync(`${file}.1`)).toBe(true);
+    expect(existsSync(file)).toBe(false);
+    auditComputer({ threadId: "t", bundleId: "com.linear", action: "click", ok: true });
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(1);
+    setComputerAuditFile(undefined);
+  });
+});
+
+describe("Revoke", () => {
+  test("ends that app's running action at once; the chat's other apps keep running", async () => {
+    const slow = join(dir, "slow-revoke-helper.sh");
+    writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n");
+    chmodSync(slow, 0o755);
+    const helper = makeComputerHelper(() => slow, 25_000);
+    const started = Date.now();
+    const onLinear = helper.run(TURN.threadId, { op: "click", bundleId: "com.linear" });
+    const onOther = helper.run(TURN.threadId, { op: "click", bundleId: "com.example.other" });
+    setTimeout(() => stopComputerApp(TURN.threadId, "COM.LINEAR"), 100);
+    expect(await onLinear).toEqual({ ok: false, error: "revoked" });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // Not halted: the other app's action is still running until Stop.
+    stopComputer(TURN.threadId);
+    expect(await onOther).toEqual({ ok: false, error: "stopped" });
+    resumeComputer(TURN.threadId);
   });
 });
 
