@@ -21,6 +21,11 @@
 // the app), ui-9-illustrations (creates cards, resizes the window), and every spec that adds a
 // project, chat, card or account, changes settings or restarts the app.
 //
+// Measured 2026-12-14 (board affected-tests runs of these 8 tests, same 8 passed both times):
+// before (an app per test) wall 44.4 s, summed test time 38.1 s (test-results/phase-10-records.jsonl);
+// after (one app per worker) wall 17.8 s, summed test time 14.5 s plus one 0.9 s worker launch
+// (test-results/shared-app-launches.jsonl).
+//
 // Isolation: the reset runs before and after every test, so a test never sees what the one before
 // it opened. A failed test makes Playwright replace its worker, so the next test gets a new app.
 // The worker's app is closed (killed after CLEANUP_MS) and its scratch home removed when the worker
