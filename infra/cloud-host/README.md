@@ -14,7 +14,47 @@ docker build -f infra/cloud-host/Dockerfile -t aftermath-host .
 Run that from the repository root. The image is Debian trixie with Node 24. It ships git 2.47,
 because worktrees need git 2.46 or later.
 
-## Run
+## Own server: the `aftermath` CLI
+
+On your own server (a VPS, a Mac mini, a Linux box) one small command installs, pairs, checks,
+updates and repairs Aftermath; no Docker commands by hand. Managed cloud hosts (Cloud 3) don't
+need it: Aftermath runs those itself.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vfurkanguner/aftermath/main/infra/cloud-host/install.sh | sh
+aftermath service install --direct-port 8443 --public box.example.com --auth-url https://auth.example.com
+aftermath pair
+```
+
+`install.sh` needs Node 22 or later, curl and tar. It reads the channel's manifest
+(`<release url>/server-<channel>/latest.json`), checks the tarball's SHA-256, unpacks it into
+`~/.local/share/aftermath-cli/versions/<version>`, points `current` at it and puts an `aftermath`
+wrapper in `~/.local/bin`. It runs nothing as root and starts nothing. `AFTERMATH_CHANNEL`,
+`AFTERMATH_RELEASE_URL`, `AFTERMATH_INSTALL_ROOT` and `AFTERMATH_BIN_DIR` change its defaults. A
+release is made by `sh infra/cloud-host/package-release.sh <version> [channel]` (Linux x64 and
+arm64, from the Docker build stage).
+
+| Command | What it does |
+| --- | --- |
+| `aftermath serve` | The headless server (`dist/headless.js`) in the foreground, with the env the Docker entry gets. The first run makes the data dir, the secrets folder (0700) and a random access token (0600). It refuses what the entry refuses (below) before starting. |
+| `aftermath service install` | A background service that runs `aftermath serve`: a systemd user unit on Linux (`--system --user NAME` for a system unit, with sudo), a launchd agent on macOS, or with `--docker` a container of this image (`--image`, default `aftermath-host`; volume `aftermath-home`; the token is made inside the volume). The settings are saved to `~/.config/aftermath/server.json` (no secret in it). |
+| `aftermath service status\|restart\|uninstall` | Running or stopped, version, health (`/healthz`), port, paired. Uninstall keeps the data (and the Docker volume). |
+| `aftermath pair [--new]` | The running server's current pair link, one-time claim code and a terminal QR code, read from the server (never its logs). `--new` makes a new code; the old one stops working. Needs the direct endpoint. |
+| `aftermath status [--json]` | How clients reach it (loopback, direct endpoint host:port, TLS on/off, proxy), the paired account, whether the Claude Code CLI is signed in (its `auth status` exit code only; its credential files are never read) and free disk. |
+| `aftermath update [--channel NAME] [--yes]` | A new CLI and server from the channel, checked by SHA-256, then the service restarts (the old version stays in `versions/`). Docker: pulls the image (a registry image gets the channel as its tag) and recreates the container. The Mac app's self-update is never involved. |
+| `aftermath doctor [--fix]` | git ≥ 2.46, bubblewrap (Linux), the Claude Code CLI, the secrets folder's permissions, the database size and free disk. `--fix` tightens loose secrets permissions and VACUUMs the database while the server is stopped. |
+
+Settings flags (`serve` and `service install`): `--data-dir`, `--port`, `--auth-url`,
+`--direct-port`, `--public host[:port]`, `--tls-cert`/`--tls-key`, `--trust-proxy`; they map to the
+variables below. For a Docker service, TLS paths are paths inside the container (put them on the
+volume).
+
+Security: no secret is ever on a command line (`--token` is refused), in the settings file or in the
+CLI's output; the token stays in `<data dir>/secrets/token` (0600, folder 0700). The CLI talks only
+to `127.0.0.1` with the token as an `Authorization: Bearer` header, on the token-guarded routes
+`GET /cli/status`, `GET /cli/pair` and `POST /cli/pair` (`packages/server/src/cli/`).
+
+## Run with Docker by hand
 
 ```sh
 docker volume create aftermath-home
@@ -250,6 +290,9 @@ The script:
    skip on macOS.
 3. Boots the server on a fresh volume.
 4. Waits for `/healthz`, then checks that bubblewrap, `claude` and `git` work.
+5. The `aftermath` CLI on a fresh volume: packs the image's server as a release, installs it with
+   `install.sh` (`file://`), then `serve` (direct endpoint on), `status`, `pair` (an offer and a pair
+   link), `doctor`, the token files' modes, and that the token is in no process argument or log.
 
 ### A card's Test stage on the host
 
