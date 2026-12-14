@@ -109,17 +109,20 @@ export const doctorCommand = (dir: string) =>
  * Also none when no `e2e` CLI is installed in `dir` or a folder above it up to `root` (the
  * worktree): card worktrees get no install, and a package manager's exec of a missing bin exits at
  * start just the same. The server runs the installed bin itself, so it never depends on which
- * package manager's exec would have found it.
+ * package manager's exec would have found it. A Yarn Plug'n'Play install has no `node_modules`: its
+ * `.pnp.cjs` (written by the install, so present only once installed) makes it `yarn e2e mcp`. An
+ * `e2e` installed only globally (on PATH) is not used: its version need not match the project's.
  */
 export const e2eMcpServer = (dir: string, configFile: string | null, root: string = dir) =>
   Effect.gen(function* () {
     if (configFile === null) return null;
     const bin = yield* installedE2e(dir, root);
-    if (bin === null) return null;
+    const pnp = bin === null ? yield* yarnPnpRoot(dir, root) : null;
+    if (bin === null && pnp === null) return null;
     return {
       type: "stdio",
-      command: bin,
-      args: [E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
+      command: bin ?? "yarn",
+      args: [...(bin === null ? ["e2e"] : []), E2E_MCP_SUBCOMMAND, "--config", join(dir, configFile)],
       env: { ...E2E_TELEMETRY_ENV },
     } satisfies TurnMcpServer as TurnMcpServer;
   });
@@ -130,6 +133,16 @@ export const installedE2e = (dir: string, root: string) =>
     const top = resolve(root);
     for (let at = resolve(dir); ; at = dirname(at)) {
       if (yield* isFile(join(at, LOCAL_E2E_BIN))) return join(at, LOCAL_E2E_BIN);
+      if (at === top || !at.startsWith(top + sep) || dirname(at) === at) return null;
+    }
+  });
+
+/** The folder of a Yarn Plug'n'Play install (`.pnp.cjs`) at `dir` or above it, up to `root`; null when none. */
+export const yarnPnpRoot = (dir: string, root: string) =>
+  Effect.gen(function* () {
+    const top = resolve(root);
+    for (let at = resolve(dir); ; at = dirname(at)) {
+      if (yield* isFile(join(at, ".pnp.cjs"))) return at;
       if (at === top || !at.startsWith(top + sep) || dirname(at) === at) return null;
     }
   });

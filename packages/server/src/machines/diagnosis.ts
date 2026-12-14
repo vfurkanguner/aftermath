@@ -26,8 +26,11 @@ export interface Probes {
     readonly localNetwork?: LocalNetworkState | undefined;
   };
   readonly network: NetworkProbe;
-  /** The Noise handshake against the saved key: `refused` (dropped: key unknown there), `identity-changed`. */
-  readonly host: "ok" | "refused" | "identity-changed" | "no-answer";
+  /**
+   * The Noise handshake against the saved key: `refused` (dropped: key unknown there),
+   * `identity-changed`; `not-connected`: this Mac has never been admitted there (no saved key).
+   */
+  readonly host: "ok" | "refused" | "identity-changed" | "not-connected" | "no-answer";
   /** `GetAppInfo` over the signed channel, or the host's own close code. */
   readonly aftermath: "ok" | "version-mismatch" | "removed" | "host-signed-out" | "clock-skew" | "no-answer";
 }
@@ -94,6 +97,8 @@ const hostStage = (p: Probes): StageResult => {
       return ok("host", "The machine proved its saved identity.");
     case "identity-changed":
       return failed("host", "The machine answered with another key than the one saved here.", "Compare the fingerprints. If it was reinstalled or reset, forget it and connect again.");
+    case "not-connected":
+      return failed("host", "The machine answers, but this Mac has not connected to it yet.", "Use Connect to let this Mac in.");
     case "refused":
       return failed("host", "The machine does not know this Mac's key any more.", "Its access for this Mac was removed or the machine was reset. Connect again.");
     default:

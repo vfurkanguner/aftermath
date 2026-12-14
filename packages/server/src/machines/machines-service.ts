@@ -502,7 +502,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
             ),
           );
         }
-      } else if (opened !== undefined && row === undefined) host = "refused";
+      } else if (opened !== undefined && row === undefined) host = "not-connected"; // listed, never admitted here
       opened?.socket.destroy();
       // Aftermath: the link's own answer (version, removal, clocks).
       let aftermath: Probes["aftermath"] = "no-answer";
