@@ -49,7 +49,34 @@ export const parseJoined = (raw: Option.Option<string>): SharedBoard | null => {
   };
 };
 
-export const parseKeptLocal = (raw: Option.Option<string>): readonly string[] => {
+/** The Worker account (`sub`) that joined the stored board; undefined for a row from before it was kept. */
+export const parseJoinedAccount = (raw: Option.Option<string>): string | undefined => {
+  const value = parse(raw) as Record<string, unknown> | undefined;
+  return value !== null && typeof value === "object" && typeof value.account === "string" ? value.account : undefined;
+};
+
+/** The stored join row: the board and the account that joined it. */
+export const joinedRow = (board: SharedBoard, account: string | undefined): string => JSON.stringify(account === undefined ? board : { ...board, account });
+
+/**
+ * The join that holds now. A board joined by another account (or while signed out now) does not
+ * apply: the project reads as local for this account, and the row stays for when that account is
+ * back. A board the lookup answered without (the account left or was removed from the team, or
+ * the board was deleted) is `stale`: the row is dropped and the project is local again.
+ */
+export const currentJoin = (
+  joined: SharedBoard | null,
+  joinedBy: string | undefined,
+  account: string | undefined,
+  boards: readonly SharedBoard[] | undefined,
+): { readonly joined: SharedBoard | null; readonly stale: boolean } => {
+  if (joined === null) return { joined: null, stale: false };
+  if (joinedBy !== undefined && joinedBy !== account) return { joined: null, stale: false };
+  if (boards !== undefined && !boards.some((b) => b.boardId === joined.boardId)) return { joined: null, stale: true };
+  return { joined, stale: false };
+};
+
+export const parseKeptLocal =(raw: Option.Option<string>): readonly string[] => {
   const value = parse(raw);
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 };
