@@ -2,7 +2,7 @@
 // spacing tokens, measured with computed styles on the real app, in every theme of DS_THEMES.
 //  - ui-v2-spacing-usage-every-theme: Usage's range control is the design's `.seg.sm` (a 28 px
 //    track, 24 px segments, 12 px words); the chosen segment stands apart from the track (its fill
-//    differs) and its words read at 4.5:1; the page title is 20 px.
+//    or its raised shadow differs) and its words read at 4.5:1; the page title is 20 px.
 //  - ui-v2-spacing-settings-every-theme: Settings' grouped rows are a card face (12 px corners), the
 //    close button is 32 px, and the section text reads at 4.5:1 on the group.
 //
@@ -55,7 +55,7 @@ const measure = (page: Page, selectors: Record<string, string>) =>
       }
       return rgb(getComputedStyle(document.body).backgroundColor);
     };
-    const out: Record<string, { height: number; width: number; radius: string; font: string; color: number[]; bg: number[] } | null> = {};
+    const out: Record<string, { height: number; width: number; radius: string; font: string; shadow: string; color: number[]; bg: number[] } | null> = {};
     for (const [key, s] of Object.entries(sel)) {
       const el = document.querySelector(s);
       if (el === null) {
@@ -64,7 +64,7 @@ const measure = (page: Page, selectors: Record<string, string>) =>
       }
       const cs = getComputedStyle(el);
       const box = el.getBoundingClientRect();
-      out[key] = { height: Math.round(box.height), width: Math.round(box.width), radius: cs.borderTopLeftRadius, font: cs.fontSize, color: rgb(cs.color), bg: bgOf(el) };
+      out[key] = { height: Math.round(box.height), width: Math.round(box.width), radius: cs.borderTopLeftRadius, font: cs.fontSize, shadow: cs.boxShadow, color: rgb(cs.color), bg: bgOf(el) };
     }
     return out;
   }, selectors);
@@ -87,7 +87,9 @@ test("ui-v2-spacing-usage-every-theme", async ({ shared }) => {
     expect(track!.height, `${theme.id}: the track is 28 px`).toBe(28);
     expect(chosen!.height, `${theme.id}: a segment is 24 px`).toBe(24);
     expect(chosen!.font, `${theme.id}: 12 px words`).toBe("12px");
-    expect(chosen!.bg, `${theme.id}: the chosen segment stands apart from the track`).not.toEqual(other!.bg);
+    // Apart from the track by its fill, or by its raised control shadow (graphite's fill is the track's).
+    const apart = chosen!.bg.join() !== other!.bg.join() || (chosen!.shadow !== "none" && chosen!.shadow !== other!.shadow);
+    expect(apart, `${theme.id}: the chosen segment stands apart from the track (fill ${chosen!.bg.join()} vs ${other!.bg.join()}, shadow ${chosen!.shadow})`).toBe(true);
     expect(contrast(chosen!.color, chosen!.bg), `${theme.id}: the chosen segment's words read`).toBeGreaterThanOrEqual(4.5);
     seen[theme.id] = { track: track!.height, segment: chosen!.height, words: Math.round(contrast(chosen!.color, chosen!.bg) * 10) / 10 };
   }
