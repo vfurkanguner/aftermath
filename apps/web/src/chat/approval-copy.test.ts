@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { folderLine, reasonLine, worktreesLine } from "./approval-copy";
+import { bashCommand, folderLine, reasonLine, worktreesLine } from "./approval-copy";
 
 // The folder "Always allow this folder" remembers, in the card's visible text; a read ask grants
 // writes there too, so the line says so.
@@ -23,3 +23,11 @@ test.each([
   ],
   [{ reason: "ask-mode", toolName: "Write", path: null }, null],
 ] as const)("reasonLine(%o)", (part, line) => expect(reasonLine(part)).toBe(line));
+
+// The Bash code line shows the bare command after its `$`, not the "Run `…`" summary.
+test("bashCommand is a Bash call's command, null otherwise", () => {
+  expect(bashCommand({ toolName: "Bash", input: { command: "git status" } })).toBe("git status");
+  expect(bashCommand({ toolName: "Bash", input: { command: "" } })).toBeNull();
+  expect(bashCommand({ toolName: "Bash", input: null })).toBeNull();
+  expect(bashCommand({ toolName: "Write", input: { command: "git status" } })).toBeNull();
+});
