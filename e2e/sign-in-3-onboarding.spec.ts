@@ -447,6 +447,10 @@ test("onboarding-sign-in-fake-worker", async () => {
   await expect(signedInRow).toContainText("Signed in");
   await expect(signedInRow).toContainText(owner.email);
   expect(issuer.requests().some((p) => p === "/auth" || p === "/authorize"), "the browser went to the Worker").toBe(true);
+  // Continue with Google told the Worker which way in (its provider hint), and no address.
+  const authorize = issuer.authorizeQueries().at(-1);
+  expect(authorize?.get("provider"), "the Worker got the Google hint").toBe("google");
+  expect(authorize?.has("login_hint"), "no email hint on a Google sign-in").toBe(false);
   await shot(page, "sign-in-step-signed-in");
 
   // Workspace, signed in: the email's domain is checked; no host knows organizations yet, so no
