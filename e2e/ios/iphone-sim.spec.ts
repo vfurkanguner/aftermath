@@ -300,10 +300,10 @@ test("ios-sim-pair", async () => {
   // UI 14: "Pair a phone" opens the Add a device dialog on the phone path; the QR follows "Open the app".
   const dialog = a.page.getByTestId("add-device-dialog");
   await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
-  const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
-  const phoneUrl = opened.pairing!.phoneUrl!;
   await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  const phoneUrl = opened.pairing!.phoneUrl!;
   await expect(dialog.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-phone-qr");
 

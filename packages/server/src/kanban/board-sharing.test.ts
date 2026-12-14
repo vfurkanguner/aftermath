@@ -1,7 +1,7 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { sharedBoardOf } from "../auth/account-client.js";
-import { boardSharingOf, KEPT_LOCAL_MAX, parseJoined, parseKeptLocal, withKeptLocal } from "./board-sharing.js";
+import { boardSharingOf, currentJoin, joinedRow, KEPT_LOCAL_MAX, parseJoined, parseJoinedAccount, parseKeptLocal, withKeptLocal } from "./board-sharing.js";
 
 const REMOTE = "github.com/acme/app";
 const acme = { boardId: "b-1", orgId: "t-1", orgName: "Acme", boardName: "app", remote: REMOTE, people: 4, members: ["ada@acme.test", "bob@acme.test"] };
@@ -11,6 +11,23 @@ describe("board sharing", () => {
   it("a joined board is shared, with no offer and no lookup needed", () => {
     expect(boardSharingOf(acme, [], undefined)).toEqual({ mode: "shared", board: acme, offer: null });
     expect(boardSharingOf(acme, [], [lab])).toEqual({ mode: "shared", board: acme, offer: null });
+  });
+
+  it("a join holds only for the account that made it, and only while the organization still lists the board", () => {
+    const row = Option.some(joinedRow(acme, "sub-ada"));
+    expect(parseJoined(row)).toEqual(acme);
+    expect(parseJoinedAccount(row)).toBe("sub-ada");
+    expect(parseJoinedAccount(Option.some(JSON.stringify(acme)))).toBeUndefined();
+    // Same account: listed, or the lookup could not run (offline): still joined.
+    expect(currentJoin(acme, "sub-ada", "sub-ada", [acme, lab])).toEqual({ joined: acme, stale: false });
+    expect(currentJoin(acme, "sub-ada", "sub-ada", undefined)).toEqual({ joined: acme, stale: false });
+    // Signed out, or another account: local for now, the row kept.
+    expect(currentJoin(acme, "sub-ada", undefined, undefined)).toEqual({ joined: null, stale: false });
+    expect(currentJoin(acme, "sub-ada", "sub-bob", [lab])).toEqual({ joined: null, stale: false });
+    // Left or removed from the team, or the board deleted: the lookup no longer lists it.
+    expect(currentJoin(acme, "sub-ada", "sub-ada", [lab])).toEqual({ joined: null, stale: true });
+    expect(currentJoin(acme, undefined, "sub-bob", [])).toEqual({ joined: null, stale: true });
+    expect(currentJoin(null, undefined, "sub-ada", [acme])).toEqual({ joined: null, stale: false });
   });
 
   it("a local board offers the first organization board for its remote that was not kept local", () => {

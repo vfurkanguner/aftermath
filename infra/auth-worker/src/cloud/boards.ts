@@ -81,15 +81,25 @@ export const createBoard = async (ctx: Ctx): Promise<Response> => {
   if (!hasPermission(permissions, "board.manage")) return forbidden("sharing a board needs the permission to manage the team's boards");
   const team = await db.prepare("SELECT name FROM teams WHERE id = ?").bind(teamId).first<{ name: string }>();
   if (team === null) return json(404, { error: "not_found" });
-  const existing = await db.prepare("SELECT id, name FROM shared_boards WHERE team_id = ? AND remote_key = ?").bind(teamId, body.remote).first<{ id: string; name: string }>();
-  if (existing !== null) return json(200, { board: { boardId: existing.id, teamId, teamName: team.name, name: existing.name } });
+  const existingBoard = async (): Promise<Response | null> => {
+    const existing = await db.prepare("SELECT id, name FROM shared_boards WHERE team_id = ? AND remote_key = ?").bind(teamId, body.remote).first<{ id: string; name: string }>();
+    return existing === null ? null : json(200, { board: { boardId: existing.id, teamId, teamName: team.name, name: existing.name } });
+  };
+  const before = await existingBoard();
+  if (before !== null) return before;
   const count = await db.prepare("SELECT COUNT(*) AS n FROM shared_boards WHERE team_id = ?").bind(teamId).first<{ n: number }>();
   if ((count?.n ?? 0) >= BOARDS_PER_TEAM) return json(409, { error: "too_many_boards" });
   const id = `b-${randomToken(12)}`;
   const name = (body.name as string).trim();
-  await db
-    .prepare("INSERT INTO shared_boards (id, team_id, remote_key, name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+  // Two shares of the same remote at once: the second one's insert does nothing and it answers
+  // the board the first one made (UNIQUE (team_id, remote_key)).
+  const inserted = await db
+    .prepare("INSERT INTO shared_boards (id, team_id, remote_key, name, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (team_id, remote_key) DO NOTHING")
     .bind(id, teamId, body.remote, name, who.sub, ctx.nowS)
     .run();
+  if ((inserted.meta?.changes ?? 1) === 0) {
+    const raced = await existingBoard();
+    if (raced !== null) return raced;
+  }
   return json(201, { board: { boardId: id, teamId, teamName: team.name, name } });
 };
