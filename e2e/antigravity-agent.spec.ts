@@ -18,6 +18,8 @@
 // - an Antigravity tool call skips the approval gate: an ask-mode chat runs its command unasked,
 //   or a denied edit still happens.
 import { expect, test } from "@playwright/test";
+import { AGENT_BRAND_LOGO, expectAgentLogos, expectGoogleAiMark, scrollSettingsToTop } from "./helpers/agent-logos";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
@@ -170,6 +172,41 @@ test("antigravity-tool-calls-go-through-the-approval-gate", async () => {
   ]);
   await screenshot(e.page, t, "approved");
   evidence(t, { threadId: thread.id, asks: 2, denied: 1, approved: 1 });
+});
+
+test("antigravity-real-logos-in-accounts-and-the-agent-picker", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const t = "antigravity-real-logos-in-accounts-and-the-agent-picker";
+  const e = await setup();
+  await setWindowSize(e, WINDOW_WIDE);
+
+  // Settings › Accounts (design sync 2026-12-14): Antigravity's account row and its Agents-list
+  // row show the Google AI mark in its gradient, Codex OpenAI's logo, Claude its own, in every theme.
+  const settings = await openSettings(e.page, "accounts");
+  await expect(settings.getByTestId(`account-row-${ACCOUNT}`)).toBeVisible({ timeout: UI_MS });
+  await expect(settings.getByTestId(`account-kind-${ACCOUNT}`)).toHaveText("Antigravity");
+  for (const theme of DS_THEMES) {
+    await applyTheme(e.page, theme);
+    await expectAgentLogos(settings, theme.id);
+  }
+  await applyTheme(e.page, DS_THEMES[0]);
+  await scrollSettingsToTop(settings);
+  await screenshot(e.page, t, "accounts");
+  await e.page.getByTestId("settings-close").click();
+  await expect(e.page.getByTestId("settings-panel")).toHaveCount(0);
+
+  // The composer's agent picker: each agent with its real logo, Antigravity the Google AI mark.
+  await e.page.getByTestId("new-chat").first().click();
+  const draft = e.page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
+  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await draft.getByTestId("composer-controls").getByTestId("agent-picker").click();
+  for (const [agent, logo] of Object.entries(AGENT_BRAND_LOGO)) {
+    const option = e.page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`);
+    await expect(option.locator(`svg[data-brand-logo="${logo}"]`), `${agent} in the picker`).toBeVisible({ timeout: UI_MS });
+  }
+  await expectGoogleAiMark(e.page.locator('[data-testid="agent-option"][data-agent="antigravity"]'), "agent picker");
+  await screenshot(e.page, t, "picker");
+  evidence(t, { themes: DS_THEMES.map((th) => th.id), logos: AGENT_BRAND_LOGO });
 });
 
 test("antigravity-account-signs-in-three-ways", async () => {
