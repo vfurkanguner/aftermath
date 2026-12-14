@@ -55,7 +55,7 @@ const GONE_MS = 15_000;
 const POLL = { intervals: [250] };
 /** The reaper's idle time in this spec (`AFTERMATH_TEST_SIM_REAP_MS`); its tick is a quarter of it. */
 const SIM_REAP_MS = 2_000;
-/** A suite runner silent this long, with no child process, is hung (`AFTERMATH_TEST_SUITE_IDLE_MS`). */
+/** A suite runner silent this long, its process tree using no CPU, is hung (`AFTERMATH_TEST_SUITE_IDLE_MS`). */
 const SUITE_IDLE_MS = 3_000;
 
 // oxlint-disable-next-line no-empty-pattern
@@ -234,7 +234,7 @@ test("hung-runner-stopped-retried-once-then-owner", async () => {
   expect(d.card.column).toBe("test");
   expect(d.lastError ?? "").toContain("the test runner hung");
   expect(d.lastError ?? "").toContain("Stopped after 2 identical failures");
-  await expect(card(e.page, "Harness: Test run — the test runner hung (no output, no test process)")).toBeVisible({ timeout: UI_MS });
+  await expect(card(e.page, "Harness: Test run — the test runner hung (no output, no CPU use)")).toBeVisible({ timeout: UI_MS });
   // Two hangs, each found within a few silence limits (never the run's time limit).
   expect(stoppedWithinMs).toBeLessThan(TEST_RUN_MS);
   await screenshot(e.page, "hung-runner-stopped-retried-once-then-owner", "harness-error");
