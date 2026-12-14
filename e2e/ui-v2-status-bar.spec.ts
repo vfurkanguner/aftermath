@@ -41,9 +41,14 @@ async function setup(): Promise<Page> {
 
 /** Hovers `testId` and expects its tooltip to read `text`. */
 async function expectHint(page: Page, testId: string, text: string | RegExp): Promise<void> {
-  await page.mouse.move(0, 0);
   await page.getByTestId(testId).hover();
-  await expect(page.getByRole("tooltip")).toHaveText(text, { timeout: UI_MS });
+  const tip = page.getByRole("tooltip").first();
+  await expect(tip).toBeVisible({ timeout: UI_MS });
+  await expect(tip).toHaveText(text);
+  await page.mouse.move(400, 300);
+  // Escape closes a tooltip a hidden window's pointer-leave has not (as phase-11 does).
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: UI_MS });
 }
 
 test("status-bar-layout", async () => {
