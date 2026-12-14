@@ -337,6 +337,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   AddCardComment: project("card"),
   // Card fields: priority (Urgent included) and type are the owner's to set.
   SetCardFields: OWNER_REMOTE,
+  // Ticket import: bringing tickets onto the board is the owner's.
+  ImportTickets: OWNER_REMOTE,
   ResumeCard: project("card"),
   StopCard: project("card"),
   ResumeCardNow: project("card"),

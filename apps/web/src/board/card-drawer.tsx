@@ -12,6 +12,7 @@ import { DescriptionSection } from "./card-drawer/description-section";
 import { DetailList, DetailRow } from "./card-drawer/detail-row";
 import { DrawerMoreMenu, DrawerNotices, DrawerPrimaryAction, type DrawerActionHandlers } from "./card-drawer/drawer-actions";
 import { DrawerHeader, DrawerLastError } from "./card-drawer/drawer-header";
+import { TicketLink } from "./card-drawer/ticket-link";
 import { DrawerSection } from "./card-drawer/drawer-section";
 import {
   DRAWER_TAB_LABEL,
@@ -214,6 +215,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             {d.loadError}
           </p>
         ) : null}
+        {live?.issueKey !== undefined ? <TicketLink card={live} /> : null}
         {lastError !== null ? <DrawerLastError error={lastError} /> : null}
         <DrawerNotices
           removeNote={d.removeNote}
@@ -267,6 +269,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
               textareaRef={d.refs.descriptionRef}
               fieldError={d.fieldError}
               editedNote={detail?.editedSinceLastRun === true ? DRAWER_COPY.edited : null}
+              plainText={live?.source !== undefined && live.source !== "aftermath"}
             />
             </PathScopeContext.Provider>
 

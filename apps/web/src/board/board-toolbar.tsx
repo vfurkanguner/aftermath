@@ -19,7 +19,9 @@ import {
   MAX_RUNNING_MIN,
 } from "./board-settings";
 import { BoardPresence, useBoardSharing } from "./board-presence";
-import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
+import { BoardSources } from "./board-sources";
+import { TicketImportDialog } from "./import/ticket-import-dialog";
+import { type BoardView, openTicketImport, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
@@ -30,8 +32,9 @@ import { NeedsYouStrip } from "./needs-you-strip";
  * Since UI v2 (Shared board, card 2) the name is followed by where the board lives: "Shared
  * board" with its people, or "Local board · only you".
  * Right: the view (Flat or Group by goal), Share, New card and New goal, Auto-pull, the merge queue chip
- * and `…` (the board's settings and the rarely used actions). Under it, only when there is
- * something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
+ * and `…` (the board's settings and the rarely used actions). Under it, the sources row (UI v2,
+ * Shared board card 1: a chip per source, "+ Source", and on a shared board Everyone / Mine /
+ * My agents), then, only when there is something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
@@ -199,6 +202,9 @@ function BoardFilter({ projectId }: { projectId: string }) {
   );
 }
 
+/** Ticket import: the menu's way to the Import dialog ("+ Source" is the other). */
+const IMPORT_ITEM = "Import tickets…";
+
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
   { key: "share", label: "Share board…", icon: "cloud", testId: "board-share-open" },
   { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
@@ -267,6 +273,17 @@ function BoardMenu({ projectId, maxRunning, onOpenDialog }: { projectId: string;
         </DropdownMenuItem>
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
+      <DropdownMenuItem
+        data-testid="board-import-open"
+        onSelect={() => {
+          toDialog.current = true;
+          openTicketImport(projectId);
+        }}
+        className="text-ui-base"
+      >
+        <Icon name="fileData" size="sm" aria-hidden="true" />
+        {IMPORT_ITEM}
+      </DropdownMenuItem>
       {DIALOG_ITEMS.map((item) => (
         <DropdownMenuItem
           key={item.key}
@@ -376,6 +393,8 @@ export function BoardToolbar({
           <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
+      <BoardSources projectId={projectId} sharing={sharing} />
+      <TicketImportDialog projectId={projectId} />
       <BoardSettingsDialogs projectId={projectId} signals={signals} />
       <GoalsStrip projectId={projectId} />
       {meta.stale ? (

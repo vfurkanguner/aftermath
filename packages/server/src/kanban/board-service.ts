@@ -25,6 +25,7 @@ import {
   type CardRisk,
   type CardPriority,
   type CardType,
+  type TrackerSource,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -145,6 +146,15 @@ const fieldsOf = (
   };
 };
 
+/** Ticket import: an imported card's source, its ticket key and link. */
+export const ticketFieldsOf = (
+  card: Pick<CardRow, "source" | "sourceKey" | "sourceUrl">,
+): Pick<BoardCard, "source" | "issueKey" | "sourceUrl"> => ({
+  ...(card.source === null ? {} : { source: card.source }),
+  ...(card.sourceKey === null ? {} : { issueKey: card.sourceKey }),
+  ...(card.sourceUrl === null ? {} : { sourceUrl: card.sourceUrl }),
+});
+
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
  * lock the engine shares, so a create, an edit or a delete never interleaves with a run
@@ -245,6 +255,8 @@ export interface BoardServiceShape {
      */
     readonly priority?: CardPriority | undefined;
     readonly cardType?: CardType | undefined;
+    /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
+    readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   /**
    * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
@@ -565,6 +577,7 @@ export const boardServiceLayer = (
         ...(harnessCard !== null ? { harnessCard } : {}),
         ...riskField(card),
         ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
+        ...ticketFieldsOf(card),
         updatedAt: card.updatedAt,
       };
     };
@@ -1054,6 +1067,7 @@ export const boardServiceLayer = (
                   parentId,
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
+                  ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);

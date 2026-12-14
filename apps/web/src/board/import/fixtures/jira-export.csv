@@ -1,0 +1,9 @@
+Summary,Issue key,Issue id,Issue Type,Status,Project key,Project name,Project type,Priority,Resolution,Assignee,Reporter,Created,Updated,Labels,Labels,Description,Sprint
+Login button does nothing on Safari,ATT-101,10101,Bug,To Do,ATT,Attendance,software,Highest,,Ana Silva,Furkan,12/Dec/26 9:14 AM,13/Dec/26 4:02 PM,web,safari,"Steps:
+1. Open the login page in Safari
+2. Click ""Sign in""
+
+Nothing happens, no error. <b>Blocks</b> the release, see attached.",Sprint 14
+Export attendance as PDF,ATT-102,10102,Story,In Progress,ATT,Attendance,software,Medium,,Kemal,Furkan,10/Dec/26 11:00 AM,12/Dec/26 1:30 PM,reports,,"As a teacher, I want to export the week as a PDF.",Sprint 14
+Bump the date library,ATT-103,10103,Task,Backlog,ATT,Attendance,software,Lowest,,,Furkan,09/Dec/26 3:20 PM,09/Dec/26 3:20 PM,,,,
+Investigate flaky sync,ATT-104,10104,Spike,Backlog,ATT,Attendance,software,Low,,,Ana Silva,08/Dec/26 10:00 AM,08/Dec/26 10:00 AM,,,,
