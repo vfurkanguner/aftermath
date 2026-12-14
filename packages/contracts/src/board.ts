@@ -192,6 +192,11 @@ export const CARD_PROGRESS_MAX = 4000;
 export const PRECHECK_TOOL_NAME = "board_run_e2e";
 /** At most this many pre-review e2e runs per card round (one implement or fix run). */
 export const PRECHECK_RUNS_PER_ROUND = 2;
+/**
+ * Harness 2026-12-14: a bug card's round needs one run with its fix undone (the regression test
+ * fails) and one with it (it passes), so it gets one more for a run lost to its own slip.
+ */
+export const PRECHECK_BUG_RUNS_PER_ROUND = 3;
 /** Its full tool name, as the approval gate sees it. */
 export const PRECHECK_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PRECHECK_TOOL_NAME}`;
 /**
