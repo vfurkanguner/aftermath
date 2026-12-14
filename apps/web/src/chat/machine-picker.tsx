@@ -1,4 +1,4 @@
-import { MACHINES_COPY, MOVE_COPY, type Machine } from "@aftermath/contracts";
+import { MACHINES_COPY, MOVE_COPY, type Machine, type MachineConnectFailed } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -22,11 +22,15 @@ const COPY = MOVE_COPY.picker;
 /** How long a refusal stays beside the picker. */
 const NOTE_MS = 8000;
 
-/** Every machine this Mac knows (never a connection: a cloud host is not woken). */
-function useMachines(enabled: boolean): ReadonlyArray<Machine> {
-  const [machines, setMachines] = useState<ReadonlyArray<Machine>>([]);
+/**
+ * Every machine this Mac knows (never a connection: a cloud host is not woken); null until the
+ * list arrives, each time the stream starts, so a stale or empty list is never offered as the real one.
+ */
+function useMachines(enabled: boolean): ReadonlyArray<Machine> | null {
+  const [machines, setMachines] = useState<ReadonlyArray<Machine> | null>(null);
   useEffect(() => {
     if (!enabled) return;
+    setMachines(null);
     return onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore));
   }, [enabled]);
   return machines;
@@ -47,6 +51,9 @@ export const blockedBy = (m: Machine): string | null => {
   if (m.state === "offline" || m.state === "asleep") return MACHINES_COPY.states[m.state];
   return null;
 };
+
+/** A paired cloud host that sleeps to save cost: picking it wakes it rather than being refused. */
+export const wakeable = (m: Machine): boolean => m.kind === "cloud" && m.connected && m.problem === null && m.state === "asleep";
 
 function Row({
   icon,
@@ -115,7 +122,8 @@ export function MachinePicker({
   const remote = isRemoteWindow();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  // What the last pick came to: a refusal (`error`) or a cloud host being woken (`info`).
+  const [note, setNote] = useState<{ readonly text: string; readonly tone: "error" | "info" } | null>(null);
   // Only while the menu is open: the stream keeps every paired machine's link up and polls, so an
   // idle composer must never hold it (the list arrives at once when the menu opens).
   const machines = useMachines(open && !remote);
@@ -132,21 +140,34 @@ export function MachinePicker({
   };
   const moving = moves.some((m) => (m.direction === "out" ? m.threadId === threadId : m.sourceThreadId === threadId) && isLiveMove(m));
 
-  const start = (run: () => Promise<{ ok: boolean; error?: unknown }>) => {
+  const start = (
+    run: () => Promise<{ ok: boolean; error?: unknown }>,
+    after: { readonly done?: string; readonly failed: (error: unknown) => string } = { failed: refusalOf },
+  ) => {
     setBusy(true);
     setNote(null);
     void run().then((r) => {
       setBusy(false);
-      if (!r.ok) setNote(refusalOf(r.error));
+      if (!r.ok) setNote({ text: after.failed(r.error), tone: "error" });
+      else if (after.done !== undefined) setNote({ text: after.done, tone: "info" });
     });
   };
 
   const here = remote ? (remoteHost()?.hostName ?? "") : COPY.thisMac;
   const hereIcon: IconName = remote ? "monitor" : "computer";
-  const { own, cloud } = groupMachines(machines);
+  const { own, cloud } = groupMachines(machines ?? []);
   const disabledHint = running ? COPY.busy : null;
 
   const moveTo = (m: Machine) => start(() => call((c) => c.MoveThreadTo({ threadId, hostId: m.id })));
+  // A sleeping cloud host is woken (about a minute; the control plane starts it), then picked again.
+  const wake = (m: Machine, name: string) =>
+    start(() => call((c) => c.WakeMachine({ machineId: m.id })), {
+      done: fill(COPY.waking, { name }),
+      failed: (error) => {
+        const reason = (error as Partial<MachineConnectFailed> | undefined)?.reason;
+        return MACHINES_COPY.connectFailures[reason ?? "unreachable"];
+      },
+    });
 
   let rows: ReactNode;
   if (remote) {
@@ -161,6 +182,17 @@ export function MachinePicker({
           testId="thread-move-continue-here"
           onSelect={() => start(() => localCall((c) => c.ContinueThreadHere({ threadId })))}
         />
+      </>
+    );
+  } else if (machines === null) {
+    rows = (
+      <>
+        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">{COPY.yours}</DropdownMenuLabel>
+        <Row icon={hereIcon} name={here} hint={COPY.here} current testId="machine-picker-current" />
+        {/* The list is on its way: no stand-in rows (an empty list would offer Cloud's setup). */}
+        <p data-testid="machine-picker-loading" role="status" className="px-2 py-2 text-ui-xs text-text-muted">
+          {COPY.loading}
+        </p>
       </>
     );
   } else {
@@ -189,12 +221,27 @@ export function MachinePicker({
           <Row icon="cloud" name={COPY.cloud} hint={COPY.cloudHint} testId="machine-picker-cloud-setup" onSelect={() => openSettingsTab("machines")} />
         ) : (
           cloud.map((m) => {
+            const name = cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`;
+            if (wakeable(m)) {
+              // Asleep (its usual idle state): the pick wakes it; once awake it takes the chat.
+              return (
+                <Row
+                  key={m.id}
+                  icon="cloud"
+                  name={name}
+                  hint={COPY.wake}
+                  testId="machine-picker-wake"
+                  hostId={m.id}
+                  onSelect={() => wake(m, name)}
+                />
+              );
+            }
             const blocked = blockedBy(m);
             return (
               <Row
                 key={m.id}
                 icon="cloud"
-                name={cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`}
+                name={name}
                 hint={blocked ?? COPY.cloudHint}
                 disabled={blocked !== null}
                 testId="thread-move-to"
@@ -233,8 +280,14 @@ export function MachinePicker({
         </DropdownMenuContent>
       </DropdownMenu>
       {note !== null ? (
-        <span data-testid="thread-move-note" role="status" title={note} className="min-w-0 shrink truncate text-ui-sm text-danger">
-          {note}
+        <span
+          data-testid="thread-move-note"
+          data-tone={note.tone}
+          role="status"
+          title={note.text}
+          className={cn("min-w-0 shrink truncate text-ui-sm", note.tone === "error" ? "text-danger" : "text-text-muted")}
+        >
+          {note.text}
         </span>
       ) : null}
     </>

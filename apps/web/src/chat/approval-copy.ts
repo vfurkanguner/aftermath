@@ -34,3 +34,10 @@ export const reasonLine = (part: {
     ? `Installs this build on the device (it runs outside the sandbox): ${path}`
     : null;
 };
+
+/** A Bash call's bare command (the code line's `$ git status`); null for any other call. */
+export const bashCommand = (part: { readonly toolName: string; readonly input: unknown }): string | null => {
+  if (part.toolName !== "Bash" || typeof part.input !== "object" || part.input === null) return null;
+  const command = (part.input as Record<string, unknown>).command;
+  return typeof command === "string" && command.length > 0 ? command : null;
+};

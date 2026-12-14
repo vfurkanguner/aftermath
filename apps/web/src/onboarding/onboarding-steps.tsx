@@ -45,13 +45,13 @@ export const STEP_COPY = {
   },
   machines: {
     label: "Machines",
-    title: "Where your agents run",
-    description: "Agents run on this Mac. Your other Macs and Aftermath Cloud can run them too, so work goes on while this Mac sleeps.",
+    title: "Where agents run",
+    description: "This Mac, your other Macs signed in to the same account, and Aftermath Cloud when they are asleep or busy. Aftermath picks automatically.",
   },
   project: {
     label: "Projects",
-    title: "Your projects",
-    description: "Git repositories found on this Mac. Add the ones to work in; a repository your organization shares a board for joins it.",
+    title: "Add your projects",
+    description: "Git repositories found on this Mac. Repositories with an organization's board join it, the rest get a local board.",
   },
   "sign-in": {
     label: "Sign in",
@@ -114,8 +114,8 @@ const COPY_JUST_ME_META = "Boards stay on this Mac until you share one";
 const COPY_CREATE_ORG = "Create an organization";
 const COPY_CREATE_ORG_META = "For a team that is not on Aftermath yet";
 
-/** A 40 px rounded tile at the head of a workspace choice or an agent row (UI v2 onboarding). */
-function Tile({ children }: { readonly children: ReactNode }) {
+/** A 40 px rounded tile at the head of a workspace choice, an agent or a machine row (UI v2 onboarding). */
+export function Tile({ children }: { readonly children: ReactNode }) {
   return (
     <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
       {children}
