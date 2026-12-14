@@ -477,3 +477,41 @@ test("mermaid-redraws-on-theme-change", async () => {
   await screenshot(page, t, "daylight");
   evidence(t, { before, after, remounted: false });
 });
+
+/*
+ * UI v2 audit follow-up (2026-12-14, §3 Chat, Composer.dc.html): the composer's spacing, read from
+ * the computed styles of the draft's composer (it carries the hide button).
+ *  - the input pads 12 44 4 16 (44 on the right keeps text clear of the hide button), 56 tall at least;
+ *  - the footer (the controls row) pads 4 8 8;
+ *  - the hide button sits 6 px in from the input's top and right edges.
+ */
+test("composer-spacing-ui-v2", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-spacing-ui-v2";
+  const { page, draft } = await withDraft();
+  const composer = draft.getByTestId("composer");
+  const input = draft.getByTestId("composer-input");
+  const hide = draft.getByTestId("composer-hide");
+  await expect(input).toBeVisible({ timeout: UI_MS });
+  await expect(hide).toBeVisible();
+  const pads = (el: Element) => {
+    const s = getComputedStyle(el);
+    return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" ");
+  };
+  expect(await input.evaluate(pads)).toBe("12px 44px 4px 16px");
+  expect(await input.evaluate((el) => getComputedStyle(el).minHeight)).toBe("56px");
+  const footer = composer.locator('[data-slot="input-group-addon"][data-align="block-end"]').first();
+  await expect(footer).toBeVisible();
+  expect(await footer.evaluate(pads)).toBe("4px 8px 8px 8px");
+  // The hide button: 6 px from the input's top right corner (1 px slack for subpixel rounding).
+  const box = await input.boundingBox();
+  const at = await hide.boundingBox();
+  expect(box).not.toBeNull();
+  expect(at).not.toBeNull();
+  const top = at!.y - box!.y;
+  const right = box!.x + box!.width - (at!.x + at!.width);
+  expect(Math.abs(top - 6)).toBeLessThanOrEqual(1);
+  expect(Math.abs(right - 6)).toBeLessThanOrEqual(1);
+  await screenshot(page, t, "draft");
+  evidence(t, { inputPadding: "12 44 4 16", minHeight: 56, footerPadding: "4 8 8", hideOffset: { top, right } });
+});
