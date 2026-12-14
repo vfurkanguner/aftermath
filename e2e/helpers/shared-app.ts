@@ -34,15 +34,22 @@
 // ui-v2's "shared-app-close-leaves-no-process" tests the close. A failed test makes Playwright replace its worker, so the next test gets a new app.
 // The worker's app is closed (killed after CLEANUP_MS) and its scratch home removed when the worker
 // ends: every process the fixture started is gone with it (owner rule: finished tests close
-// everything).
+// everything). A worker that holds the app never runs another spec: Playwright's worker hash
+// includes the worker-scoped fixtures (`workerApp`), so a spec on plain `@playwright/test` needs a
+// worker with another hash. Playwright stops the shared one, and waits for its teardown, before it
+// starts that worker, and also stops it once no shared test is left in the queue. Checked
+// 2026-12-14 on Playwright 1.65.1 with a scratch suite (3 shared + 6 plain tests): with 1 worker
+// the app was down before the first plain test began; with 4 workers each shared worker closed its
+// app right after its test, and plain tests ran on other workers. So no idle app outlives the
+// shared tests, and none runs during a perf test.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
 import { expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
 import { closeWithin, type Launched } from "./launch";
 import { launchP10, seedP10Home, type P10Home } from "./phase10";
 import { connected } from "./phase9";
+import { LAUNCHES_FILE, TEARDOWNS_FILE } from "./shared-app-records";
 
 /** The worker's app, as a test sees it. */
 export type SharedApp = {
@@ -72,14 +79,6 @@ const RESET_MS = 10_000;
 /** Escapes pressed at most to close stacked dialogs and menus. */
 const MAX_ESCAPES = 4;
 
-const here = dirname(fileURLToPath(import.meta.url));
-/**
- * One line per worker launch (`launchMs`): the launch no longer shows in a test's own duration, so
- * a before/after comparison from the `*-records.jsonl` files adds these back.
- */
-const LAUNCHES_FILE = resolve(here, "../test-results", "shared-app-launches.jsonl");
-
-const TEARDOWNS_FILE = resolve(here, "../test-results", "shared-app-teardowns.jsonl");
 
 export const startState = (page: Page): Promise<StartState> =>
   page.evaluate(() => ({
@@ -160,7 +159,7 @@ export async function closeAndVerify(launched: Launched): Promise<{ pids: number
 /** One worker teardown's close, as `test-results/shared-app-teardowns.jsonl` records it. */
 export type TeardownRecord = { workerIndex: number; pids: number; left: number[]; forced: boolean };
 
-/** Every shared-app close of this run so far (a full run starts from an empty test-results/). */
+/** Every shared-app close of this run so far (global setup empties the file at the run's start). */
 export function teardownRecords(): TeardownRecord[] {
   if (!existsSync(TEARDOWNS_FILE)) return [];
   return readFileSync(TEARDOWNS_FILE, "utf8")
@@ -230,8 +229,18 @@ export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>
     try {
       await use({ app: launched.app, page: launched.page, launched, home, start, afterTest: (fn) => own.push(fn) });
     } finally {
-      for (const fn of own.reverse()) await Promise.resolve(fn()).catch(() => undefined);
+      // Every cleanup runs, then the reset; a cleanup that threw fails the teardown, so Playwright
+      // replaces the worker and no later test starts on an app holding what was not removed.
+      const failed: unknown[] = [];
+      for (const fn of own.reverse()) {
+        try {
+          await fn();
+        } catch (error) {
+          failed.push(error);
+        }
+      }
       await resetPage(launched.page, start);
+      if (failed.length > 0) throw new AggregateError(failed, `shared.afterTest: ${failed.length} cleanup(s) failed`);
     }
   },
 });
