@@ -16,7 +16,7 @@
 // - the status does not follow the CLI's own `auth status` exit code;
 // - Bedrock or Vertex credentials are reported as working without AWS or Google being asked, a
 //   refused one turns "ready", or a secret (the AWS secret, the private key) is sent to the provider.
-import { createVerify, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createVerify, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -137,9 +137,11 @@ test("agent-account-api-key-sealed-test-replace-remove", async () => {
   expect(await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", {})).toMatchObject({ method: null, provider: null });
 });
 
-const GOOD_AKID = "AKIAE2EGOODKEY000001";
-const BAD_AKID = "AKIAE2EREFUSED000002";
-const AWS_SECRET = "e2e-aws-secret-access-key-0123456789";
+// Made up per run, in no real AWS key format (the stand-in only compares them): nothing in the
+// source looks like a credential.
+const GOOD_AKID = `E2EGOOD${randomBytes(6).toString("hex").toUpperCase()}`;
+const BAD_AKID = `E2EBAD${randomBytes(6).toString("hex").toUpperCase()}`;
+const AWS_SECRET = `e2e-secret-${randomBytes(12).toString("hex")}`;
 
 /**
  * The AWS STS and Google token stand-ins (the same loopback server, `AFTERMATH_TEST_ANTHROPIC_URL`):
