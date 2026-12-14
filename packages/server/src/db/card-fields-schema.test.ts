@@ -109,7 +109,7 @@ test("doneSince: when each card last moved into Done (the Done column sorts by i
       yield* Cards.move("a", "review", "a0");
       yield* Cards.move("a", "done", "a0");
       return { first, since: yield* Cards.doneSince(["a", "b", "missing"]) };
-    }),
+    }).pipe(Effect.orDie),
   );
   expect([...out.since.keys()]).toEqual(["a"]);
   expect(out.since.get("a")! > out.first).toBe(true);
