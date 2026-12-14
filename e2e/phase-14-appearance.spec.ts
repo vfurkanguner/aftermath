@@ -385,7 +385,14 @@ test("composer-unified-controls-row", async () => {
   // The agent and model pill: the agents, the current agent's models beside them.
   await controls.getByTestId("agent-picker").click();
   await expect(page.getByTestId("agent-option")).not.toHaveCount(0, { timeout: UI_MS });
-  await expect(page.getByTestId("model-menu")).toBeVisible();
+  const modelMenu = page.getByTestId("model-menu");
+  await expect(modelMenu).toBeVisible();
+  await expect(modelMenu).toHaveAttribute("aria-label", "Claude models");
+  // The current model is the checked one, and the models stay open as the pointer moves into them.
+  await expect(modelMenu.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute("aria-checked", "true");
+  await modelMenu.getByRole("menuitemradio", { name: "Haiku 5.5", exact: true }).hover();
+  await expect(modelMenu).toBeVisible();
+  await expect(page.getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length);
   await screenshot(page, t, "agent-model-menu");
   await page.getByRole("menuitemradio", { name: "Sonnet 5.5", exact: true }).click();
   await expect(controls.getByTestId("model-picker")).toHaveText("Sonnet 5.5");

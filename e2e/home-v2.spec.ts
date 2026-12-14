@@ -78,6 +78,8 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(panel.getByTestId("message-user").filter({ hasText: TEXT })).toHaveCount(1, { timeout: TURN_MS });
   await expect(panel.getByTestId("message-assistant").last()).toHaveText(`You said: ${TEXT}`, { timeout: TURN_MS });
   const threadId = (await panel.getAttribute("data-thread-id"))!;
+  // The chat Home started has the same composer, its agent and model now fixed.
+  await expect(panel.getByTestId("composer-controls").getByTestId("agent-picker")).toHaveAttribute("data-fixed", "true");
 
   // Closed, it waits under "Pick up where you left off"; its card opens it again.
   await press(page, "Meta+KeyW");
