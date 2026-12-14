@@ -1285,8 +1285,10 @@ test("test-run-suite-only-setting", async () => {
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
   // 2026-12-13: the settings say the whole suite runs on main per batch, and how often.
   await expect(dialog.getByTestId("test-settings-main-batch")).toHaveText(
-    "The whole suite runs on main once per batch of merges: at most every 60 min, or sooner when no test run is queued. Cards run only their affected tests.",
+    "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.",
   );
+  // Harness 2026-12-14: "at least every N hours" while busy, 3 by default.
+  await expect(dialog.getByTestId("test-settings-main-batch-hours")).toHaveValue("3");
   await dialog.getByTestId("test-settings-unsandboxed").check();
   await dialog.getByTestId("test-settings-test-turn-never").check();
   await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();

@@ -344,6 +344,7 @@ import {
   runSuite,
   SUITE_HARNESS_WHERE,
   type SuiteGrant,
+  type SuiteMainCheck,
   type SuiteOutcome,
   type SuitePlan,
   type SuiteSpec,
@@ -3107,6 +3108,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * failures, at the sha it ran at), so a fix on main clears an older failure. DB and git, outside
      * the project lock. Nothing readable: every failure unknown.
      */
+    /**
+     * Harness 2026-12-14: what the adapter's main check saw (`mainCheck`: passes and same-way
+     * failures, at main's sha) becomes main's baseline, whether the run failed or passed (every
+     * failure main's). Best effort: a failed write keeps the older baseline.
+     */
+    const recordMainCheck = (projectId: string, checked: SuiteMainCheck | undefined): Effect.Effect<void> =>
+      checked === undefined || checked.passed.length + checked.failed.length === 0
+        ? Effect.void
+        : MainTestResults.record(
+            projectId,
+            [...checked.passed.map((name) => ({ name, failed: false })), ...checked.failed.map((name) => ({ name, failed: true }))],
+            { sha: checked.sha, source: "main-check", at: new Date(now()).toISOString() },
+          ).pipe(withDb, Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
+
     const suiteBaseline = (
       run: LiveRun,
       outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
@@ -3119,14 +3134,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
         const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
         if (project === null || worktree === null) return unknown();
-        const checked = outcome.mainCheck;
-        if (checked !== undefined && checked.passed.length + checked.failed.length > 0) {
-          yield* MainTestResults.record(
-            run.projectId,
-            [...checked.passed.map((name) => ({ name, failed: false })), ...checked.failed.map((name) => ({ name, failed: true }))],
-            { sha: checked.sha, source: "main-check", at: new Date(now()).toISOString() },
-          ).pipe(withDb);
-        }
+        yield* recordMainCheck(run.projectId, outcome.mainCheck);
         const names = outcome.report.failures.map((f) => f.name);
         const onMain = yield* MainTestResults.latest(run.projectId, names).pipe(withDb);
         const results = [...onMain.values()];
@@ -3369,6 +3377,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
             // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
             // main is a pass (listed, not counted); the verdicts decide catch-up or fix below.
+            if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
             const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;

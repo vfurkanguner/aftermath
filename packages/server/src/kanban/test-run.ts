@@ -299,6 +299,11 @@ export type SuiteOutcome =
       readonly report: TestReport;
       readonly flakyAll?: ReadonlyArray<TestFailure>;
       readonly passedAll?: ReadonlyArray<string>;
+      /**
+       * Harness 2026-12-14: the adapter's main check, when it ran (every failure it saw was main's,
+       * so the run passed): main's baseline keeps it all the same.
+       */
+      readonly mainCheck?: SuiteMainCheck;
     }
   | {
       readonly kind: "failed";
@@ -1317,8 +1322,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         const flakyAll = reportFlakyAll(doc.value);
         const passedAll = reportPassedAll(doc.value);
         const mainCheck = reportMainCheck(doc.value);
-        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll, passedAll, ...(mainCheck === null ? {} : { mainCheck }) };
-        return { kind: "passed", report, flakyAll, passedAll };
+        const checkedOnMain = mainCheck === null ? {} : { mainCheck };
+        if (failing || report.failed > 0) return { kind: "failed", report, flakyAll, passedAll, ...checkedOnMain };
+        return { kind: "passed", report, flakyAll, passedAll, ...checkedOnMain };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };
