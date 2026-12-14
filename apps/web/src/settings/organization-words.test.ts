@@ -1,5 +1,5 @@
 import { expandRole, type Team } from "@aftermath/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { canManageMembers, memberName, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
 
 const web = { hostId: "c-1", projectId: "web", name: "Web app" };
