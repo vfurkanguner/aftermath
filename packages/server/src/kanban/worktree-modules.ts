@@ -505,7 +505,11 @@ const prepareModules = async (
 
   // The card's own dependencies.
   const key = inputsHash(wtInputs);
-  if (stamp?.mode === "install" && stamp.key === key) return { kind: "current" };
+  if (stamp?.mode === "install" && stamp.key === key) {
+    // An install from before the harness fixed the helpers keeps its stamp: fixed here (cheap, idempotent).
+    await fixPrebuiltHelpers(worktree);
+    return { kind: "current" };
+  }
   // pnpm runs unsandboxed: never with a config the card changed, and only with main's.
   for (const rel of PNPM_CONFIG_FILES) {
     if (changed.includes(rel)) return { kind: "failed", reason: cardDepsInstallReason(`the card changes ${rel}`) };
