@@ -101,6 +101,9 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     /// `setup`, `review`, `agent`, `test`… of the live run; nil when none.
     public let liveKind: String?
     public let createdBy: String?
+    /// Cloud 4b: the paired account that made the card over a remote link ("by {name}"); nil for
+    /// the host owner's own window, an agent's or a scheduled task's card.
+    public let createdByAccount: Actor?
     public let updatedAt: String
     /// Goals 2: `goal` for a goal (its column is derived from its cards); nil for an ordinary card.
     public let kind: String?
@@ -117,7 +120,7 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     /// Archived: in Backlog with the `cancelled` badge (contracts `isArchived`).
     public var isArchived: Bool { column == BoardColumn.backlog.rawValue && badge == .other("cancelled") }
 
-    enum CodingKeys: String, CodingKey { case id, projectId, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, updatedAt, kind, parentId, progress }
+    enum CodingKeys: String, CodingKey { case id, projectId, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, createdByAccount, updatedAt, kind, parentId, progress }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -131,6 +134,7 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         queuePosition = try? c.decodeIfPresent(Int.self, forKey: .queuePosition)
         liveKind = try? c.decodeIfPresent(String.self, forKey: .liveKind)
         createdBy = try? c.decodeIfPresent(String.self, forKey: .createdBy)
+        createdByAccount = try? c.decodeIfPresent(Actor.self, forKey: .createdByAccount)
         updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
         kind = try? c.decodeIfPresent(String.self, forKey: .kind)
         parentId = try? c.decodeIfPresent(String.self, forKey: .parentId)
@@ -160,6 +164,7 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         self.queuePosition = queuePosition
         self.liveKind = liveKind
         createdBy = nil
+        createdByAccount = nil
         updatedAt = ""
         self.kind = kind
         self.parentId = parentId

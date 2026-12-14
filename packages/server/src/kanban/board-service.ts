@@ -573,6 +573,9 @@ export const boardServiceLayer = (
           : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
+        ...(card.createdByAccountId === null
+          ? {}
+          : { createdByAccount: { accountId: card.createdByAccountId, name: card.createdByAccountName ?? "", remote: true as const } }),
         dependsOn: card.dependsOn,
         todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id)),
         merge:
@@ -953,6 +956,7 @@ export const boardServiceLayer = (
         const images = yield* Cards.images(cardId).pipe(withDb);
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
+        const starters = yield* CardRuns.startersOf(runs.map((r) => r.id)).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const comments = yield* CardComments.list(cardId).pipe(withDb);
@@ -982,6 +986,7 @@ export const boardServiceLayer = (
             requestedAt: r.requestedAt,
             startedAt: r.startedAt,
             endedAt: r.endedAt,
+            ...(starters.has(r.id) ? { startedBy: { ...starters.get(r.id)!, remote: true as const } } : {}),
           })),
           lastError: card.lastError,
           progress: yield* Cards.progress(cardId).pipe(withDb),
@@ -1085,6 +1090,8 @@ export const boardServiceLayer = (
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
                   ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
+                  // Cloud 4b: a paired account's card records who made it ("by {name}").
+                  ...(p.actor === undefined ? {} : { createdByAccount: { accountId: p.actor.accountId, name: p.actor.name } }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);

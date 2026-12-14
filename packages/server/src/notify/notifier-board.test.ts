@@ -40,7 +40,9 @@ test("a burst of board notices folds past the window's limit into the summary", 
     report: () => Effect.void,
     drop: () => Effect.void,
     isVisible: () => false,
+    snapshot: () => [],
     changes: Stream.never,
+    ticks: Stream.never,
     stats: () => ({ connections: 0 }),
   } satisfies PresenceShape);
   const settings = Layer.succeed(SettingsService, {
