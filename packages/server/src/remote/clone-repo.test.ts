@@ -64,16 +64,17 @@ describe("cloneRepo", () => {
     await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin })).rejects.toMatchObject({ reason: "failed" });
   });
 
-  it("two clones of the same name at once: the second is refused and never removes the first's folder", async () => {
+  it("two clones of the same name at once: one wins, the other is refused and never removes its folder", async () => {
     const home = scratch();
     const dir = scratch();
     const bin = join(dir, "git");
     // A slow git that, like the real one, refuses a destination that already holds a repository.
     writeFileSync(bin, '#!/bin/sh\nfor last; do :; done\nsleep 0.3\n[ -d "$last/.git" ] && exit 128\nmkdir -p "$last/.git"\n');
     chmodSync(bin, 0o755);
-    const [first, second] = await Promise.allSettled([cloneRepo("acme/api", { home, git: bin }), cloneRepo("other/api", { home, git: bin })]);
-    expect(first.status).toBe("fulfilled");
-    expect(second).toMatchObject({ status: "rejected", reason: { reason: "exists" } });
+    const results = await Promise.allSettled([cloneRepo("acme/api", { home, git: bin }), cloneRepo("other/api", { home, git: bin })]);
+    // Which call claims ~/Developer/api first is up to the filesystem: only the outcome is fixed.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { reason: "exists" } });
     expect(existsSync(join(home, "Developer", "api", ".git"))).toBe(true);
   });
 
