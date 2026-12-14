@@ -191,7 +191,15 @@ export const cleanBrowserPrefs = (prefs: BrowserPrefs): BrowserPrefs => {
     seen.add(entry);
     agentAllowlist.push(entry);
   }
-  return { claudeUsesBrowser: prefs.claudeUsesBrowser, agentAllowlist, tabCap: clampBrowserTabCap(prefs.tabCap) };
+  const chromeImportProjects = prefs.chromeImportProjects === null ? null : [...new Set(prefs.chromeImportProjects.filter((id) => id !== ""))];
+  return {
+    claudeUsesBrowser: prefs.claudeUsesBrowser,
+    agentAllowlist,
+    tabCap: clampBrowserTabCap(prefs.tabCap),
+    chromeImport: prefs.chromeImport,
+    chromeImportPrompt: prefs.chromeImportPrompt,
+    chromeImportProjects,
+  };
 };
 
 /** The first refused path, or none. */
