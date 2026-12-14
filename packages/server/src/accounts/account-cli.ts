@@ -27,8 +27,10 @@ const KILL_SIGNAL = "SIGKILL";
 const PATH_CLAUDE = "claude";
 /** The Codex CLI, found on PATH (Settings offers to install it when missing). */
 const PATH_CODEX = "codex";
+/** Google's Antigravity CLI, found on PATH (Settings offers Google's own installer when missing). */
+const PATH_ANTIGRAVITY = "agy";
 
-export type AuthAction = "login" | "logout" | "status" | "install";
+export type AuthAction = "login" | "login-code" | "logout" | "status" | "install";
 
 /**
  * The CLI's install command per agent (the owner's own npm, in a terminal they watch). Claude's
@@ -36,6 +38,9 @@ export type AuthAction = "login" | "logout" | "status" | "install";
  */
 const INSTALL_COMMANDS: Partial<Record<AccountKind, { readonly file: string; readonly args: ReadonlyArray<string> }>> = {
   codex: { file: "npm", args: ["install", "-g", "@openai/codex"] },
+  // Google's own installer (https://antigravity.google/docs/getting-started?tab=cli): the
+  // unmodified runtime into `~/.local/bin/agy`; Aftermath never ships or repackages it.
+  antigravity: { file: "/bin/sh", args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] },
 };
 
 type CliConfig = Pick<ServerConfig, "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli">;
@@ -91,6 +96,8 @@ const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
       return claudeExecutablePath() ?? PATH_CLAUDE;
     case "codex":
       return PATH_CODEX;
+    case "antigravity":
+      return PATH_ANTIGRAVITY;
   }
 };
 

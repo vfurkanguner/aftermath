@@ -18,7 +18,11 @@ afterEach(() => {
 });
 
 const KEY = "sk-proj-test-key";
-const KINDS: Record<string, "claude" | "codex"> = { "codex-default": "codex", "claude-default": "claude" };
+const KINDS: Record<string, "claude" | "codex" | "antigravity"> = {
+  "codex-default": "codex",
+  "claude-default": "claude",
+  "antigravity-default": "antigravity",
+};
 
 const withKeys = async (
   sealed: boolean,
@@ -98,6 +102,50 @@ describe("CodexKeys: a Codex account's OpenAI API key", () => {
       Effect.gen(function* () {
         const error = yield* Effect.flip(keys.set("codex-default", KEY));
         expect((error as AccountInvalid).reason).toBe("api-key");
+      }),
+    );
+  });
+});
+
+const agy: AccountContext = { id: "antigravity-default", kind: "antigravity", configDir: null };
+
+describe("CodexKeys: an Antigravity account's sign-in", () => {
+  test("a Gemini key or a Vertex project is sealed as a whole; the state never carries the key; google clears it", async () => {
+    await withKeys(true, (keys, source) =>
+      Effect.gen(function* () {
+        expect(yield* keys.antigravityState("antigravity-default")).toEqual({ method: "google", project: null, location: null, keySet: false });
+        const set = yield* keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: " AIza-test ", project: "", location: "" });
+        expect(set).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ sealed: string }>`SELECT sealed FROM account_api_keys WHERE account_id = 'antigravity-default'`;
+        expect(rows[0]?.sealed).not.toContain("AIza");
+        expect(JSON.parse((yield* Effect.promise(() => source()!(agy)))!)).toEqual({ method: "gemini-api-key", apiKey: "AIza-test" });
+
+        const vertex = yield* keys.setAntigravity("antigravity-default", { method: "vertex", apiKey: "", project: "my-proj", location: "us-central1" });
+        expect(vertex).toEqual({ method: "vertex", project: "my-proj", location: "us-central1", keySet: false });
+        expect(yield* keys.antigravityState("antigravity-default")).toEqual(vertex);
+
+        expect((yield* keys.setAntigravity("antigravity-default", { method: "google", apiKey: "", project: "", location: "" })).method).toBe("google");
+        expect(yield* Effect.promise(() => source()!(agy))).toBeNull();
+      }),
+    );
+  });
+
+  test("refused: a key-less Gemini sign-in, a bad project, another kind's account, no data key", async () => {
+    await withKeys(true, (keys) =>
+      Effect.gen(function* () {
+        const noKey = yield* Effect.flip(keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: "", project: "", location: "" }));
+        expect(noKey).toBeInstanceOf(AccountInvalid);
+        const badProject = yield* Effect.flip(keys.setAntigravity("antigravity-default", { method: "vertex", apiKey: "", project: "a b", location: "l" }));
+        expect(badProject).toBeInstanceOf(AccountInvalid);
+        const kind = yield* Effect.flip(keys.setAntigravity("codex-default", { method: "gemini-api-key", apiKey: "k", project: "", location: "" }));
+        expect((kind as AccountInvalid).reason).toBe("kind");
+      }),
+    );
+    await withKeys(false, (keys) =>
+      Effect.gen(function* () {
+        const unsealed = yield* Effect.flip(keys.setAntigravity("antigravity-default", { method: "gemini-api-key", apiKey: "k", project: "", location: "" }));
+        expect((unsealed as AccountInvalid).reason).toBe("api-key");
       }),
     );
   });

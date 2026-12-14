@@ -35,7 +35,7 @@ export function CardAssignee({ agent, accountId }: { agent: string | null; accou
       title={label}
       className="ml-0.5 inline-flex shrink-0 items-center"
     >
-      {agent !== null ? <AgentMark kind={agent === "claude" ? "claude" : "codex"} className="ring-2 ring-surface [&_svg]:size-3.5" /> : null}
+      {agent !== null ? <AgentMark kind={agent === "claude" || agent === "antigravity" ? agent : "codex"} className="ring-2 ring-surface [&_svg]:size-3.5" /> : null}
       {owner !== null ? (
         <Avatar
           data-testid="card-owner"

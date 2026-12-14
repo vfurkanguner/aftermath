@@ -27,6 +27,10 @@ interface ProjectDocs {
   /** null while loading. */
   readonly tree: ReadonlyArray<DocNode> | null;
   readonly failed: boolean;
+  /** The project has more files than the list returns: some pages may be missing. */
+  readonly truncated: boolean;
+  /** Why the last + failed, until the next one. */
+  readonly newPageError: string | null;
 }
 
 interface Selected {
@@ -55,7 +59,12 @@ const COPY = {
   cancel: "Cancel",
   conflict: "The file changed on disk since it was opened. Copy your text, then reopen the page.",
   saveFailed: "Could not save the page.",
+  truncated: "This project has too many files to list them all: some pages may be missing.",
+  newPageFailed: "Could not make a new page.",
 } as const;
+
+/** How many `docs/untitled-N.md` names + tries when one it picked already exists (a truncated list). */
+const NEW_PAGE_TRIES = 5;
 
 const errorMessage = (error: unknown, fallback: string): string => {
   const e = error as { _tag?: string; reason?: string; message?: string };
@@ -67,9 +76,9 @@ const errorMessage = (error: unknown, fallback: string): string => {
 const fileToPage = (file: EditorFile): Page =>
   file.kind === "text" ? { state: "ready", content: file.content, etag: file.etag } : { state: "failed", message: COPY.notText };
 
-/** `docs/untitled.md`, else `docs/untitled-2.md`, … : the first name no page has. */
-const freeName = (tree: ReadonlyArray<DocNode>): string => {
-  const taken = new Set<string>();
+/** `docs/untitled.md`, else `docs/untitled-2.md`, … : the first name no page has (nor `also`). */
+const freeName = (tree: ReadonlyArray<DocNode>, also: ReadonlySet<string> = new Set()): string => {
+  const taken = new Set<string>(also);
   const walk = (nodes: ReadonlyArray<DocNode>): void => {
     for (const n of nodes) {
       if (n.path !== null) taken.add(n.path.toLowerCase());
@@ -102,9 +111,16 @@ export function DocsPanel() {
   const loadProject = useCallback(async (id: string, name: string): Promise<ReadonlyArray<DocNode> | null> => {
     const r = await call((c) => c.EditorListFiles({ projectId: id, target: PROJECT_TARGET }));
     const tree = r.ok ? buildDocTree(r.value.paths) : null;
-    setDocs((m) => new Map(m).set(id, { id, name, tree: tree ?? [], failed: !r.ok }));
+    const truncated = r.ok && r.value.truncated;
+    setDocs((m) => new Map(m).set(id, { id, name, tree: tree ?? [], failed: !r.ok, truncated, newPageError: null }));
     return tree;
   }, []);
+
+  const setNewPageError = (id: string, newPageError: string | null): void =>
+    setDocs((m) => {
+      const d = m.get(id);
+      return d === undefined || d.newPageError === newPageError ? m : new Map(m).set(id, { ...d, newPageError });
+    });
 
   useEffect(() => {
     for (const p of projects) void loadProject(p.id, p.name);
@@ -124,9 +140,13 @@ export function DocsPanel() {
     }
   }, [docs, projects, selected]);
 
+  /** Bumped per read: a read that a later one overtook drops its answer. */
+  const readSeq = useRef(0);
   const readPage = useCallback(async (s: Selected) => {
+    const seq = ++readSeq.current;
     setPage({ state: "loading" });
     const r = await call((c) => c.EditorReadFile({ projectId: s.projectId, target: PROJECT_TARGET, path: s.path }));
+    if (seq !== readSeq.current) return;
     const next: Page = r.ok ? fileToPage(r.value) : { state: "failed", message: errorMessage(r.error, COPY.readFailed) };
     setPage(next);
     if (editOnRead.current === s.path && next.state === "ready") setEditing({ text: next.content, error: null, saving: false });
@@ -144,10 +164,24 @@ export function DocsPanel() {
   };
 
   const newPage = async (p: { readonly id: string; readonly name: string }): Promise<void> => {
-    const path = freeName(docs.get(p.id)?.tree ?? []);
+    setNewPageError(p.id, null);
+    const tree = docs.get(p.id)?.tree ?? [];
     const content = "# Untitled\n\n";
-    const r = await call((c) => c.EditorWriteFile({ projectId: p.id, target: PROJECT_TARGET, path, content, ifMatch: null }));
-    if (!r.ok) return;
+    // A truncated list may not show an existing `untitled` page: on "exists", try the next name.
+    const tried = new Set<string>();
+    let path = freeName(tree);
+    for (let attempt = 1; ; attempt++) {
+      const target = path;
+      const r = await call((c) => c.EditorWriteFile({ projectId: p.id, target: PROJECT_TARGET, path: target, content, ifMatch: null }));
+      if (r.ok) break;
+      const e = r.error as { _tag?: string; reason?: string };
+      if (e._tag !== "EditorRefused" || e.reason !== "exists" || attempt >= NEW_PAGE_TRIES) {
+        setNewPageError(p.id, errorMessage(r.error, COPY.newPageFailed));
+        return;
+      }
+      tried.add(path.toLowerCase());
+      path = freeName(tree, tried);
+    }
     await loadProject(p.id, p.name);
     editOnRead.current = path;
     setSelected({ projectId: p.id, path });
@@ -231,6 +265,14 @@ export function DocsPanel() {
                   <PageRow key={n.key} node={n} depth={0} open={open} selected={selected?.projectId === p.id ? selected.path : null} onToggle={toggle} onSelect={(path) => select(p.id, path)} />
                 ))
               )}
+              {d?.newPageError != null ? (
+                <p data-testid="docs-new-page-error" role="alert" className="px-2 py-1 text-ui-sm text-danger-text">
+                  {d.newPageError}
+                </p>
+              ) : null}
+              {d?.truncated === true ? (
+                <p data-testid="docs-truncated" className="px-2 py-1 text-ui-sm text-text-muted">{COPY.truncated}</p>
+              ) : null}
             </div>
           );
         })}

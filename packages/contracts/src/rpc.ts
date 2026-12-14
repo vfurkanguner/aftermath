@@ -6,6 +6,7 @@ import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, Account
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
+import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
 import { GuestRpcs } from "./guest.js";
 import { FrameRpcs } from "./browser.js";
@@ -314,6 +315,7 @@ export const AftermathRpcs = AppRpcs.merge(
   SettingsRpcs,
   SearchRpcs,
   BookmarkRpcs,
+  BoardSharingRpcs,
   NoteRpcs,
   GuestRpcs,
   DeviceRpcs,

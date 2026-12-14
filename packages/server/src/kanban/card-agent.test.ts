@@ -94,12 +94,13 @@ const withBoard = <A>(body: (board: BoardService["Service"], projectId: string) 
 };
 
 describe("a card's agent: Claude or Codex", () => {
-  test("the default Codex account is seeded beside Claude's", async () => {
+  test("the default Codex and Antigravity accounts are seeded beside Claude's", async () => {
     await withBoard(() =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql<{ id: string; kind: string }>`SELECT id, kind FROM accounts ORDER BY id`;
         expect(rows.map((r) => [r.id, r.kind])).toEqual([
+          ["antigravity-default", "antigravity"],
           ["claude-default", "claude"],
           ["codex-default", "codex"],
         ]);

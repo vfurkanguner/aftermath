@@ -65,6 +65,9 @@ export type FakeCloudHost = {
   limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
 };
 
+/** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
+export type FakeSharedBoard = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
+
 const CLOUD_PREFIX = "/cloud/";
 
 export type FakeIssuer = {
@@ -92,11 +95,18 @@ export type FakeIssuer = {
   cloudHosts(): FakeCloudHost[];
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
+<<<<<<< HEAD
   /**
    * Settings › Organization: the real Worker's teams routes (`/cloud/teams…`, `/cloud/invites…`),
    * present when started with `{ teams: true }` (`fake-teams.ts`).
    */
   teams: FakeTeams | undefined;
+=======
+  /** Shared boards (UI v2, Goal 5): an organization board `account` is a member of, for the normalized `remote`. */
+  setSharedBoard(account: FakeAccountName, remote: string, board: FakeSharedBoard): void;
+  /** Every `remote` the app looked up with `GET /cloud/boards?remote=…`, in order. */
+  boardLookups(): string[];
+>>>>>>> bc77e7dc94e557f0bbc4fc6ab5cfa8db495f6028
   close(): Promise<void>;
 };
 
@@ -118,6 +128,8 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const macs = new Map<string, FakeMac>();
   const cloud = new Map<string, FakeCloudHost & { sub: string }>();
   const wakes: string[] = [];
+  const boards: (FakeSharedBoard & { sub: string; remote: string })[] = [];
+  const lookups: string[] = [];
   let made = 0;
   const seen: string[] = [];
   const authorizeQueries: URLSearchParams[] = [];
@@ -277,6 +289,12 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
     }
     if (req.method === "PUT" && path === "/cloud/limits") return json(res, 200, { limits: [] });
+    if (req.method === "GET" && path === "/cloud/boards") {
+      const remote = new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "";
+      lookups.push(remote);
+      const found = boards.filter((b) => b.sub === sub && b.remote === remote).map(({ sub: _member, remote: _remote, ...board }) => board);
+      return json(res, 200, { boards: found });
+    }
     const match = /^\/cloud\/hosts\/([^/]+)(\/wake)?$/.exec(path);
     const host = match === null ? undefined : cloud.get(decodeURIComponent(match[1]!));
     if (host === undefined || host.sub !== sub) return json(res, 404, { error: "not_found" });
@@ -371,7 +389,14 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     },
     cloudHosts: () => [...cloud.values()].map(({ sub: _owner, ...host }) => host),
     cloudWakes: () => [...wakes],
+<<<<<<< HEAD
     teams,
+=======
+    setSharedBoard: (account, remote, board) => {
+      boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });
+    },
+    boardLookups: () => [...lookups],
+>>>>>>> bc77e7dc94e557f0bbc4fc6ab5cfa8db495f6028
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

@@ -281,6 +281,20 @@ const codexDefaultAccountMigration = Effect.gen(function* () {
 });
 
 /**
+ * Antigravity as an ACP agent: the seeded default Antigravity account, as `codex-default` is
+ * Codex's. Config dir `NULL`: agy's own Google login (in the OS keyring), which Aftermath only
+ * runs (`agy login`) and never reads.
+ */
+const antigravityDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('antigravity-default', 'antigravity', 'Antigravity (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.antigravity', 'antigravity-default')
+    ON CONFLICT(key) DO NOTHING`;
+});
+
+/**
  * Spotlight search (phase 10): the FTS5 index over threads, turns and cards, its triggers, the
  * per-project file-path index, and the back-fill. Creates tables and enqueues only (threads and
  * cards are inserted directly, stored turns are queued by an index-only scan); the indexer builds
@@ -1407,4 +1421,5 @@ export const migrations = {
   "0075_account_api_keys": accountApiKeysMigration,
   "0076_card_account_attribution": cardAccountAttributionMigration,
   "0077_guest_links": guestLinksMigration,
+  "0078_antigravity_default": antigravityDefaultAccountMigration,
 };

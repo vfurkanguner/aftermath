@@ -135,7 +135,7 @@ export const claudeAccountRecipe: AccountRecipe = {
           [CONFIG_DIR_ENV]: account.configDir,
           [ANTHROPIC_PROFILE_DIR_ENV]: `${account.configDir}/${ANTHROPIC_PROFILE_SUBDIR}`,
         },
-  authArgv: (action) => [AUTH_COMMAND, action],
+  authArgv: (action) => (action === "login-code" ? null : [AUTH_COMMAND, action]),
   sharedEntries: SHARED_SETUP_ENTRIES,
 };
 

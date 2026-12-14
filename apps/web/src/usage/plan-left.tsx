@@ -35,11 +35,18 @@ export const NOT_A_PLAN = "Plan limits apply to claude.ai sign-ins only; this ac
 export const CODEX_NO_DATA_REASON =
   "Appears after the first Codex turn on this account, or Check now. Not available with an API key.";
 export const CODEX_NOT_A_PLAN = "Codex reports plan limits for ChatGPT sign-ins only; with an API key they are not available.";
+/** Antigravity's allowances come from `agy usage` for a Google sign-in; a key or Vertex AI has none. */
+export const ANTIGRAVITY_NO_DATA_REASON = "Check now reads what `agy usage` reports (Antigravity 1.5.22 or later). Not available with an API key or Vertex AI.";
+export const ANTIGRAVITY_NOT_A_PLAN = "Antigravity reports plan allowances for Google sign-ins only; with an API key or Vertex AI they are not available.";
 /** The empty and no-plan copy of an account's kind. */
 export const planCopy = (kind: AccountKind | undefined): { readonly noData: string; readonly notAPlan: string } =>
   kind === "codex"
     ? { noData: CODEX_NO_DATA_REASON, notAPlan: CODEX_NOT_A_PLAN }
-    : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
+    : kind === "antigravity"
+      ? { noData: ANTIGRAVITY_NO_DATA_REASON, notAPlan: ANTIGRAVITY_NOT_A_PLAN }
+      : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
+/** Plan cards' order: Claude's, then Codex's, then Antigravity's. */
+const KIND_ORDER: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
   warning: "Warning",
@@ -282,7 +289,7 @@ export function PlanLeft({
   // Every agent's accounts: Claude's, then Codex's (Codex reports its windows the same way).
   const live = (accounts ?? [])
     .filter((a) => accountId === null || a.id === accountId)
-    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "claude" ? -1 : 1));
+    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
   const views = planAccounts(
     live.map((a) => a.id),
     limits.filter((l) => accountId === null || l.accountId === accountId),

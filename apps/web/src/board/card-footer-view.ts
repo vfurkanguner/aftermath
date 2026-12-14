@@ -2,7 +2,7 @@
  * Shared board (UI v2): what a card's footer says, as text. Pure.
  */
 
-const AGENT_NAME: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const AGENT_NAME: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Antigravity" };
 
 /** The agent by name ("Claude"; an unknown agent by its id). */
 export const agentName = (agent: string): string => AGENT_NAME[agent] ?? agent;

@@ -7,11 +7,12 @@ import type { AccountIdentity, AccountKind } from "@aftermath/contracts";
  *
  * Every method signs in with the agent's OWN login in a terminal, and Aftermath never reads an
  * agent's credential files. One exception keeps a secret: a Codex account's OpenAI API key, set on
- * its card, sealed with the data key and handed only to Codex (`SetAccountApiKey`).
+ * its card, sealed with the data key and handed only to Codex (`SetAccountApiKey`); likewise an
+ * Antigravity account's Gemini API key or Vertex AI project (`SetAntigravitySignIn`), handed only to agy.
  */
 
 export type ProviderId = AccountKind | "codex" | "antigravity";
-export type SignInMethodId = "subscription" | "api-key";
+export type SignInMethodId = "subscription" | "api-key" | "vertex";
 
 export interface SignInMethod {
   readonly id: SignInMethodId;
@@ -66,7 +67,29 @@ export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [
       },
     ],
   },
-  { id: "antigravity", label: "Antigravity", description: "Google's Antigravity", kind: null, methods: [] },
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    description: "Google's Antigravity CLI (agy)",
+    kind: "antigravity",
+    methods: [
+      {
+        id: "subscription",
+        label: "Google account",
+        hint: "Free, Google AI Pro or Ultra, or Gemini Enterprise. Antigravity's own login opens Google in the browser; on a remote server, sign in with a code from Google's page.",
+      },
+      {
+        id: "api-key",
+        label: "Gemini API key",
+        hint: "Billed to a Gemini API account. Set the key on this account's card after adding it: Aftermath keeps it sealed and hands it only to Antigravity.",
+      },
+      {
+        id: "vertex",
+        label: "Vertex AI",
+        hint: "Gemini Enterprise Agent Platform: a Google Cloud project and location, with Application Default Credentials or a key. Set them on this account's card after adding it.",
+      },
+    ],
+  },
 ];
 
 export const COMING_SOON = "Coming soon";
