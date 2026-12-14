@@ -55,8 +55,6 @@ import {
  */
 
 const ALL = "all";
-/** The design's 30 px line buttons (project, Filter, Sort). */
-const CONTROL = "h-7.5 gap-1.5 rounded-lg px-2.5 text-ui-sm font-normal has-[>svg]:px-2.5";
 
 type Loaded = { readonly list: ScmPrList | null; readonly error: string | null; readonly at: number | null };
 
@@ -131,11 +129,7 @@ export function PullRequestsPanel() {
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-<<<<<<< HEAD
-              <Button data-testid="pull-requests-project" variant="outline" size="sm" className={CONTROL}>
-=======
               <Button data-testid="pull-requests-project" variant="outline" size="compact">
->>>>>>> 7e74a66e2313006c59be71f2fc84098be7157037
                 <span className="max-w-40 truncate">{picked?.name ?? "All projects"}</span>
                 <Icon name="chevronDown" size="sm" className="text-text-muted" />
               </Button>
@@ -165,7 +159,7 @@ export function PullRequestsPanel() {
                 data-testid="pull-requests-refresh"
                 variant="outline"
                 size="icon-sm"
-                className="size-7.5 rounded-lg"
+                className="size-7.5 rounded-md"
                 aria-label={updated === null ? "Refresh" : `Refresh, ${updated.toLowerCase()}`}
                 aria-busy={refreshing}
                 data-refreshing={refreshing ? "true" : undefined}
@@ -178,10 +172,9 @@ export function PullRequestsPanel() {
           </Tooltip>
         </header>
 
-<<<<<<< HEAD
         <div data-testid="pull-requests-summary" className="flex items-center gap-2">
           {state === "open" && summary.needReview > 0 ? (
-            <span className="inline-flex h-7.5 items-center gap-2 rounded-lg bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
+            <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
               <StatusDot tone="waiting" />
               {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
             </span>
@@ -191,19 +184,6 @@ export function PullRequestsPanel() {
           <FilterMenu filter={view.filter} count={filters} onChange={setFilter} />
           <SortMenu sort={view.sort} onChange={(sort) => setView({ ...view, sort })} />
         </div>
-=======
-        {state === "open" && (summary.needReview > 0 || trouble !== "") ? (
-          <div data-testid="pull-requests-summary" className="flex items-center gap-2">
-            {summary.needReview > 0 ? (
-              <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
-                <StatusDot tone="waiting" />
-                {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
-              </span>
-            ) : null}
-            {trouble === "" ? null : <span className="text-ui-sm text-text-muted">{trouble}</span>}
-          </div>
-        ) : null}
->>>>>>> 7e74a66e2313006c59be71f2fc84098be7157037
 
         {error !== null ? (
           <p data-testid="pull-requests-error" role="alert" className="text-ui-sm text-status-danger">
@@ -232,7 +212,7 @@ export function PullRequestsPanel() {
             title="No pull requests match the filter"
             description="Clear the filter to see every one."
             action={
-              <Button variant="outline" size="sm" className={CONTROL} onClick={() => setFilter(NO_PR_FILTER)}>
+              <Button variant="outline" size="compact" onClick={() => setFilter(NO_PR_FILTER)}>
                 Clear filter
               </Button>
             }
@@ -267,7 +247,7 @@ function FilterMenu({ filter, count, onChange }: { readonly filter: PrFilter; re
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button data-testid="pull-requests-filter" data-count={count} variant="outline" size="sm" className={CONTROL}>
+        <Button data-testid="pull-requests-filter" data-count={count} variant="outline" size="compact">
           <Icon name="filter" size="sm" />
           Filter
           {count > 0 ? (
@@ -332,7 +312,7 @@ function SortMenu({ sort, onChange }: { readonly sort: PrSort; readonly onChange
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button data-testid="pull-requests-sort" data-sort={sort} variant="outline" size="sm" className={CONTROL}>
+        <Button data-testid="pull-requests-sort" data-sort={sort} variant="outline" size="compact">
           <span className="text-text-muted">Sort</span>
           {PR_SORTS.find((s) => s.value === sort)?.label}
           <Icon name="chevronDown" size="sm" className="text-text-muted" />
