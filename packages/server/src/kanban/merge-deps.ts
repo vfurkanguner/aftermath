@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, chmod, lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
@@ -73,13 +73,32 @@ export const fixPrebuiltHelpers = async (cwd: string): Promise<number> => {
         if (rel === null) continue;
         const helper = await realpath(join(real, rel)).catch(() => null);
         if (helper === null || !helper.startsWith(`${root}/`)) continue;
-        const ok = await stat(helper).then((s) => s.isFile(), () => false);
-        if (!ok || (await access(helper, constants.X_OK).then(() => true, () => false))) continue;
-        if (await chmod(helper, 0o755).then(() => true, () => false)) fixed += 1;
+        if (await addExecBits(helper)) fixed += 1;
       }
     }
   }
   return fixed;
+};
+
+/**
+ * The exec bits added to a regular file, through one handle: opened without following a final
+ * symlink (non-blocking: a FIFO swapped in never hangs), checked and changed with fstat/fchmod, so
+ * a path swapped after the realpath check never redirects the change. Only `| 0o111`: read access
+ * never widens. True when it changed the mode.
+ */
+const addExecBits = async (path: string): Promise<boolean> => {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
+  if (handle === null) return false;
+  try {
+    const s = await handle.stat();
+    if (!s.isFile() || (s.mode & 0o111) === 0o111) return false;
+    await handle.chmod((s.mode & 0o7777) | 0o111);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 };
 
 /** The harness's install command (fixed; nothing from the card goes in it). */

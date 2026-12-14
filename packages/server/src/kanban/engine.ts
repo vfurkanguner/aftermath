@@ -279,6 +279,9 @@ import {
   pipelineStart,
   PRODUCT_CHANGED_LINE,
   productChangedReviewStarts,
+  productChangeBounces,
+  PRODUCT_CHANGE_BOUNCES_LINE,
+  PRODUCT_CHANGE_BOUNCES_MAX,
   PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
@@ -462,6 +465,12 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const logRun = (runId: string, state: string) => log(`card run ${runId} ${state}`);
 /** C1: the dispatcher's fallback tick (rate limits resetting, merges made outside Aftermath). */
 const DISPATCH_TICK_MS = 60_000;
+/**
+ * Follow-up 2026-12-14: the newest activity lines and runs read to count a card's product-change
+ * bounces in a row (`productChangeBounces`); a chain longer than these windows is long past the limit.
+ */
+const PRODUCT_CHANGE_ACTIVITY_SCAN = 200;
+const PRODUCT_CHANGE_RUN_SCAN = 50;
 /** C1 §4: a watchdog tick this much later than due means the Mac slept. */
 const WATCHDOG_SLEEP_GAP_MS = 60_000;
 const logWorktree = (what: string) => log(`worktree ${what}`);
@@ -3788,12 +3797,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // step, once the run is forgotten), so the card goes on by itself; the review's
                 // start clears the attention, so the finding is kept in the activity too. Else the
                 // card waits with `review-error` (Retry review starts the review).
+                // Follow-up 2026-12-14: only a few such bounces in a row start the review by
+                // themselves (counted before this one's line); then the card stops on review-error.
+                const bounces = productChangeBounces(
+                  yield* CardActivity.list(card.id, PRODUCT_CHANGE_ACTIVITY_SCAN),
+                  yield* CardRuns.listForCard(card.id, PRODUCT_CHANGE_RUN_SCAN),
+                );
                 yield* placeCard(card, "review", 0);
                 yield* Cards.setAttention(card.id, "review-error", productFinding);
                 yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
-                if (productChangedReviewStarts({ autoPipeline, cardThreadId: card.threadId, retry })) {
+                if (productChangedReviewStarts({ autoPipeline, cardThreadId: card.threadId, retry, bounces })) {
                   yield* CardActivity.add(card.id, productFinding!);
                   decided.step = { kind: "review" };
+                } else if (!retry && bounces >= PRODUCT_CHANGE_BOUNCES_MAX && reviewWouldStart({ autoPipeline, cardThreadId: card.threadId })) {
+                  yield* CardActivity.add(card.id, PRODUCT_CHANGE_BOUNCES_LINE);
                 }
                 yield* logRun(run.id, "needs-review");
               } else if (card !== null) {

@@ -710,6 +710,67 @@ test("pipeline-test-turn-product-change", async () => {
   });
 });
 
+// Follow-up 2026-12-14 (finding f23cc9634): such a bounce's review approves without a round, so a
+// test turn that edits product code every time would bounce Test → Review → Test forever. After
+// two bounces in a row (no implement or fix run between) the third stops the card on review-error.
+const PRODUCT_CHANGE_BOUNCES_LINE = "Unreviewed product code 3 times in a row: review not started (Retry review)";
+
+/** Renames the card once its `n`th review run is under way (see `renameForTestTurn`). */
+const renameAtReview = async (e: Parameters<typeof pipelineDetail>[0], cardId: string, n: number, title: string) => {
+  await expect
+    .poll(
+      async () => {
+        const reviews = (await pipelineDetail(e, cardId)).runs.filter((r) => r.kind === "review");
+        const newest = reviews[0];
+        return reviews.length >= n && newest !== undefined && (newest.state === "running" || newest.state === "completed");
+      },
+      { timeout: TEST_RUN_MS * 2, ...POLL_FAST },
+    )
+    .toBe(true);
+  expect((await rawRpc(e.page, "UpdateCard", { cardId, title })).ok).toBe(true);
+};
+
+// How it could fail: every test turn rewrites card.txt (`pipe-bounceN`, each with new content);
+// each settle sends the card to Code Review and starts its review, which approves (no round), and
+// Test runs again: the card never stops and spends review and test runs without end.
+test("pipeline-test-turn-product-change-bounce-limit", async () => {
+  test.setTimeout(TEST_RUN_MS * 8);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve loop");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Test turn 1 changes card.txt: bounce 1, its review starts by itself (and approves).
+  await renameAtReview(e, c.id, 1, "pipe-bounce1 loop");
+  // Test turn 2 changes card.txt again: bounce 2, its review still starts by itself.
+  await renameAtReview(e, c.id, 2, "pipe-bounce2 loop");
+  // Test turn 3 changes it a third time: the card stops in Review, no review starts.
+  await renameAtReview(e, c.id, 3, "pipe-bounce3 loop");
+  const stopped = [
+    "test:completed",
+    "review:completed",
+    "test:completed",
+    "review:completed",
+    "test:completed",
+    "review:completed",
+    "first:completed",
+  ];
+  await waitRuns(e, c.id, stopped, TEST_RUN_MS * 4);
+  await expect(card(e.page, "pipe-bounce3 loop")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  const texts = d.activity.map((a) => a.text);
+  expect(texts.filter((t) => t === PRODUCT_CHANGED_LINE)).toHaveLength(3);
+  expect(texts).toContain(PRODUCT_CHANGE_BOUNCES_LINE);
+  // No round was spent on those reviews.
+  expect(d.autoRounds).toBe(0);
+  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change 3\n");
+  await screenshot(e.page, "pipeline-test-turn-product-change-bounce-limit", "stopped-in-review");
+  // Past the undo window nothing more starts: the card waits for the owner (Retry review).
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  expect(await runsOf(e, c.id)).toEqual(stopped);
+  evidence("pipeline-test-turn-product-change-bounce-limit", { cardId: c.id, column: "review", bounces: 3, runs: stopped });
+});
+
 // Pre-merge reviews: no saved approval. An agent never skips review (an agent-started test run
 // with no approval goes to Code Review); the owner's own move is exempt from the approval
 // requirement (spec §3, fc44b0ce), yet its test turn may still change tests only (§4).

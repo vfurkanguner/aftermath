@@ -997,7 +997,37 @@ export const productChangedReviewStarts = (p: {
   readonly cardThreadId: string | null;
   /** The settle's write is a background retry (`settle`'s second write). */
   readonly retry: boolean;
-}): boolean => !p.retry && reviewWouldStart(p);
+  /**
+   * Follow-up 2026-12-14: the card's earlier settles that already sent it to Code Review since its
+   * last implement or fix run (`productChangeBounces`). Such a review approves without a round, so
+   * a test turn that edits product code each time would bounce Test → Review → Test forever: past
+   * `PRODUCT_CHANGE_BOUNCES_MAX` the card stops on `review-error` again (Retry review).
+   */
+  readonly bounces: number;
+}): boolean => !p.retry && p.bounces < PRODUCT_CHANGE_BOUNCES_MAX && reviewWouldStart(p);
+
+/** Settles in a row (no implement or fix run between) whose review starts by itself. */
+export const PRODUCT_CHANGE_BOUNCES_MAX = 2;
+
+/** Card activity when the bounce limit stops the card in Review (exact copy). */
+export const PRODUCT_CHANGE_BOUNCES_LINE = `Unreviewed product code ${PRODUCT_CHANGE_BOUNCES_MAX + 1} times in a row: review not started (Retry review)`;
+
+/** The run kinds that write the card's code on its implement thread (a bounce chain ends there). */
+const IMPLEMENT_RUN_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "reply", "fix"]);
+
+/**
+ * How many settles already sent the card to Code Review with unreviewed product code
+ * (`PRODUCT_CHANGED_LINE`) since its newest implement or fix run was requested (all of them when it
+ * has none). `activity` and `runs` in any order; timestamps are ISO strings.
+ */
+export const productChangeBounces = (
+  activity: ReadonlyArray<{ readonly at: string; readonly text: string }>,
+  runs: ReadonlyArray<{ readonly kind: string; readonly requestedAt: string }>,
+): number => {
+  let since = "";
+  for (const r of runs) if (IMPLEMENT_RUN_KINDS.has(r.kind) && r.requestedAt > since) since = r.requestedAt;
+  return activity.filter((a) => a.text === PRODUCT_CHANGED_LINE && a.at >= since).length;
+};
 
 /** C0 §4: the card's changes could not be read once its test turn ended (fail closed). */
 export const PRODUCT_CHANGES_UNREAD_COPY = "the card's changes could not be checked against its approval.";
