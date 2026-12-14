@@ -36,7 +36,7 @@ const openBrowser = async (app: ElectronApplication, partition: string, url: str
   const next = app.waitForEvent("window");
   await app.evaluate(
     ({ BrowserWindow }, [p, u]) => {
-      const w = new BrowserWindow({ show: false, width: 800, height: 700, webPreferences: { partition: p, sandbox: true, contextIsolation: true } });
+      const w = new BrowserWindow({ show: false, width: 800, height: 700, webPreferences: { partition: p, sandbox: true, contextIsolation: true, backgroundThrottling: false } });
       void w.loadURL(u!);
     },
     [partition, url] as const,
@@ -95,13 +95,21 @@ test("cloud-4c-guest-link-propose-owner-sends-no-diff", async () => {
   await expect(other.getByTestId("guest-input")).toBeHidden();
   await other.close();
 
-  // The guest cannot reach GetDiff (or anything beyond the pair): the bare NotFound.
+  // The guest cannot reach GetDiff or SubscribeThread (or anything beyond the pair): the guard's
+  // bare NotFound { what: "rpc", id: <tag> }, with valid payloads so the refusal is the guard's.
   const diff = await guestRpc(guest, "GetDiff", { threadId: thread.id });
   expect(diff.status).toBe(200);
   expect(diff.body).toContain("NotFound");
+  expect(diff.body).toContain('"id":"GetDiff"');
   expect(diff.body).not.toContain("Success");
-  const subscribe = await guestRpc(guest, "SubscribeThread", { threadId: thread.id });
+  const subscribe = await guestRpc(guest, "SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+  expect(subscribe.status).toBe(200);
   expect(subscribe.body).toContain("NotFound");
+  expect(subscribe.body).toContain('"id":"SubscribeThread"');
+  expect(subscribe.body).not.toContain("hello from the owner");
+  // The pair itself still answers this browser.
+  const read = await guestRpc(guest, "GuestReadChat", {});
+  expect(read.body).toContain("Success");
 
   // The guest proposes: it waits; no turn starts.
   const turnsBefore = await panel.getByTestId("message-user-text").count();
