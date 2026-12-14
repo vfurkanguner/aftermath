@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
-import { folderLine, reasonLine, worktreesLine } from "./approval-copy";
+import { bashCommand, folderLine, reasonLine, worktreesLine } from "./approval-copy";
 import { ComputerAccessCard, ComputerAccessDecided } from "./computer-access-card";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
@@ -114,6 +114,7 @@ export function ApprovalCard({
   const decide = (decision: "approve" | "approve-always" | "approve-folder" | "approve-worktrees" | "deny") =>
     void respond(threadId, part.requestId, decision);
   const tool = toolIcon(part);
+  const command = bashCommand(part);
   // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
   // grants, maybe a whole repo, writes included, is spelled out under the request.
   const folder = part.allowAlways === "folder" ? part.folder : null;
@@ -135,16 +136,30 @@ export function ApprovalCard({
       </div>
       <code className="flex min-w-0 items-center gap-2 rounded-lg bg-bg px-2.5 py-2 font-mono text-ui-sm text-text ring-1 ring-border ring-inset">
         {/* The call's kind before its text: a shell prompt for a command, the tool's icon otherwise. */}
-        {part.toolName === "Bash" ? (
-          <span aria-hidden="true" className="text-text-muted">
-            $
-          </span>
+        {command !== null ? (
+          <>
+            {/*
+              * A command reads as the design draws it, `$ git status`. The summary ("Run `…`")
+              * stays for screen readers and for the guards that approve only that exact text.
+              */}
+            <span aria-hidden="true" className="text-text-muted">
+              $
+            </span>
+            <span aria-hidden="true" data-testid="approval-command" title={command} className="min-w-0 truncate">
+              {command}
+            </span>
+            <span data-testid="approval-summary" className="sr-only">
+              {summary}
+            </span>
+          </>
         ) : (
-          <Icon name={tool} size="sm" aria-hidden="true" className="text-text-muted" />
+          <>
+            <Icon name={tool} size="sm" aria-hidden="true" className="text-text-muted" />
+            <span data-testid="approval-summary" title={summary} className="min-w-0 truncate">
+              {summary}
+            </span>
+          </>
         )}
-        <span data-testid="approval-summary" title={summary} className="min-w-0 truncate">
-          {summary}
-        </span>
       </code>
       {reason === null ? null : (
         <div data-testid="approval-reason" className="break-all text-ui-sm text-warn">

@@ -76,11 +76,13 @@ test("approval-tray-v2-bash", async () => {
   await expect(title.getByText("Bash", { exact: true })).toHaveCSS("font-weight", "500");
   await expect(card.locator('[data-run-lamp="needs-you"]')).toHaveCount(1);
 
-  // The call on its own code line, a shell prompt before the command. The summary keeps its
-  // "Run `…`" wording: the live guard (helpers/live-ui.ts) approves only that exact text.
+  // The call on its own code line, a shell prompt before the bare command (`$ pnpm test`). The
+  // summary keeps its "Run `…`" wording for screen readers: the live guard (helpers/live-ui.ts)
+  // approves only that exact text.
   const code = card.locator("code");
   await expect(code).toHaveCount(1);
-  await expect(code).toHaveText(/^\$\s*Run `pnpm test`$/);
+  await expect(code.getByTestId("approval-command")).toBeVisible();
+  await expect(code.locator('[aria-hidden="true"]')).toHaveText(["$", "pnpm test"]);
   await expect(code.getByTestId("approval-summary")).toHaveText("Run `pnpm test`");
 
   // The answers, in the design's order: Always allow, Deny, Approve last.
