@@ -204,6 +204,43 @@ export function toReportDocument(
   };
 }
 
+/**
+ * The board asks a card's pre-review run (board_run_e2e) to keep every screenshot its tests saved,
+ * passing ones included, with `E2E_KEEP_SCREENSHOTS=all` (packages/server/src/kanban/test-run.ts).
+ * The Test stage never sets it: its kept reports keep only the failures' last shot.
+ */
+export const KEEP_SCREENSHOTS_ENV = "E2E_KEEP_SCREENSHOTS";
+export const KEEP_ALL_SCREENSHOTS = "all";
+/** The most screenshots one report lists (the board keeps at most as many). */
+export const SCREENSHOTS_LISTED_MAX = 100;
+
+/**
+ * Every screenshot the tests saved themselves, in record order (`e2e/test-results/<phase>-records.jsonl`
+ * lines: `{ test, orderFile, screenshots: [path relative to e2e/] }`), each named
+ * `<spec file> › <test> › <file name>`, at most `max`; `omitted`: how many more there were.
+ * Pure: `from` stays relative to e2e/; the caller copies them.
+ * @param {Iterable<any>} records
+ */
+export function allScreenshotsOf(records, max = SCREENSHOTS_LISTED_MAX) {
+  const shots = [];
+  let omitted = 0;
+  for (const r of records) {
+    if (typeof r?.test !== "string" || typeof r?.orderFile !== "string" || !Array.isArray(r.screenshots)) continue;
+    for (const from of r.screenshots) {
+      if (typeof from !== "string" || from === "") continue;
+      if (shots.length >= max) {
+        omitted += 1;
+        continue;
+      }
+      shots.push({ name: `${r.orderFile} › ${r.test} › ${from.split("/").pop()}`, from });
+    }
+  }
+  return { shots, omitted };
+}
+
+/** The `results/` name of the `index`th listed screenshot (its extension kept). */
+export const listedScreenshotName = (index, from) => `all-${index}${extensionOf(from)}`;
+
 /** Why there is no report when e2e/run.mjs wrote none. */
 export const noLaneReportCopy = (runExit) => `e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`;
 
