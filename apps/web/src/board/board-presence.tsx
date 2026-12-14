@@ -58,8 +58,8 @@ export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
         className={badgeClass}
       >
         <Icon name="computer" size="sm" aria-hidden="true" />
-        {/* A row under 64rem keeps the icon; the words go to assistive tech. */}
-        <span className="@max-5xl:sr-only">{PRESENCE_COPY.local}</span>
+        {/* A row under 80rem keeps the icon; the words go to assistive tech (UI audit: overflow-clipped). */}
+        <span className="@max-7xl:sr-only">{PRESENCE_COPY.local}</span>
       </span>
     );
   }
@@ -72,7 +72,7 @@ export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
     >
       <span title={PRESENCE_COPY.sharedHint} className={badgeClass}>
         <Icon name="cloud" size="sm" aria-hidden="true" />
-        <span className="@max-5xl:sr-only">{PRESENCE_COPY.shared}</span>
+        <span className="@max-7xl:sr-only">{PRESENCE_COPY.shared}</span>
       </span>
       <span
         data-testid="board-members"
@@ -92,7 +92,7 @@ export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
         ))}
         <span
           aria-hidden="true"
-          className="ml-2 text-ui-sm whitespace-nowrap text-text-muted @max-5xl:hidden"
+          className="ml-2 text-ui-sm whitespace-nowrap text-text-muted @max-7xl:hidden"
         >
           {presenceText(sharing)}
         </span>

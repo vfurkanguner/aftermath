@@ -8,7 +8,7 @@
 // - the badge or Share pushes the toolbar onto a second row;
 // - Share opens nothing (it must open the Share board dialog, as the `…` menu's item does).
 import { expect, test } from "@playwright/test";
-import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
+import { disposeP13, newP13Tracker, p13, setupP13, setWindowSize, UI_MS } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -60,4 +60,40 @@ test(TITLE, async () => {
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });
   evidence(TITLE, { rowHeight: rowBox.height });
+});
+
+// Main was red (2026-12-14, phase-10 ui-audit overflow-clipped on every screen with the board):
+// since the header's badge and Share, the toolbar row was wider than the board at the usual
+// windows (1227 px of controls in a 1124 px board at 1440 px; 745 in 708 at 1024), so its end
+// (Auto-pull, the merge chip, the menu) was cut off and the board panel scrolled sideways. At
+// every window from the narrowest to a wide one, the row's controls fit inside the row.
+const FITS = "board-header-row-fits-the-board-at-every-window-width";
+const FIT_WIDTHS = [1024, 1100, 1180, 1260, 1300, 1320, 1340, 1360, 1380, 1400, 1420, 1440, 1600, 1760] as const;
+
+test(FITS, async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr);
+  const page = e.page;
+  const row = page.getByTestId("board-toolbar").locator('[data-slot="toolbar"]');
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  const seen: { window: number; row: number; content: number }[] = [];
+  for (const width of FIT_WIDTHS) {
+    await setWindowSize(e, { width, height: 900 });
+    await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_MS }).toBe(width);
+    // Two frames: the container queries settle on the new width.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const m = await row.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const ends = Array.from(el.querySelectorAll<HTMLElement>("[data-testid]"))
+        .filter((c) => c.offsetParent !== null && !c.closest(".sr-only"))
+        .map((c) => ({ id: c.dataset.testid ?? "", right: c.getBoundingClientRect().right }));
+      const over = ends.filter((c) => c.right > box.right + 1).map((c) => c.id);
+      return { row: el.clientWidth, content: el.scrollWidth, over };
+    });
+    seen.push({ window: width, row: m.row, content: m.content });
+    expect(m.content, `toolbar row at a ${width} px window: ${m.content} px of controls in ${m.row} px`).toBeLessThanOrEqual(m.row + 1);
+    expect(m.over, `controls past the row's end at a ${width} px window`).toEqual([]);
+  }
+  await screenshot(page, FITS, "last-width");
+  evidence(FITS, { widths: seen });
 });

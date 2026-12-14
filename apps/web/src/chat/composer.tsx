@@ -1141,8 +1141,9 @@ export function Composer({
           ) : null}
             <PromptInputTextarea
               data-testid="composer-input"
+              // No `title` for the blocked hint: a title as the field's only name is axe's
+              // label-title-only (UI audit). The send button's tooltip and Home's line say why.
               disabled={blockedHint !== undefined}
-              title={blockedHint}
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
               className={cn("relative z-[1] [scrollbar-gutter:stable]", fold !== undefined && "pr-10")}

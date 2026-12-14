@@ -38,7 +38,8 @@ import { NeedsYouStrip } from "./needs-you-strip";
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
-const needsApprovalText = (n: number): string => `${n} need${n === 1 ? "s" : ""} approval`;
+/** What follows the count in "1 needs approval" (its leading space included). */
+const needsApprovalWords = (n: number): string => ` need${n === 1 ? "s" : ""} approval`;
 
 export const AUTO_PULL_COPY = "Auto-pull from Todo";
 const AUTO_PULL_SHORT = "Auto-pull";
@@ -68,9 +69,9 @@ function ViewToggle({ projectId }: { projectId: string }) {
       className="h-7 shrink-0"
     >
       {VIEWS.map((v) => (
-        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-4xl:px-1.5">
+        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-5xl:px-1.5">
           <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" />
-          <span className="@max-4xl:sr-only">{v.label}</span>
+          <span className="@max-5xl:sr-only">{v.label}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
@@ -106,7 +107,7 @@ export function AutoPullToggle({ projectId, meta }: { projectId: string; meta: B
       <Tooltip>
         <TooltipTrigger asChild>
           <label className="flex h-7 items-center gap-2 rounded-md px-1">
-            <span aria-hidden="true" className="@max-3xl:hidden">
+            <span aria-hidden="true" className="@max-4xl:hidden">
               {AUTO_PULL_SHORT}
             </span>
             <Switch
@@ -329,12 +330,13 @@ export function BoardToolbar({
             {project?.name ?? "Board"}
           </h2>
           <BoardPresence sharing={sharing} />
-          {/* Below a 1152 px row (1440 px windows since the sidebar rail) the meta goes to assistive
-              tech only, so the row's controls still fit in one line (UI audit: overflow-clipped). */}
+          {/* Below a 1280 px row (1440 px windows since the sidebar rail) the meta goes to assistive
+              tech only, so the row's controls still fit in one line (UI audit: overflow-clipped).
+              Above it, a row still short of room truncates it (its title says it whole). */}
           <span
             data-testid="board-running"
             title="Agents running now, of the most allowed at once"
-            className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-6xl:sr-only"
+            className="min-w-0 truncate font-mono text-ui-xs text-text-muted tabular-nums @max-7xl:sr-only"
           >
             {`Running ${meta.runningAll} of ${meta.maxRunning}`}
           </span>
@@ -347,7 +349,11 @@ export function BoardToolbar({
               className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <RunLamp state="needs-you" aria-hidden="true" />
-              {needsApprovalText(meta.needsApproval)}
+              {/* Under a 48rem row the count stays; the words go to assistive tech. */}
+              <span>
+                {meta.needsApproval}
+                <span className="@max-3xl:sr-only">{needsApprovalWords(meta.needsApproval)}</span>
+              </span>
             </button>
           ) : null}
           <BoardFilter projectId={projectId} />
@@ -361,10 +367,10 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-share"
             onClick={() => openDialog("share")}
-            className="h-7 px-2.5 @max-3xl:px-1.5"
+            className="h-7 px-2.5 @max-4xl:px-1.5"
           >
             <Icon name="accounts" aria-hidden="true" />
-            <span className="@max-3xl:sr-only">{SHARE}</span>
+            <span className="@max-4xl:sr-only">{SHARE}</span>
           </Button>
           <Button
             type="button"
@@ -372,10 +378,10 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-card"
             onClick={() => requestNewCard(projectId, "backlog")}
-            className="h-7 px-2.5 @max-3xl:px-1.5"
+            className="h-7 px-2.5 @max-4xl:px-1.5"
           >
             <Icon name="add" aria-hidden="true" />
-            <span className="@max-3xl:sr-only">{NEW_CARD}</span>
+            <span className="@max-4xl:sr-only">{NEW_CARD}</span>
           </Button>
           <Button
             type="button"
@@ -383,10 +389,10 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-goal"
             onClick={() => requestNewGoal(projectId)}
-            className="h-7 px-2.5 @max-3xl:px-1.5"
+            className="h-7 px-2.5 @max-4xl:px-1.5"
           >
             <Icon name="goal" aria-hidden="true" />
-            <span className="@max-3xl:sr-only">{NEW_GOAL}</span>
+            <span className="@max-4xl:sr-only">{NEW_GOAL}</span>
           </Button>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />
