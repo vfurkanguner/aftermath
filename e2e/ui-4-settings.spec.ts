@@ -30,6 +30,7 @@ const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["browser", "Browser"],
   ["computer", "Computer use"],
   ["mcp", "MCP servers"],
+  ["org", "Organization"],
   ["accounts", "Accounts"],
   ["machines", "Machines"],
   ["remote", "Remote access"],
