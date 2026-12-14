@@ -1,9 +1,20 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
 import { livePids, SuiteRuns } from "../test-support/fake-suite.js";
-import { hungCopy, queueTimedOutCopy, runSuite, type SuiteGrant, type SuitePlan, suiteStopOf, timedOutCopy } from "./test-run.js";
+import { parsePsTable, psCpuMs } from "./suite-pids.js";
+import {
+  hungCopy,
+  queueTimedOutCopy,
+  runSuite,
+  SUITE_BUSY_CPU_SHARE,
+  type SuiteGrant,
+  type SuitePlan,
+  suiteIdleCheck,
+  suiteStopOf,
+  timedOutCopy,
+} from "./test-run.js";
 
 /*
  * Harness 2026-12-13 (the Codex card's test run sat 2h38m: its `board-e2e.mjs` at 0% CPU with no
@@ -97,10 +108,14 @@ test("a runner that keeps printing is never hung: it ends on its own exit", asyn
   expect(suiteStopOf(outcome)).toBeNull();
 }, 30_000);
 
-test.skipIf(!PS_WORKS)("a silent runner with a live child process (a test worker) is never hung", async () => {
+test.skipIf(!PS_WORKS)("a silent runner with a working child process (a test worker) is never hung", async () => {
   const root = runs.root("suite-hung-");
   const worker = join(root, "worker.cjs");
-  writeFileSync(worker, `${runs.guard({ watchParent: false })}\nsetInterval(() => {}, 1_000);\n`);
+  // Busy most of the time, as a browser or an app under test is.
+  writeFileSync(
+    worker,
+    `${runs.guard({ watchParent: false })}\nsetInterval(() => { const end = Date.now() + 150; while (Date.now() < end); }, 200);\n`,
+  );
   const spec = fakeRunner(
     root,
     `const w = require("node:child_process").spawn(process.execPath, [${JSON.stringify(worker)}], { stdio: "ignore" });
@@ -109,6 +124,58 @@ setTimeout(() => { w.kill("SIGKILL"); writeReport(); process.exit(0); }, 4_000);
   const outcome = await runs.run(runSuite({ ...spec, timeoutMs: 60_000, idleMs: 1_500 }));
   expect(outcome.kind).toBe("passed");
 }, 30_000);
+
+/*
+ * Harness follow-up 2026-12-14 (review finding fbed74aef): behind a wrapper (`pnpm e2e` running
+ * `node scripts/board-e2e.mjs`), the runner itself is a live child. A child that does nothing is no
+ * progress: only output or CPU use is.
+ */
+test.skipIf(!PS_WORKS)("a wrapper whose runner child hangs (alive, silent, idle) is stopped as hung, both processes gone", async () => {
+  const root = runs.root("suite-hung-");
+  const runner = join(root, "inner-runner.cjs");
+  writeFileSync(runner, `${runs.guard({ watchParent: false })}\nconsole.log("Tests: selecting");\nsetInterval(() => {}, 1_000);\n`);
+  const spec = fakeRunner(
+    root,
+    `require("node:child_process").spawn(process.execPath, [${JSON.stringify(runner)}], { stdio: "inherit" });
+setInterval(() => {}, 1_000);`,
+  );
+  const started = Date.now();
+  const outcome = await runs.run(runSuite({ ...spec, timeoutMs: 60_000, idleMs: 1_500 }));
+  expect(outcome).toMatchObject({ kind: "error", stop: "hung", message: hungCopy(1_500) });
+  expect(Date.now() - started).toBeLessThan(20_000);
+  expect(livePids(runs.pidsDir)).toEqual([]);
+}, 30_000);
+
+describe("suiteIdleCheck: output or CPU use is progress, a live process alone is not", () => {
+  const IDLE = 10 * 60_000;
+  const mark = { at: 0, cpuMs: 0 };
+  test("a tree that used under 1% of the idle limit on CPU is hung once the limit passed", () => {
+    // The wrapper's runner child alive at 0% CPU for 10 min (the Codex card's runner): hung.
+    expect(suiteIdleCheck(mark, IDLE, 0, IDLE)).toEqual({ mark, hung: true });
+    expect(suiteIdleCheck(mark, IDLE, IDLE * SUITE_BUSY_CPU_SHARE - 1, IDLE)).toEqual({ mark, hung: true });
+  });
+  test("before the limit, an idle tree is not hung yet", () => {
+    expect(suiteIdleCheck(mark, IDLE - 1, 0, IDLE)).toEqual({ mark, hung: false });
+  });
+  test("a tree that used the busy share of CPU moves the mark and is not hung", () => {
+    const cpu = IDLE * SUITE_BUSY_CPU_SHARE;
+    expect(suiteIdleCheck(mark, IDLE * 2, cpu, IDLE)).toEqual({ mark: { at: IDLE * 2, cpuMs: cpu }, hung: false });
+  });
+});
+
+describe("the process table's CPU time", () => {
+  test("`ps time` reads in both macOS and procps forms", () => {
+    expect(psCpuMs("0:00.05")).toBe(50);
+    expect(psCpuMs("123:45.67")).toBe((123 * 60 + 45.67) * 1_000);
+    expect(psCpuMs("01:02:03")).toBe((3_600 + 120 + 3) * 1_000);
+    expect(psCpuMs("2-01:00:00")).toBe((2 * 86_400 + 3_600) * 1_000);
+    expect(psCpuMs("-")).toBeNull();
+  });
+  test("a row keeps its group, start time and CPU time", () => {
+    const table = parsePsTable("  412     1   412   0:01.50 Mon Nov 30 05:05:53 2026\nnoise\n");
+    expect(table.get(412)).toEqual({ ppid: 1, pgid: 412, startedAt: Date.parse("Mon Nov 30 05:05:53 2026"), cpuMs: 1_500 });
+  });
+});
 
 test("the time limit runs on while the board has not answered the suite's plan (a stop: time-budget)", async () => {
   const root = runs.root("suite-hung-");

@@ -180,7 +180,7 @@ export interface ServerConfig {
   readonly testWatchdogIdleMs: number | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_SUITE_IDLE_MS`, honoured only with the scripted agent): how long a
-   * test run's suite runner may stay silent with no child process before it is hung (harness
+   * test run's suite runner may stay silent with no CPU use before it is hung (harness
    * 2026-12-13; `board.watchdog`'s `suiteIdleMin` otherwise). Always `undefined` when packaged.
    */
   readonly testSuiteIdleMs: number | undefined;

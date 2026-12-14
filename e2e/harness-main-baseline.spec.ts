@@ -254,3 +254,110 @@ test("main-baseline-fed-by-the-main-check-red-on-main-costs-no-round-green-on-ma
   await screenshot(e.page, t, "unrun-on-main-nightly-red-kept");
   evidence(t, { name, redSha, greenSha, unrunSha, red: red.id, own: own.id, unrun: unrun.id });
 });
+
+// Follow-ups of the review of 2026-12-14 (card "main's test baseline is empty", step 3): the same
+// test red on main on two cards opens the project's one "main is red" card.
+// - An open card the owner made whose title names the failing spec is that card: no second one is
+//   opened beside it; it only gets an activity line (f947d86ee).
+// - The board's own card is made by the board: no scheduled run id is stored, only its label, and
+//   it carries the board's opening line, not the nightly's (fbbb963cf).
+// - A later sighting never rewrites the open card: only an activity line (f33b5a857).
+//
+// How it could fail (written before the code): a second "main is red: tests/home.e2e.ts" card opens
+// beside the owner's; the board's card stores the card run's id as a scheduled run and the nightly's
+// opening line; or the third card's sighting rewrites the description down to its own copy.
+type MainRedRow = { id: string; title: string; description: string; column_id: string; created_by_task_run: string | null; created_by_label: string | null };
+
+/** The project's cards whose title starts "main is red: " (any case). */
+const mainRedRows = (e: P13Env): MainRedRow[] => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT id, title, description, column_id, created_by_task_run, created_by_label FROM cards WHERE project_id = ? AND lower(title) LIKE 'main is red: %' ORDER BY rowid",
+      )
+      .all(e.projectId) as MainRedRow[];
+  } finally {
+    db.close();
+  }
+};
+
+/** Moves a card to Done in the database (the owner closing it), so it is no longer open. */
+const closeCard = (e: P13Env, cardId: string) => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    // Its own rank in Done: ranks are unique per column, and the Done cards above hold the low ones.
+    db.prepare("UPDATE cards SET column_id = 'done', rank = ? WHERE id = ?").run(`zzzz-${cardId}`, cardId);
+  } finally {
+    db.close();
+  }
+};
+
+test("main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-a-line", async () => {
+  test.setTimeout(TEST_RUN_MS * 12);
+  const t = "main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-a-line";
+  const e = withNormalRisk(await setupP13E2e(tr, PIPELINE_ENV));
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  writeFileSync(join(e.repo, "main-check-suite.mjs"), MAIN_CHECK_SUITE);
+  execFileSync("git", ["add", "main-check-suite.mjs"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stand-in suite"], { cwd: e.repo });
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node main-check-suite.mjs" });
+  expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  const name = "tests/home.e2e.ts › greets the owner";
+  const redSha = setOnMain(e, "red");
+  const seen = `Also failing on main at ${redSha.slice(0, 10)}`;
+
+  // 1. The owner's own card for it, in Backlog (never started): it names the spec ("home").
+  const owner = await rpcCard(e.page, e.projectId, "Main is red: home greets the owner", { column: "backlog" });
+  const ownerBefore = mainRedRows(e).find((r) => r.id === owner.id)!;
+  expect(ownerBefore).toBeDefined();
+  for (const title of ["pipe-testfail red on cards one", "pipe-testfail red on cards two"]) {
+    const c = await testRun(e, title);
+    await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  }
+  // The second card's sighting reaches the owner's card as a line; no second card is opened.
+  await expect
+    .poll(async () => (await pipelineDetail(e, owner.id)).activity.map((a) => a.text).filter((l) => l.startsWith(seen)).length, {
+      timeout: TEST_RUN_MS,
+      ...POLL,
+    })
+    .toBe(1);
+  expect(mainRedRows(e).map((r) => r.id)).toEqual([owner.id]);
+  const ownerAfter = await pipelineDetail(e, owner.id);
+  expect(ownerAfter.card.column).toBe("backlog");
+  expect(mainRedRows(e).find((r) => r.id === owner.id)).toEqual(ownerBefore);
+  expect(ownerAfter.activity.find((a) => a.text.startsWith(seen))?.text).toContain(name);
+  await screenshot(e.page, t, "owner-card-reused");
+
+  // 2. The owner closes theirs: the next sighting opens the board's own card, made by the board.
+  closeCard(e, owner.id);
+  const three = await testRun(e, "pipe-testfail red on cards three");
+  await expect.poll(async () => (await pipelineDetail(e, three.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  await expect.poll(() => mainRedRows(e).filter((r) => r.id !== owner.id).length, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
+  const board = mainRedRows(e).find((r) => r.id !== owner.id)!;
+  expect(board.title).toBe("main is red: tests/home.e2e.ts");
+  expect(board.created_by_task_run, "the board's card stores no scheduled run").toBeNull();
+  expect(board.created_by_label).toBe("the board (red on main on 3 cards)");
+  expect(board.description).toContain("## Seen on");
+  expect(board.description).toContain("- pipe-testfail red on cards three");
+  const boardLines = (await pipelineDetail(e, board.id)).activity.map((a) => a.text);
+  expect(boardLines).toContain("Opened by the board: the same tests fail on main and on cards' test runs");
+  expect(boardLines).not.toContain("Opened by the nightly e2e run on main");
+  await screenshot(e.page, t, "board-card-opened");
+
+  // 3. A later sighting: still one board card, its title and description untouched, one line more.
+  const four = await testRun(e, "pipe-testfail red on cards four");
+  await expect.poll(async () => (await pipelineDetail(e, four.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  await expect
+    .poll(async () => (await pipelineDetail(e, board.id)).activity.map((a) => a.text).filter((l) => l.startsWith(seen)).length, {
+      timeout: TEST_RUN_MS,
+      ...POLL,
+    })
+    .toBe(1);
+  const after = mainRedRows(e).filter((r) => r.id !== owner.id);
+  expect(after).toHaveLength(1);
+  expect(after[0]).toMatchObject({ id: board.id, title: board.title, description: board.description });
+  await screenshot(e.page, t, "later-sighting-only-a-line");
+  evidence(t, { name, redSha, owner: owner.id, board: board.id, three: three.id, four: four.id });
+});

@@ -11,7 +11,7 @@ import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import { boardMetrics } from "../db/card-metrics.js";
 import { mergeSendBackWrite } from "./engine.js";
-import { MERGE_CONFLICT_RESOLVE_LINE, ROUNDS_CATCH_UP_RETRY_LINE } from "./pipeline.js";
+import { mergeConflictResolveLine, ROUNDS_CATCH_UP_RETRY_LINE } from "./pipeline.js";
 import { conflictNote } from "./merge-queue.js";
 
 /**
@@ -81,7 +81,7 @@ test("a conflict: In progress, merge state conflict (kept after the move), base_
       expect(after.autoRounds).toBe(0);
       expect(after.attention).toBeNull();
       expect(Option.getOrThrow(yield* Worktrees.byCard("card-1")).baseSha).toBe(M);
-      expect(yield* lines()).toContain(MERGE_CONFLICT_RESOLVE_LINE);
+      expect(yield* lines()).toContain(mergeConflictResolveLine(M));
     }),
   );
 });
@@ -148,6 +148,19 @@ test("merge conflicts again and again: two resolve runs since the owner last act
       yield* CardActivity.add("card-1", "Moved to Merge by the owner");
       yield* Cards.setMerge("card-1", { state: "merging", reason: null });
       expect((yield* mergeSendBackWrite(yield* card(), conflict, { autoPipeline: true, autoRounds: 3 }))?.round).toBeNull();
+    }),
+  );
+});
+
+test("resolve runs that worked: a later conflict on a newer main commit still gets its resolve run (tries count per main commit)", async () => {
+  await boot(
+    Effect.gen(function* () {
+      for (const sha of ["b", "c", "d"]) {
+        yield* Cards.setMerge("card-1", { state: "merging", reason: null });
+        const fix = yield* mergeSendBackWrite(yield* card(), { kind: "conflict", note, baseSha: sha.repeat(40) }, { autoPipeline: true, autoRounds: 3 });
+        expect(fix?.round).toBeNull();
+      }
+      expect((yield* card()).attention).toBeNull();
     }),
   );
 });
