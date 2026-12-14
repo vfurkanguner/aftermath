@@ -108,8 +108,9 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
   if ((recent?.n ?? 0) >= LINKS_PER_ADDRESS) return tooMany();
 
   const token = randomToken(32);
+  const hash = await linkHash(token);
   await ctx.env.DB.prepare("INSERT INTO email_links (token_hash, email, request_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(await linkHash(token), email, JSON.stringify(request), ctx.nowS, ctx.nowS + LINK_TTL_S)
+    .bind(hash, email, JSON.stringify(request), ctx.nowS, ctx.nowS + LINK_TTL_S)
     .run();
   const link = `${ctx.issuer}/email/verify?token=${token}`;
   try {
@@ -121,7 +122,13 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
       html: `<p>Open this link to sign in to Aftermath:</p><p><a href="${escapeHtml(link)}">Sign in to Aftermath</a></p><p>It works once, for 10 minutes. If you did not ask for it, ignore this email.</p>`,
     });
   } catch {
-    // The row stays and still counts toward the address's limit; nothing about the failure is logged.
+    // The row stays and still counts toward the address's limit, but no longer stands for this
+    // request (a reload tries again instead of "Check your inbox") and its link never works.
+    // Nothing about the failure is logged.
+    await ctx.env.DB.prepare("UPDATE email_links SET request_json = 'null', used_at = ? WHERE token_hash = ?")
+      .bind(ctx.nowS, hash)
+      .run()
+      .catch(() => undefined);
     return page(502, "Email not sent", "<p>The email could not be sent. Try again in a moment.</p>");
   }
   return checkInbox();

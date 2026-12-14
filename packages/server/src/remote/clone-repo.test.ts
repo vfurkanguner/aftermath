@@ -64,6 +64,19 @@ describe("cloneRepo", () => {
     await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin })).rejects.toMatchObject({ reason: "failed" });
   });
 
+  it("two clones of the same name at once: the second is refused and never removes the first's folder", async () => {
+    const home = scratch();
+    const dir = scratch();
+    const bin = join(dir, "git");
+    // A slow git that, like the real one, refuses a destination that already holds a repository.
+    writeFileSync(bin, '#!/bin/sh\nfor last; do :; done\nsleep 0.3\n[ -d "$last/.git" ] && exit 128\nmkdir -p "$last/.git"\n');
+    chmodSync(bin, 0o755);
+    const [first, second] = await Promise.allSettled([cloneRepo("acme/api", { home, git: bin }), cloneRepo("other/api", { home, git: bin })]);
+    expect(first.status).toBe("fulfilled");
+    expect(second).toMatchObject({ status: "rejected", reason: { reason: "exists" } });
+    expect(existsSync(join(home, "Developer", "api", ".git"))).toBe(true);
+  });
+
   it("removes the half-cloned folder a failed clone leaves, so a retry clones again", async () => {
     const home = scratch();
     const partial = fakeGit(scratch(), "partial");
