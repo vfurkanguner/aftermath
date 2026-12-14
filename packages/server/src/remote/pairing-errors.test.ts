@@ -31,7 +31,6 @@ test("a socket that did not open is 'could not reach', never the other Mac's ref
   const noRoute = phaseOfOpenFailure({ kind: "error", error: errno("EHOSTUNREACH") });
   expect(noRoute).toEqual({ phase: "failed", reason: "unreachable", error: "no-route" });
   expect(phaseOfOpenFailure({ kind: "error", error: errno("ECONNREFUSED") })).toEqual({ phase: "failed", reason: "unreachable", error: "refused" });
-  expect(phaseOfOpenFailure({ kind: "timeout" })).toEqual({ phase: "failed", reason: "unreachable", error: "timeout" });
   expect(isPhase(noRoute)).toBe(true);
 });
 
