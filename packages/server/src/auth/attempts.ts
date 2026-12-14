@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthPurpose } from "@aftermath/contracts";
+import { type AccountProvider, AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthPurpose } from "@aftermath/contracts";
 
 /**
  * What an attempt is for: a renderer's `AuthStart` purpose, or `pair` (server-only, never from
@@ -38,6 +38,8 @@ export interface Attempt {
   readonly id: string;
   readonly method: AuthMethod;
   readonly purpose: AttemptPurpose;
+  /** Account sign-in: the way in picked on the app's screen, and an email link's address (Worker hints). */
+  readonly hint: AttemptHint;
   readonly expiresAt: number;
   status: Status;
   begun: boolean;
@@ -52,9 +54,14 @@ export interface Attempt {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
+export interface AttemptHint {
+  readonly provider?: AccountProvider;
+  readonly email?: string;
+}
+
 export interface AttemptMap {
   /** A new pending attempt; the previous pending one (if any) dies quietly. */
-  readonly open: (method: AuthMethod, purpose: AttemptPurpose) => Attempt;
+  readonly open: (method: AuthMethod, purpose: AttemptPurpose, hint?: AttemptHint) => Attempt;
   /** Ends the newest attempt if it is pending; the view goes back to `idle`. */
   readonly cancel: () => void;
   /**
@@ -103,7 +110,7 @@ export const makeAttemptMap = (
     attempt !== undefined && attempt.status === "pending" && now() < attempt.expiresAt;
 
   return {
-    open: (method, purpose) => {
+    open: (method, purpose, hint = {}) => {
       if (newest !== undefined && newest.status === "pending") settle(newest, "dead", null);
       // Earlier attempts are settled now: none can bind again, so none is kept.
       attempts.clear();
@@ -111,6 +118,7 @@ export const makeAttemptMap = (
         id: randomBytes(ATTEMPT_ID_BYTES).toString("base64url"),
         method,
         purpose,
+        hint,
         expiresAt: now() + ttlMs,
         status: "pending",
         begun: false,
