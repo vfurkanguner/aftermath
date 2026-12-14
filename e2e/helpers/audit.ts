@@ -608,9 +608,17 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           }
         },
         leave: async ({ page }) => {
-          // The Boards menu closes first (Escape), so the next screen starts with none open.
-          if (await page.getByTestId("sidebar-boards-menu").isVisible().catch(() => false)) await page.keyboard.press("Escape");
-          await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0, { timeout: UI_MS });
+          // The Boards menu closes first (Escape), so the next screen starts with none open. Opened by a
+          // dispatched pointerdown, the menu may not hold the focus: the card's own toggle closes it then.
+          const menu = page.getByTestId("sidebar-boards-menu");
+          if (await menu.isVisible().catch(() => false)) {
+            await page.keyboard.press("Escape");
+            if (await menu.isVisible().catch(() => false)) {
+              await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+            }
+          }
+          await expect(menu).toHaveCount(0, { timeout: UI_MS });
+          await expect(page.getByTestId("sidebar-board").first()).toHaveAttribute("aria-expanded", "false");
           await page.getByTestId("rail-all").dispatchEvent("click");
           const back = dsPrevious.theme;
           dsPrevious.theme = null;
