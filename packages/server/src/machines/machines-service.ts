@@ -35,6 +35,7 @@ import { makeFailover } from "./failover.js";
 import { fingerprintOf } from "./fingerprint.js";
 import { healthNotices, measureHealth } from "./health.js";
 import { activityOfWorkspace, machineState, type ObservedActivity, problemOf } from "./state.js";
+import { belowMinimumVersion, type TeamPolicy } from "@aftermath/contracts";
 
 /*
  * The Machines list (Cloud 2, spec "UX decisions" 1 and 3): this Mac, every machine it is paired
@@ -81,6 +82,8 @@ export interface MachinesDeps {
   readonly links: LinkManagerShape;
   readonly sealer: Sealer | undefined;
   readonly dataDir: string;
+  /** Cloud 4d: this app's version, sent when it asks a host to admit it (a team's host checks its minimum). */
+  readonly appVersion?: string | undefined;
   /** This Mac's name and (once remote access made one) host id. */
   readonly self: Effect.Effect<{ readonly hostId: string | null; readonly name: string }>;
   readonly workspace: () => Stream.Stream<Workspace>;
@@ -99,6 +102,12 @@ export interface MachinesDeps {
         readonly remove?: (hostId: string) => Effect.Effect<CloudCallResult<void> | undefined>;
         readonly usage?: Effect.Effect<unknown>;
         readonly setLimit?: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<CloudCallResult<void> | undefined>;
+        /**
+         * Cloud 4d: the team's policy, its signature checked (null: none, or it could not be read
+         * or checked). Read when a team's host refuses this Mac, to tell an app below the team's
+         * minimum version to update.
+         */
+        readonly teamPolicy?: (teamId: string) => Effect.Effect<TeamPolicy | null>;
       }
     | undefined;
   readonly now?: () => number;
@@ -345,17 +354,34 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       if (!stored) return yield* Effect.fail(new MachineConnectFailed({ reason: "identity-changed" }));
     });
 
+  /** True when `hostId` is a team's host whose signed policy sets a minimum this app is below. */
+  const updateRequired = (hostId: string): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const read = deps.cloud?.teamPolicy;
+      if (read === undefined || deps.appVersion === undefined) return false;
+      const teamId = (yield* readCloud(false)).get(hostId)?.teamId ?? null;
+      if (teamId === null) return false;
+      const policy = yield* read(teamId);
+      return policy !== null && belowMinimumVersion(policy, deps.appVersion);
+    });
+
   const admit = (o: { hostId: string; noisePub: string; route: RemoteRoute; claim?: string }) =>
     Effect.gen(function* () {
       const self = yield* deps.self;
       const token = (nonce: string) => Effect.runPromise(deps.auth.machineHostToken(o.hostId, nonce));
       const admitted = yield* Effect.tryPromise({
-        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, token, deviceName: self.name, claim: o.claim }),
+        try: () => admitToHost({ hostId: o.hostId, hostNoisePub: o.noisePub, route: o.route, token, deviceName: self.name, claim: o.claim, appVersion: deps.appVersion }),
         catch: (e) =>
           new MachineConnectFailed({
             reason: e instanceof AdmitFailed && e.reason === "unreachable" ? "unreachable" : e instanceof AdmitFailed && e.reason === "no-token" ? "not-signed-in" : "refused",
           }),
-      });
+      }).pipe(
+        // Cloud 4d: a team's host refuses an app below the team's minimum version without saying
+        // why (the handshake is dropped): the team's signed policy tells this Mac to update.
+        Effect.catchTag("MachineConnectFailed", (failed) =>
+          failed.reason !== "refused" ? Effect.fail(failed) : updateRequired(o.hostId).pipe(Effect.flatMap((update) => Effect.fail(update ? new MachineConnectFailed({ reason: "update-required" }) : failed))),
+        ),
+      );
       yield* store({ hostId: o.hostId, noisePub: o.noisePub, route: o.route, admitted });
       directory = undefined;
     });

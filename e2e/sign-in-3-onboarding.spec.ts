@@ -246,7 +246,7 @@ test("onboarding-first-launch", async () => {
   expect(stored.finished).toEqual(["welcome", "workspace"]);
   await page.getByTestId("onboarding-continue").click();
   await atStep(page, "prefs");
-  await expect(page.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await expect(page.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
   await storedOnboarding(page, (o) => o.step === "prefs");
 
   // A relaunch mid-way reopens it at the same step, though projects are there now.
@@ -378,7 +378,7 @@ test("onboarding-existing-user-offer", async () => {
   tr.apps.splice(tr.apps.indexOf(upgraded), 1);
 
   const later = await launchFresh(h);
-  await expect(later.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  await expect(later.page.getByTestId("rail-project").first()).toBeVisible({ timeout: UI_MS });
   await storedOnboarding(later.page, (o) => o.status === "done");
   await expect(later.page.getByTestId("onboarding-offer")).toHaveCount(0);
   await expect(dialog(later.page)).toHaveCount(0);

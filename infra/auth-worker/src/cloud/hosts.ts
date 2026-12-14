@@ -6,6 +6,7 @@ import { bearer, unauthorized } from "../oidc.js";
 import { allows, badRequest, forbidden, isFullOwner, type MemberGrant, membersOf, ownerFor, permissionsIn, readBody, roleOf, validName, type Action, type Owner } from "./access.js";
 import { decodePermissions, type Permission } from "../../../../packages/contracts/src/team-permissions.js";
 import { dayOf } from "./periods.js";
+import { signedPolicyOf } from "./policy.js";
 import { DEFAULT_SIZE, ProviderError, SIZES, type CloudProvider, type HostRef } from "./provider.js";
 import { reachedLimits } from "./usage.js";
 
@@ -484,6 +485,9 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     // owner, every project). The host fills its own access table (`remote_grants`) from these.
     members: await withProjects(db, owner, row.id, members),
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
+    // Cloud 4d: a team's host gets the team's policy, signed (null: the team set none; absent on a
+    // personal host). The host checks the signature before acting on it.
+    ...(owner.kind === "team" ? { policy: await signedPolicyOf(ctx, owner.id) } : {}),
   });
 };
 

@@ -25,6 +25,8 @@ export interface AdmitRequest {
   readonly token: (nonce: string) => Promise<string | undefined>;
   readonly deviceName: string;
   readonly claim?: string | undefined;
+  /** Cloud 4d: this app's version (a team's host refuses one below the team's minimum). */
+  readonly appVersion?: string | undefined;
   readonly timeoutMs?: number | undefined;
   /** Tests: the dial (a direct route's WebSocket otherwise). */
   readonly dial?: ((route: RemoteRoute) => Promise<import("node:stream").Duplex>) | undefined;
@@ -70,7 +72,7 @@ export const admitToHost = async (r: AdmitRequest): Promise<Admitted> => {
   const idToken = await r.token(hostTokenNonce(s.publicKey.toString("base64url")));
   if (idToken === undefined) throw new AdmitFailed("no-token");
   const payload = Buffer.from(
-    JSON.stringify({ v: 1, keyAlg: "ed25519", idToken, deviceName: r.deviceName, devicePub, ...(r.claim === undefined ? {} : { claim: r.claim }) }),
+    JSON.stringify({ v: 1, keyAlg: "ed25519", idToken, deviceName: r.deviceName, devicePub, ...(r.claim === undefined ? {} : { claim: r.claim }), ...(r.appVersion === undefined ? {} : { appVersion: r.appVersion }) }),
     "utf8",
   );
   let socket;
