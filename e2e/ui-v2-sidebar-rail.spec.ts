@@ -96,8 +96,8 @@ test("rail-v2-layout", async () => {
   await expect(menu.getByTestId("rail-workspace-item").first()).toHaveAttribute("aria-current", "true");
   await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
-  // Organizations come with Goal 5: both entries are shown, not yet usable.
-  await expect(menu.getByTestId("rail-create-organization")).toHaveAttribute("data-disabled", "");
+  // Creating an organization works (ui-v2-workspaces covers it); its settings are not usable yet.
+  await expect(menu.getByTestId("rail-create-organization")).not.toHaveAttribute("data-disabled", "");
   await expect(menu.getByTestId("rail-organization-settings")).toHaveAttribute("data-disabled", "");
   // Beside the rail, to its right. A menu opening to the right slides in from the left
   // (styles.css, am-slide-from-left), so the position is read once the slide has settled.

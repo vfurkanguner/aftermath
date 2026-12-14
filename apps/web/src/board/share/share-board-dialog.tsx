@@ -192,7 +192,8 @@ function ItemList({ title, icon, items, testId }: { readonly title: string; read
   );
 }
 
-function RoleSelect({ value, onChange, label, testId, bare = false }: { readonly value: InviteRole; readonly onChange: (role: InviteRole) => void; readonly label: string; readonly testId: string; readonly bare?: boolean }) {
+/** A role picker (Admin / Member / Viewer, each with what it may do); Create an organization uses it too. */
+export function RoleSelect({ value, onChange, label, testId, bare = false }: { readonly value: InviteRole; readonly onChange: (role: InviteRole) => void; readonly label: string; readonly testId: string; readonly bare?: boolean }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as InviteRole)}>
       <SelectTrigger size="sm" aria-label={label} data-testid={testId} className={cn("shrink-0 text-ui-sm", bare ? "h-7 border-transparent text-text-muted shadow-none" : "h-8")}>
