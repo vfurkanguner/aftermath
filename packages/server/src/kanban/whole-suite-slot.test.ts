@@ -9,6 +9,7 @@ import {
   type SuiteGrant,
   type SuiteOutcome,
   type SuitePlan,
+  wholeSuitePlanLine,
 } from "./test-run.js";
 import {
   grantBudget,
@@ -290,6 +291,28 @@ describe("the time budget", () => {
     });
     expect(parsePlan("not json")).toEqual({ wholeSuite: false, tests: null, suiteTests: null, reserveMs: 0 });
   });
+
+  test("2026-12-13: a whole-suite plan's reasons (the changed file) reach the card's activity line", () => {
+    const plan = parsePlan(
+      JSON.stringify({
+        wholeSuite: true,
+        tests: 870,
+        suiteTests: 870,
+        reserveMs: 0,
+        reasons: ["packages/server/src/boot.ts changed: the server boot, the app's boot path (lines of it removed or rewritten)", 7, "", "x".repeat(1000)],
+      }),
+    );
+    expect(plan.reasons?.length).toBe(2);
+    expect(plan.reasons?.[1]?.length).toBe(400);
+    expect(wholeSuitePlanLine(plan)).toMatch(
+      /^Test \(e2e\): takes the whole-suite slot: packages\/server\/src\/boot\.ts changed: the server boot/,
+    );
+    // An affected-tests plan says nothing; a whole-suite plan without reasons says so.
+    expect(wholeSuitePlanLine(parsePlan('{"wholeSuite":false,"reasons":["x"]}'))).toBeNull();
+    expect(wholeSuitePlanLine(parsePlan('{"wholeSuite":true}'))).toBe(
+      "Test (e2e): takes the whole-suite slot (the suite gave no reason)",
+    );
+  });
 });
 
 describe("the grant's budget (grantBudget)", () => {
@@ -328,7 +351,7 @@ describe("the plan handshake (runSuite)", () => {
    */
   const planned = (
     plan: SuitePlan,
-    answer: (plan: SuitePlan) => Promise<SuiteGrant>,
+    answer: (plan: SuitePlan, queued: () => void) => Promise<SuiteGrant>,
     timeoutMs: number,
     runMs: number,
     end: { readonly report: unknown; readonly exit: number } = { report: REPORT, exit: 0 },
@@ -378,9 +401,12 @@ wait();`,
 
   test("queue time is not counted against the timeout; the report records slot, workers and wait", async () => {
     const plan: SuitePlan = { wholeSuite: true, tests: 5, suiteTests: 5, reserveMs: 0 };
-    // The slot is granted after 2.5 s, longer than the run's whole 2 s limit.
-    const answer = () =>
-      new Promise<SuiteGrant>((resolve) => setTimeout(() => resolve({ slot: "whole-suite", workers: 2, timeoutMs: 2_000 }), 2_500));
+    // The slot is granted after 2.5 s, longer than the run's whole 2 s limit. Harness 2026-12-13:
+    // the board says the suite is queued (`requestSuiteSlot`); only then does its limit stop.
+    const answer = (_: SuitePlan, queued: () => void) => {
+      queued();
+      return new Promise<SuiteGrant>((resolve) => setTimeout(() => resolve({ slot: "whole-suite", workers: 2, timeoutMs: 2_000 }), 2_500));
+    };
     const run = planned(plan, answer, 2_000, 300);
     const outcome: SuiteOutcome = await run.outcome;
     expect(outcome.kind).toBe("passed");
@@ -461,6 +487,6 @@ wait();`,
     const plan: SuitePlan = { wholeSuite: false, tests: 1, suiteTests: 5, reserveMs: 0 };
     const run = planned(plan, () => Promise.resolve({ slot: "test", workers: 1, timeoutMs: 500 }), 60_000, 5_000);
     const outcome = await run.outcome;
-    expect(outcome).toEqual({ kind: "error", message: "The test run timed out after 1 s." });
+    expect(outcome).toEqual({ kind: "error", message: "The test run timed out after 1 s.", stop: "time-budget" });
   }, 15_000);
 });

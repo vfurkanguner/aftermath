@@ -289,11 +289,15 @@ export async function launchApp(
   // that asks for onboarding (`AFTERMATH_TEST_ONBOARDING: ""`, the onboarding specs) is left alone:
   // skipping it there would close the very dialog or offer the spec is testing.
   if (packaged && env.AFTERMATH_TEST_ONBOARDING !== "") {
-    void page
-      .locator('[data-testid="onboarding-skip-all"], [data-testid="onboarding-offer-dismiss"]')
-      .first()
-      .click({ timeout: PACKAGED_ONBOARDING_MS })
-      .catch(() => undefined);
+    // The steps have no Skip setup of their own: Escape steps them aside, the paused card ends them.
+    void (async () => {
+      const shown = page.locator('[data-testid="onboarding"], [data-testid="onboarding-offer-dismiss"]').first();
+      await shown.waitFor({ timeout: PACKAGED_ONBOARDING_MS });
+      if ((await shown.getAttribute("data-testid")) === "onboarding") {
+        await page.keyboard.press("Escape");
+        await page.getByTestId("onboarding-skip-all").click({ timeout: PACKAGED_ONBOARDING_MS });
+      } else await shown.click({ timeout: PACKAGED_ONBOARDING_MS });
+    })().catch(() => undefined);
   }
   return { app, page, dataDir, output: () => output, cleanup, launchedAt };
 }

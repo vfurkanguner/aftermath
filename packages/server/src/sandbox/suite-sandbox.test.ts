@@ -111,6 +111,19 @@ describe("bwrapArgs", () => {
   });
 });
 
+describe("DNS under an emptied /run", () => {
+  const p: SandboxPolicy = { allowWrite: ["/w"], denyWrite: [], denyRead: [], allowRead: [] };
+  test("systemd-resolved's stub (resolv.conf pointing into /run) is bound back read-only, after /run is emptied", () => {
+    const a = bwrapArgs(p, () => "dir", (path) => (path === "/etc/resolv.conf" ? "/run/systemd/resolve/stub-resolv.conf" : path));
+    const bound = indexOf(a, ["--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf", "/run/systemd/resolve/stub-resolv.conf"]);
+    expect(bound).toBeGreaterThan(indexOf(a, ["--tmpfs", "/run"]));
+  });
+  test("a plain resolv.conf (Docker's bind mount) needs nothing", () => {
+    const a = bwrapArgs(p, () => "dir", (path) => path);
+    expect(a.filter((x) => x.includes("resolv"))).toEqual([]);
+  });
+});
+
 describe("sandboxedArgv", () => {
   test("no sandbox: the shell itself", () => {
     expect(sandboxedArgv(undefined, "/bin/sh", ["-c", "x"])).toEqual(["/bin/sh", ["-c", "x"]]);

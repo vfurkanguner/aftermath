@@ -176,11 +176,6 @@ interface Issued {
 /** ID + access token, and the next refresh token of `family` (generation `generation`). Throws when the generation already exists. */
 const issue = async (ctx: Ctx, account: Account, clientId: string, family: string, generation: number, extra: JwtPayload = {}): Promise<Issued> => {
   const refresh = randomToken(32);
-  await ctx.env.DB.prepare(
-    "INSERT INTO refresh_tokens (token_hash, family_id, generation, account_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(await hashRefresh(refresh), family, generation, account.id, clientId, ctx.nowS, ctx.nowS + REFRESH_TOKEN_TTL_S)
-    .run();
   const idToken = await signJwt(ctx.keys, TYP.id, {
     iss: ctx.issuer,
     aud: clientId,
@@ -200,6 +195,12 @@ const issue = async (ctx: Ctx, account: Account, clientId: string, family: strin
     exp: ctx.nowS + ACCESS_TOKEN_TTL_S,
     jti: randomToken(16),
   });
+  // Stored last: a signing failure leaves no generation behind, so the app's retry is not read as reuse.
+  await ctx.env.DB.prepare(
+    "INSERT INTO refresh_tokens (token_hash, family_id, generation, account_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(await hashRefresh(refresh), family, generation, account.id, clientId, ctx.nowS, ctx.nowS + REFRESH_TOKEN_TTL_S)
+    .run();
   return { id_token: idToken, access_token: accessToken, refresh_token: refresh, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_S, scope: `openid email ${DIRECTORY_SCOPE}` };
 };
 
@@ -220,7 +221,12 @@ const clientOf = (request: Request, form: URLSearchParams): string | null | "con
     return "conflict";
   }
   const colon = decoded.indexOf(":");
-  const id = decodeURIComponent(colon < 0 ? decoded : decoded.slice(0, colon));
+  let id: string;
+  try {
+    id = decodeURIComponent(colon < 0 ? decoded : decoded.slice(0, colon));
+  } catch {
+    return "conflict";
+  }
   const secret = colon < 0 ? "" : decoded.slice(colon + 1);
   if (secret !== "" || (fromForm !== null && fromForm !== id)) return "conflict";
   return id;

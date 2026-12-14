@@ -370,6 +370,14 @@ describe("sign-in through the auth Worker", () => {
     await settle();
     expect(puts()).toBe(before);
 
+    // Remote access goes off: the row goes, so phones stop dialing routes nothing answers on.
+    let remoteOn = false;
+    rig.auth.setDirectoryRow(() => (remoteOn ? { hostId: "host-0123456789", name: "Studio", noisePub: Buffer.alloc(32, 7).toString("base64url"), routes: ["10.0.0.2:52345"] } : undefined));
+    await vi.waitFor(() => expect(rig!.world.macs.has("host-0123456789")).toBe(false));
+    remoteOn = true;
+    rig.auth.directoryChanged();
+    await vi.waitFor(() => expect(rig!.world.macs.has("host-0123456789")).toBe(true));
+
     await Effect.runPromise(rig.auth.signOut);
     expect(rig.world.macs.has("host-0123456789")).toBe(false);
     expect(rig.world.revoked).toContain(second);

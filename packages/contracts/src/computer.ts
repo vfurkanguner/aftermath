@@ -81,7 +81,8 @@ export const COMPUTER_BROWSER_APPS: ReadonlyArray<string> = [
 
 /**
  * Click-only (left clicks and scrolling): typing, keys, a menu or a context menu there could run any
- * command. Terminals and IDEs.
+ * command. Terminals, IDEs and other coding agents' apps (a prompt typed there runs commands under
+ * that app's own permissions and sandbox, not Aftermath's).
  */
 export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   // Terminals
@@ -107,6 +108,12 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   "com.sublimetext.*",
   "com.panic.Nova",
   "com.barebones.bbedit",
+  // Coding agents' desktop apps
+  "com.anthropic.claudefordesktop",
+  "com.openai.chat",
+  "com.openai.codex",
+  "com.stablyai.orca",
+  "com.t3tools.t3code",
 ];
 
 /**

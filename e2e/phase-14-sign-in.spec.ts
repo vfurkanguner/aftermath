@@ -70,7 +70,7 @@ import { send } from "./helpers/project";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
-const SECTION_TITLE = "Your Aftermath account";
+const SECTION_TITLE = "Sign-in";
 /** `apps/desktop/src/keychain.ts` `RETIRED_FILES`: deleted at launch. */
 const RETIRED_KEYCHAIN_FILES = [...["apple", "google"].map((p) => `${p}-client.bin`), "email-sender.bin"];
 
@@ -80,7 +80,10 @@ const track = (inst: Instance): Instance => {
   return inst;
 };
 
-test.describe.configure({ mode: "serial" });
+// Parallel: every test launches its own instances (and issuer and browser), and the afterEach
+// disposes them, so no test reads what another left. (Serial stopped at the first failure and hid
+// the tests after it.)
+test.describe.configure({ mode: "parallel" });
 
 test.afterEach(async () => {
   const info = test.info();

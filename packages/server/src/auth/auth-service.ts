@@ -512,7 +512,13 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         const run = async (): Promise<void> => {
           if (worker === undefined || tokens?.get() == null || readSignedInUser() === undefined) return;
           const row = rowOf();
-          if (row === undefined) return;
+          if (row === undefined) {
+            // Remote access went off after this Mac wrote its row: the row goes, so phones stop
+            // dialing routes nothing answers on (a row from an earlier run ages out at the Worker).
+            const hostId = written === undefined ? undefined : (db.prepare(`SELECT value FROM auth_meta WHERE key = ?`).get(DIRECTORY_HOST_KEY) as { value: string } | undefined)?.value;
+            if (hostId !== undefined && (await worker.deleteMac(hostId))) written = undefined;
+            return;
+          }
           const key = JSON.stringify(row);
           if (!force && written?.key === key && Date.now() - written.at < directoryRefreshMs) return;
           if (await worker.putMac(row)) {

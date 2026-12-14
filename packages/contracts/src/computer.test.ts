@@ -17,6 +17,11 @@ describe("computerTierOf", () => {
       expect(computerTierOf(id), id).toBe("read");
     }
   });
+  test("other coding agents' apps are click-only: a typed prompt there runs commands", () => {
+    for (const id of ["com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex", "com.stablyai.orca"]) {
+      expect(computerTierOf(id), id).toBe("click");
+    }
+  });
   test("file managers and launchers are read-only: a double-click runs any file", () => {
     for (const id of ["com.apple.finder", "com.cocoatech.PathFinder", "com.binarynights.ForkLift-3"]) {
       expect(computerTierOf(id), id).toBe("read");
@@ -24,7 +29,6 @@ describe("computerTierOf", () => {
   });
   test("other apps are full, without regard to case", () => {
     expect(computerTierOf("com.linear")).toBe("full");
-    expect(computerTierOf("com.stablyai.orca")).toBe("full");
     expect(computerTierOf("COM.APPLE.SAFARI")).toBe("read");
   });
   test("Aftermath itself, System Settings, the keychain and password managers are never granted", () => {

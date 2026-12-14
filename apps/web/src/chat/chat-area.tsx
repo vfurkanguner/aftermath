@@ -1,4 +1,4 @@
-import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
+import { type DockPanelParams, newChatMode } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
@@ -8,6 +8,7 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
+import { useAppSettings } from "@/data/accounts";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
@@ -39,6 +40,8 @@ export function ChatArea({
   onComposerHidden?: (hidden: boolean) => void;
 }) {
   const agents = useAgents();
+  // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
+  const startMode = newChatMode(useAppSettings()?.sandbox);
   const [draft, setDraft] = useState<DraftValues | null>(null);
   const threadId = params.kind === "thread" ? params.threadId : null;
   // Per-record selectors: a workspace emit that changes neither re-renders nothing here.
@@ -54,19 +57,19 @@ export function ChatArea({
       : {
           agent: firstAgent.id,
           model: firstAgent.models[0]?.id ?? "default",
-          mode: DEFAULT_PERMISSION_MODE,
+          mode: startMode,
           accountId: null,
         });
 
   const agentId = thread?.agent ?? effectiveDraft?.agent;
   const modelId = thread?.model ?? effectiveDraft?.model ?? "";
-  const mode = thread?.permissionMode ?? effectiveDraft?.mode ?? DEFAULT_PERMISSION_MODE;
+  const mode = thread?.permissionMode ?? effectiveDraft?.mode ?? startMode;
   const running = thread !== undefined && thread.status !== "idle";
 
   const fallbackDraft: DraftValues = effectiveDraft ?? {
     agent: "claude",
     model: "default",
-    mode: DEFAULT_PERMISSION_MODE,
+    mode: startMode,
     accountId: null,
   };
 
@@ -134,6 +137,7 @@ export function ChatArea({
                   mode,
                   running,
                   accountId: thread?.accountId,
+                  movable: thread !== undefined && thread.parentThreadId === null,
                 }
           }
         />

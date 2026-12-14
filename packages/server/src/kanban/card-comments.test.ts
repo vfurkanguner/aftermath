@@ -18,6 +18,7 @@ import {
   COMMENTS_HEADING,
   commentsSection,
   gitSubject,
+  mentionTargetFor,
   withComments,
 } from "./card-comments.js";
 
@@ -209,4 +210,33 @@ test("the card's agent's @reviewer comment never reaches a review run; a person'
   );
   expect(out).toEqual(["@reviewer please check the swimlane spec"]);
   expect(withComments("Review", [])).toBe("Review");
+});
+
+test("an agent never gets its own comment back: @Claude in the agent's words, @reviewer in the reviewer's", async () => {
+  const dir = freshDir();
+  const out = await boot(
+    dir,
+    Effect.gen(function* () {
+      const cardId = yield* seedCard(dir);
+      const byAgent = (body: string, role: "agent" | "reviewer") =>
+        addComment({ cardId, agent: "claude", author: { kind: "agent", agent: "claude", role }, body, parentId: null, commitSha: null, commitSubject: null });
+      yield* byAgent("@Claude asked me to rename it; done", "agent");
+      yield* byAgent("@reviewer noted: the copy is fine", "reviewer");
+      yield* byAgent("@Claude the empty state still says Loading", "reviewer");
+      yield* person(cardId, "@Claude and @reviewer: ship it");
+      return {
+        agent: (yield* CardComments.unsent(cardId, "agent")).map((c) => c.body),
+        reviewer: (yield* CardComments.unsent(cardId, "reviewer")).map((c) => c.body),
+      };
+    }),
+  );
+  expect(out.agent).toEqual(["@Claude the empty state still says Loading", "@Claude and @reviewer: ship it"]);
+  expect(out.reviewer).toEqual(["@Claude and @reviewer: ship it"]);
+});
+
+test("the agent's comments go to the implementer's runs only: a test-writing or set-up turn takes none", () => {
+  expect(mentionTargetFor("review")).toBe("reviewer");
+  for (const kind of ["first", "continue", "resume", "reply", "fix"] as const) expect(mentionTargetFor(kind)).toBe("agent");
+  expect(mentionTargetFor("test")).toBeNull();
+  expect(mentionTargetFor("setup")).toBeNull();
 });

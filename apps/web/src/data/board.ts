@@ -16,6 +16,9 @@ import {
   type MoveResult,
   type RiskLevel,
   type CardPriority,
+  type ImportColumn,
+  type ImportedTicket,
+  type ImportSummary,
   type CardType,
   type CardDetail,
   TEST_REPORT_PATH,
@@ -1393,6 +1396,12 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
+/** `GetBoardSettings` (across every project), or null when it could not be read. */
+export const getBoardSettings = async (): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings({}));
+  return r.ok ? r.value : null;
+};
+
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
@@ -1465,6 +1474,24 @@ export const setCardFields = async (
     return false;
   }
   return true;
+};
+
+/**
+ * Ticket import `ImportTickets` (owner only): Jira or Linear tickets read from a CSV become cards
+ * (one way, one shot). The summary, or null on failure (shown as a toast); the cards come with the
+ * next snapshot.
+ */
+export const importTickets = async (
+  projectId: string,
+  tickets: ReadonlyArray<ImportedTicket>,
+  column: ImportColumn,
+): Promise<ImportSummary | null> => {
+  const r = await call((c) => c.ImportTickets({ projectId, tickets, column }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return null;
+  }
+  return r.value;
 };
 
 /**

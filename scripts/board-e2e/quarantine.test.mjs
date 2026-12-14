@@ -12,10 +12,14 @@ import {
   applyQuarantine,
   formatQuarantine,
   markQuarantined,
+  mergeQuarantine,
   nightlyRelease,
+  parseAutoQuarantine,
   parseQuarantine,
+  quarantinedInSelection,
   quarantineGrepInvert,
   quarantineNote,
+  quarantineRunNote,
   RELEASE_AFTER,
 } from "./quarantine.mjs";
 import { rerunnable, toHtml, toReportDocument } from "./report.mjs";
@@ -198,6 +202,71 @@ test("the nightly runs the whole suite, quarantined tests too, and reports them 
   assert.doesNotMatch(html.split("<h2>Failures</h2>")[1]?.split("<h2>")[0] ?? "", /reply-moves-back/);
 });
 
+// ---------------------------------------------------------------- automatic quarantine (2026-12-13)
+
+test("the board's automatic list: well-formed entries kept, merged after the file's, never twice", () => {
+  const raw = JSON.stringify([
+    { spec: "phase-6.spec.ts", title: "drag-ok", reason: "flaky on 2 branches within 24 h", since: "2026-12-13", runIds: ["r1", "r2"] },
+    { spec: "phase-6.spec.ts", title: "reply-moves-back", reason: "auto", since: "2026-12-13" },
+    { spec: "e2e/x.spec.ts", title: "path, not a file name" },
+    { spec: "phase-1.spec.ts" },
+  ]);
+  const auto = parseAutoQuarantine(raw);
+  assert.equal(auto.error, null);
+  assert.deepEqual(auto.tests.map((t) => [t.title, t.source, t.runIds]), [
+    ["drag-ok", "auto", ["r1", "r2"]],
+    ["reply-moves-back", "auto", []],
+  ]);
+  const merged = mergeQuarantine(QUARANTINE, auto.tests);
+  assert.deepEqual(merged.map((t) => `${t.spec} › ${t.title}`), [
+    "phase-6.spec.ts › reply-moves-back",
+    "phase-13-pipeline.spec.ts › pipeline-switch-off",
+    "phase-6.spec.ts › drag-ok",
+  ]);
+  assert.equal(merged[0].reason, "flaky in card runs", "the checked-in entry keeps its reason");
+  assert.deepEqual(parseAutoQuarantine(undefined), { tests: [], error: null });
+  assert.match(parseAutoQuarantine("{nope").error, /not JSON/);
+  assert.match(parseAutoQuarantine("{}").error, /not a list/);
+});
+
+test("a card run runs its quarantined tests; a failure there never blocks the card, and the report lists the reasons", () => {
+  const auto = parseAutoQuarantine(
+    JSON.stringify([{ spec: "phase-6.spec.ts", title: "drag-ok", reason: "failed on main, passed when re-run", since: "2026-12-13", runIds: ["n1"] }]),
+  ).tests;
+  const list = mergeQuarantine(QUARANTINE, auto);
+  const selection = quarantinedInSelection(
+    { whole: [], skipped: [], run: [{ name: "phase-6.spec.ts", why: ["x"], tests: null, count: 2 }] },
+    list,
+    { titlesOf: () => ["reply-moves-back", "drag-ok"] },
+  );
+  assert.deepEqual(selection.run.map((r) => [r.name, r.count]), [["phase-6.spec.ts", 2]], "nothing is dropped");
+  assert.deepEqual(selection.quarantined.map((q) => q.title), ["reply-moves-back", "drag-ok"]);
+  assert.match(quarantineRunNote(selection.quarantined), /^Quarantined \(run, never block the card\): 2 known-flaky test\(s\): .*drag-ok \(failed on main, passed when re-run, since 2026-12-13\)/);
+  const doc = {
+    schemaVersion: "report-1",
+    notes: [],
+    run: {
+      durationMs: 1,
+      results: [
+        { titlePath: ["reply-moves-back"], file: "e2e/phase-6.spec.ts", status: "passed", attempts: [{}] },
+        { titlePath: ["drag-ok"], file: "e2e/phase-6.spec.ts", status: "failed", attempts: [{ error: { message: "x" } }] },
+      ],
+      summary: { selected: 2, passed: 1, failed: 1, flaky: 0 },
+    },
+  };
+  const marked = markQuarantined(doc, list);
+  assert.equal(marked.run.summary.failed, 0, "the quarantined failure does not fail the run");
+  assert.equal(marked.run.results[1].quarantineReason, "failed on main, passed when re-run");
+  assert.deepEqual(
+    marked.quarantine.map((q) => [q.name, q.source, q.status, q.runIds]),
+    [
+      ["phase-6.spec.ts › reply-moves-back", "file", "passed", []],
+      ["phase-13-pipeline.spec.ts › pipeline-switch-off", "file", "not-run", []],
+      ["phase-6.spec.ts › drag-ok", "auto", "failed", ["n1"]],
+    ],
+  );
+});
+
 test("a quarantined test leaves the list after 5 clean nightly runs in a row", () => {
   const passed = (title, file) => [{ titlePath: [title], file, status: "passed" }];
   const night = (state, results) => nightlyRelease(QUARANTINE, state, results, { now: "2026-12-10T03:00:00Z" });
@@ -343,13 +412,22 @@ test("a helper change runs the specs that import it, past the name cap, never th
   assert.deepEqual(s.dropped, []);
 });
 
-test("global inputs still pick the whole suite, and the report says why", () => {
+test("global inputs never run the whole suite on a card: affected tests, the whole suite left to main's batch", () => {
   for (const path of ["e2e/run.mjs", "e2e/playwright.config.ts", "e2e/helpers/global-setup.ts", "apps/desktop/src/main.ts"]) {
     const s = selectSpecs({ changed: [change(path)], specs: UI_SPECS, captureBrowserInstalled: true });
-    assert.equal(s.whole.length, 1, path);
-    assert.equal(s.run.length, UI_SPECS.length, path);
-    assert.match(selectionNotes(s)[0], new RegExp(`^Ran the whole suite \\(8 tests\\): ${path.replace(/[./]/g, "\\$&")} changed: `));
+    assert.deepEqual(s.whole, [], path);
+    assert.equal(s.deferred.length, 1, path);
+    assert.ok(s.run.length < UI_SPECS.length, path);
+    const note = selectionNotes(s).find((n) => n.startsWith("Not the whole suite on this card"));
+    assert.ok(note !== undefined, path);
+    assert.match(note, new RegExp(`\\(${path.replace(/[./]/g, "\\$&")} changed: `));
+    assert.match(note, /the whole suite runs on main in the next batch after the merge\.$/);
   }
+  // The batch on main (the nightly flag) still runs every spec whole.
+  const batch = selectSpecs({ changed: [], specs: UI_SPECS, captureBrowserInstalled: true, nightly: true });
+  assert.equal(batch.whole.length, 1);
+  assert.deepEqual(batch.deferred, []);
+  assert.equal(batch.run.length, UI_SPECS.length);
 });
 
 test("a selection over 60 % of the suite runs, and the report says so", () => {
@@ -357,6 +435,6 @@ test("a selection over 60 % of the suite runs, and the report says so", () => {
   // 2 of the 3 tests.
   assert.ok(overShare(s));
   assert.ok(selectionNotes(s).some((n) => /^This selection is over 60 % of the suite \(67 %\): it runs as selected/.test(n)));
-  const whole = selectSpecs({ changed: [change("e2e/run.mjs")], specs: UI_SPECS, captureBrowserInstalled: true });
+  const whole = selectSpecs({ changed: [], specs: UI_SPECS, captureBrowserInstalled: true, nightly: true });
   assert.equal(overShare(whole), false, "the whole suite is not 'over 60 %': it has its own reason");
 });

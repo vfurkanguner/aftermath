@@ -1,15 +1,22 @@
-import { type CardRunKind, PRECHECK_RUNS_PER_ROUND, type TestReport } from "@aftermath/contracts";
+import { type CardRunKind, PRECHECK_BUG_RUNS_PER_ROUND, PRECHECK_RUNS_PER_ROUND, type TestReport } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import { deriveCardMetrics, type MetricsInput } from "./metrics.js";
 import {
   PRECHECK_BUSY,
   PRECHECK_FAILURES_SHOWN,
   PRECHECK_GATES_UNREAD,
+  PRECHECK_MIN_RUN_MS,
   PRECHECK_NOT_A_CARD_RUN,
   PRECHECK_SANDBOXED,
   PRECHECK_STOPPED,
+  PRECHECK_TURN_MARGIN_MS,
   precheckActivityLine,
   precheckCapCopy,
+  precheckCapOf,
+  precheckDeadlineMs,
+  precheckNoTimeCopy,
+  precheckTimedOutCopy,
+  precheckTimedOutResult,
   precheckGateCopy,
   precheckGateRefusal,
   precheckRefusal,
@@ -56,6 +63,42 @@ describe("precheckRefusal", () => {
   test("only with the project's suite outside the sandbox (the owner's setting); the cap is said first", () => {
     expect(precheckRefusal({ run: running("first"), ...ok, unsandboxed: false })).toBe(PRECHECK_SANDBOXED);
     expect(precheckRefusal({ run: running("first"), ...ok, unsandboxed: false, used: 2 })).toBe(precheckCapCopy(2));
+  });
+});
+
+describe("harness 2026-12-14: the turn's deadline and a bug card's cap", () => {
+  test("a bug card's round gets one more run than the others", () => {
+    expect(precheckCapOf("bug")).toBe(PRECHECK_BUG_RUNS_PER_ROUND);
+    expect(PRECHECK_BUG_RUNS_PER_ROUND).toBe(PRECHECK_RUNS_PER_ROUND + 1);
+    for (const t of ["feature", "chore", null] as const) expect(precheckCapOf(t)).toBe(PRECHECK_RUNS_PER_ROUND);
+    expect(precheckRefusal({ run: running("fix"), ...ok, used: 2, cap: precheckCapOf("bug") })).toBeNull();
+    expect(precheckRefusal({ run: running("fix"), ...ok, used: 3, cap: precheckCapOf("bug") })).toBe(precheckCapCopy(3));
+  });
+
+  test("the deadline is the turn's time left less the margin; no limit, no deadline", () => {
+    expect(precheckDeadlineMs(null)).toBeNull();
+    expect(precheckDeadlineMs(60 * 60_000)).toBe(60 * 60_000 - PRECHECK_TURN_MARGIN_MS);
+    expect(precheckDeadlineMs(60_000)).toBe(0);
+    expect(precheckDeadlineMs(1_000, 200)).toBe(800);
+  });
+
+  test("too little time left is refused up front (after the cap), with how much is left", () => {
+    expect(precheckRefusal({ run: running("first"), ...ok, deadlineMs: PRECHECK_MIN_RUN_MS })).toBeNull();
+    expect(precheckRefusal({ run: running("first"), ...ok, deadlineMs: null })).toBeNull();
+    expect(precheckRefusal({ run: running("first"), ...ok, deadlineMs: PRECHECK_MIN_RUN_MS - 1 })).toBe(
+      precheckNoTimeCopy(PRECHECK_MIN_RUN_MS - 1),
+    );
+    expect(precheckNoTimeCopy(7 * 60_000)).toContain("7 min before it must end; a run needs at least 10");
+    expect(precheckRefusal({ run: running("first"), ...ok, used: 2, deadlineMs: 0 })).toBe(precheckCapCopy(2));
+    expect(precheckRefusal({ run: running("first"), ...ok, deadlineMs: 100, minRunMs: 50 })).toBeNull();
+  });
+
+  test("a run stopped at its deadline says so, and that it did not use up a run", () => {
+    const r = precheckTimedOutResult(25 * 60_000, 2);
+    expect(r).toMatchObject({ result: "timed-out", runsLeftThisRound: 2 });
+    expect(r.summary).toBe(precheckTimedOutCopy(25 * 60_000));
+    expect(r.summary).toContain("within the 25 min");
+    expect(r.summary).toContain("does not count");
   });
 });
 

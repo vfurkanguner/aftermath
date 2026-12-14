@@ -178,6 +178,7 @@ export const ICON_NAMES = [
   "stream",
   "computer",
   "monitor",
+  "server",
   "devices",
   "key",
   "turn",
@@ -188,6 +189,8 @@ export const ICON_NAMES = [
   // Sign-in: the Apple logo (Sign in with Apple) and an email link.
   "apple",
   "mail",
+  // Where code comes from (onboarding's "Clone from GitHub").
+  "github",
   // The rail (Sidebar rail v2): every project, the needs-you bell, Skills and Plugins.
   "allProjects",
   "notifications",
