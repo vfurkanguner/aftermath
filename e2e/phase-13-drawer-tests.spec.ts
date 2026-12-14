@@ -301,6 +301,49 @@ function makeAutoQuarantineRepo(): string {
   return repo;
 }
 
+/**
+ * Review 2026-12-14: a stand-in suite whose wobbly test is flaky whatever the quarantine list says
+ * (a run that does not apply it): each run is a flake of an already quarantined test for the ledger.
+ */
+const STILL_FLAKY_REPORT = `// Still-flaky stand-in suite (written by the spec).
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const file = "tests/flaky.spec.ts";
+const doc = {
+  schemaVersion: "report-1",
+  run: { durationMs: 1234, results: [
+      { titlePath: ["the page opens"], file, status: "passed", attempts: [{}] },
+      { titlePath: ["the drag lands"], file, status: "flaky", flakyOnRetry: true, attempts: [{ error: { message: "rpc GetCard: no Exit within 5000 ms" } }, {}] },
+    ],
+    summary: { selected: 2, passed: 1, failed: 0, flaky: 1 } },
+};
+writeFileSync(join(output, "report.json"), JSON.stringify(doc));
+process.exit(0);
+`;
+
+function makeStillFlakyRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "still-flaky-report.mjs"), STILL_FLAKY_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "still flaky report");
+  return repo;
+}
+
+/** Writes a quarantine row straight into the database (the app is closed), with no fix card. */
+function seedQuarantineRow(dataDir: string, projectId: string, name: string, since: string): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.prepare("INSERT INTO test_quarantine (project_id, name, reason, source, run_ids, since, clean_on_main) VALUES (?, ?, ?, ?, ?, ?, 0)")
+      .run(projectId, name, "failed, then passed on retry, on 2 branches within 24 h", "branches", JSON.stringify(["r0"]), since);
+  } finally {
+    db.close();
+  }
+}
+
 /** The automatic quarantine's rows (read only). */
 function quarantineRows(dataDir: string): Array<{ name: string; reason: string; source: string; run_ids: string }> {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
@@ -539,6 +582,44 @@ test("drawer-tests-flaky-auto-quarantined", async () => {
   await expect(row).toContainText("failed here, not counted");
   await screenshot(e.page, "drawer-tests-flaky-auto-quarantined", "drawer");
   evidence("drawer-tests-flaky-auto-quarantined", { column: "done", failed: report.failed, quarantined: rows.length, fixCards: 1, ledgerRows: 2 });
+});
+
+test("quarantined-without-fix-card-gets-one", async () => {
+  // Review 2026-12-14: a test quarantined while its fix card could not be opened (the board was
+  // full, or the insert failed) gets that card on its next branch flakes, once.
+  test.setTimeout(TEST_RUN_MS * 4);
+  let e = await setupP13(tr, e2eLaunchEnv(), makeStillFlakyRepo);
+  const QNAME = "flaky.spec.ts › the drag lands";
+  await closeP13(tr, e);
+  seedQuarantineRow(e.dataDir, e.projectId, QNAME, new Date(Date.now() - 60_000).toISOString());
+  e = await relaunchP13(tr, e);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/still-flaky-report.mjs" });
+  expect(fixCardRows(e.dataDir)).toEqual([]);
+  const runTest = async (title: string) => {
+    const c = await rpcCard(e.page, e.projectId, title);
+    await rpcMove(e.page, c.id, "test", 0);
+    await waitColumn(e.page, title, "done", TEST_RUN_MS);
+    return c;
+  };
+
+  // Flaky on one branch: still quarantined, still no fix card (one branch is no candidate).
+  await runTest("echo still flaky one");
+  expect(quarantineRows(e.dataDir).map((r) => r.name)).toEqual([QNAME]);
+  expect(fixCardRows(e.dataDir)).toEqual([]);
+
+  // Flaky on a second branch: already quarantined, and now it gets its one low-priority fix card.
+  await runTest("echo still flaky two");
+  expect(quarantineRows(e.dataDir)).toHaveLength(1);
+  expect(fixCardRows(e.dataDir)).toEqual([{ title: `Flaky: ${QNAME}`, priority: "low", follow_up_keys: JSON.stringify([`flaky-fix:${QNAME}`]) }]);
+  await expect(card(e.page, `Flaky: ${QNAME}`)).toHaveCount(1, { timeout: UI_MS });
+
+  // A third branch: no second fix card.
+  await runTest("echo still flaky three");
+  expect(fixCardRows(e.dataDir)).toHaveLength(1);
+  await expect(card(e.page, `Flaky: ${QNAME}`)).toHaveCount(1, { timeout: UI_MS });
+  await screenshot(e.page, "quarantined-without-fix-card-gets-one", "board");
+  evidence("quarantined-without-fix-card-gets-one", { quarantined: 1, fixCards: 1 });
 });
 
 test("drawer-tests-fail", async () => {
