@@ -41,6 +41,20 @@ final class BoardAndUnpairTests: XCTestCase {
         XCTAssertEqual(BoardColumn.allCases.map(\.label), ["Backlog", "To do", "In progress", "Code Review", "Test (e2e)", "Merge", "Done"])
     }
 
+    /// Cloud 4b: a card a paired account made carries who ("by {name}"); the owner's own carries none.
+    func testACardMadeOverARemoteLinkNamesItsAccount() throws {
+        let json = #"""
+        {"projectId":"p1","cards":[
+          {"id":"c1","column":"todo","rank":"a0","title":"Remote","createdBy":null,"createdByAccount":{"accountId":"r-ayse","name":"Ayşe","remote":true},"updatedAt":"x"},
+          {"id":"c2","column":"todo","rank":"a1","title":"Local","createdBy":null,"updatedAt":"x"}
+        ]}
+        """#
+        let board = try JSONDecoder().decode(BoardSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(board.cards[0].createdByAccount?.accountId, "r-ayse")
+        XCTAssertEqual(board.cards[0].createdByAccount?.name, "Ayşe")
+        XCTAssertNil(board.cards[1].createdByAccount)
+    }
+
     /// Goals 2: a goal is no card in a column; a child card finds its goal; an archived goal is no goal.
     func testGoalsAreKeptOutOfTheColumnsAndNamedOnTheirCards() throws {
         let json = #"""
