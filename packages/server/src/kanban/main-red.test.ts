@@ -4,10 +4,20 @@ import { join } from "node:path";
 import { Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
+import * as CardActivity from "../db/card-activity.js";
+import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
-import { MAIN_RED_PREFIX, type MainRedInput, mainRedWrite } from "./main-red.js";
+import { SqlClient as Sql } from "effect/sql";
+import {
+  MAIN_RED_PREFIX,
+  type MainRedFromCardsInput,
+  mainRedCardsLine,
+  mainRedFromCardsWrite,
+  type MainRedInput,
+  mainRedWrite,
+} from "./main-red.js";
 
 /*
  * Review of 2026-12-10: the nightly's "main is red" card is found by who made it (a scheduled run,
@@ -76,4 +86,82 @@ test("a renamed red card is still the one updated; an owner's card titled like o
       expect((yield* Cards.listByProject(projectId)).length).toBe(2);
     }),
   );
+});
+
+// Harness 2026-12-14 (step 3): the same test failed the same way on two or more cards within a few
+// hours, and it fails on main too: one "main is red" card (opened, then updated, never a second).
+const card = (projectId: string, id: string, title: string) =>
+  Cards.insert({ id, projectId, column: "test", rank: id, title, description: "", agent: "claude", model: "m", permissionMode: "auto", accountId: "a" });
+
+const testRunWith = (cardId: string, runId: string, endedAt: string, failures: ReadonlyArray<{ name: string; message: string }>, preExisting = false) =>
+  Effect.gen(function* () {
+    yield* CardRuns.insert({ id: runId, cardId, kind: "test", state: "failed", fromColumn: "test", fromRank: null, titleSnapshot: "t", descriptionSnapshot: "", contentRev: 0 });
+    yield* CardRuns.setTestReport(runId, {
+      passed: 0,
+      failed: preExisting ? 0 : failures.length,
+      durationMs: 1,
+      failures: preExisting ? [] : failures,
+      ...(preExisting ? { preExisting: failures } : {}),
+    });
+    const sql = yield* Sql.SqlClient;
+    yield* sql`UPDATE card_runs SET ended_at = ${endedAt} WHERE id = ${runId}`;
+  });
+
+test("the same failure on other cards within the window: found once per card, same message only (main's prefix ignored)", async () => {
+  const found = await boot((projectId) =>
+    Effect.gen(function* () {
+      yield* card(projectId, "c1", "Machine picker");
+      yield* card(projectId, "c2", "UI 14");
+      yield* card(projectId, "c3", "Onboarding");
+      yield* card(projectId, "c4", "Old one");
+      const name = "phase-10-audit.spec.ts › ui-audit";
+      yield* testRunWith("c2", "r2a", "2026-12-14T06:00:00.000Z", [{ name, message: "content clipped (1227 > 1124)" }]);
+      yield* testRunWith("c2", "r2b", "2026-12-14T06:30:00.000Z", [{ name, message: "content clipped (1227 > 1124)" }]);
+      // Already judged red on main there: listed as pre-existing, with main's prefix.
+      yield* testRunWith("c3", "r3", "2026-12-14T06:10:00.000Z", [{ name, message: "Also fails on main at abcdef1. content clipped (1227 > 1124)" }], true);
+      // Another message, and one outside the window.
+      yield* testRunWith("c1", "r1", "2026-12-14T06:20:00.000Z", [{ name, message: "something else" }]);
+      yield* testRunWith("c4", "r4", "2026-12-14T01:00:00.000Z", [{ name, message: "content clipped (1227 > 1124)" }]);
+      return yield* CardRuns.cardsWithSameFailure({ projectId, exceptCardId: "c1", name, message: "content clipped (1227 > 1124)", sinceIso: "2026-12-14T04:00:00.000Z" });
+    }),
+  );
+  expect(found).toEqual([
+    { cardId: "c2", title: "UI 14" },
+    { cardId: "c3", title: "Onboarding" },
+  ]);
+});
+
+test("red on main on two cards: one main is red card naming the test and the cards; a later sighting updates it", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const input = (runId: string): MainRedFromCardsInput => ({
+        projectId,
+        sha: "b".repeat(40),
+        failures: [{ name: "phase-10-audit.spec.ts › ui-audit", message: "content clipped (1227 > 1124)" }],
+        cards: [
+          { id: "card-machine-picker", title: "Machine picker" },
+          { id: "card-ui-14", title: "UI 14" },
+        ],
+        at: "2026-12-14T07:00:00Z",
+        agent: "claude",
+        model: "m",
+        permissionMode: "auto",
+        accountId: "claude-default",
+        createdByTask: { label: "the board (red on main on 2 cards)", runId },
+      });
+      const first = yield* mainRedFromCardsWrite(input("run-1"));
+      const second = yield* mainRedFromCardsWrite(input("run-2"));
+      const cards = (yield* Cards.listByProject(projectId)).filter((c) => c.title.startsWith(MAIN_RED_PREFIX));
+      const lines = first === null ? [] : (yield* CardActivity.list(first.id, 50)).map((a) => a.text);
+      return { first, second, cards, lines };
+    }),
+  );
+  expect(got.first?.opened).toBe(true);
+  expect(got.second).toEqual({ id: got.first?.id, opened: false });
+  expect(got.cards).toHaveLength(1);
+  expect(got.cards[0]!.title).toBe(`${MAIN_RED_PREFIX}phase-10-audit.spec.ts`);
+  expect(got.cards[0]!.description).toContain("- Machine picker");
+  expect(got.cards[0]!.description).toContain("- UI 14");
+  expect(got.cards[0]!.attention).toBe("tests-failed");
+  expect(got.lines).toContain(mainRedCardsLine(1, "b".repeat(40), 2));
 });

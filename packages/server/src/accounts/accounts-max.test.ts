@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 /*
- * Review finding: the seeded Codex default (0069) must not take a place an owner already had.
+ * Review finding: the seeded Codex default (0073) must not take a place an owner already had.
  * Claude's seeded default counts, as before; `codex-default` does not.
  */
 test("ACCOUNTS_MAX: the seeded Codex default takes no place; Claude's still does", async () => {

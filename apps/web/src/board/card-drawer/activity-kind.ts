@@ -49,7 +49,9 @@ const RULES: readonly Rule[] = [
   // Harness and attention: something outside the card's code, or a gate, wants a look.
   [/^Harness\b|^Opened by the harness\b|^Agent reported a problem\b|\bharness error\b/i, "attention", "warning", "warning"],
   [/^Main (is )?red\b|^Merge held\b/, "attention", "warning", "warning"],
-  [/^The card changes rule files\b|^Risk\b/, "attention", "important", "warning"],
+  [/^Rule files changed\b|^The card changes rule files\b|^Risk\b/, "attention", "important", "warning"],
+  // An automatic run that never started (the steward's main-conflict fix): it waits for the owner.
+  [/\bdid not start\b/, "attention", "warning", "warning"],
   [/^Secret found\b|^The card's changes add a secret\b/, "attention", "lock", "danger"],
   // Reviews.
   [/^Review approved\b/, "review", "approve", "success"],
@@ -87,7 +89,12 @@ const RULES: readonly Rule[] = [
   [/^Title\b|^Description\b|^Edited\b|^Priority\b|^Type\b/, "edit", "edit", "neutral"],
 ];
 
-const OWNER = /\bthe owner\b/;
+/**
+ * The owner did it: "… by the owner", "let through by the owner", or an agent acting for them in
+ * the owner's chat ("Moved to Review by Claude for the owner"). A line that only waits for the owner
+ * ("Rule files changed → waiting for the owner") is no owner's action.
+ */
+const OWNER = /\bby the owner\b|\bby [^→]*\bfor the owner\b/;
 const AUTOMATIC = /\bby the (dispatcher|pipeline|steward|harness|board)\b|\bautomatic(ally)?\b|→ fix run\b|\bretried\b/i;
 const AGENT = /\bby (?!the\b)\S/;
 
@@ -190,3 +197,7 @@ export const timelineItems = (activity: readonly CardActivity[]): TimelineItem[]
   }
   return items;
 };
+
+/** The timeline as the drawer reads it (UI v2): newest first, a burst's own lines too. */
+export const newestFirst = (items: readonly TimelineItem[]): TimelineItem[] =>
+  [...items].reverse().map((item) => (item.type === "burst" ? { ...item, entries: [...item.entries].reverse() } : item));

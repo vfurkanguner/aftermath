@@ -27,6 +27,7 @@ import {
   type CardRisk,
   type CardPriority,
   type CardType,
+  type TrackerSource,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -49,6 +50,12 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
+  BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -116,10 +123,14 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
-import { syncGoalFollowUp } from "./follow-ups.js";
+import { isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
+import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
 import { cardRiskOfRow } from "./risk-policy.js";
 import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+
+/** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
+const ANCHOR_LOOKBACK = 20;
 
 /** `BoardCard.risk`: present once the card's level was read or raised. */
 const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?: CardRisk } => {
@@ -140,6 +151,15 @@ const fieldsOf = (
     ...(proof === null ? {} : { bugProof: proof }),
   };
 };
+
+/** Ticket import: an imported card's source, its ticket key and link. */
+export const ticketFieldsOf = (
+  card: Pick<CardRow, "source" | "sourceKey" | "sourceUrl">,
+): Pick<BoardCard, "source" | "issueKey" | "sourceUrl"> => ({
+  ...(card.source === null ? {} : { source: card.source }),
+  ...(card.sourceKey === null ? {} : { issueKey: card.sourceKey }),
+  ...(card.sourceUrl === null ? {} : { sourceUrl: card.sourceUrl }),
+});
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -241,6 +261,8 @@ export interface BoardServiceShape {
      */
     readonly priority?: CardPriority | undefined;
     readonly cardType?: CardType | undefined;
+    /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
+    readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   /**
    * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
@@ -361,6 +383,8 @@ export interface BoardServiceShape {
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
+    readonly quarantineReleaseAfter?: number;
+    readonly mainBatchHours?: number;
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
@@ -568,6 +592,7 @@ export const boardServiceLayer = (
         ...(harnessCard !== null ? { harnessCard } : {}),
         ...riskField(card),
         ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
+        ...ticketFieldsOf(card),
         updatedAt: card.updatedAt,
       };
     };
@@ -891,6 +916,34 @@ export const boardServiceLayer = (
         yield* engine.changed(card.value.projectId);
       }).pipe(Effect.catch(() => Effect.void));
 
+    /**
+     * The card's newest review run for its drawer. A re-review that checked previous findings
+     * (`report.previous`) also carries them (`previousFindings`): the verdict it anchored on (the
+     * one before it, past reuses of it: `anchorVerdictOf`), read as the re-review's anchor was
+     * (`reviewAnchorOf`), so the drawer's numbers match the checks.
+     */
+    const reviewOf = (card: CardRow) =>
+      Effect.gen(function* () {
+        const latest = yield* CardRuns.latestReview(card.id).pipe(withDb);
+        if (Option.isNone(latest)) return null;
+        const { run, report } = latest.value;
+        const shown = Option.getOrNull(report);
+        const base: NonNullable<CardDetail["review"]> = {
+          runId: run.id,
+          state: run.state,
+          threadId: run.threadId,
+          report: shown,
+          error: run.error,
+          endedAt: run.endedAt,
+        };
+        if (shown === null || (shown.previous ?? []).length === 0) return base;
+        // Skipping reuses of the shown verdict (a review skipped on unchanged content copies it).
+        const earlier = yield* CardRuns.verdicts(card.id, run.id, ANCHOR_LOOKBACK).pipe(withDb);
+        const before = anchorVerdictOf({ threadId: run.threadId, report: shown }, earlier);
+        const prior = priorFindingsOf(reviewAnchorOf(before, isFollowUpCard(card)));
+        return prior.length === 0 ? base : { ...base, previousFindings: prior };
+      });
+
     const detail: BoardServiceShape["detail"] = (cardId) =>
       Effect.gen(function* () {
         yield* refreshMissing(cardId);
@@ -902,6 +955,7 @@ export const boardServiceLayer = (
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
         const comments = yield* CardComments.list(cardId).pipe(withDb);
+        const review = yield* reviewOf(card);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -933,17 +987,7 @@ export const boardServiceLayer = (
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
-          review: Option.match(yield* CardRuns.latestReview(cardId).pipe(withDb), {
-            onNone: () => null,
-            onSome: ({ run, report }) => ({
-              runId: run.id,
-              state: run.state,
-              threadId: run.threadId,
-              report: Option.getOrNull(report),
-              error: run.error,
-              endedAt: run.endedAt,
-            }),
-          }),
+          review,
           autoRounds: card.autoRounds,
           ...(sandboxSkips === null ? {} : { sandboxSkips }),
           ...(comments.length === 0 ? {} : { comments }),
@@ -1039,6 +1083,7 @@ export const boardServiceLayer = (
                   parentId,
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
+                  ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -1739,10 +1784,29 @@ export const boardServiceLayer = (
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
+        // Checked with the others, before anything is written (review 2026-12-13: no half-applied update).
+        const release = p.quarantineReleaseAfter;
+        if (
+          release !== undefined &&
+          (!Number.isInteger(release) || release < QUARANTINE_RELEASE_AFTER_MIN || release > QUARANTINE_RELEASE_AFTER_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
+        const batchHours = p.mainBatchHours;
+        if (
+          batchHours !== undefined &&
+          (!Number.isInteger(batchHours) || batchHours < MAIN_BATCH_HOURS_MIN || batchHours > MAIN_BATCH_HOURS_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
         for (const [prefix, value] of fields) {
           if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        if (release !== undefined)
+          yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, p.projectId), String(release)).pipe(withDb);
+        if (batchHours !== undefined)
+          yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
         if (p.suiteUnsandboxed !== undefined) {
           yield* Settings.set(
             projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),

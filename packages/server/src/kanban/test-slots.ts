@@ -466,6 +466,8 @@ export const suiteRunSampleOf = (report: {
 }): SuiteRunSample | null => {
   if (report.slot !== "whole-suite") return null;
   if (report.workers === undefined || report.runMs === undefined) return null;
+  // Harness 2026-12-13: a hung runner's time says nothing about how long the suite takes.
+  if (report.incomplete !== undefined && report.incomplete !== "time-budget") return null;
   const ms = report.runMs - (report.mainCheckMs ?? 0);
   if (!(ms > 0)) return null;
   return report.incomplete === undefined ? { workers: report.workers, ms } : { workers: report.workers, ms, incomplete: true };

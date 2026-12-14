@@ -94,6 +94,8 @@ export type ReviewView = {
   report: { verdict: "approve" | "changes"; summary: string; findings: ReviewFindingView[] } | null;
   error: string | null;
   endedAt: string | null;
+  /** The findings `report.previous` numbers (the verdict before an anchored re-review). */
+  previousFindings?: ReviewFindingView[];
 };
 /** `GetCard` with the pipeline's fields typed. */
 export type PipelineDetail = Awaited<ReturnType<typeof detailOf>> & {

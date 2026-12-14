@@ -142,6 +142,19 @@ export const useCardAwaitsApproval = (projectId: string): boolean =>
       (t) => t.worktree !== undefined && t.worktree.cardId !== null && t.status === "awaiting-approval",
     ),
   );
+/**
+ * How many of the project's cards have an agent working right now (a card chat running or waiting
+ * for approval): the Board tab's count (UI v2). A number snapshot, so other emits re-render nothing.
+ */
+export const useCardRunsLive = (projectId: string): number =>
+  use(
+    (s) =>
+      new Set(
+        (s.workspace?.projects.find((e) => e.project.id === projectId)?.threads ?? [])
+          .filter((t) => t.worktree !== undefined && t.worktree.cardId !== null && t.status !== "idle")
+          .map((t) => t.worktree?.cardId),
+      ).size,
+  );
 /** Whether any project exists: a boolean snapshot, so other workspace emits re-render nothing. */
 export const useHasProjects = (): boolean => use((s) => (s.workspace?.projects.length ?? 0) > 0);
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);

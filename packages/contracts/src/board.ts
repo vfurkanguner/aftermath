@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
+import { ImportColumn, ImportedTicket, ImportSummary } from "./ticket-import.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
 
 /**
@@ -116,6 +117,21 @@ export const parseMaxTestRuns = (raw: string | null | undefined): number => {
   const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
   return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : MAX_TEST_RUNS_DEFAULT;
 };
+/**
+ * 2026-12-13 (owner): a card's Test stage runs its affected tests only; the whole suite runs on main
+ * once per batch of merges (every merge since the last whole-suite run): as soon as no test run is
+ * queued, and (harness 2026-12-14: the queue is never idle) while the queue is busy at least every
+ * `mainBatchHours` hours (`BOARD_MAIN_BATCH_HOURS_KEY_PREFIX`, default 3). A failing batch is
+ * bisected over its merges.
+ */
+export const MAIN_BATCH_HOURS_DEFAULT = 3;
+export const MAIN_BATCH_HOURS_MIN = 1;
+export const MAIN_BATCH_HOURS_MAX = 24;
+/** The project's "whole suite on main at least every N hours" (an integer, hours). */
+export const BOARD_MAIN_BATCH_HOURS_KEY_PREFIX = "board.mainBatchHours";
+/** The settings' line for the main batch (exact copy). */
+export const MAIN_BATCH_COPY =
+  "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.";
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
@@ -183,6 +199,11 @@ export const CARD_PROGRESS_MAX = 4000;
 export const PRECHECK_TOOL_NAME = "board_run_e2e";
 /** At most this many pre-review e2e runs per card round (one implement or fix run). */
 export const PRECHECK_RUNS_PER_ROUND = 2;
+/**
+ * Harness 2026-12-14: a bug card's round needs one run with its fix undone (the regression test
+ * fails) and one with it (it passes), so it gets one more for a run lost to its own slip.
+ */
+export const PRECHECK_BUG_RUNS_PER_ROUND = 3;
 /** Its full tool name, as the approval gate sees it. */
 export const PRECHECK_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PRECHECK_TOOL_NAME}`;
 /**
@@ -496,11 +517,65 @@ export const sandboxSkipsCopy = (count: number): string =>
 /** The slot a test run's suite ran in (owner 2026-12-08: at most one whole-suite run at a time). */
 export const TEST_RUN_SLOTS = ["test", "whole-suite"] as const;
 export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
-/** Why a test run ended before every selected test ran (it ended with the report it had). */
-export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget"] as const;
+/**
+ * Why a test run ended before every selected test ran (it ended with the report it had):
+ * `time-budget`, its time limit passed; `hung` (harness 2026-12-13), its runner made no progress
+ * (no output, no child process) for the watchdog's `suiteIdleMin` and was stopped.
+ */
+export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget", "hung"] as const;
 export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
+/**
+ * Automatic quarantine (owner 2026-12-13): a quarantined test as a run reported it. It ran apart
+ * (never counted, never blocking the card) or did not run here (`not-run`). `source`: `file`
+ * (e2e/quarantine.json) or `auto` (the board's list). Render as text only.
+ */
+export const QUARANTINE_STATUSES = ["passed", "failed", "flaky", "not-run"] as const;
+export const QuarantinedTest = Schema.Struct({
+  name: Schema.String,
+  reason: Schema.String,
+  since: Schema.optionalKey(Schema.String),
+  source: Schema.optionalKey(Schema.Literals(["file", "auto"])),
+  runIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  status: Schema.Literals(QUARANTINE_STATUSES),
+});
+export type QuarantinedTest = typeof QuarantinedTest.Type;
+/** Quarantined tests a report lists. */
+export const QUARANTINE_KEPT_MAX = 100;
+/** A test flaky on this many branches (cards) within `FLAKY_QUARANTINE_WINDOW_HOURS` is quarantined. */
+export const FLAKY_QUARANTINE_BRANCHES = 2;
+export const FLAKY_QUARANTINE_WINDOW_HOURS = 24;
+/** A quarantined test's own fix card: `Flaky: <spec › test>`. */
+export const FLAKY_FIX_CARD_PREFIX = "Flaky: ";
+/** Passes on main in a row after which a test leaves quarantine (the project's setting). */
+export const QUARANTINE_RELEASE_AFTER_DEFAULT = 5;
+export const QUARANTINE_RELEASE_AFTER_MIN = 1;
+export const QUARANTINE_RELEASE_AFTER_MAX = 50;
+export const BOARD_QUARANTINE_RELEASE_KEY_PREFIX = "board.quarantineReleaseAfter";
+/** The env var a suite is told the board's automatic quarantine list in (scripts/board-e2e reads it). */
+export const E2E_QUARANTINE_AUTO_ENV = "E2E_QUARANTINE_AUTO";
+/** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
+export const TEST_RESULT_STATUSES = ["passed", "failed", "flaky", "skipped"] as const;
+export type TestResultStatus = (typeof TEST_RESULT_STATUSES)[number];
+/**
+ * One test of a run, for the card's Tests tab (specs per file): its spec file (empty when the
+ * suite did not say), its title (`describe › test`), its outcome, and how long it took when said.
+ * `preExisting`: a failure that fails at main's head too. Text only, like every name.
+ */
+export const TestResult = Schema.Struct({
+  file: Schema.String,
+  title: Schema.String,
+  status: Schema.Literals(TEST_RESULT_STATUSES),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+  preExisting: Schema.optionalKey(Schema.Boolean),
+});
+export type TestResult = typeof TestResult.Type;
+/** Tests a kept report lists one by one (the rest are counted in `resultsOmitted`). */
+export const TEST_RESULTS_KEPT_MAX = 500;
+
 export const TestReport = Schema.Struct({
+  /** The run's quarantine list, each with how it did here (at most `QUARANTINE_KEPT_MAX`). */
+  quarantine: Schema.optionalKey(Schema.Array(QuarantinedTest)),
   passed: NonNegativeInt,
   failed: NonNegativeInt,
   durationMs: NonNegativeInt,
@@ -555,6 +630,13 @@ export const TestReport = Schema.Struct({
    * a harness failure, never the card's (no automatic round spent).
    */
   incomplete: Schema.optionalKey(Schema.Literals(TEST_RUN_INCOMPLETE_REASONS)),
+  /**
+   * Every test the run selected, in the suite's order (at most `TEST_RESULTS_KEPT_MAX`; the rest
+   * are counted in `resultsOmitted`). Absent in reports kept before it existed: the Tests tab then
+   * lists only the failing, flaky and skipped tests it knows of.
+   */
+  results: Schema.optionalKey(Schema.Array(TestResult)),
+  resultsOmitted: Schema.optionalKey(NonNegativeInt),
 });
 export type TestReport = typeof TestReport.Type;
 
@@ -624,7 +706,9 @@ export const AUTO_ROUNDS_COPY = "Automatic rounds per card";
 /**
  * C1 §4: the watchdog's limits, in minutes (`board.watchdog`, a JSON object, across every
  * project; the owner's only). `idleMin`: a card turn with no activity this long is stopped;
- * the others: the longest an implement/fix, review or test-writing turn may run.
+ * the others: the longest an implement/fix, review or test-writing turn may run. `suiteIdleMin`
+ * (harness 2026-12-13): a test run's suite runner with no output and no child process this long
+ * is hung: stopped, and its run tried once more before the owner is asked.
  */
 export const BOARD_WATCHDOG_KEY = "board.watchdog";
 export const WatchdogLimits = Schema.Struct({
@@ -632,9 +716,10 @@ export const WatchdogLimits = Schema.Struct({
   implementMin: Schema.Int,
   reviewMin: Schema.Int,
   testMin: Schema.Int,
+  suiteIdleMin: Schema.Int,
 });
 export type WatchdogLimits = typeof WatchdogLimits.Type;
-export const WATCHDOG_DEFAULTS: WatchdogLimits = { idleMin: 20, implementMin: 90, reviewMin: 30, testMin: 45 };
+export const WATCHDOG_DEFAULTS: WatchdogLimits = { idleMin: 20, implementMin: 90, reviewMin: 30, testMin: 45, suiteIdleMin: 10 };
 /** Every watchdog limit lies in `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` minutes. */
 export const WATCHDOG_MIN_MIN = 1;
 export const WATCHDOG_MIN_MAX = 1440;
@@ -711,6 +796,10 @@ export const TestSettings = Schema.Struct({
   appStartCommand: Schema.String,
   appUrl: Schema.String,
   timeoutMin: PositiveInt,
+  /** `BOARD_QUARANTINE_RELEASE_KEY_PREFIX`: passes on main in a row that release a quarantined test. */
+  quarantineReleaseAfter: PositiveInt,
+  /** `BOARD_MAIN_BATCH_HOURS_KEY_PREFIX`: the whole suite on main at least this often (hours) while the queue is busy. */
+  mainBatchHours: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
   suiteUnsandboxed: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
@@ -1089,6 +1178,9 @@ export const CardRisk = Schema.Struct({
 export type CardRisk = typeof CardRisk.Type;
 export const RISK_REASONS_MAX = 5;
 
+/** Shared board: a card's source (`CARD_SOURCES`). */
+export const CardSource = Schema.Literals(["aftermath", "jira", "linear"]);
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -1219,9 +1311,25 @@ export const BoardCard = Schema.Struct({
   type: Schema.optionalKey(CardType),
   /** Card fields: a bug card's recorded regression test (`BugProof`). Absent: none recorded. */
   bugProof: Schema.optionalKey(BugProof),
+  /**
+   * Shared board (UI v2): where the card comes from. Absent: an Aftermath card (every card the
+   * board makes itself); a Jira or Linear card is one a tracker brought in.
+   */
+  source: Schema.optionalKey(CardSource),
+  /** Shared board: a tracker card's issue key ("ATT-6988", "ENG-412"), shown instead of the branch. Absent: none. */
+  issueKey: Schema.optionalKey(Schema.String),
+  /** Ticket import: the ticket's page in its tracker (an `http(s):` link). Absent: none. */
+  sourceUrl: Schema.optionalKey(Schema.String),
+  /** Shared board: the pull request open for the card's branch. Absent: none. */
+  pullRequest: Schema.optionalKey(Schema.Struct({ number: PositiveInt, url: Schema.String })),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
+/** The board's card sources; a card without `source` is an Aftermath card. */
+export const CARD_SOURCES = ["aftermath", "jira", "linear"] as const;
+export type CardSourceId = (typeof CARD_SOURCES)[number];
+/** The card's source as the board reads it (absent: Aftermath). */
+export const sourceOf = (card: { readonly source?: CardSourceId }): CardSourceId => card.source ?? "aftermath";
 /** Card fields: a To do card waiting this long is raised one level by the dispatcher (never to Urgent). */
 export const PRIORITY_AGING_MS = 48 * 60 * 60_000;
 /** The card's priority as the board reads it (absent: the default). */
@@ -1332,6 +1440,12 @@ export const CardReview = Schema.Struct({
   report: Schema.NullOr(ReviewReport),
   error: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
+  /**
+   * The findings `report.previous` numbers (1-based): the anchor this re-review checked (the
+   * card's verdict before it), so the drawer can name each one. Absent: a first review, or that
+   * verdict is no longer readable.
+   */
+  previousFindings: Schema.optionalKey(Schema.Array(ReviewFinding)),
 });
 export type CardReview = typeof CardReview.Type;
 
@@ -2210,6 +2324,17 @@ export const BoardRpcs = RpcGroup.make(
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
   }),
+  /**
+   * Ticket import (the owner's only): Jira or Linear tickets read from a CSV become cards, one way
+   * and one shot. New ones go to `column` (Backlog or To do); one already on the board (same source
+   * and key) is updated while it is in Backlog or To do, else skipped as "already on the board".
+   * At most `IMPORT_MAX` tickets; the rest are skipped.
+   */
+  Rpc.make("ImportTickets", {
+    payload: { projectId: Schema.String, tickets: Schema.Array(ImportedTicket), column: ImportColumn },
+    success: ImportSummary,
+    error: Schema.Union([NotFound, DbError]),
+  }),
   Rpc.make("UndoStart", {
     payload: { cardId: Schema.String, runId: Schema.String },
     success: BoardCard,
@@ -2445,6 +2570,8 @@ export const BoardRpcs = RpcGroup.make(
       appStartCommand: Schema.optionalKey(Schema.String),
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
+      quarantineReleaseAfter: Schema.optionalKey(Schema.Int),
+      mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
     },

@@ -5,6 +5,7 @@ import {
   BOARD_REPORT_TASK_TITLE,
   type BoardReport,
   FOLLOW_UPS_TASK_TITLE,
+  MAIN_E2E_TASK_TITLE,
   SCHEDULE_CONTINUE_TEXT,
   type ScheduledTaskInput,
 } from "@aftermath/contracts";
@@ -15,6 +16,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { toThread } from "../chat/chat-service.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
+import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
 import * as Cards from "../db/cards.js";
 import { followUpsBatchWrite, followUpsWrite } from "../kanban/follow-ups.js";
@@ -69,6 +71,10 @@ const rig = Effect.gen(function* () {
     mergeAsks: [] as Array<{ from: string; to: string }>,
     slotBusy: false,
     waited: [] as string[],
+    /** 2026-12-13 (main batch): the bisection's probes, and which merge commits are red. */
+    probes: [] as Array<{ sha: string; specs: ReadonlyArray<string> }>,
+    red: new Set<string>(),
+    queued: 0,
   };
   /** Metrics 2: the reports handed to the notifications. */
   const delivered: BoardReport[] = [];
@@ -135,6 +141,14 @@ const rig = Effect.gen(function* () {
           }
           return main.results.shift() ?? { kind: "passed" };
         }),
+      probe: (p) =>
+        Effect.sync((): MainSuiteResult => {
+          main.probes.push({ sha: p.sha, specs: p.specs });
+          // Red: the asked specs fail there (a probe is red only for the batch's own failing specs).
+          return main.red.has(p.sha)
+            ? { kind: "failed", failures: p.specs.map((s) => ({ name: `${s} › fails`, message: "boom" })), failuresOmitted: 0, reportPath: null }
+            : { kind: "passed" };
+        }),
     },
     // Metrics 2: the real report on the test DB (nothing stuck), delivered into `delivered`.
     report: {
@@ -155,6 +169,7 @@ const rig = Effect.gen(function* () {
           if (slots.held.delete(key)) slots.used -= 1;
         }),
       dispatchHeld: () => false,
+      testRunsQueued: () => main.queued,
       accountBlockOf: (id) => blocks.get(id) ?? null,
       classifyFailure: (_a, text) => Effect.succeed(text?.includes("rate") === true ? "rate-limit" : "permanent"),
       changes: Stream.never,
@@ -541,7 +556,12 @@ test("the nightly e2e on main: green records main, red opens one card and update
         reportPath: "/data/test-reports/main-nightly-x/report.html",
       });
       const n3 = yield* night(10);
-      expect(r.main.mergeAsks).toEqual([{ from: A, to: B }]);
+      // Asked by the batch check (2026-12-13) and by the red night's settle: always A..B.
+      expect(r.main.mergeAsks.length).toBeGreaterThan(0);
+      expect(r.main.mergeAsks.every((a) => a.from === A && a.to === B)).toBe(true);
+      // One merge since A: probed to confirm the failure there. It passes there in this fake (a
+      // flake, or a commit after it), so no merge is blamed (review 2026-12-13).
+      expect(r.main.probes.map((p) => p.sha)).toEqual(["d".repeat(40)]);
       const [card] = yield* redCards();
       expect(card).toMatchObject({
         column: "todo",
@@ -553,6 +573,8 @@ test("the nightly e2e on main: green records main, red opens one card and update
       expect(card!.description).toContain("e2e/badges.spec.ts › board › badge shows · Error: expect(locator).toBeVisible()");
       expect(card!.description).toContain("file:///data/test-reports/main-nightly-x/report.html");
       expect(card!.description).toContain(`- ${"d".repeat(10)} Merge aftermath/badges: Badges`);
+      expect(card!.description).toContain("Bisection: the merge that broke main is not known (the failing tests pass at the newest merge");
+      expect(card!.description).not.toContain("Bisected:");
       expect(card!.lastError).toContain(B.slice(0, 10));
       expect(n3).toMatchObject({ status: "failed", cardId: card!.id });
       expect(yield* Store.mainGreen(r.project.id)).toBe(A);
@@ -618,6 +640,160 @@ test("the nightly waits for a test slot like any run, and a suite that cannot fi
       expect(run?.cardId).toBeNull();
       expect(yield* Store.mainGreen(r.project.id)).toBeNull();
       expect(r.main.waited).toEqual([run!.id]);
+    }),
+  );
+});
+
+// 2026-12-13 (main batch): the whole suite runs on main once per batch of merges, at most every
+// 60 min or sooner when no test run waits; a red batch is bisected over its merges and the "main is
+// red" card names the merge that broke it and its card (linked by an activity line), nothing reverted.
+test("main batch: due after merges (interval or idle), bisected when red, the culprit merge and card named", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const A = "a".repeat(40);
+      const HEAD = "e".repeat(40);
+      const M1 = "1".repeat(40);
+      const M2 = "2".repeat(40);
+      const M3 = HEAD;
+      // Monday 09:30 Istanbul: before the nightly's next 03:00 slot. Set before the task is saved:
+      // the scheduler's own first tick (forked at start) may run at any point after the save, and
+      // must see this clock and main's green, not the rig's defaults.
+      r.clock.now = Date.parse("2026-12-07T06:30:00Z");
+      yield* Store.setMainGreen(r.project.id, A);
+      r.main.sha = A;
+      const task = yield* r.scheduler.save(r.input({ title: "Nightly", prompt: "", scheduleText: "every day at 03:00", action: "main-e2e" }));
+      // The first look records the batch's start (main's last green); main has not moved: nothing.
+      yield* r.scheduler.tick;
+      expect(yield* Store.mainBatch(r.project.id)).toEqual({ sha: A, atMs: 0 });
+      expect(yield* r.runsOf(task.id)).toEqual([]);
+      // A whole-suite run 10 min ago, then three merges; card test runs are queued: not yet.
+      yield* Store.setMainBatch(r.project.id, A, r.clock.now - 10 * MINUTE);
+      r.main.sha = HEAD;
+      r.main.merges = [
+        { sha: M3, subject: "Merge aftermath/c: C" },
+        { sha: M2, subject: "Merge aftermath/b: Badges" },
+        { sha: M1, subject: "Merge aftermath/a: A" },
+      ];
+      r.main.queued = 2;
+      yield* r.scheduler.tick;
+      expect(yield* r.runsOf(task.id)).toEqual([]);
+      // Nothing queued any more: the batch runs now (no need to wait for the 60 min).
+      r.main.queued = 0;
+      yield* Cards.insert({
+        id: "card-b",
+        projectId: r.project.id,
+        column: "done",
+        rank: "a0",
+        title: "Badges",
+        description: "",
+        agent: "claude",
+        model: "default",
+        permissionMode: "auto",
+        accountId: "acc-default",
+      });
+      yield* Cards.setMerge("card-b", { state: "merged", reason: null, mergedSha: M2 });
+      r.main.red = new Set([M2, M3]);
+      r.main.results.push({
+        kind: "failed",
+        failures: [{ name: "badges.spec.ts › board › badge shows", message: "Error: expect(locator).toBeVisible()" }],
+        failuresOmitted: 0,
+        reportPath: null,
+      });
+      yield* r.scheduler.tick;
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "failed")), "the batch's end");
+      const [run] = yield* r.runsOf(task.id);
+      expect(run?.trigger).toBe("schedule");
+      expect(r.main.suites).toEqual([{ sha: HEAD, runId: run!.id }]);
+      expect((yield* Store.mainBatch(r.project.id))?.sha).toBe(HEAD);
+      // The newest merge confirmed red first, then bisected with the failing spec: M1 green, M2 red → M2.
+      expect(r.main.probes).toEqual([
+        { sha: M3, specs: ["badges.spec.ts"] },
+        { sha: M1, specs: ["badges.spec.ts"] },
+        { sha: M2, specs: ["badges.spec.ts"] },
+      ]);
+      const red = Option.getOrThrow(yield* Cards.get(run!.cardId!));
+      expect(red.title).toBe("main is red: badges.spec.ts");
+      expect(red.description).toContain(`Bisected: the merge that broke main is ${M2.slice(0, 10)} Merge aftermath/b: Badges (card “Badges”, card-b). Nothing was reverted.`);
+      const lines = (yield* CardActivity.list("card-b", 20)).map((l) => l.text);
+      expect(lines).toContain(
+        `Main's whole-suite batch bisected a failure on main to this card's merge (${M2.slice(0, 10)}): see the "main is red" card.`,
+      );
+      // Nothing reverted: main is where it was, and its last green stays A.
+      expect(r.main.sha).toBe(HEAD);
+      expect(yield* Store.mainGreen(r.project.id)).toBe(A);
+      // Main unchanged since the batch: no second run.
+      yield* r.scheduler.tick;
+      expect(yield* r.runsOf(task.id)).toHaveLength(1);
+    }),
+  );
+});
+
+test("main batch: a green batch feeds main's baseline (its last green); while tests are queued, at least every mainBatchHours (default 3)", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const A = "a".repeat(40);
+      const B = "b".repeat(40);
+      const task = yield* r.scheduler.save(r.input({ title: "Nightly", prompt: "", scheduleText: "every day at 03:00", action: "main-e2e" }));
+      // Monday 09:30 Istanbul: before the nightly's next 03:00 slot.
+      r.clock.now = Date.parse("2026-12-07T06:30:00Z");
+      yield* Store.setMainBatch(r.project.id, A, r.clock.now - 30 * MINUTE);
+      r.main.sha = B;
+      r.main.merges = [{ sha: B, subject: "Merge aftermath/x: X" }];
+      r.main.queued = 3;
+      yield* r.scheduler.tick;
+      expect(yield* r.runsOf(task.id)).toEqual([]);
+      // Harness 2026-12-14: 2 h after the last whole-suite run, the queue still busy: not yet (3 h).
+      r.clock.now += 90 * MINUTE;
+      yield* r.scheduler.tick;
+      expect(yield* r.runsOf(task.id)).toEqual([]);
+      // The project's own setting (2 h): due, queued runs or not.
+      yield* Settings.set(`board.mainBatchHours.${r.project.id}`, "2");
+      yield* r.scheduler.tick;
+      yield* eventually(() => r.runsOf(task.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "the batch's end");
+      expect(yield* Store.mainGreen(r.project.id)).toBe(B);
+      expect(r.main.probes).toEqual([]);
+    }),
+  );
+});
+
+// Harness 2026-12-14: main's baseline stayed empty because no nightly task was ever added (the
+// owner's to add), so neither the nightly nor the main batch ran. It is seeded once per project with
+// cards whose suite may run outside the sandbox; deleted, it is never seeded again.
+test("the nightly e2e task is seeded once for a project whose suite runs outside the sandbox; deleted, it stays deleted", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* Cards.insert({
+        id: "card-n",
+        projectId: r.project.id,
+        column: "todo",
+        rank: "a0",
+        title: "Test me",
+        description: "",
+        agent: "claude",
+        model: "default",
+        permissionMode: "auto",
+        accountId: "acc-default",
+      });
+      const nightlies = () =>
+        r.scheduler.list(r.project.id).pipe(Effect.map((tasks) => tasks.filter((t) => t.action === "main-e2e")));
+      // The suite is sandboxed (the nightly would refuse to run): none.
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      expect(yield* nightlies()).toEqual([]);
+      // "Run the test suite outside the sandbox" on: seeded at the next hourly pass, on.
+      yield* Settings.set(`board.suiteUnsandboxed.${r.project.id}`, "1");
+      r.clock.now += HOUR;
+      yield* r.scheduler.tick;
+      const [task] = yield* nightlies();
+      expect(task).toMatchObject({ title: MAIN_E2E_TASK_TITLE, words: "Every day at 03:00", enabled: true });
+      // Deleted: never seeded again.
+      yield* r.scheduler.remove(task!.id);
+      r.clock.now += 2 * HOUR;
+      yield* r.scheduler.tick;
+      expect(yield* nightlies()).toEqual([]);
     }),
   );
 });

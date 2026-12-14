@@ -2,8 +2,8 @@
 // e2e's `report-1` document Aftermath reads (packages/server/src/kanban/test-run.ts,
 // `ReportDocument`):
 //
-//   { schemaVersion, run: { durationMs, results: [{ titlePath, file, selected?, status,
-//     attempts: [{ error?: { message }, artifacts?: [{ kind, path }] }] }],
+//   { schemaVersion, run: { durationMs, results: [{ titlePath, file, selected?, status, durationMs?,
+//     attempts:[{ error?: { message }, artifacts?: [{ kind, path }] }] }],
 //     summary: { selected, passed, failed, flaky } } }
 //
 // Statuses the board counts as failing: `failed`, `timed-out`. A screenshot artifact's `path` is
@@ -135,10 +135,13 @@ export function toReportDocument(
               attempt.artifacts = [{ kind: "screenshot", path: to }];
             }
           }
+          // The deciding attempt's own time (the card's Tests tab shows it per test); none for a skip.
+          const took = Number(last?.duration);
           results.push({
             titlePath: [...titles, spec.title],
             file: spec.file ?? fileSuite.file ?? fileSuite.title,
             status,
+            ...(status !== "skipped" && Number.isFinite(took) && took >= 0 ? { durationMs: Math.round(took) } : {}),
             attempts: [attempt],
           });
           if (status === "skipped") continue;
@@ -200,6 +203,43 @@ export function toReportDocument(
     copies,
   };
 }
+
+/**
+ * The board asks a card's pre-review run (board_run_e2e) to keep every screenshot its tests saved,
+ * passing ones included, with `E2E_KEEP_SCREENSHOTS=all` (packages/server/src/kanban/test-run.ts).
+ * The Test stage never sets it: its kept reports keep only the failures' last shot.
+ */
+export const KEEP_SCREENSHOTS_ENV = "E2E_KEEP_SCREENSHOTS";
+export const KEEP_ALL_SCREENSHOTS = "all";
+/** The most screenshots one report lists (the board keeps at most as many). */
+export const SCREENSHOTS_LISTED_MAX = 100;
+
+/**
+ * Every screenshot the tests saved themselves, in record order (`e2e/test-results/<phase>-records.jsonl`
+ * lines: `{ test, orderFile, screenshots: [path relative to e2e/] }`), each named
+ * `<spec file> › <test> › <file name>`, at most `max`; `omitted`: how many more there were.
+ * Pure: `from` stays relative to e2e/; the caller copies them.
+ * @param {Iterable<any>} records
+ */
+export function allScreenshotsOf(records, max = SCREENSHOTS_LISTED_MAX) {
+  const shots = [];
+  let omitted = 0;
+  for (const r of records) {
+    if (typeof r?.test !== "string" || typeof r?.orderFile !== "string" || !Array.isArray(r.screenshots)) continue;
+    for (const from of r.screenshots) {
+      if (typeof from !== "string" || from === "") continue;
+      if (shots.length >= max) {
+        omitted += 1;
+        continue;
+      }
+      shots.push({ name: `${r.orderFile} › ${r.test} › ${from.split("/").pop()}`, from });
+    }
+  }
+  return { shots, omitted };
+}
+
+/** The `results/` name of the `index`th listed screenshot (its extension kept). */
+export const listedScreenshotName = (index, from) => `all-${index}${extensionOf(from)}`;
 
 /** Why there is no report when e2e/run.mjs wrote none. */
 export const noLaneReportCopy = (runExit) => `e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`;
@@ -271,17 +311,26 @@ const normalizeSignature = (s) =>
 /**
  * The note the main check adds when no failure was marked pre-existing (`markPreExisting` adds its
  * own otherwise): it tells the failures that pass at main from those that fail there differently
- * (follow-ups E), never "none fails there" when some do.
+ * (follow-ups E), never "none fails there" when some do. `passedOnMain` (`passedKeys` of main's
+ * lanes): a failure that neither failed nor passed there did not run there (a spec main lacks, a
+ * title the --grep missed) and is never said to pass there. null: every one ran there.
  */
-export function mainCheckNote(doc, base, short) {
+export function mainCheckNote(doc, base, short, passedOnMain = null) {
   const counted = doc.run.results.filter((r) => rerunnable(r) && r.preExistingOnMain !== true);
   const differently = counted.filter((r) => r.mainChecked === true).length;
-  const passes = counted.length - differently;
-  if (differently === 0) return `Checked against ${base} (${short}): none of the failures fails there.`;
-  if (passes === 0) {
+  const rest = counted.filter((r) => r.mainChecked !== true);
+  const passes = passedOnMain === null ? rest.length : rest.filter((r) => passedOnMain.has(keyOf(r.file, r.titlePath))).length;
+  const notRun = rest.length - passes;
+  if (differently === 0 && notRun === 0) return `Checked against ${base} (${short}): none of the failures fails there.`;
+  if (passes === 0 && notRun === 0) {
     return `Checked against ${base} (${short}): every failure fails there too, but differently, so each still counts against this change.`;
   }
-  return `Checked against ${base} (${short}): ${passes} failure(s) pass there; ${differently} fail there too, but differently. All count against this change.`;
+  const parts = [
+    ...(passes > 0 ? [`${passes} failure(s) pass there`] : []),
+    ...(differently > 0 ? [`${differently} fail there too, but differently`] : []),
+    ...(notRun > 0 ? [`${notRun} did not run there`] : []),
+  ];
+  return `Checked against ${base} (${short}): ${parts.join("; ")}. All count against this change.`;
 }
 
 const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
@@ -303,12 +352,45 @@ export function failedKeys(lanes) {
 }
 
 /**
+ * The tests that passed in these Playwright lane reports, by `keyOf` (a flaky pass, a skip or a
+ * failure is not one). The main check's proof that a test passes at main: a test it did not run
+ * there (a spec main lacks, a title the --grep missed, a torn lane report) is in neither list.
+ */
+export function passedKeys(lanes) {
+  const { doc } = toReportDocument(lanes);
+  return new Set(doc.run.results.filter((r) => r.status === "passed" && typeof r.file === "string").map((r) => keyOf(r.file, r.titlePath)));
+}
+
+/**
  * Marks the failures that also fail at main's head the same way (`onMain`: `failedKeys`, the same
  * `failureSignature`) as pre-existing: they stay listed as failed, with `preExistingOnMain`, and
  * leave `summary.failed` (counted in `summary.preExistingOnMain`). One that fails at main for
  * another reason still counts, and its message says how main failed (`mainChecked`: no other
  * main-check line is added). Returns a new document and the marked tests.
  */
+/**
+ * Harness 2026-12-13 (main's baseline, packages/server/src/kanban/main-baseline.ts): what the main
+ * check saw at main's head, by the board's test names (`<file> › <title path>`): `passed`, the
+ * re-run failures that ran there and passed (`passedOnMain`: `passedKeys` of main's lanes);
+ * `failed`, those that fail there the same way. One that fails there differently, or that never
+ * ran there (a spec main lacks, a title the --grep missed, a torn lane report), is in neither: the
+ * baseline must not record a pass main never had. Read before `markPreExisting`.
+ */
+export function mainCheckResults(doc, onMain, mainSha, passedOnMain = new Set()) {
+  const passed = [];
+  const failed = [];
+  for (const r of doc.run.results) {
+    if (!rerunnable(r)) continue;
+    const name = [r.file, ...r.titlePath].filter((p) => p !== undefined && p !== "").join(" › ");
+    const key = keyOf(r.file, r.titlePath);
+    const atMain = onMain.get(key);
+    if (atMain === undefined) {
+      if (passedOnMain.has(key)) passed.push(name);
+    } else if (atMain === signatureOf(r)) failed.push(name);
+  }
+  return { sha: String(mainSha), passed, failed };
+}
+
 export function markPreExisting(doc, onMain, mainSha) {
   const marked = [];
   const short = String(mainSha).slice(0, 10);
@@ -349,7 +431,8 @@ export function markPreExisting(doc, onMain, mainSha) {
 /**
  * Says on each failure that still counts what the main check found for it (`text`): the card's
  * failure list shows only names and messages, so "fails only with this change" or "not checked
- * against main: why" must sit in the message itself.
+ * against main: why" must sit in the message itself. `text`: the same for every failure, or a
+ * function of the failure.
  */
 export function annotateFailures(doc, text) {
   const results = doc.run.results.map((r) => {
@@ -357,7 +440,7 @@ export function annotateFailures(doc, text) {
     if (!rerunnable(r) || r.preExistingOnMain === true || r.mainChecked === true) return r;
     const attempts = r.attempts ?? [];
     const last = attempts.at(-1) ?? {};
-    const message = `${last.error?.message ?? r.status}\n\n[${text}]`;
+    const message = `${last.error?.message ?? r.status}\n\n[${typeof text === "function" ? text(r) : text}]`;
     return { ...r, attempts: [...attempts.slice(0, -1), { ...last, error: { ...last.error, message } }] };
   });
   return { ...doc, run: { ...doc.run, results } };

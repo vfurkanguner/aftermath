@@ -270,6 +270,16 @@ export const setComputerUseBundle = (path: string | null): void => {
 };
 export const computerUseBundleDenied = (): string | null => computerUseBundle;
 
+/**
+ * A headless server's secrets folder (Cloud 1, `AFTERMATH_SECRETS_DIR`): it may lie outside the
+ * data dir (a Docker secret under /run/secrets), so it is denied as a root of its own: no agent
+ * command or test suite reads the token, the data key or the account token. Set once at boot.
+ */
+let secretsRoot: string | null = null;
+export const setSecretsRoot = (path: string | null): void => {
+  secretsRoot = path;
+};
+
 /** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
 const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
   paths.flatMap((p) => {
@@ -564,7 +574,7 @@ export type SandboxPolicyResult =
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
  */
 export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult => {
-  const forbidden = [...input.accountConfigDirs, input.dataDir];
+  const forbidden = [...input.accountConfigDirs, input.dataDir, ...(secretsRoot === null ? [] : [secretsRoot])];
   const roots = credentialRoots(input.home, forbidden);
   const homes = protectedHomes(input.home);
   const account = accountHome();

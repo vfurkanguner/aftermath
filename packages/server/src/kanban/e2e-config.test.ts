@@ -59,6 +59,13 @@ test("a project with an e2e config but no installed e2e CLI gets no e2e MCP serv
   expect(await mcpOf(dir)).toBeNull();
 });
 
+test("a Yarn Plug'n'Play project (no node_modules) runs it through yarn once installed", async () => {
+  const dir = project({ "yarn.lock": "", "e2e.config.ts": "export default {};" });
+  expect(await mcpOf(dir)).toBeNull();
+  writeFileSync(join(dir, ".pnp.cjs"), "");
+  expect(await mcpOf(dir)).toMatchObject({ command: "yarn", args: ["e2e", "mcp", "--config", join(dir, "e2e.config.ts")] });
+});
+
 test("an e2e project folder inside the worktree finds the CLI installed at the worktree root", async () => {
   const root = project({ "pnpm-lock.yaml": "" });
   installE2e(root);

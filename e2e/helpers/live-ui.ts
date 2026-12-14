@@ -8,10 +8,13 @@ export const CHEAPEST_MODEL_LABEL = "Haiku (latest)";
 /** The model id the picker stores for it (`CLAUDE_MODELS`). */
 export const CHEAPEST_MODEL_ID = "haiku";
 
-/** Draft threads only: opens the model picker and picks the cheapest model. */
+/**
+ * Draft threads only: opens the agent and model pill (its menu shows the current agent's models
+ * beside the agents) and picks the cheapest model.
+ */
 export async function pickCheapestModel(page: Page): Promise<void> {
   await page.getByTestId("model-picker").click();
-  await page.getByRole("option", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
   await expect(page.getByTestId("model-picker")).toContainText(CHEAPEST_MODEL_LABEL);
 }
 

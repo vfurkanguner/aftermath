@@ -199,6 +199,21 @@ export class NoiseDuplex extends Duplex {
     if (typeof s.setKeepAlive === "function") s.setKeepAlive(enable, delay);
     return this;
   }
+  /**
+   * `net.Socket.ref`/`unref`: a keep-alive `http.Agent` unrefs a socket it pools after a response
+   * and refs it when it hands it out again (`keepSocketAlive`/`reuseSocket`). Without them the
+   * pooling threw an uncaught TypeError on the link's `VerifiedAgent` (a host report copy).
+   */
+  ref(): this {
+    const s = this.inner as Partial<Socket>;
+    if (typeof s.ref === "function") s.ref();
+    return this;
+  }
+  unref(): this {
+    const s = this.inner as Partial<Socket>;
+    if (typeof s.unref === "function") s.unref();
+    return this;
+  }
 }
 
 /**

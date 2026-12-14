@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   COMPUTER_AUDIT_SHOWN,
@@ -107,13 +107,38 @@ export const setComputerEnabled = (on: boolean): void => {
   publish();
 };
 
-/** Where the audit is appended (under the data dir); its newest lines are read back at start. */
+/** The audit file's size at start past which it is set aside (`.1`, the one before replaced). */
+const AUDIT_ROTATE_BYTES = 5 * 1024 * 1024;
+/** How much of its end is read back at start: far more than the newest lines shown. */
+const AUDIT_TAIL_BYTES = 64 * 1024;
+
+/** The last `bytes` of the file (whole lines only, the first partial one dropped). */
+const tailOf = (path: string, bytes: number): string => {
+  const size = statSync(path).size;
+  const start = Math.max(0, size - bytes);
+  const fd = openSync(path, "r");
+  try {
+    const buffer = Buffer.alloc(size - start);
+    readSync(fd, buffer, 0, buffer.length, start);
+    const text = buffer.toString("utf8");
+    return start === 0 ? text : text.slice(text.indexOf("\n") + 1);
+  } finally {
+    closeSync(fd);
+  }
+};
+
+/**
+ * Where the audit is appended (under the data dir); its newest lines are read back at start, from
+ * its end only. A file grown past `AUDIT_ROTATE_BYTES` is set aside first (one old file kept).
+ */
 export const setComputerAuditFile = (path: string | undefined): void => {
   auditFile = path;
   recent = [];
   if (path === undefined) return;
   try {
-    const lines = readFileSync(path, "utf8").trim().split("\n").slice(-COMPUTER_AUDIT_SHOWN);
+    const text = tailOf(path, AUDIT_TAIL_BYTES);
+    if (statSync(path).size > AUDIT_ROTATE_BYTES) renameSync(path, `${path}.1`);
+    const lines = text.trim().split("\n").slice(-COMPUTER_AUDIT_SHOWN);
     recent = lines
       .flatMap((line) => {
         try {

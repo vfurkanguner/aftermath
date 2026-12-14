@@ -73,6 +73,26 @@ describe("the Metrics tab's numbers", () => {
     expect(byId.rateLimit).toMatchObject({ value: "2", hint: "20 min lost", link: "rateLimit" });
   });
 
+  test("main red after a merge counts red events: it opens no card list (Broke later is its own)", () => {
+    const withOutcomes: BoardMetrics = {
+      ...fixture,
+      aggregates: {
+        ...fixture.aggregates,
+        outcomes: {
+          mainRedNightly: 2,
+          mainRedMergeCheck: 1,
+          mainRedCards: 1,
+          traced: 1,
+          brokeLater: [{ cardId: "a", title: "Login fix", why: "reverted" }],
+          findings: [],
+        },
+      },
+    };
+    const byId = Object.fromEntries(panelNumbers(withOutcomes).map((n) => [n.id, n]));
+    expect(byId.mainRed).toMatchObject({ value: "3", link: null });
+    expect(byId.brokeLater).toMatchObject({ value: "1", link: "brokeLater" });
+  });
+
   test("nothing merged: no yield, no wait", () => {
     const empty: BoardMetrics = {
       ...fixture,

@@ -1,6 +1,6 @@
 import { ProviderError, type CloudProvider, type CreateSpec } from "../src/cloud/provider.js";
 
-type Op = "create" | "start" | "stop" | "update" | "snapshot" | "destroy";
+type Op = "create" | "start" | "stop" | "update" | "snapshot" | "deleteSnapshot" | "destroy";
 
 /**
  * A provider in memory, shaped like Hetzner: a host is a volume (kept while asleep) and, while awake,
@@ -60,6 +60,10 @@ export const fakeCloud = () => {
       check("snapshot");
       calls.push({ op: "snapshot", id: host.volumeId });
       return { snapshotId: `snap-${calls.length}` };
+    },
+    deleteSnapshot: async (snapshotId) => {
+      check("deleteSnapshot");
+      calls.push({ op: "deleteSnapshot", id: snapshotId });
     },
     serverHostIds: async () => [...new Set([...servers.values()].map((s) => s.hostId))],
     find: async (hostId) => {

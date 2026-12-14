@@ -9,9 +9,15 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0070_account_api_keys: `account_api_keys`;
- * - 0069_codex_default: nothing (its `codex-default` account row and setting are inserted with
+ * - 0074_account_api_keys: `account_api_keys`;
+ * - 0073_codex_default: nothing (its `codex-default` account row and setting are inserted with
  *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);
+ * - 0072_problem_report_stale: `problem_reports.stale` (it goes with 0064's table, below, when
+ *   that is dropped too);
+ * - 0071_card_source: the index `cards_source_key`, then `cards.source`, `cards.source_key`,
+ *   `cards.source_url`;
+ * - 0070_test_quarantine: `test_quarantine`;
+ * - 0069_main_test_results: `main_test_results`;
  * - 0068_card_comments: `card_comments` (its index goes with it);
  * - 0067_project_environments: `project_environments`;
  * - 0066_machines: `paired_hosts.machine_kind`, `paired_hosts.last_seen_at` (they go with that
@@ -91,8 +97,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0070_account_api_keys`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 70;
+/** The newest migration this helper undoes (`0074_account_api_keys`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 74;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -115,15 +121,35 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0070: its table.
+  // 0074: its table.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
     db.exec("DROP TABLE account_api_keys");
     dropped.push("account_api_keys");
   }
-  // 0069: nothing (idempotent inserts).
-  // 0068: the table (its index goes with it).
+  // 0073: nothing (idempotent inserts).
+  // 0072: a column of `problem_reports`.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'problem_reports'").get() !== undefined && hasColumn(db, "problem_reports", "stale")) {
+    db.exec('ALTER TABLE problem_reports DROP COLUMN "stale"');
+    dropped.push("problem_reports.stale");
+  }
+  // 0071: the index, then three columns of `cards`.
+  db.exec("DROP INDEX IF EXISTS cards_source_key");
+  for (const column of ["source", "source_key", "source_url"]) {
+    if (hasColumn(db, "cards", column)) {
+      db.exec(`ALTER TABLE cards DROP COLUMN "${column}"`);
+      dropped.push(`cards.${column}`);
+    }
+  }
+  // 0070, 0069: their tables (the board's test quarantine and main's test baseline).
+  for (const table of ["test_quarantine", "main_test_results"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE "${table}"`);
+      dropped.push(table);
+    }
+  }
+  // 0068: the table (comments on cards; its index goes with it).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'card_comments'").get() !== undefined) {
-    db.exec("DROP TABLE card_comments");
+    db.exec('DROP TABLE "card_comments"');
     dropped.push("card_comments");
   }
   // 0067: the table (Cloud 3, project environments).

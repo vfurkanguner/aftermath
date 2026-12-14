@@ -222,6 +222,8 @@ async function echoThread(page: Page, text: string): Promise<{ threadId: string;
 }
 
 async function closeTab(page: Page, threadId: string): Promise<void> {
+  // UI v2: an inactive tab shows its close mark only while hovered.
+  await tabOf(page, threadId).hover();
   await tabOf(page, threadId).getByTestId("dock-tab-close").click();
 }
 
@@ -380,10 +382,18 @@ test("dock-empty-shell", async () => {
       const el = document.querySelector(sel);
       return el === null ? null : getComputedStyle(el).backgroundColor;
     };
-    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container") };
+    // UI v2 (DockTabs.dc.html): the strip sits on the shell chrome, as the browser computes the token.
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--shell-chrome)";
+    document.body.append(probe);
+    const chrome = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
   });
   expect(colours.groupView).toBe(PALETTE.bg);
-  expect(colours.tabStrip).toBe(PALETTE.sidebar);
+  expect(colours.tabStrip).toBe(colours.chrome);
+  // Darker than the page on the default (dark) theme.
+  expect(colours.tabStrip).not.toBe(PALETTE.bg);
   await screenshot(page, "dock-empty-shell", "draft-open");
   evidence("dock-empty-shell", {
     groupsWhenEmpty: 0,
@@ -547,7 +557,7 @@ test("four-chats-narrow", async () => {
       "attach-button",
       "agent-picker",
       "agent-scripted-badge",
-      "model-picker",
+      // The model is part of the agent and model pill (`agent-picker`, UI v2), measured with it.
       "permission-toggle",
       "composer-send",
       "composer-stop",
@@ -566,7 +576,7 @@ test("four-chats-narrow", async () => {
               ...clippedBy(el, panel),
             ],
             // Its own content overflows it (a label cut off, not an ellipsis by design).
-            contentCut: id === "agent-picker" || id === "model-picker" ? false : el.scrollWidth > el.clientWidth + 1,
+            contentCut: id === "agent-picker" ? false : el.scrollWidth > el.clientWidth + 1,
           },
         ];
       });
@@ -601,6 +611,16 @@ test("four-chats-narrow", async () => {
         // No mode badge in the header: the mode lives in the composer (unslop item 7).
         modeBadges: header.querySelectorAll('[data-testid="chat-mode-badge"]').length,
         heading,
+        // The controls row under the box (UI v2): inside the composer, wrapping rather than overflowing.
+        row: (() => {
+          const row = panel.querySelector('[data-testid="composer-controls"]');
+          if (row === null) return null;
+          return {
+            inComposer: inside(rect(row), rect(composer)),
+            belowBox: rect(row).top >= rect(panel.querySelector(".am-composer-frame")!).bottom - 1,
+            overflows: row.scrollWidth > row.clientWidth + 1,
+          };
+        })(),
       };
     });
   }, RECT_EPSILON_PX);
@@ -614,6 +634,7 @@ test("four-chats-narrow", async () => {
     expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
     expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
     expect(m.modeBadges).toBe(0);
+    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, belowBox: true, overflows: false });
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
       expect(m.heading!.lines).toBeLessThanOrEqual(HEADING_MAX_LINES);
@@ -1083,11 +1104,11 @@ test("shortcut-split-right-and-down", async () => {
   await expect(page.getByTestId("chat-panel")).toHaveCount(4);
   for (const p of await page.getByTestId("chat-panel").all()) await expect(p).toBeVisible();
   expect(await groupCount(page)).toBe(4);
-  // Every top bar stays one thin line, even at a quarter width.
+  // Every top bar stays one line (UI v2: 48 px, Chat.dc.html), even at a quarter width.
   const headerHeights = await page
     .getByTestId("chat-header")
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
-  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(36);
+  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(48);
   await screenshot(page, "shortcut-split-right-and-down");
   evidence("shortcut-split-right-and-down", {
     a: boxA,
@@ -1332,6 +1353,7 @@ test("layout-survives-restart", async () => {
   await panelById(page, topRight).getByTestId("composer-input").click();
   await rowOf(page, b).click();
   await expect(tabOf(page, b)).toHaveAttribute("data-active", "true");
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).getByTestId("dock-tab-close").click();
   await tabOf(page, a).click();
   await page.getByTestId("new-chat").click();
@@ -1469,6 +1491,7 @@ test("layout-restore-prunes-and-flags", async () => {
     "echo c",
   );
   await completedIn(panelOf(page, c));
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).hover();
   await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).getByTestId("dock-tab-close").click();
   await expect(page.getByTestId("dock-group")).toHaveCount(3);
   const groupsBefore = await groupCount(page);

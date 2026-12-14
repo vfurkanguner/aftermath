@@ -1390,7 +1390,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         <div className="flex items-center gap-0.5">
           <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
           <span className="flex-1" />
-          <FooterIcons project={current?.project} />
+          <FooterIcons owner={hostOwner} />
           <KeepAwakeMark />
         </div>
       </div>

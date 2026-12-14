@@ -6,6 +6,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
+import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -136,6 +137,9 @@ export const startMergeQueue = (
           // The harness failure is behind it: its flag goes with it.
           if (card.value.attention === "harness-error") yield* Cards.setAttention(cardId, null, null);
         }).pipe(withDb),
+      // Harness 2026-12-14: the merge check's affected e2e results are main's baseline at the merge.
+      mergedTestResults: (projectId, sha, results) =>
+        MainTestResults.record(projectId, results, { sha, source: "merge-check", at: new Date().toISOString() }).pipe(withDb),
       // 2026-12-11 (board steward): a merge held while main is red.
       mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
       held: (cardId, why, mainSha) =>
@@ -244,6 +248,9 @@ export const startMergeQueue = (
             column: "todo",
             title: fix.title,
             description: fix.body,
+            // Card fields: a reverted merge's fix is a bug (Metrics traces it to the reverted card).
+            priority: "high",
+            cardType: "bug",
           });
           yield* CardActivity.add(card.id, `Fix card opened: ${fix.title}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
           yield* board.changed(card.projectId);

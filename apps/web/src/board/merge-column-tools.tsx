@@ -64,11 +64,12 @@ export function MergeQueueChip({ projectId }: { projectId: string }) {
         {/* Paused and auto merge off are two facts: both are said when both hold. */}
         {paused ? <span data-testid="board-merge-paused">{MERGE_QUEUE_PAUSED}</span> : null}
         {auto === false ? (
-          <span data-testid="board-merge-passed-through" title={MERGE_PASSED_THROUGH}>
+          // Under an 80rem board header the chip keeps its icon; the words go to assistive tech.
+          <span data-testid="board-merge-passed-through" title={MERGE_PASSED_THROUGH} className="@max-7xl:sr-only">
             {paused ? `· ${AUTO_MERGE_OFF}` : AUTO_MERGE_OFF}
           </span>
         ) : null}
-        {!paused && auto !== false ? <span className="@max-3xl:sr-only">Merge queue</span> : null}
+        {!paused && auto !== false ? <span className="@max-7xl:sr-only">Merge queue</span> : null}
         {queue !== null ? (
           <span data-testid="board-merge-queue" className="tabular-nums">
             {`· ${count}`}

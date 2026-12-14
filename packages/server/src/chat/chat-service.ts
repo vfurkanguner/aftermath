@@ -368,6 +368,8 @@ export const toThread = (
   // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
   ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
   ...(row.unattended === true ? { unattended: true as const } : {}),
+  // Thread move: a moving, moved or arriving thread says so (the banner where its composer was).
+  ...(row.move === undefined ? {} : { move: row.move }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
