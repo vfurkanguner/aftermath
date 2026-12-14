@@ -16,12 +16,15 @@
 //  - workspaces-themes: the tile and its menu in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
-import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, repoOf, UI_MS, type P10Env } from "./helpers/phase10";
 import { repoName, stubFolderDialog } from "./helpers/project";
 import { createReporter } from "./helpers/report";
+
+/** The All projects header's count ("3 projects · 1 running"): the panel lists chats, not projects. */
+const allCount = (page: Page): Locator => page.getByTestId("sidebar-all-count");
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-workspaces");
 const tr = newTracker();
@@ -86,7 +89,7 @@ test("workspaces-switch", async () => {
   await expect(tile).toHaveText("P");
   await expect(rail.getByTestId("rail-project")).toHaveCount(local, { timeout: UI_MS });
   await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveCount(0);
-  await expect(page.getByTestId("project-group")).toHaveCount(local);
+  await expect(allCount(page)).toHaveText(new RegExp(`^${local} projects?( ·|$)`));
 
   // The menu: the organizations, then Personal; a check on the current one.
   let menu = await openMenu(page);
@@ -111,14 +114,13 @@ test("workspaces-switch", async () => {
   await expect(tile).toHaveText("A");
   await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
   await expect(rail.getByTestId("rail-project")).toHaveAttribute("data-project-id", comet);
-  await expect(page.getByTestId("project-group")).toHaveCount(1);
-  await expect(page.getByTestId("project-group")).toHaveAttribute("data-project-id", comet);
+  await expect(allCount(page)).toHaveText(/^1 project( ·|$)/);
   await screenshot(page, "workspaces-switch", "acme");
 
   // Kept across a reload.
   await page.reload();
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "acme", { timeout: UI_MS });
-  await expect(page.getByTestId("project-group")).toHaveCount(1, { timeout: UI_MS });
+  await expect(allCount(page)).toHaveText(/^1 project( ·|$)/, { timeout: UI_MS });
 
   // Globex has no boards: the panel says so and leads back to Personal.
   menu = await openMenu(page);
@@ -130,7 +132,7 @@ test("workspaces-switch", async () => {
   await screenshot(page, "workspaces-switch", "empty-organization");
   await empty.getByTestId("projects-empty-personal").click();
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "personal", { timeout: UI_MS });
-  await expect(page.getByTestId("project-group")).toHaveCount(local, { timeout: UI_MS });
+  await expect(allCount(page)).toHaveText(new RegExp(`^${local} projects?( ·|$)`), { timeout: UI_MS });
   evidence("workspaces-switch", { projects: all.length, local, organizations: 2 });
 });
 
@@ -152,7 +154,7 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await stubFolderDialog(app, repo);
   await rail.getByTestId("rail-add-project").click();
   await expect(tile).toHaveAttribute("data-workspace-id", "personal", { timeout: UI_MS });
-  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(rail.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   await expect(rail.getByTestId("rail-project")).toHaveCount(local + 1, { timeout: UI_MS });
   await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, "workspaces-add-project-goes-to-personal", "added");
