@@ -704,6 +704,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await expect(screen.getByTestId("pull-requests-filter")).toBeVisible({ timeout: UI_MS });
       await expect(screen.getByTestId("pull-requests-sort")).toBeVisible({ timeout: UI_MS });
     },
+    // Nothing of it stays open or focused for the next screen (usage opens with ⌘U).
+    leave: async ({ page }) => {
+      await resetScreen(page);
+      await expect(page.locator('[role="menu"]')).toHaveCount(0, { timeout: UI_MS });
+    },
   },
   {
     name: "usage",
