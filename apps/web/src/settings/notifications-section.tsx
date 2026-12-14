@@ -21,23 +21,11 @@ const KIND_ROWS: ReadonlyArray<{
   readonly label: string;
   readonly hint?: string;
 }> = [
-  {
-    key: "enabled",
-    label: "Notifications",
-    hint: "The master switch for every notification below.",
-  },
-  {
-    key: "approval",
-    label: "Approval needed",
-    hint: "A chat is waiting for you to allow or deny a tool.",
-  },
+  { key: "enabled", label: "Notifications", hint: "Show a notification when something needs you" },
+  { key: "approval", label: "Approval needed" },
   { key: "turnCompleted", label: "Turn finished" },
   { key: "turnFailed", label: "Turn failed" },
-  {
-    key: "boardNeedsYou",
-    label: "Board card needs you",
-    hint: "A card is stuck waiting for you, or a merge queue is paused or failing.",
-  },
+  { key: "boardNeedsYou", label: "Board card needs you" },
   { key: "boardMerged", label: "Board card merged" },
   { key: "sound", label: "Sound" },
 ];
@@ -45,7 +33,7 @@ const WHEN_LABEL: Readonly<Record<NotifyWhen, string>> = {
   background: "When Aftermath is in the background",
   "background-or-hidden": "In the background, or when the chat isn't visible",
 };
-const FOCUS_NOTE = "macOS Focus modes apply: while a Focus is on, notifications stay quiet.";
+const FOCUS_NOTE = "macOS Focus modes apply to these too";
 const UPDATE_FAILED = "Could not save the change. Try again.";
 const TEST_FAILED = "Could not send the test notification.";
 const TEST_SENT = "Test notification sent.";
@@ -85,7 +73,8 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
       {KIND_ROWS.map(({ key, label, hint }) => {
         const checked = notify[key] ?? true;
         return (
-          <SettingRow key={key} label={label} hint={hint}>
+          // The kinds sit under the master switch, indented as its children (UI v2).
+          <SettingRow key={key} label={label} hint={hint} className={key === "enabled" ? undefined : "pl-10"}>
             <Switch
               data-testid={`notify-toggle-${key}`}
               data-checked={checked ? "true" : "false"}
@@ -109,7 +98,7 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow label="Test notification" hint={testResult ?? "Sends one now, as the next notification would look."}>
+      <SettingRow label="Test notification" hint={testResult ?? undefined}>
         <Button data-testid="notify-test" variant="secondary" size="sm" onClick={sendTest}>
           Send test notification
         </Button>
