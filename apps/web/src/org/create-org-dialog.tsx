@@ -1,7 +1,7 @@
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { RoleSelect } from "@/board/share/share-board-dialog";
 import { addInvites, type InviteRole, ORG_NAME_MAX, removeInvite, ROLE_COPY, setInviteRole, type ShareInvite } from "@/board/share/share-plan";
-import { SourceLogo } from "@/components/source-logos";
+import { BrandLogo } from "@/components/brand-logo";
 import { Avatar, initialsOf } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -154,7 +154,7 @@ function OptionRow({ label, hint, children }: { readonly label: string; readonly
 function ToolLogo({ tool }: { readonly tool: OrgTool }) {
   return (
     <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
-      {tool === "github" ? <Icon name="github" size="md" /> : <SourceLogo source={tool} className="size-5 bg-transparent [&_svg]:size-4.5" />}
+      <BrandLogo id={tool} size="lg" />
     </span>
   );
 }

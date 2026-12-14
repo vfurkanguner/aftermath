@@ -6,9 +6,9 @@ import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { SourceLogo } from "@/components/source-logos";
+import { PluginLogo } from "@/components/brand-logo";
 import { call } from "@/data/connection";
-import { DISCOVER_PREVIEW, filterPlugins, pluginMark, pluginTitle } from "./skills-view";
+import { DISCOVER_PREVIEW, filterPlugins, pluginTitle } from "./skills-view";
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
@@ -162,16 +162,11 @@ function Grid({ testId, children }: { readonly testId: string; readonly children
   );
 }
 
-/** A plugin's real mark when it has one, else the plugin glyph, on a 36 px tile. */
+/** A plugin's mark from the shared logo set (its brand's logo, else the neutral fallback), on a 36 px tile. */
 function PluginMarkTile({ name }: { readonly name: string }) {
-  const mark = pluginMark(name);
   return (
     <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-sidebar-line bg-surface-2 text-text">
-      {mark === "linear" ? (
-        <SourceLogo source="linear" className="size-5 bg-transparent [&_svg]:size-4" />
-      ) : (
-        <Icon name={mark ?? "plugins"} />
-      )}
+      <PluginLogo name={name} />
     </span>
   );
 }

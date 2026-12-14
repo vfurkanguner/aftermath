@@ -247,6 +247,19 @@
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
   --brand-linear: #5e6ad2;
+  /* The shared logo set's colour marks (components/brand-logo.tsx), the same on every theme. */
+  --brand-gemini-1: #1c7dff;
+  --brand-gemini-2: #4c8df6;
+  --brand-gemini-3: #a07ad8;
+  --brand-figma-red: #f24e1e;
+  --brand-figma-coral: #ff7262;
+  --brand-figma-purple: #a259ff;
+  --brand-figma-blue: #1abcfe;
+  --brand-figma-green: #0acf83;
+  --brand-slack-red: #e01e5a;
+  --brand-slack-blue: #36c5f0;
+  --brand-slack-green: #2eb67d;
+  --brand-slack-yellow: #ecb22e;
   /* UI v2: the sidebar's New chat, Vercel blue in every theme, white text (4.6:1). */
   --new-chat: #0070f3;
   --new-chat-hover: #0761d1;
@@ -630,6 +643,15 @@
   --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
   --color-brand-linear: var(--brand-linear);
+  --color-brand-figma-red: var(--brand-figma-red);
+  --color-brand-figma-coral: var(--brand-figma-coral);
+  --color-brand-figma-purple: var(--brand-figma-purple);
+  --color-brand-figma-blue: var(--brand-figma-blue);
+  --color-brand-figma-green: var(--brand-figma-green);
+  --color-brand-slack-red: var(--brand-slack-red);
+  --color-brand-slack-blue: var(--brand-slack-blue);
+  --color-brand-slack-green: var(--brand-slack-green);
+  --color-brand-slack-yellow: var(--brand-slack-yellow);
   --color-new-chat: var(--new-chat);
   --color-new-chat-hover: var(--new-chat-hover);
   --color-new-chat-fg: var(--new-chat-fg);
