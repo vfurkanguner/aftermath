@@ -416,9 +416,18 @@ export const heldAtSha = (reason: string | null): string | null => (reason === n
 
 /** The `why` of a hold the nightly's open "main is red" card made (`mainRedWhy`). */
 export const NIGHTLY_WHY = "the nightly: ";
+/**
+ * Review 2026-12-14: the `why` of a hold an open "main is red" card made that the board opened from
+ * cards' test runs (`openMainRedTitle` puts it before that card's title): never the nightly's copy.
+ */
+export const BOARD_WHY = "the board: ";
 
-/** Whether a red-main hold came from the nightly (it lifts once the nightly's card closes). */
-export const heldByNightly = (reason: string | null): boolean => heldAtSha(reason) !== null && (reason?.includes(`(${NIGHTLY_WHY}`) ?? false);
+/** Whether a `why` names an open "main is red" card (the nightly's or the board's), not a failing check. */
+export const whyIsOpenCard = (why: string): boolean => why.startsWith(NIGHTLY_WHY) || why.startsWith(BOARD_WHY);
+
+/** Whether a red-main hold came from an open "main is red" card (it lifts once that card closes). */
+export const heldByNightly = (reason: string | null): boolean =>
+  heldAtSha(reason) !== null && ((reason?.includes(`(${NIGHTLY_WHY}`) ?? false) || (reason?.includes(`(${BOARD_WHY}`) ?? false));
 
 /** Whether a card held at `held` (a short sha) still waits on main at `head`. */
 export const stillHeld = (held: string | null, head: string): boolean => held !== null && head.startsWith(held);
@@ -867,7 +876,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         const mainRedWhy = (check: { readonly label: string; readonly dir: string; readonly command: string }) =>
           Effect.gen(function* () {
             const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
-            if (nightly !== null) return `${NIGHTLY_WHY}${nightly}`;
+            if (nightly !== null) return nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`;
             const key = `${git.realRoot}\0${targetSha}\0${check.dir}\0${check.command}`;
             let fails = mainCheckFails.get(key);
             if (fails === undefined) {

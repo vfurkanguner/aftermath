@@ -15,11 +15,49 @@ import {
   headOf,
   MAIN_CHECK_MIN_MS,
   mainCheckApplies,
+  prepLockPath,
+  releasePrepLock,
   rerunPlan,
   staleMainChecks,
   sweepMainChecks,
+  takePrepLock,
   tooLateFor,
 } from "./main-check.mjs";
+
+// Review 2026-12-14: three card runs failing at once ran three main checks' installs and builds at
+// once. They now take one lock per repo, in git's common dir: a second waits, a dead owner's lock
+// is taken over, and a lock held too long is passed by.
+test("main checks' install and build: one at a time per repo; a dead owner's lock is taken over", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "prep-lock-"));
+  try {
+    const lock = join(dir, "ae2e-main-prep.lock");
+    assert.equal(await takePrepLock(lock), true);
+    assert.equal(existsSync(join(lock, "pid")), true);
+    // Another live run holds it (this pid is ours, so fake a live other owner): a second waits,
+    // then passes it by once the wait is over.
+    writeFileSync(join(lock, "pid"), "424242");
+    let clock = 0;
+    const waited = await takePrepLock(lock, { isAlive: () => true, pollMs: 1, waitMs: 5, now: () => (clock += 2) });
+    assert.equal(waited, false);
+    assert.equal(existsSync(lock), true, "a live owner's lock is never removed");
+    // The owner died: its lock is taken over at once.
+    assert.equal(await takePrepLock(lock, { isAlive: () => false, pollMs: 1, waitMs: 0 }), true);
+    releasePrepLock();
+    assert.equal(existsSync(lock), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the prep lock lives in the repo's common git dir, shared by all its worktrees", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "prep-lock-repo-")));
+  try {
+    spawnSync("git", ["init", "-q", dir]);
+    assert.equal(prepLockPath(dir), join(dir, ".git", "ae2e-main-prep.lock"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 import { packagingResult } from "./packaging.mjs";
 import {
   annotateFailures,
