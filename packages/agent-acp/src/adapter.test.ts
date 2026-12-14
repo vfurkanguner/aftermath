@@ -2,7 +2,7 @@ import type { AccountContext, AgentEvent, ApproveOutcome, ToolAsk, TurnContext }
 import { AgentError } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { describe, expect, test } from "vite-plus/test";
-import { type AcpAgentSpec, makeAcpAdapter } from "./adapter.js";
+import { type AcpAdapterOptions, type AcpAgentSpec, makeAcpAdapter } from "./adapter.js";
 import { type FakeAgent, type FakeAgentOptions, fakeAcpAgent } from "./fake-agent.js";
 
 const account: AccountContext = { id: "acc-1", kind: "antigravity", configDir: null } as unknown as AccountContext;
@@ -35,6 +35,7 @@ const spec = (over: Partial<AcpAgentSpec> = {}): AcpAgentSpec => ({
   missingMessage: "missing",
   signInMessage: "Sign in first",
   env: async () => ({ PATH: "/bin" }),
+  upstreamEnv: () => ({ PATH: "/bin" }),
   authMethod: async () => null,
   modeFor: (ctx) => (ctx.planMode === true ? "plan" : "default"),
   ...over,
@@ -43,10 +44,11 @@ const spec = (over: Partial<AcpAgentSpec> = {}): AcpAgentSpec => ({
 const collect = (stream: Stream.Stream<AgentEvent, unknown>) =>
   Effect.runPromise(Stream.runCollect(stream)).then((events) => Array.from(events));
 
-const setup = (opts: FakeAgentOptions, over: Partial<AcpAgentSpec> = {}) => {
+const setup = (opts: FakeAgentOptions, over: Partial<AcpAgentSpec> = {}, extra: Partial<AcpAdapterOptions> = {}) => {
   const agents: FakeAgent[] = [];
   const spawned: Array<{ file: string; args: ReadonlyArray<string>; env: Readonly<Record<string, string>> }> = [];
   const adapter = makeAcpAdapter(spec(over), {
+    ...extra,
     version: "9.9.9",
     spawnAgent: (req) => {
       spawned.push(req);
@@ -275,6 +277,76 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     expect(asks.map((a) => a.toolName)).toEqual(["mcp__aftermath-board__board_comment"]);
     expect(calls).toEqual([{ text: "hi" }]);
     expect(agents[0]!.mcpResults).toEqual([{ content: [{ type: "text", text: "commented" }], isError: false }]);
+    adapter.closeAll?.();
+  });
+
+  test("Aftermath's own MCP servers never get the account's key: they start with the upstream env", async () => {
+    const started: Array<Record<string, string>> = [];
+    const { adapter, agents, spawned } = setup(
+      { mcpHttp: true, prompts: [{ steps: [{ mcpCall: { server: "proj", tool: "anything", input: {} } }] }] },
+      {
+        env: async () => ({ PATH: "/bin", GEMINI_API_KEY: "secret-key", GOOGLE_API_KEY: "secret-2" }),
+        upstreamEnv: () => ({ PATH: "/bin" }),
+      },
+      {
+        mcpSpawner: (s) => {
+          started.push(s.env);
+          throw new Error("no server in tests");
+        },
+      },
+    );
+    await collect(
+      adapter.startTurn(ctxOf({ projectMcpServers: { proj: { type: "stdio", command: "srv", args: [], env: { OWN: "1" } } } })),
+    );
+    // The agent child has the key; the project's server, started for the agent's call, does not.
+    expect(spawned[0]!.env["GEMINI_API_KEY"]).toBe("secret-key");
+    expect(started).toEqual([{ PATH: "/bin", OWN: "1" }]);
+    expect(agents[0]!.mcpResults).toHaveLength(1);
+    adapter.closeAll?.();
+  });
+
+  test("an agent whose own rules can skip the gate runs an unwatched turn only sandboxed", async () => {
+    const sandbox = { allowWrite: ["/repo"], denyWrite: [], denyRead: ["/home/.ssh"], allowRead: [] };
+    for (const unwatched of [{ cardTurn: true }, { forceAsk: true }] as const) {
+      const refused = setup({ prompts: [] }, { ownRulesBypassGate: true });
+      const error = await Effect.runPromise(Effect.flip(Stream.runCollect(refused.adapter.startTurn(ctxOf(unwatched)))));
+      expect((error as AgentError).reason).toBe("sandbox-unavailable");
+      expect((error as AgentError).message).toMatch(/only with the sandbox on/);
+      expect(refused.spawned).toHaveLength(0);
+    }
+    // Sandboxed (confined), the card turn runs; an owner's unsandboxed chat runs too.
+    const confined = setup(
+      { prompts: [{ steps: [] }] },
+      { ownRulesBypassGate: true, confine: (_p, file, args) => ["/usr/bin/sandbox-exec", ["-p", "(p)", file, ...args]] },
+    );
+    expect((await collect(confined.adapter.startTurn(ctxOf({ cardTurn: true, sandbox })))).at(-1)).toEqual({ type: "turn-completed" });
+    const owner = setup({ prompts: [{ steps: [] }] }, { ownRulesBypassGate: true });
+    expect((await collect(owner.adapter.startTurn(ctxOf()))).at(-1)).toEqual({ type: "turn-completed" });
+  });
+
+  test("two bridged calls to one server get distinct ask ids at the gate", async () => {
+    const asks: ToolAsk[] = [];
+    const tool = (name: string) => ({
+      name,
+      description: name,
+      params: [],
+      call: () => Effect.succeed({ text: "ok", isError: false }),
+    });
+    const board = { name: "aftermath-board", tools: [tool("a"), tool("b")] };
+    const { adapter } = setup({
+      mcpHttp: true,
+      prompts: [
+        {
+          steps: [
+            { mcpCall: { server: "aftermath-board", tool: "a", input: {} } },
+            { mcpCall: { server: "aftermath-board", tool: "b", input: {} } },
+          ],
+        },
+      ],
+    });
+    await collect(adapter.startTurn(ctxOf({ turnToolServers: [board] }, asks)));
+    expect(asks).toHaveLength(2);
+    expect(new Set(asks.map((a) => a.toolCallId)).size).toBe(2);
     adapter.closeAll?.();
   });
 

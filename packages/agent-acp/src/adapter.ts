@@ -14,14 +14,22 @@
  * own MCP servers reach the agent through one loopback MCP bridge per session (agent-codex's), given
  * to the session as `http` MCP servers with a per-session bearer header (never in the env); each
  * call goes through the gate as Claude's `mcp__<server>__<tool>`. An agent that takes no HTTP MCP
- * server cannot run a turn that needs the in-process tools (a card's): refused.
+ * server cannot run a turn that needs the in-process tools (a card's): refused. Aftermath's own
+ * MCP servers start with `spec.upstreamEnv` (never the account's opened key: they are third-party
+ * processes).
  *
  * Sandbox: ACP has no way to hand an agent a write/read policy, so a sandboxed turn runs the whole
  * agent child confined (`spec.confine`: seatbelt or bubblewrap, from the server). An agent with no
  * confinement refuses a sandboxed turn; it never runs one unconfined.
+ *
+ * The gate's limit: an agent may apply its own permission rules and its own MCP servers (agy's
+ * `~/.gemini/config`) before asking, and ACP cannot turn those off, so such calls never reach the
+ * gate. On an owner's chat that is the owner's own agent configuration; on a turn no owner watches
+ * (a card, a review, a remote non-owner) an agent marked `ownRulesBypassGate` runs only sandboxed,
+ * where whatever its rules allow stays confined to the turn's sandbox. Unsandboxed: refused.
  */
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -36,7 +44,7 @@ import {
   type SandboxPolicy,
   type TurnContext,
 } from "@aftermath/contracts";
-import { aftermathUpstreams, type BridgeUpstream, startToolBridge, type ToolBridge } from "@aftermath/agent-codex";
+import { aftermathUpstreams, type BridgeUpstream, type StdioSpawner, startToolBridge, type ToolBridge } from "@aftermath/agent-codex";
 import { Effect, type Schema, Stream } from "effect";
 import { isAllowed, permissionAsks, permissionOutcome, UpdateMapper, usageEvent } from "./map.js";
 import {
@@ -83,6 +91,19 @@ export interface AcpAgentSpec {
    */
   readonly env: (ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow" | "projectEnv">) => Promise<Record<string, string>>;
   /**
+   * The env Aftermath's own MCP servers (the project's and the turn's, proxied through the bridge)
+   * start with: the turn's env WITHOUT the account's credentials. Those servers are third-party
+   * processes; the opened key reaches the agent child alone (as Codex's `API_KEY_ENV`).
+   */
+  readonly upstreamEnv: (ctx: Pick<TurnContext, "account" | "agentEnv" | "agentEnvAllow" | "projectEnv">) => Record<string, string>;
+  /**
+   * The agent applies rules of its own before asking (agy's permission rules, its own MCP servers
+   * in its config), so some of its calls never reach `session/request_permission` and the gate.
+   * Such an agent runs a turn no owner watches (a card's, a review's, a remote non-owner's) only
+   * sandboxed: confined, whatever its rules let through stays inside the turn's sandbox.
+   */
+  readonly ownRulesBypassGate?: boolean;
+  /**
    * The ACP auth method an account signs in with when the agent asks (`AUTH_REQUIRED`), or null
    * when the agent's own cached login is the account's (a browser sign-in done outside ACP).
    */
@@ -106,6 +127,8 @@ export interface AcpAdapterOptions {
   readonly endProcessTree?: (threadId: string) => Promise<void>;
   /** Reads an attachment (tests). */
   readonly readAttachment?: (path: string) => Promise<Buffer>;
+  /** Starts a proxied stdio MCP server (tests pass a fake). */
+  readonly mcpSpawner?: StdioSpawner;
 }
 
 export const CLIENT_INFO = { name: "aftermath", title: "Aftermath" } as const;
@@ -118,6 +141,12 @@ export const readOnlyTurn = (ctx: Pick<TurnContext, "planMode" | "disallowedTool
 
 export const NO_HTTP_MCP_MESSAGE = (label: string): string =>
   `${label} cannot reach Aftermath's tools (it takes no HTTP MCP server), so it cannot run this turn.`;
+
+/** A turn no owner watches: its agent's every call must reach the gate. */
+export const unwatchedTurn = (ctx: Pick<TurnContext, "cardTurn" | "forceAsk">): boolean => ctx.cardTurn === true || ctx.forceAsk === true;
+
+export const UNWATCHED_UNSANDBOXED_MESSAGE = (label: string): string =>
+  `${label} applies its own permission rules and MCP servers before Aftermath's approvals, so it runs card, review and shared-access turns only with the sandbox on. Turn the sandbox on for this card, or use another agent.`;
 
 export const SANDBOX_UNAVAILABLE_MESSAGE = (label: string): string =>
   `${label} cannot run a sandboxed turn on this computer (its process could not be confined). Turn the sandbox off for this chat, or use another agent.`;
@@ -279,7 +308,7 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     if (turn === null || turn === undefined) return { allow: false, message: "No turn is running." };
     const toolName = `mcp__${call.server}__${call.tool}`;
     const outcome = await Effect.runPromise(
-      turn.ctx.approve({ toolCallId: `bridge-${call.server}-${Date.now()}`, toolName, input: call.input as Schema.Json }),
+      turn.ctx.approve({ toolCallId: `bridge-${call.server}-${randomUUID()}`, toolName, input: call.input as Schema.Json }),
     );
     if (isAllowed(outcome)) return { allow: true };
     return { allow: false, message: typeof outcome === "object" && "denyMessage" in outcome ? outcome.denyMessage : "The user denied this tool call." };
@@ -380,6 +409,10 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
     stopped.delete(ctx.threadId);
     starting.add(ctx.threadId);
     void (async () => {
+      // Its own rules could let a call past the gate: on a turn no owner watches, only confined.
+      if (spec.ownRulesBypassGate === true && unwatchedTurn(ctx) && ctx.sandbox === null) {
+        throw new AgentError({ message: UNWATCHED_UNSANDBOXED_MESSAGE(spec.info.label), reason: "sandbox-unavailable" });
+      }
       const env = await spec.env(ctx);
       // What the child reads only at start: its env (a digest: it may hold a key) and the sandbox.
       // And the session's MCP servers: the tool servers' names, Aftermath's servers (a digest:
@@ -404,7 +437,9 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
         const { upstreams } = http
           ? aftermathUpstreams(
               { ...(ctx.turnMcpServers === undefined ? {} : { turn: ctx.turnMcpServers }), ...(ctx.projectMcpServers === undefined ? {} : { project: ctx.projectMcpServers }) },
-              { env, cwd: ctx.cwd },
+              // Never the account's key: these are third-party processes.
+              { env: spec.upstreamEnv(ctx), cwd: ctx.cwd },
+              { ...(opts.mcpSpawner === undefined ? {} : { spawner: opts.mcpSpawner }) },
             )
           : { upstreams: [] as ReadonlyArray<BridgeUpstream> };
         const names = [...new Set([...toolNames, ...upstreams.map((u) => u.name)])];

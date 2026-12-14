@@ -268,6 +268,8 @@ const LOGIN_CODE_HINT = "On a remote server: agy prints a link; open it anywhere
 const AGY_COPY = {
   title: "Sign in",
   hint: "Google account: Antigravity's own login (Sign in). Or a Gemini API key, or a Vertex AI project. Aftermath never reads agy's credentials; a key is stored sealed and never shown again.",
+  rules:
+    "Antigravity applies its own permission rules and MCP servers (~/.gemini/config) before Aftermath's approvals, so it runs cards and reviews only with the sandbox on.",
   methods: { google: "Google account", "gemini-api-key": "Gemini API key", vertex: "Vertex AI" } satisfies Record<AntigravitySignInMethod, string>,
   key: "Gemini API key",
   vertexKey: "API key (optional: else Application Default Credentials)",
@@ -333,6 +335,9 @@ function AntigravitySignIn({ accountId, onError }: { accountId: string; onError:
     <div data-testid={`account-agy-signin-${accountId}`} data-method={state?.method ?? "loading"} className="flex flex-col gap-1.5">
       <span className="text-ui-sm text-text">{AGY_COPY.title}</span>
       <span className="text-ui-xs text-text-muted">{AGY_COPY.hint}</span>
+      <span data-testid={`account-agy-rules-${accountId}`} className="text-ui-xs text-text-muted">
+        {AGY_COPY.rules}
+      </span>
       <SegmentedControl aria-label="Antigravity sign-in" value={method} onValueChange={pick}>
         {(Object.keys(AGY_COPY.methods) as AntigravitySignInMethod[]).map((m) => (
           <SegmentedControlItem key={m} value={m} disabled={busy} data-testid={`account-agy-method-${accountId}-${m}`} className="h-6 px-2 text-ui-sm">

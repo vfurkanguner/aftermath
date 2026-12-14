@@ -186,6 +186,10 @@ export const makeAntigravityAdapter = (opts: AntigravityAdapterOptions = {}): Ag
     missingMessage: ANTIGRAVITY_MISSING_MESSAGE,
     signInMessage: ANTIGRAVITY_SIGN_IN_MESSAGE,
     env: async (ctx) => antigravityEnv(ctx, baseEnv, await signInOf(ctx.account)),
+    // Aftermath's own MCP servers: the same env without the sign-in (no opened key, no project).
+    upstreamEnv: (ctx) => antigravityEnv(ctx, baseEnv, { method: "google" }),
+    // agy's own permission rules and MCP servers (`~/.gemini/config`) apply before it asks.
+    ownRulesBypassGate: true,
     authMethod: async (account) => ACP_AUTH_METHODS[(await signInOf(account)).method],
     // Ask before edits and commands (every ask reaches Aftermath's gate), or plan.
     modeFor: (ctx) => (ctx.planMode === true ? "plan" : "default"),

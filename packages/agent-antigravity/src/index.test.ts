@@ -153,3 +153,40 @@ describe("Antigravity usage", () => {
     expect(await Effect.runPromise(keyed.planUsage!(account))).toEqual({ available: false, windows: [], extraUsage: null });
   });
 });
+
+describe("Antigravity: what agy's own rules cannot reach", () => {
+  test("a key account's project MCP server starts without the key or the Vertex project", async () => {
+    const started: Array<Record<string, string>> = [];
+    const spawnedEnv: Array<Readonly<Record<string, string>>> = [];
+    const adapter = makeAntigravityAdapter({
+      baseEnv: { PATH: "/bin" },
+      signIn: async () => ({ method: "vertex", project: "p", location: "l", apiKey: "vertex-key" }),
+      mcpSpawner: (s) => {
+        started.push(s.env);
+        throw new Error("no server in tests");
+      },
+      spawnAgent: (req) => {
+        spawnedEnv.push(req.env);
+        const agent = fakeAcpAgent({
+          mcpHttp: true,
+          prompts: [{ steps: [{ mcpCall: { server: "proj", tool: "t", input: {} } }] }],
+        });
+        return { transport: agent.transport };
+      },
+    });
+    await collect(adapter.startTurn(ctxOf({ projectMcpServers: { proj: { type: "stdio", command: "srv", args: [], env: {} } } })));
+    expect(spawnedEnv[0]!["GOOGLE_API_KEY"]).toBe("vertex-key");
+    expect(started).toHaveLength(1);
+    for (const key of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "GOOGLE_GENAI_USE_VERTEXAI"]) {
+      expect(started[0]![key], key).toBeUndefined();
+    }
+    adapter.closeAll?.();
+  });
+
+  test("an unsandboxed card turn is refused: agy's own rules could run what the gate never sees", async () => {
+    const { adapter, spawned } = run({ method: "google" }, []);
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(adapter.startTurn(ctxOf({ cardTurn: true })))));
+    expect((error as { reason?: string }).reason).toBe("sandbox-unavailable");
+    expect(spawned).toHaveLength(0);
+  });
+});

@@ -190,6 +190,8 @@ test("antigravity-account-signs-in-three-ways", async () => {
   const signIn = card.getByTestId(`account-agy-signin-${ACCOUNT}`);
   await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
   await expect(signIn).toContainText("never reads agy's credentials");
+  // agy's own rules apply before Aftermath's approvals: cards and reviews need the sandbox.
+  await expect(signIn.getByTestId(`account-agy-rules-${ACCOUNT}`)).toContainText("only with the sandbox on");
 
   // A Gemini API key: write-only.
   await signIn.getByTestId(`account-agy-method-${ACCOUNT}-gemini-api-key`).click();
