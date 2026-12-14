@@ -14,12 +14,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { RunIcon, threadLampState } from "@/components/run-lamp";
 import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectGit } from "@/data/project-git";
 import { usePlanLimits } from "@/data/usage";
-import { openBoard, openDocs, openPullRequests, openScm, openThread, openUsage } from "@/dock/dock-store";
+import { openBoard, openDocs, openPullRequests, openScm, openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -34,14 +33,11 @@ import {
   headerGitText,
   inProgressCount,
   inProgressText,
-  runningChats,
-  runningSubline,
 } from "./sidebar-panel-words";
 
 /*
  * UI v2 sidebar panel (docs/design/ui-v2/Sidebar.dc.html, the panel beside the rail; spec Goal 1
- * card 3): the project header (or All projects'), the blue New chat, the Board button, the Running
- * list, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
+ * card 3): the project header (or All projects'), the blue New chat, the Board button, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
  * 11 themes carry it.
  */
 
@@ -237,7 +233,7 @@ export function BoardButton({ project, threads }: { readonly project: Project; r
   );
 }
 
-/** A section's heading ("Running", "Recent"): muted 12 px, a mono count or actions on its right. */
+/** A section's heading ("Recent"): muted 12 px, a mono count or actions on its right. */
 export function PanelSection({
   title,
   count,
@@ -255,69 +251,6 @@ export function PanelSection({
       {count === undefined || count === 0 ? null : <span className="font-mono text-ui-xs tabular-nums">{count}</span>}
       {children}
     </div>
-  );
-}
-
-/**
- * Running: every chat that runs or waits for the owner, across projects, the waiting ones first.
- * Each row has two lines: the status and title with its time, then what the chat is doing in
- * muted text (in All projects, its project first). Nothing shows while all is quiet.
- */
-export function RunningList({
-  projects,
-  activeThreadId,
-  time,
-  showProject,
-}: {
-  readonly projects: ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }>;
-  readonly activeThreadId: string | null | undefined;
-  /** All projects: each row's second line names its project before the activity. */
-  readonly showProject: boolean;
-  /** The row's time on the right (the sidebar's ticking `RowTime`). */
-  readonly time: (iso: string) => ReactNode;
-}) {
-  const chats = useMemo(() => runningChats(projects), [projects]);
-  const names = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
-  if (chats.length === 0) return null;
-  return (
-    <section aria-label="Running" data-testid="sidebar-running-list" data-count={chats.length} className="mb-4 flex flex-col gap-0.5">
-      <PanelSection title="Running" count={chats.length} />
-      {chats.map((t) => {
-        const state = threadLampState(t.status);
-        const subline = runningSubline(t, showProject ? (names.get(t.projectId) ?? "") : null);
-        return (
-          <button
-            key={t.id}
-            type="button"
-            data-testid="running-row"
-            data-thread-id={t.id}
-            data-state={state}
-            aria-current={t.id === activeThreadId ? "page" : undefined}
-            // Title and activity are truncated in the row: the full text on hover (the audit's rule).
-            title={`${t.title}\n${subline}`}
-            onClick={() => openThread(t.id, t.projectId)}
-            className={cn(
-              "flex w-full min-w-0 items-start gap-2 rounded-lg p-2 text-left text-ui-base text-text hover:bg-surface aria-[current=page]:bg-surface-2",
-              FOCUS,
-              "focus-visible:ring-inset",
-            )}
-          >
-            <span className="mt-px flex shrink-0">
-              <RunIcon state={state} />
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="flex min-w-0 gap-2">
-                <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                {time(t.updatedAt)}
-              </span>
-              <span data-testid="running-row-activity" className="truncate text-ui-sm text-text-muted">
-                {subline}
-              </span>
-            </span>
-          </button>
-        );
-      })}
-    </section>
   );
 }
 
