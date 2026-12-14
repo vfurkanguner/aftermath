@@ -156,3 +156,57 @@ test("precheck-refused-when-the-turn-has-too-little-time", async () => {
   expect(cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? []).toEqual([]);
   evidence("precheck-refused-when-the-turn-has-too-little-time", { refused: true });
 });
+
+/** `kanban/precheck.ts` `precheckErroredCapCopy(PRECHECK_ERRORED_RUNS_PER_ROUND)`. */
+const COPY_ERRORED_CAP =
+  "This round's e2e runs already errored 3 times without judging the change, the most per round. Read the errors: if your change causes them (the app does not start, the command fails), fix that and hand the card in; if they are not your change's, report them with board_report_problem. The Test stage runs the tests after review.";
+
+// Follow-ups 2026-12-14: an errored run (the suite could not judge the change) does not use up the
+// round's runs, since many errors are the harness's. But an error the change causes repeats on
+// every call, and each call takes a shared test slot outside the sandbox, so a round gets at most
+// three errored runs. The scripted agent (`precheck-errors` fixture) calls the tool four times in
+// one turn with an E2E command that exits at once: three errors, then a refusal saying why.
+// Without the cap the fourth call would run (and error) again.
+test("precheck-errored-runs-are-capped-per-round", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setTestSettings(e, { suiteUnsandboxed: true, e2eCommand: "node -e 'process.exit(3)'" });
+  const c = await rpcCard(e.page, e.projectId, "precheck-errors until the round's cap");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  let threadId: string | null = null;
+  await expect
+    .poll(
+      async () => {
+        threadId = (await detailOf(e, c.id)).card.threadId;
+        return threadId !== null;
+      },
+      { timeout: TEST_RUN_MS, ...POLL },
+    )
+    .toBe(true);
+  await waitTurnEnd(e.dataDir, threadId!, undefined, TEST_RUN_MS);
+  const events = storedEvents(e.dataDir, threadId!);
+  const calls = events.filter((ev) => ev.type === "tool-call" && ev.body.name === TOOL);
+  expect(calls, "the card's turn called board_run_e2e four times").toHaveLength(4);
+  const answers = calls.map((call) => {
+    const result = events.find((ev) => ev.type === "tool-result" && ev.body.toolCallId === call.body.toolCallId);
+    expect(result, "board_run_e2e answered").toBeDefined();
+    return { output: String(result!.body.output), isError: result!.body.isError === true };
+  });
+
+  // Three errored runs: each says it could not judge the change; the round's runs stay until the
+  // errored ones reach their own cap, then none are left.
+  const errored = answers.slice(0, 3).map((a) => {
+    expect(a.isError, a.output).toBe(true);
+    return JSON.parse(a.output) as { result: string; summary: string; runsLeftThisRound: number };
+  });
+  expect(errored.map((r) => r.result)).toEqual(["error", "error", "error"]);
+  expect(errored.map((r) => r.runsLeftThisRound)).toEqual([2, 2, 0]);
+  for (const r of errored) expect(r.summary).toContain("could not judge the change");
+  // The fourth call is refused up front, with why and what to do.
+  expect(answers[3]).toEqual({ isError: true, output: COPY_ERRORED_CAP });
+
+  // The card stays where its agent works; the Test stage still runs after review.
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).not.toBe("test");
+  evidence("precheck-errored-runs-are-capped-per-round", { errored: 3, refused: true });
+});
