@@ -342,6 +342,7 @@ import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewTo
 import {
   deleteKeptReports,
   E2E_PARALLEL_RUNS_ENV,
+  KEEP_ALL_SCREENSHOTS,
   E2E_TEST_INSTRUCTIONS_ENV,
   runSuite,
   SUITE_HARNESS_WHERE,
@@ -6564,6 +6565,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly reportDir: string;
         readonly extraEnv: Readonly<Record<string, string>>;
         readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+        /** A card's pre-review run keeps every screenshot its tests saved (`SuiteSpec.keepScreenshots`). */
+        readonly keepScreenshots?: SuiteSpec["keepScreenshots"];
       },
     ): Effect.Effect<SuiteOutcome> =>
       Effect.gen(function* () {
@@ -6604,6 +6607,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           workers: holder.workers,
           idleMs: watchdogLimits().suiteIdleMs,
           plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
+          ...(p.keepScreenshots === undefined ? {} : { keepScreenshots: p.keepScreenshots }),
         });
       }).pipe(
         Effect.ensuring(
@@ -6714,6 +6718,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               reportDir,
               extraEnv: yield* quarantineEnv(run.projectId, run.cardId),
               onWaiting: () => Effect.void,
+              // The agent reads its tests' screenshots, passing ones included (not the Test stage's).
+              keepScreenshots: KEEP_ALL_SCREENSHOTS,
             }),
           );
           entry.fiber = fiber;
