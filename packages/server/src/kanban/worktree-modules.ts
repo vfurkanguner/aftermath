@@ -359,10 +359,22 @@ const readStamp = async (worktree: string): Promise<Stamp | null> => {
   }
 };
 
-const writeStamp = async (worktree: string, stamp: Stamp) => {
-  await mkdir(join(worktree, "node_modules"), { recursive: true });
-  await writeFile(join(worktree, "node_modules", MODULES_STAMP), `${JSON.stringify(stamp)}\n`);
+/**
+ * A file of the harness's own in the worktree's root `node_modules`, a folder the sandboxed agent
+ * writes in (this runs unsandboxed): never written through a link. A link (or anything) at the
+ * path is removed unfollowed and the file created exclusively; a `node_modules` that is no real
+ * folder (a link out of the worktree) is refused.
+ */
+const writeOwnFile = async (worktree: string, name: string, content: string) => {
+  const nm = join(worktree, "node_modules");
+  await mkdir(nm, { recursive: true });
+  if (!(await isRealDir(nm))) throw new Error(`${nm} is not a folder`);
+  const target = join(nm, name);
+  await clear(target);
+  await writeFile(target, content, { flag: "wx" });
 };
+
+const writeStamp = (worktree: string, stamp: Stamp) => writeOwnFile(worktree, MODULES_STAMP, `${JSON.stringify(stamp)}\n`);
 
 /**
  * The mirror's `PNPM_WORKSPACE_STATE`: main's, with each project path under main moved to the
@@ -381,7 +393,8 @@ const writeWorkspaceState = async (root: string, worktree: string, wtDirs: Reado
   }
   const projects = state?.["projects"];
   if (state === null || typeof projects !== "object" || projects === null) {
-    await clear(target);
+    // Never through a linked `node_modules` (it would remove the link target's file).
+    if (await isRealDir(join(worktree, "node_modules"))) await clear(target);
     return;
   }
   const wtSet = new Set(wtDirs);
@@ -392,7 +405,11 @@ const writeWorkspaceState = async (root: string, worktree: string, wtDirs: Reado
     if (!wtSet.has(rel)) continue;
     moved[rel === "" ? worktree : join(worktree, rel)] = value;
   }
-  await writeFile(target, `${JSON.stringify({ ...state, lastValidatedTimestamp: Date.now(), projects: moved }, null, 2)}\n`);
+  await writeOwnFile(
+    worktree,
+    PNPM_WORKSPACE_STATE,
+    `${JSON.stringify({ ...state, lastValidatedTimestamp: Date.now(), projects: moved }, null, 2)}\n`,
+  );
 };
 
 const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
@@ -460,7 +477,8 @@ const prepareModules = async (
     const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
     const key = sha([mainLock, installed]);
     const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
-    if (stamp?.mode === "mirror" && stamp.key === key) {
+    // A root `node_modules` that is a link (not the mirror's real folder) is mirrored again.
+    if (stamp?.mode === "mirror" && stamp.key === key && (await isRealDir(join(worktree, "node_modules")))) {
       let whole = true;
       for (const dir of nms) {
         if (!(await isRealDir(join(root, dir, "node_modules")))) continue;

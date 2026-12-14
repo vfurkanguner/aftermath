@@ -208,6 +208,39 @@ describe("syncWorktreeModules: the mirror", () => {
     expect(await sync(root, wt)).toEqual({ kind: "current" });
     expect(existsSync(path)).toBe(true);
   });
+
+  test("the state file and the stamp are never written through a link the worktree planted", async () => {
+    const { root, wt } = setup();
+    write(join(root, "node_modules", PNPM_WORKSPACE_STATE), JSON.stringify({ projects: { [root]: { name: "r" } } }));
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    // Links to files outside the worktree (main's own state, any other file), on the "current" path.
+    const decoy = join(dir, `decoy${n}`);
+    writeFileSync(decoy, "untouched\n");
+    const mainStatePath = join(root, "node_modules", PNPM_WORKSPACE_STATE);
+    const mainState = readFileSync(mainStatePath, "utf8");
+    const state = join(wt, "node_modules", PNPM_WORKSPACE_STATE);
+    const stamp = join(wt, "node_modules", MODULES_STAMP);
+    rmSync(state);
+    symlinkSync(mainStatePath, state);
+    expect(await sync(root, wt)).toEqual({ kind: "current" });
+    expect(readFileSync(mainStatePath, "utf8")).toBe(mainState);
+    expect(lstatSync(state).isFile()).toBe(true);
+    // A stamp link: it reads as no stamp, the mirror is redone and the stamp rewritten, not through it.
+    rmSync(stamp);
+    symlinkSync(decoy, stamp);
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    expect(readFileSync(decoy, "utf8")).toBe("untouched\n");
+    expect(lstatSync(stamp).isFile()).toBe(true);
+    // A root node_modules that is a link out of the worktree: mirrored again as a real folder, nothing written through it.
+    const outside = join(dir, `outside${n}`);
+    mkdirSync(outside);
+    writeFileSync(join(outside, PNPM_WORKSPACE_STATE), "untouched\n");
+    rmSync(join(wt, "node_modules"), { recursive: true });
+    symlinkSync(outside, join(wt, "node_modules"));
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    expect(lstatSync(join(wt, "node_modules")).isDirectory()).toBe(true);
+    expect(readFileSync(join(outside, PNPM_WORKSPACE_STATE), "utf8")).toBe("untouched\n");
+  });
 });
 
 describe("syncWorktreeModules: the card's own dependencies", () => {
