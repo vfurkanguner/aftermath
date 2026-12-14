@@ -40,7 +40,7 @@ import { boardTabs, card as boardCard, createCard, dragCard, drawerTab, git as b
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
-import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { type MacNames, macNameGuard, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
@@ -57,18 +57,25 @@ import {
   STAND_IN_KEY_FILE,
   UI_MS,
 } from "./helpers/phase14";
-import { addProjectRpc, openSettings } from "./helpers/phase9";
+import { addProjectRpc, closeSettings, openSettings } from "./helpers/phase9";
 import { send } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
 import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
 import { openColumn } from "./helpers/phase11";
+import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it
+// (serial hid thread-move-pull behind an earlier failure). The rename guard keeps its baseline, flag
+// and checks in files (`macNameGuard`), so they outlive the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-link";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 // ---------------------------------------------------------------- spec values (restated, E2E cannot import the app)
@@ -115,14 +122,13 @@ let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 let scratch: string[] = [];
 
-let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -138,14 +144,21 @@ test.afterEach(async () => {
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  // One entry per test run: a `--repeat-each` run repeats titles, so the repeat index is part of it.
+  guard().check(info.repeatEachIndex > 0 ? `${info.title} #${info.repeatEachIndex}` : info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(() => {
   const final = macNames();
-  evidence("phase-14-link-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  const perTest = guard().checks();
+  const unchanged = JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed();
+  evidence("phase-14-link-mac-names", { before: namesBefore, perTest, final, unchanged });
   writeReport();
+  // Every worker's afterAll sees the checks of all the tests that ran so far (any worker), once each,
+  // each measured against the one stored baseline.
+  expect(new Set(perTest.map((c) => c.test)).size, "one name check per test that ran").toBe(perTest.length);
+  for (const c of perTest) expect(c.before, `${c.test}: checked against the stored baseline`).toEqual(namesBefore);
+  expect(unchanged, "this Mac's names are unchanged and no test flagged a rename").toBe(true);
 });
 
 const capturedUrls = (inst: Instance): Promise<string[]> =>
@@ -1265,10 +1278,13 @@ test("replay-forged", async () => {
   const device = deviceOf(r.a, r.b, r.host.hostId);
   const sign = (o: { path: string; ts?: number; nonce?: string; hostId?: string }) =>
     signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: o.hostId ?? r.host.hostId, method: "GET", path: o.path, ...(o.ts === undefined ? {} : { ts: o.ts }), ...(o.nonce === undefined ? {} : { nonce: o.nonce }) });
-  const get = async (path: string, headers: Record<string, string>) => (await lanRequest(r.host.port, path, { headers })).status;
+  // B is a Mac with its Noise static registered (`connect` above): its signed requests travel only
+  // inside Noise, as its link sends them (Noise spec); in plaintext the host refuses even a good one.
+  const get = async (path: string, headers: Record<string, string>) => (await noiseRequest({ port: r.host.port, hostId: r.host.hostId, device }, path, headers)).status;
   const used = sign({ path: cap.url });
   const altered = cap.url.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
   const attempts = [
+    { what: "plaintext, freshly signed (a Mac's plaintext is refused)", status: (await lanRequest(r.host.port, cap.url, { headers: sign({ path: cap.url }) })).status, want: HTTP_UNAUTHORIZED },
     { what: "fresh (the key works)", status: await get(cap.url, used), want: 200 },
     { what: "ts +31 s", status: await get(cap.url, sign({ path: cap.url, ts: Date.now() + STALE_TS_MS })), want: HTTP_UNAUTHORIZED },
     { what: "reused nonce, signed afresh", status: await get(cap.url, sign({ path: cap.url, nonce: used[HEADER_NONCE]! })), want: HTTP_UNAUTHORIZED },
@@ -2013,6 +2029,11 @@ test("thread-move-pull", async () => {
   const chat = await movableChat(r.a, r.alpha.id, "Move me");
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // What the window logs from here on: on a failure below, it goes into the error.
+  const remoteErrors: string[] = [];
+  remote.on("console", (m) => {
+    if (m.type() === "error" || m.type() === "warning") remoteErrors.push(m.text().slice(0, 300));
+  });
   // A's thread, in A's window on B: Move → Continue on this Mac.
   await remote.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
   await remote.getByTestId("thread-move-menu").click();
@@ -2035,7 +2056,25 @@ test("thread-move-pull", async () => {
   const source = threadRow(r.a.dataDir, chat.threadId)!;
   expect(source.moveState).toBe("moved");
   expect(source.session).toBeNull();
-  await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  try {
+    await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  } catch (e) {
+    // Diagnostics: is it A's own workspace, B's link or the window's stream that never saw the move?
+    const chip = await remote.getByTestId("connection-chip").getAttribute("data-state").catch(() => null);
+    const aView = await streamValues(r.a.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => {
+        const w = v.at(-1) as { projects: { threads?: { id: string; move?: { state: string } }[] }[] };
+        return w.projects.flatMap((p) => p.threads ?? []).find((x) => x.id === chat.threadId)?.move?.state ?? "no move";
+      })
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    const bLink = await streamValues(r.b.page, "WatchRemoteLink", { hostId: r.host.hostId }, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => (v.at(-1) as LinkView).state)
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    throw new Error(
+      `thread-move-banner never showed "moved" in A's window on B. Window chip: ${chip}; A's own view of the thread: ${aView}; B's link to A: ${bLink}; window console: ${JSON.stringify(remoteErrors.slice(-8))}`,
+      { cause: e },
+    );
+  }
   const bName = JSON.parse(source.movedTo!).name as string;
   await expect(remote.getByTestId("thread-move-banner")).toContainText(COPY_MOVED_TO(bName));
   await expect(remote.getByTestId("composer-input")).toHaveCount(0);
@@ -2064,6 +2103,10 @@ test("thread-move-card", async () => {
   const threadId = sqlite<{ threadId: string }>(r.a.dataDir, "SELECT thread_id AS threadId FROM cards WHERE id = ?", card.id)[0]!.threadId;
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // The column the card is in on A when it moves (its completed first run may have taken it on to
+  // Review with the automatic pipeline): it arrives on B in that same column.
+  const fromColumn = sqlite<{ column: string }>(r.a.dataDir, "SELECT column_id AS column FROM cards WHERE id = ?", card.id)[0]!.column;
+  expect(["in_progress", "review"]).toContain(fromColumn);
   const win = await proxySession(r, remote, WINDOW_RPC_PATH);
   try {
     okValue(await win.call("ContinueThreadHere", { threadId }), "ContinueThreadHere");
@@ -2073,7 +2116,7 @@ test("thread-move-card", async () => {
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
   const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
   const moved = sqlite<{ column: string; attention: string | null; title: string }>(r.b.dataDir, "SELECT column_id AS column, attention, title FROM cards WHERE thread_id = ?", arrived)[0];
-  expect(moved).toEqual({ column: "in_progress", attention: "interrupted", title: "echo card that moves" });
+  expect(moved).toEqual({ column: fromColumn, attention: "interrupted", title: "echo card that moves" });
   // Paused: no run starts on B.
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS * 3));
   expect(sqlite<{ n: number }>(r.b.dataDir, "SELECT COUNT(*) AS n FROM card_runs")[0]?.n).toBe(0);
@@ -2100,10 +2143,56 @@ test("thread-move-push", async () => {
   const wt = worktreeOf(r.a.dataDir, arrived)!;
   expect(readFileSync(join(wt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
   await expect.poll(() => threadRow(r.b.dataDir, chat.threadId)?.moveState, { timeout: MOVE_MS }).toBe("moved");
-  // B shows the link with "Open on A" (A is paired here).
+  // B shows the link with "Open on A" (A is paired here). `connect` left B's Settings open (its
+  // Connect button is there); its overlay would take the click.
+  await closeSettings(r.b.page);
   await r.b.page.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
   await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
   evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
+});
+
+// ---------------------------------------------------------------- the Mac-name guard across workers
+
+// This spec runs in "default" mode: a failed test restarts the worker and the rest of the file goes
+// on. The guard (helpers/dns-sd.ts macNameGuard) must keep its baseline, flag and checks across that
+// restart, or a rename no afterEach caught would become the next worker's baseline. Proved here on a
+// scratch output dir (never this spec's real guard files), one guard object per simulated worker. It
+// never advertises and never changes the Mac's names: the "rename" is a stored baseline that differs.
+test("mac-name-guard-survives-worker-restart", () => {
+  const t = "mac-name-guard-survives-worker-restart";
+  const out = mkdtempSync(join(tmpdir(), "aftermath-e2e-name-guard-"));
+  scratch.push(out);
+  const spec = "guard-probe";
+  const real = macNames();
+
+  // Worker 1: stores the baseline (the Mac's names now), records a clean check, sees no rename.
+  const w1 = macNameGuard(out, spec);
+  const b1 = w1.baseline();
+  expect(b1, "the first worker's baseline is this Mac's names").toEqual(real);
+  w1.check("probe-1", b1, real);
+  expect(w1.renamed(), "an unchanged check sets no flag").toBe(false);
+
+  // Worker 2 (after a restart): reads the stored baseline back instead of the Mac.
+  const w2 = macNameGuard(out, spec);
+  expect(w2.baseline(), "a later worker reads the stored baseline").toEqual(real);
+  expect(w2.renamed()).toBe(false);
+  w2.check("probe-2", real, real);
+
+  // A rename no afterEach caught: the stored baseline no longer matches the Mac's names.
+  const stale = { ...real, localHostName: `${real.localHostName}-before` };
+  writeFileSync(join(out, `${spec}.mac-names-before.json`), JSON.stringify(stale));
+  const w3 = macNameGuard(out, spec);
+  expect(w3.baseline(), "the stored baseline wins, not the renamed names").toEqual(stale);
+  expect(w3.renamed(), "the next worker flags the rename, so the spec's remaining tests skip").toBe(true);
+
+  // A check that differs also flags, and every worker's checks survive for the evidence.
+  const w4 = macNameGuard(out, `${spec}-check`);
+  const b4 = w4.baseline();
+  w4.check("probe-renamed", b4, { ...b4, computerName: `${b4.computerName} (2)` });
+  expect(w4.renamed(), "a differing afterEach check flags the rename").toBe(true);
+  expect(macNameGuard(out, spec).checks().map((c) => c.test), "checks from every worker, in order").toEqual(["probe-1", "probe-2"]);
+
+  evidence(t, { workers: 4, checks: macNameGuard(out, spec).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed() });
 });

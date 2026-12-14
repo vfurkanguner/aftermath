@@ -7,6 +7,10 @@ import {
   BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  QUARANTINE_RELEASE_AFTER_DEFAULT,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
   BOARD_TEST_TURN_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
   E2E_TELEMETRY_ENV,
@@ -138,6 +142,8 @@ export interface TestSettingValues {
   readonly appStartCommand: string;
   readonly appUrl: string;
   readonly timeoutMin: number;
+  /** Passes on main in a row that release a quarantined test (automatic quarantine, 2026-12-13). */
+  readonly quarantineReleaseAfter: number;
   /** The owner let this project's suite run outside the card's sandbox. */
   readonly suiteUnsandboxed: boolean;
   /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
@@ -205,6 +211,13 @@ export const parseTimeoutMin = (raw: Option.Option<string>): number => {
   return Math.min(TEST_TIMEOUT_MIN_MAX, Math.max(TEST_TIMEOUT_MIN_MIN, n));
 };
 
+/** A stored release count, clamped; the default (5) when unset or unreadable. */
+export const parseQuarantineReleaseAfter = (raw: string): number => {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isInteger(n)) return QUARANTINE_RELEASE_AFTER_DEFAULT;
+  return Math.min(QUARANTINE_RELEASE_AFTER_MAX, Math.max(QUARANTINE_RELEASE_AFTER_MIN, n));
+};
+
 /** The project's test settings (empty strings when unset). Needs the SQL client. */
 export const readTestSettings = (projectId: string) =>
   Effect.gen(function* () {
@@ -216,6 +229,7 @@ export const readTestSettings = (projectId: string) =>
       appStartCommand: yield* text(BOARD_APP_START_COMMAND_KEY_PREFIX),
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
+      quarantineReleaseAfter: parseQuarantineReleaseAfter(yield* text(BOARD_QUARANTINE_RELEASE_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
     } satisfies TestSettingValues;

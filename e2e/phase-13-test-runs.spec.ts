@@ -214,21 +214,23 @@ test("test-run-timeout-kills-tree", async () => {
   await expect(e.page.getByTestId("board-running")).toHaveText("Running 0 of 3", { timeout: UI_MS });
   await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "running");
   await screenshot(e.page, "test-run-timeout-kills-tree", "suite-running");
-  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "test-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
+  // Harness 2026-12-13: a run past its time limit is a time-budget stop (the harness's, no round).
+  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "harness-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
   const d = await detailOf(e, c.id);
   expect(d.card.column).toBe("test");
   expect(d.lastError ?? "").toMatch(/timed out/i);
+  expect(d.lastError ?? "").toContain("ran out of its time budget");
   expect(d.runs.map((r) => `${r.kind}:${r.state}`)).toEqual(["test:failed"]);
   // The whole tree is gone: the e2e CLI, its worker and the dev server; the port is free.
   const pids = [...running.e2e, ...running.server];
   await allGone(port, pids);
-  await screenshot(e.page, "test-run-timeout-kills-tree", "test-error");
+  await screenshot(e.page, "test-run-timeout-kills-tree", "harness-error");
   evidence("test-run-timeout-kills-tree", {
     timeoutMs: SUITE_TIMEOUT_MS,
     processesSeen: pids.length,
     processesAlive: pids.filter(alive).length,
     portFree: !(await listening(port)),
-    badge: "test-error",
+    badge: "harness-error",
   });
 });
 
@@ -455,6 +457,30 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   release("whole-two");
   await waitColumn(e.page, "whole two", "done", TEST_RUN_MS);
   expect(await runsOf(e, w2.id)).toEqual(["test:completed"]);
+
+  // 2026-12-13: the card says why its run took the whole-suite slot, naming the changed file the
+  // suite's plan gave; an affected-tests run says nothing of the kind.
+  const slotLines = async (title: string) => {
+    await card(e.page, title).getByTestId("board-card-handle").click();
+    return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /takes the whole-suite slot/ });
+  };
+  const wholeLines = await slotLines("whole two");
+  await expect(wholeLines.first()).toHaveText(
+    "Test (e2e): takes the whole-suite slot: e2e/run.mjs changed: the e2e runner (whole-two), a global input of every test",
+    { timeout: UI_MS },
+  );
+  await screenshot(e.page, "test-run-whole-suite-one-at-a-time", "whole-suite-reason");
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
+  const affectedLines = await slotLines("affected one");
+  // The drawer holds the affected card's own activity (its "Tests: …" line; the timeline may fold
+  // older lines out of view, so attached, not visible), with no whole-suite line.
+  await expect(
+    e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / }).first(),
+  ).toBeAttached({ timeout: UI_MS });
+  await expect(affectedLines).toHaveCount(0);
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
 
   // The reports record the slot, the workers and the queue wait.
   const [r1, r2, ra] = [(await detailOf(e, w1.id)).testReport!, (await detailOf(e, w2.id)).testReport!, (await detailOf(e, a1.id)).testReport!];
@@ -1257,6 +1283,10 @@ test("test-run-suite-only-setting", async () => {
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
+  // 2026-12-13: the settings say the whole suite runs on main per batch, and how often.
+  await expect(dialog.getByTestId("test-settings-main-batch")).toHaveText(
+    "The whole suite runs on main once per batch of merges: at most every 60 min, or sooner when no test run is queued. Cards run only their affected tests.",
+  );
   await dialog.getByTestId("test-settings-unsandboxed").check();
   await dialog.getByTestId("test-settings-test-turn-never").check();
   await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();

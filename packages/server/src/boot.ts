@@ -128,6 +128,7 @@ export const boot = (
       testSuiteTimeoutMs: config.testSuiteTimeoutMs,
       testRetryDelayMs: config.testRetryDelayMs,
       testWatchdogIdleMs: config.testWatchdogIdleMs,
+      testSuiteIdleMs: config.testSuiteIdleMs,
       testGitFileRemote: config.testGitFileRemote,
       testGitSyncIntervalMs: config.testGitSyncIntervalMs,
       testGitSyncGapMs: config.testGitSyncGapMs,

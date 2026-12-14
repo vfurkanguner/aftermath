@@ -167,6 +167,8 @@ export interface StartServerOptions {
   readonly testRetryDelayMs?: number | undefined;
   /** E2E only: the watchdog's idle limit (see `ServerConfig.testWatchdogIdleMs`). */
   readonly testWatchdogIdleMs?: number | undefined;
+  /** E2E only: a suite runner's silence limit (see `ServerConfig.testSuiteIdleMs`). */
+  readonly testSuiteIdleMs?: number | undefined;
   /** E2E only: the git sync may fetch a `file://` remote (see `ServerConfig.testGitFileRemote`). */
   readonly testGitFileRemote?: true | undefined;
   /** E2E only: the git sync loop's interval (see `ServerConfig.testGitSyncIntervalMs`). */
@@ -548,6 +550,7 @@ export const startServer = (
           suiteTimeoutMs: opts.testSuiteTimeoutMs,
           retryDelayMs: opts.testRetryDelayMs,
           watchdogIdleMs: opts.testWatchdogIdleMs,
+          suiteIdleMs: opts.testSuiteIdleMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
         })),
@@ -1001,6 +1004,7 @@ export const startServer = (
           createCard: (p) => boardService.create(p),
           batchFollowUps: (p) => board.batchFollowUps(p),
           reportMainRed: (p) => board.reportMainRed(p),
+          reportMainQuarantine: (p) => board.reportMainQuarantine(p),
         },
         // 2026-12-10: the nightly on main (`main-e2e`): main's head in a clean worktree, on the board's slots.
         mainE2e: makeMainE2e({ db, runMainSuite: (p) => board.runMainSuite(p) }),
@@ -1017,6 +1021,7 @@ export const startServer = (
           acquireSlot: board.acquireExternalSlot,
           releaseSlot: board.releaseExternalSlot,
           dispatchHeld: board.dispatchHeld,
+          testRunsQueued: board.testRunsQueued,
           accountBlockOf: board.accountBlockOf,
           classifyFailure: board.classifyRunFailure,
           changes: Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
