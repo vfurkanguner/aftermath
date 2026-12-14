@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 /*
  * Phase 14 harness: the sniffer's view. `AFTERMATH_TEST_LAN_TAP=<file>` makes the LAN acceptor
- * append every raw byte it carries as one JSON line `{dir:"in"|"out", conn, b64}` (`in`: from the
+ * append every raw byte it carries as one JSON line `{dir:"in"|"out", conn, at, b64}` (`in`: from the
  * peer, `out`: to it; `conn` numbers the accepted connections). A passive observer on the Wi-Fi
  * sees exactly these bytes.
  *
@@ -13,7 +13,8 @@ import { readFileSync } from "node:fs";
  * the wire. `wireConnections` is the sniffer's view; `isNoiseWire` tells a Noise connection apart.
  */
 
-export type TapLine = { dir: "in" | "out"; conn: number; b64: string };
+/** `at`: when the chunk crossed, epoch ms, as the host stamped it (the tap's own clock: `Date.now`). */
+export type TapLine = { dir: "in" | "out"; conn: number; at: number; b64: string };
 
 /** Every line recorded so far (an absent file reads as none; a torn last line is skipped). */
 export function tapLines(file: string): TapLine[] {
@@ -28,7 +29,7 @@ export function tapLines(file: string): TapLine[] {
     if (line === "") continue;
     try {
       const parsed = JSON.parse(line) as TapLine;
-      if ((parsed.dir === "in" || parsed.dir === "out") && Number.isInteger(parsed.conn) && typeof parsed.b64 === "string") out.push(parsed);
+      if ((parsed.dir === "in" || parsed.dir === "out") && Number.isInteger(parsed.conn) && Number.isFinite(parsed.at) && typeof parsed.b64 === "string") out.push(parsed);
     } catch {
       // a line still being written
     }
@@ -133,14 +134,17 @@ export function wsTextMessages(bytes: Buffer): string[] {
  * for byte up to and including the blank line, with whether it carried a device signature. A
  * replay writes exactly these bytes to the host again.
  */
-export function tapRequestHeads(file: string): { conn: number; head: Buffer; requestLine: string; signed: boolean }[] {
-  const out: { conn: number; head: Buffer; requestLine: string; signed: boolean }[] = [];
+export function tapRequestHeads(file: string): { conn: number; at: number; head: Buffer; requestLine: string; signed: boolean }[] {
+  // When each connection's first inbound bytes crossed the wire, as the host stamped them.
+  const arrived = new Map<number, number>();
+  for (const line of tapLines(file)) if (line.dir === "in" && !arrived.has(line.conn)) arrived.set(line.conn, line.at);
+  const out: { conn: number; at: number; head: Buffer; requestLine: string; signed: boolean }[] = [];
   for (const [conn, bytes] of [...tapConnections(file).entries()].sort((x, y) => x[0] - y[0])) {
     const end = bytes.in.indexOf(HTTP_HEAD_END);
     if (end < 0) continue;
     const head = Buffer.from(bytes.in.subarray(0, end + HTTP_HEAD_END.length));
     const text = head.toString("latin1");
-    out.push({ conn, head, requestLine: text.slice(0, text.indexOf("\r\n")), signed: /\r\naftermath-sig:/i.test(text) });
+    out.push({ conn, at: arrived.get(conn)!, head, requestLine: text.slice(0, text.indexOf("\r\n")), signed: /\r\naftermath-sig:/i.test(text) });
   }
   return out;
 }

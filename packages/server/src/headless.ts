@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { runEntry } from "./boot.js";
+import { setSecretsRoot } from "./sandbox/policy.js";
 import { bwrapWorks } from "./sandbox/suite-sandbox.js";
 import { TOKEN_ENV } from "./config.js";
 import { CONTROL_TOKEN_ENV, CONTROL_TOKEN_FILE, takeControlToken } from "./cloud-host/control-token.js";
@@ -45,6 +46,8 @@ if (!launch.ok) {
     refuse(error instanceof SecretsError ? error.message : "secrets-unreadable: the secrets folder could not be read");
   }
   if (secrets !== undefined) {
+    // Wherever it lies, no sandboxed agent command or suite may read it.
+    setSecretsRoot(launch.launch.secretsDir);
     takeControlToken(controlEnv, () => {
       try {
         return readSecret(launch.launch.secretsDir, CONTROL_TOKEN_FILE);

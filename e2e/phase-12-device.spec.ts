@@ -171,6 +171,8 @@ const PROTOCOL_EXIT = 65;
 const STATE_MS = 3_000;
 const TEST_MS = 120_000;
 
+// Serial on purpose: beforeAll sets up the app and devices that every test continues with (device
+// lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 
 let fixture: Fixture | null = null;

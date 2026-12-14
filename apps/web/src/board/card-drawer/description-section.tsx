@@ -19,6 +19,8 @@ export interface DescriptionSectionProps {
   readonly fieldError: string | null;
   /** "Edits will be sent when the card next runs." */
   readonly editedNote: string | null;
+  /** Ticket import: a Jira or Linear card's description is untrusted text, shown as text only. */
+  readonly plainText?: boolean;
 }
 
 /** A description's images render as text, never as an `<img>`: a card never loads a URL it names. */
@@ -52,6 +54,7 @@ export function DescriptionSection({
   textareaRef,
   fieldError,
   editedNote,
+  plainText = false,
 }: DescriptionSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -135,13 +138,19 @@ export function DescriptionSection({
                   "[mask-image:linear-gradient(to_bottom,black_calc(100%-48px),transparent)]",
               )}
             >
-              <RichMarkdown
-                text={description}
-                scopeId={`card-${cardId}`}
-                streaming={false}
-                variant="card"
-                components={DESCRIPTION_COMPONENTS}
-              />
+              {plainText ? (
+                <p data-testid="drawer-description-plain" className="m-0 break-words whitespace-pre-wrap text-text">
+                  {description}
+                </p>
+              ) : (
+                <RichMarkdown
+                  text={description}
+                  scopeId={`card-${cardId}`}
+                  streaming={false}
+                  variant="card"
+                  components={DESCRIPTION_COMPONENTS}
+                />
+              )}
             </div>
             {overflows ? (
               <button

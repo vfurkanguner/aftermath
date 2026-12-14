@@ -1,21 +1,13 @@
 import { useEffect, useState } from "react";
-import type { OutsideSession } from "@aftermath/contracts";
-import {
-  PromptInput,
-  PromptInputBody,
-  PromptInputFooter,
-  PromptInputSubmit,
-  PromptInputTextarea,
-  PromptInputTools,
-} from "@/components/ai-elements/prompt-input";
+import { DEFAULT_MODEL_ID, newChatMode, type OutsideSession } from "@aftermath/contracts";
 import { RunIcon, threadLampState } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AftermathMark } from "@/chat/aftermath-mark";
-import { insertIntoComposer } from "@/chat/composer";
-import { useHasProjects, useWorkspace } from "@/data/store";
-import { activeProjectId, addProjectAndOpen, openDraft, openFromTerminal, openThread } from "@/dock/dock-store";
+import { Composer, type DraftValues } from "@/chat/composer";
+import { useAppSettings } from "@/data/accounts";
+import { useAgents, useHasProjects, useWorkspace } from "@/data/store";
+import { activeProjectId, addProjectAndOpen, openFromTerminal, openThread } from "@/dock/dock-store";
 import { useIsHostOwner } from "@/remote/remote-config";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import type { ProjectLists } from "./global-list-words";
@@ -27,9 +19,8 @@ import { activityOf, needsYouChats, nextNeedsYou, shortAgo } from "./sidebar-det
 const TITLE = "What should we build?";
 const SUBTITLE = "Start a chat and tell an agent what to work on.";
 const NO_PROJECT_HINT = "Add a project to start";
-const NO_PROJECT_LINE = "Add a project first: a git repository on this Mac.";
+const NO_PROJECT_LINE ="Add a project first: a git repository on this Mac.";
 const ADD_PROJECT = "Add a project";
-const PLACEHOLDER = "Message Claude";
 const PICK_UP = "Pick up where you left off";
 const SEE_ALL = "See all";
 const OPEN = "Open";
@@ -75,19 +66,25 @@ export function EmptyThread() {
   const terminal = terminalRowText(outsideCount(outside));
   const newest = newestOutside(outside);
   const terminalDetail = terminalRowDetail(newest === null ? null : shortAgo(new Date(newest).toISOString(), now));
-  const [text, setText] = useState("");
-
-  const targetProject = (): string | undefined => activeProjectId() ?? projects[0]?.project.id;
-  // Enter hands the words to a new chat in the active (else first) project, which sends them.
-  const submit = () => {
-    const words = text.trim();
-    const projectId = targetProject();
-    if (words === "" || projectId === undefined) return;
-    const panelId = openDraft(projectId, { focusComposer: true });
-    if (panelId === null) return;
-    insertIntoComposer(panelId, words, false, true);
-    setText("");
+  const agents = useAgents();
+  // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
+  const startMode = newChatMode(useAppSettings()?.sandbox);
+  const [chosenDraft, setDraft] = useState<DraftValues | null>(null);
+  const firstAgent = agents[0];
+  const draft: DraftValues = chosenDraft ?? {
+    agent: firstAgent?.id ?? "claude",
+    model: firstAgent?.models[0]?.id ?? DEFAULT_MODEL_ID,
+    mode: startMode,
+    accountId: null,
   };
+  // The chat starts in the project picked on the composer's chip, else the active (else first) one.
+  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  const projectId =
+    (chosenProject !== null && projectIds.includes(chosenProject) ? chosenProject : null) ??
+    activeProjectId() ??
+    projectIds[0] ??
+    null;
+  const [worktree, setWorktree] = useState(false);
 
   return (
     <div
@@ -142,37 +139,31 @@ export function EmptyThread() {
           )}
         </div>
 
-        <div data-testid="composer" className="relative mt-8 w-full">
-          <PromptInput
-            onSubmit={submit}
-            className="home-composer rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
-          >
-            <PromptInputBody>
-              <PromptInputTextarea
-                data-testid="home-composer-input"
-                placeholder={PLACEHOLDER}
-                value={text}
-                disabled={!hasProjects}
-                onChange={(e) => setText(e.currentTarget.value)}
-              />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <PromptInputTools />
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex">
-                    <PromptInputSubmit
-                      data-testid="composer-send"
-                      disabled={!hasProjects || text.trim() === ""}
-                      className="rounded-full bg-accent text-accent-foreground"
-                    />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>{hasProjects ? "Start a chat" : NO_PROJECT_HINT}</TooltipContent>
-              </Tooltip>
-            </PromptInputFooter>
-          </PromptInput>
-        </div>
+        {/* The unified composer, as in every chat: its first message starts the chat and opens it. */}
+        <Composer
+          agents={agents}
+          // No project yet: nothing to start a chat in, and the composer says so.
+          blockedHint={projectId === null ? NO_PROJECT_HINT : undefined}
+          className="mt-8 max-w-none px-0 pb-0"
+          target={{
+            kind: "draft",
+            projectId,
+            draft,
+            onDraft: setDraft,
+            worktree,
+            onProject: (id) => {
+              setChosenProject(id);
+              // The toggle was for the project it was turned on in.
+              setWorktree(false);
+            },
+            onWorktree: setWorktree,
+            onThreadStarted: () => {},
+            // Opened once the first send settled: a send that failed comes back in the thread's composer.
+            onThreadCreated: (threadId) => {
+              if (projectId !== null) openThread(threadId, projectId);
+            },
+          }}
+        />
 
         {recent.length === 0 && terminal === null ? null : (
           <div className="mt-10 flex w-full flex-col gap-3.5">

@@ -224,6 +224,15 @@ export const runTypeSection = (p: { readonly type: CardType | null; readonly kin
   return null;
 };
 
+/**
+ * The review prompt's chore section: a chore whose light path (no Test step) rests on its type
+ * alone, a type its own agent may have set. The review checks the word holds; null otherwise.
+ */
+export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | null): string | null =>
+  type === "chore" && risk?.level === "light" && risk.reasons.includes(CHORE_LIGHT_REASON)
+    ? "This card is a chore, so it takes the light path with no Test (e2e) step on that word alone. Check that the change really changes no behaviour (refactoring, tests, docs or infrastructure). A change in what the app or server does is a major finding: the card is not a chore and needs its e2e step."
+    : null;
+
 /** The review prompt's bug section, given the fenced proof (`fence` quotes agent output as data). */
 export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string): string => {
   if (proof === null) {
@@ -267,11 +276,17 @@ const RUN_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, st
 /**
  * Why an Urgent card is stalled (not moving, and not because it needs the owner: that is a
  * needs-you notice of its own), or null: it waits in To do for a reason the dispatcher gives, or its
- * queued run waits on a login, a rate limit, a retry or a slot.
+ * queued run waits on a login, a rate limit, a retry or a slot. Auto-pull off is the owner's own
+ * setting (the card waits for the owner's start), so it is no stall either.
  */
 export const urgentStallOf = (card: BoardCard): string | null => {
   if (card.priority !== "urgent" || card.kind === "goal") return null;
-  if (card.column === "todo" && card.todoWaiting !== null && card.todoWaiting.kind !== "attention") {
+  if (
+    card.column === "todo" &&
+    card.todoWaiting !== null &&
+    card.todoWaiting.kind !== "attention" &&
+    card.todoWaiting.kind !== "auto-pull-off"
+  ) {
     return `Urgent: ${TODO_WAITING_COPY[card.todoWaiting.kind]}`;
   }
   if (card.badge === "queued" && card.waitingFor !== null) return `Urgent: ${RUN_WAITING_COPY[card.waitingFor]}`;

@@ -206,7 +206,7 @@ export const PAIRING_COPY = {
     mismatch: "Pairing cancelled: the codes didn't match",
     timeout: "The pairing window on the other Mac closed",
     busy: "The other Mac is pairing with another device. Try again in a moment",
-    closed: "The other Mac isn't accepting pairings. Click “Pair a device” there first",
+    closed: "{hostName} isn't waiting for a pairing. Click “Pair a device” there first",
     "identity-changed": "{hostName}'s identity changed — forget it, then pair again",
     version: "{hostName} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again",
   },
@@ -231,10 +231,10 @@ export const PAIRING_COPY = {
   openLocalNetwork: "Open Local Network settings",
   localNetworkTitle: "Local Network",
   localNetwork: {
-    unknown: "Not checked yet: no other Mac was found on this network.",
+    unknown: "Couldn't tell yet: no other Mac on this network answered.",
     allowed: "Aftermath can reach other Macs on this network.",
     denied:
-      "macOS is blocking Aftermath from reaching Macs on this network. Turn Aftermath on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath. If it is already on, turn it off and on again: after an update macOS may treat Aftermath as a new app.",
+      "macOS or this network is blocking Aftermath from reaching Macs here. Check that Aftermath is on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath; if it is already on, turn it off and on again (after an update macOS may treat Aftermath as a new app). If that is not it, this network may keep devices apart (guest Wi-Fi often does), or the other Mac's firewall drops the connection.",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",
@@ -256,6 +256,92 @@ export const PAIRING_COPY = {
   yourPhone: "Your iPhone (scanned the code)",
   phoneLabel: "iPhone",
 } as const;
+/**
+ * UI 14 (plan-chosen, owner may reword): the one "Add a device" flow — choose Phone · Another Mac ·
+ * Server or cloud, then one screen per step with its progress — and the host's matching steps.
+ */
+export const ADD_DEVICE_COPY = {
+  button: "Add a device",
+  title: "Add a device",
+  chooseNote: "Connect a phone, another Mac or a server to this Mac. Each takes a minute.",
+  back: "Back",
+  next: "Next",
+  done: "Done",
+  close: "Close",
+  tryAgain: "Try again",
+  choices: {
+    phone: { label: "Phone", note: "Your iPhone with the Aftermath app: see and steer your chats from anywhere." },
+    mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
+    server: { label: "Server or cloud", note: "A Linux server running the Aftermath image, or a cloud host." },
+  },
+  steps: {
+    phone: { open: "Open the app", scan: "Scan or sign in", confirm: "Confirm the code", done: "Done" },
+    mac: { ready: "Get it ready", find: "Pick the Mac", confirm: "Confirm the code", done: "Done" },
+    server: { link: "Paste the link", connect: "Connect", done: "Done" },
+    host: { open: "Open pairing", connect: "Connect", confirm: "Confirm the code", done: "Done" },
+  },
+  phone: {
+    openTitle: "Open Aftermath on your iPhone",
+    openBody: "Install Aftermath from the App Store if it isn't there yet, then open it.",
+    needsRemote: "Phones reach this Mac through remote access. Turn it on to pair a phone.",
+    turnOn: "Turn on remote access",
+    signInFirst: "Sign in on this Mac first (Settings › Sign-in): a phone pairs with its owner.",
+    accountTitle: "Sign in with the same account",
+    accountBody: "In the app, sign in with {email}. This Mac shows up in its list; tap it to connect.",
+    qrTitle: "Or scan the code",
+    qrTitleOnly: "Scan the code",
+    connecting: "Your iPhone is connecting…",
+    confirmTitle: "Check the code",
+    confirmBody: "Approve on this Mac when your iPhone shows the same code.",
+    review: "Review the request",
+    doneTitle: "Your iPhone is paired",
+    doneBody: "It shows under Accounts below, with when it was last seen.",
+    notPaired: "The iPhone wasn't paired. Open the pairing again to retry.",
+    expired: "The code expired before an iPhone scanned it.",
+    busy: "Another device is pairing with this Mac right now. Review it, or stop it to pair a phone.",
+    stop: "Stop that pairing",
+    closesIn: "Code valid for {time}",
+  },
+  mac: {
+    readyTitle: "Get the other Mac ready",
+    readyBody: "On the other Mac, open Settings › Remote access, turn it on and click “Pair a device”. It then waits for this Mac for a few minutes.",
+    findTitle: "Pick the other Mac",
+    doneTitle: "Paired with {hostName}",
+    doneBody: "It shows under Other Macs and Machines. Connect opens its window.",
+  },
+  server: {
+    connecting: "Connecting to the server…",
+    doneTitle: "Server added",
+    doneBody: "It shows under Machines.",
+  },
+  /** The staged check after a Mac could not be reached: each check, and what fixes it. */
+  checks: {
+    title: "What to check",
+    localNetwork: {
+      label: "Local Network permission",
+      denied: "macOS or this network blocks Aftermath from reaching Macs here.",
+      allowed: "Aftermath may reach Macs on this network.",
+      unknown: "Make sure Aftermath is allowed under Local Network on both Macs.",
+    },
+    remoteOn: { label: "Remote access on the other Mac", fix: "On the other Mac, turn on Settings › Remote access, then click “Pair a device”." },
+    firewall: { label: "Firewall", fix: "On the other Mac, let Aftermath through the firewall (System Settings › Network › Firewall › Options)." },
+    wifi: { label: "Same network", fix: "Put both Macs on the same network with Wi-Fi client isolation off (guest networks often block devices from reaching each other)." },
+    tailscale: { label: "Tailscale address", fix: "On another network, type the other Mac's Tailscale address (shown under its Reachable on) instead." },
+    typeAddress: "Type an address",
+  },
+  /** The other Mac is on but not waiting for a pairing (it used to say a generic "not accepting pairings"). */
+  closedTitle: "{hostName} isn't waiting for a pairing",
+  closedFix: "On {hostName}, open Settings › Remote access and click “Pair a device”, then try again here. The window stays open for a few minutes.",
+  // The host's side ("Pair a device" window and its prompt).
+  hostWaiting: "Waiting for the other device · closes in {time}",
+  hostWaitingBody: "On the other device, choose Add a device › Another Mac (or scan the phone code) and pick {hostName}.",
+  whoAsking: "Who is asking",
+  fingerprint: "Key {fingerprint}",
+  remove: "Remove",
+  lastSeen: "Last seen {date}",
+  route: { lan: "LAN", tailnet: "Tailscale", direct: "Direct" },
+} as const;
+
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
 
@@ -385,6 +471,8 @@ export const PairingRequest = Schema.Struct({
   /** A revoked account holds this verified `sub`: an approval makes a new account (a revoked one stays revoked). */
   previouslyRevoked: Schema.Boolean,
   deviceName: Schema.String,
+  /** UI 14: the requesting device key's fingerprint (`fingerprintOf`, groups of 4); the prompt shows its first two groups. */
+  deviceFingerprint: Schema.optionalKey(Schema.String),
   code: Schema.String,
   /** The client's user said "Codes match": only then can the owner approve. */
   clientConfirmed: Schema.Boolean,
@@ -733,6 +821,8 @@ export const RemoteAccountDevice = Schema.Struct({
   /** The address of its current connection; null while offline. */
   address: Schema.NullOr(Schema.String),
   online: Schema.Boolean,
+  /** UI 14: a Mac or a phone (its row's icon); absent from an older host. */
+  kind: Schema.optionalKey(DeviceKind),
   /** How its current connection arrived (on a tailnet address of this Mac, or not); null while offline. */
   via: Schema.NullOr(RouteKind),
 });
@@ -788,7 +878,7 @@ export type RemoteAuditEntry = typeof RemoteAuditEntry.Type;
 export const ACCOUNTS_COPY = {
   // spec, exact
   accounts: "Accounts",
-  revokeDevice: "Revoke device",
+  revokeDevice: "Remove",
   revokeAccount: "Revoke account",
   resetIdentity: "Reset identity",
   chip: "{n} connected: {names}",
@@ -804,7 +894,7 @@ export const ACCOUNTS_COPY = {
   lastSeen: "Last seen {date}",
   never: "never",
   noAccounts: "No Mac is paired with this one yet",
-  revokeDeviceConfirm: "Revoke {name}? It must pair again to connect.",
+  revokeDeviceConfirm: "Remove {name}? It must pair again to connect.",
   revokeAccountConfirm: "Revoke {name} and all of their Macs? They must pair again to connect.",
   resetIdentityHint: "Replaces this Mac's key. Every paired Mac must pair again.",
   resetIdentityConfirm: "Reset this Mac's identity? Every paired Mac must pair again.",

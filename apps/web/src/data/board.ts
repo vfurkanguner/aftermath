@@ -16,6 +16,9 @@ import {
   type MoveResult,
   type RiskLevel,
   type CardPriority,
+  type ImportColumn,
+  type ImportedTicket,
+  type ImportSummary,
   type CardType,
   type CardDetail,
   TEST_REPORT_PATH,
@@ -1471,6 +1474,24 @@ export const setCardFields = async (
     return false;
   }
   return true;
+};
+
+/**
+ * Ticket import `ImportTickets` (owner only): Jira or Linear tickets read from a CSV become cards
+ * (one way, one shot). The summary, or null on failure (shown as a toast); the cards come with the
+ * next snapshot.
+ */
+export const importTickets = async (
+  projectId: string,
+  tickets: ReadonlyArray<ImportedTicket>,
+  column: ImportColumn,
+): Promise<ImportSummary | null> => {
+  const r = await call((c) => c.ImportTickets({ projectId, tickets, column }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return null;
+  }
+  return r.value;
 };
 
 /**

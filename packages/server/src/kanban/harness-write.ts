@@ -152,14 +152,15 @@ export const problemReportWrite = (
 ) =>
   Effect.gen(function* () {
     const at = new Date(p.nowMs).toISOString();
-    yield* ProblemReports.insert({ id: p.id, projectId: card.projectId, cardId: card.id, cardTitle: card.title, kind: p.kind, message: p.message, at });
-    yield* CardActivity.add(card.id, problemActivityLine(p.kind, p.message));
-    if (!isHarnessKind(p.kind)) return null;
-    const title = problemHarnessTitle(p.kind);
+    const title = isHarnessKind(p.kind) ? problemHarnessTitle(p.kind) : null;
     // Only reports since the last such harness card reached Done count (`problemCountSince`).
-    const lastDoneAt = Option.getOrNull(yield* Cards.lastDoneAtByTitle(card.projectId, title));
-    // An app built before that card's fix merged cannot hold it: it reopens nothing (`builtBeforeLastFix`).
-    if (builtBeforeLastFix(p.builtAt, lastDoneAt)) return null;
+    const lastDoneAt = title === null ? null : Option.getOrNull(yield* Cards.lastDoneAtByTitle(card.projectId, title));
+    // An app built before that card's fix merged cannot hold it: it reopens nothing
+    // (`builtBeforeLastFix`), and its report never counts later either (stored as stale).
+    const stale = builtBeforeLastFix(p.builtAt, lastDoneAt);
+    yield* ProblemReports.insert({ id: p.id, projectId: card.projectId, cardId: card.id, cardTitle: card.title, kind: p.kind, message: p.message, at, stale });
+    yield* CardActivity.add(card.id, problemActivityLine(p.kind, p.message));
+    if (title === null || stale) return null;
     const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, problemCountSince(p.nowMs, lastDoneAt));
     if (!problemRepeated(p.kind, recent.length)) return null;
     // Each reporting card once, with its latest report (this one last).

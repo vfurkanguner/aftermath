@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { MARK_PARTS, MARK_VIEWBOX } from "../chat/aftermath-mark-glyph";
 import { THEME_STORAGE_KEY, THEMES } from "../settings/theme-list";
-import { LAUNCH_ID, LAUNCH_MARK_PX, LAUNCH_TEST_ID, launchScreenHtml, themeBootScript } from "./launch-markup";
+import { BOOTED_FLAG, LAUNCH_ID, LAUNCH_MARK_PX, LAUNCH_TEST_ID, launchFailScript, launchScreenHtml, themeBootScript } from "./launch-markup";
 
 describe("launch screen markup: the shared mark, nothing else", () => {
   const html = launchScreenHtml();
@@ -51,5 +51,31 @@ describe("theme boot script: the saved theme on <html> before the first paint", 
     expect(run("toString")).toEqual({});
     expect(run("neon")).toEqual({});
     expect(run("graphite", true)).toEqual({});
+  });
+});
+
+describe("launch screen error guard", () => {
+  const run = (booted: boolean) => {
+    const handlers: Record<string, () => void> = {};
+    let removed = false;
+    const win = { [BOOTED_FLAG]: booted, addEventListener: (type: string, f: () => void) => (handlers[type] = f) };
+    const doc = { getElementById: (id: string) => (id === LAUNCH_ID ? { remove: () => (removed = true) } : null) };
+    new Function("window", "document", launchFailScript())(win, doc);
+    return { handlers, removed: () => removed, win };
+  };
+
+  test("an error before the app's entry ran takes the launch screen away", () => {
+    const t = run(false);
+    t.handlers.error!();
+    expect(t.removed()).toBe(true);
+    const r = run(false);
+    r.handlers.unhandledrejection!();
+    expect(r.removed()).toBe(true);
+  });
+
+  test("once the entry ran, errors leave it to the app", () => {
+    const t = run(true);
+    t.handlers.error!();
+    expect(t.removed()).toBe(false);
   });
 });

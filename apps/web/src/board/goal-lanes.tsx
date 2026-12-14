@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { BoardCard } from "./board-card";
 import { useBoardActions } from "./board-context";
 import { COLUMN_ICON } from "./card-drawer/drawer-header";
-import { columnCountText, shownCount, toggleLane, useBoardFilter, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
+import { columnCountText, shownCount, toggleLane, useBoardFilter, useCardFacets, useCollapsedLanes, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 import {
   goalHue,
@@ -162,9 +162,10 @@ const Lane = memo(function Lane({
   // column passes it) hides some of the lane's cards.
   const query = useBoardFilter(projectId);
   const goalFilter = useGoalFilter(projectId);
+  const facets = useCardFacets(projectId);
   const shown = useBoardSelect(projectId, (_lists, card) =>
     BOARD_COLUMNS.reduce(
-      (n, c) => n + shownCount(lists[c], (id) => card(id)?.title, query, goalFilter, (id) => card(id)?.parentId),
+      (n, c) => n + shownCount(lists[c], (id) => card(id)?.title, query, goalFilter, (id) => card(id)?.parentId, facets, card),
       0,
     ),
   );

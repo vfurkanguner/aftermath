@@ -134,6 +134,8 @@ test("an approve's nits stay in the card's progress note; only its minor finding
       expect(yield* approveFindingsWrite(other, approve([NIT]), { blockedBy: null, autoRounds: 3 })).toEqual({ kind: "none" });
       expect(yield* approveFindingsWrite(other, approve([NIT]), { blockedBy: null, autoRounds: 3 })).toEqual({ kind: "none" });
       expect((yield* Cards.progress(other.id))?.match(/NIT-ONE/g)).toHaveLength(1);
+      // ...nor counted twice: one `note` row for it (the first card's own nit row stays its own).
+      expect((yield* Outcomes.listFindings(projectId)).filter((r) => r.route === "note")).toHaveLength(2);
       expect((yield* Cards.listByProject(projectId)).filter((c) => c.kind === "follow-up")).toHaveLength(1);
     }),
   );
@@ -204,15 +206,26 @@ test("outcomeMetrics: red events and reverts in the window, culprits as fix-forw
   expect(o.mainRedMergeCheck).toBe(2);
   expect(o.mainRedCards).toBe(1);
   expect(o.traced).toBe(2);
+  // The nightly's two culprits are suspects only; the merge check's one culprit is a fix-forward.
   expect(o.brokeLater).toEqual([
     { cardId: "c2", title: "Two", why: "reverted" },
-    { cardId: "c1", title: "One", why: "fix-forward", by: "main is red: e2e/a.spec.ts" },
+    { cardId: "c1", title: "One", why: "fix-forward", by: `the merge check at ${"b".repeat(10)}` },
   ]);
   expect(o.findings.find((f) => f.severity === "minor")).toMatchObject({ raised: 1, fixed: 1, ledToChangePct: 100 });
 
   const text = outcomeLines(o);
   expect(text[0]).toBe("Main red after a merge: 3 (nightly 1, merge check 2); 1 “main is red” card opened; 2 of 3 traced to a merged card.");
-  expect(text[1]).toBe("Broke later: “Two” (reverted), “One” (fix-forward, main is red: e2e/a.spec.ts).");
+  expect(text[1]).toBe(`Broke later: “Two” (reverted), “One” (fix-forward, the merge check at ${"b".repeat(10)}).`);
+  // A red night with several merges since green lists none of them as fix-forwards.
+  const suspects = outcomeMetrics({
+    since,
+    until,
+    findings: [],
+    events: [event({ culprits: [{ cardId: "c1", title: "One" }, { cardId: "c2", title: "Two" }] })],
+    cards: [],
+  });
+  expect(suspects.brokeLater).toEqual([]);
+  expect(suspects.traced).toBe(1);
   expect(text[2]).toBe("Review findings: minor 1 (1 to follow-ups; 1 fixed, 0 skipped: 100% led to a change).");
   // Nothing happened: nothing said.
   expect(outcomeLines(outcomeMetrics({ since, until, findings: [], events: [], cards: [] }))).toEqual([]);
@@ -238,6 +251,25 @@ test("card fields: bug cards of the window, traced to the merges that caused the
     { cardId: "b2", title: "Owner's bug", causedBy: [] },
   ]);
   expect(outcomeLines(o)).toContain("Bugs: 2 bug cards, 1 traced to the merge that caused it: “main is red” ← “One”.");
+});
+
+test("card fields: a revert's fix card is a bug traced to the reverted card", () => {
+  const o = outcomeMetrics({
+    since: T("2026-12-11T00:00:00.000Z"),
+    until: T("2026-12-12T23:00:00.000Z"),
+    findings: [],
+    events: [],
+    cards: [
+      { cardId: "r", title: "Login", reverted: true, revertedAt: "2026-12-12T01:00:00.000Z", type: "feature", createdAt: "2026-12-10T00:00:00.000Z" },
+      { cardId: "fix", title: "Fix: Login", reverted: false, revertedAt: null, type: "bug", createdAt: "2026-12-12T01:00:01.000Z" },
+      // Made before the revert: not its fix card.
+      { cardId: "early", title: "Fix: Login", reverted: false, revertedAt: null, type: "bug", createdAt: "2026-12-11T01:00:00.000Z" },
+    ],
+  });
+  expect(o.bugs).toEqual([
+    { cardId: "fix", title: "Fix: Login", causedBy: [{ cardId: "r", title: "Login" }] },
+    { cardId: "early", title: "Fix: Login", causedBy: [] },
+  ]);
 });
 
 test("culpritsOf: the merged cards whose merge commit is among the merges", () => {

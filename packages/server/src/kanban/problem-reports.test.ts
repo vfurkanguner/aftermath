@@ -226,12 +226,17 @@ test("an app built before a Done harness card's fix reopens nothing; a build aft
       expect(yield* problemReportWrite(yield* card("card-1"), { id: "r4", kind: "mcp", message: "stale 2", nowMs: now + MIN, builtAt: stale })).toBeNull();
       expect((yield* harnessCards()).map((c) => c.column)).toEqual(["done"]);
       // Both reports are still on record (Metrics), only the card stays shut.
-      expect((yield* ProblemReports.listKindSince(projectId, "mcp", new Date(now - MIN).toISOString())).length).toBe(2);
-      // A build made after the fix that still fails: the problem is real, the card opens again.
+      expect((yield* ProblemReports.list(projectId, new Date(now - MIN).toISOString(), 50)).map((r) => r.id)).toEqual(["r4", "r3"]);
+      // A build made after the fix: the stale reports never count toward reopening, so one fresh
+      // report alone does not reopen it; a second does (the problem is real).
       const fresh = new Date(now + MIN).toISOString();
-      expect(yield* problemReportWrite(yield* card("card-2"), { id: "r5", kind: "mcp", message: "fresh", nowMs: now + 2 * MIN, builtAt: fresh })).toBe(
+      expect(yield* problemReportWrite(yield* card("card-2"), { id: "r5", kind: "mcp", message: "fresh", nowMs: now + 2 * MIN, builtAt: fresh })).toBeNull();
+      expect(yield* problemReportWrite(yield* card("card-3"), { id: "r6", kind: "mcp", message: "fresh again", nowMs: now + 3 * MIN, builtAt: fresh })).toBe(
         problemHarnessTitle("mcp"),
       );
+      // The reopened card's evidence is the fresh builds' only.
+      const reopened = (yield* harnessCards()).find((c) => c.column !== "done")!;
+      expect(reopened.description).not.toContain("stale");
     }),
   );
 });

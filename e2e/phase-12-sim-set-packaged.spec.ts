@@ -40,6 +40,7 @@ const MIN_UNITS = 30;
 const MIN_STDDEV = 8;
 const FIXTURE_NAME = "aftermath-e2e-pkg-private";
 
+// One test, in the device lane (one device test at a time): serial changes nothing here.
 test.describe.configure({ mode: "serial" });
 
 let root: AppRoot | null = null;

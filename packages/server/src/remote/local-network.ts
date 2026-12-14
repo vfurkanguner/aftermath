@@ -1,6 +1,6 @@
 import { connect } from "node:net";
 import type { ConnectError, DiscoveredHost, LocalNetworkState } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect, Schedule, Stream } from "effect";
 import { connectErrorOf } from "./pairing-errors.js";
 
 /*
@@ -52,36 +52,43 @@ export const probe = (address: string, port: number, timeoutMs: number = PROBE_T
   });
 
 /**
- * The state at once (`unknown`), then on every change of what discovery sees: each discovered Mac's
- * first LAN address is probed (at most once per `PROBE_TTL_MS`).
+ * The state at once (`unknown`), then on every change of what discovery sees and every
+ * `PROBE_TTL_MS` while subscribed (the owner may turn the permission on with the same Macs in
+ * sight): each discovered Mac's first LAN address is probed (at most once per `PROBE_TTL_MS`).
+ * Each subscription keeps its own state: one Settings window never answers with another's verdict.
  */
 export const watchLocalNetwork = (
   discovered: Stream.Stream<readonly DiscoveredHost[]>,
   probeOne: (address: string, port: number) => Promise<ProbeResult> = probe,
-): Stream.Stream<LocalNetworkState> => {
-  const cache = new Map<string, { at: number; result: Promise<ProbeResult> }>();
-  let last: LocalNetworkState = "unknown";
-  const probed = (address: string, port: number): Promise<ProbeResult> => {
-    const key = `${address}:${port}`;
-    const hit = cache.get(key);
-    if (hit !== undefined && Date.now() - hit.at < PROBE_TTL_MS) return hit.result;
-    const result = probeOne(address, port);
-    cache.set(key, { at: Date.now(), result });
-    return result;
-  };
-  const rounds = discovered.pipe(
-    Stream.mapEffect((hosts) =>
-      Effect.promise(async () => {
-        const targets = hosts.flatMap((h) => {
-          const lan = h.addresses.find(isLanAddress);
-          return lan === undefined ? [] : [{ address: lan, port: h.port }];
-        });
-        // No LAN Mac in sight now: the last verdict stands.
-        if (targets.length === 0) return last;
-        last = judgeLocalNetwork(await Promise.all(targets.map((t) => probed(t.address, t.port))));
-        return last;
-      }),
-    ),
-  );
-  return Stream.concat(Stream.succeed<LocalNetworkState>("unknown"), rounds).pipe(Stream.changes);
-};
+  everyMs: number = PROBE_TTL_MS,
+): Stream.Stream<LocalNetworkState> =>
+  Stream.suspend(() => {
+    const cache = new Map<string, { at: number; result: Promise<ProbeResult> }>();
+    let last: LocalNetworkState = "unknown";
+    let hosts: readonly DiscoveredHost[] = [];
+    const probed = (address: string, port: number): Promise<ProbeResult> => {
+      const key = `${address}:${port}`;
+      const hit = cache.get(key);
+      if (hit !== undefined && Date.now() - hit.at < everyMs) return hit.result;
+      const result = probeOne(address, port);
+      cache.set(key, { at: Date.now(), result });
+      return result;
+    };
+    const again = Stream.fromSchedule(Schedule.spaced(everyMs)).pipe(Stream.map(() => null));
+    const rounds = Stream.merge(discovered, again).pipe(
+      Stream.mapEffect((seen) =>
+        Effect.promise(async () => {
+          if (seen !== null) hosts = seen;
+          const targets = hosts.flatMap((h) => {
+            const lan = h.addresses.find(isLanAddress);
+            return lan === undefined ? [] : [{ address: lan, port: h.port }];
+          });
+          // No LAN Mac in sight now: the last verdict stands.
+          if (targets.length === 0) return last;
+          last = judgeLocalNetwork(await Promise.all(targets.map((t) => probed(t.address, t.port))));
+          return last;
+        }),
+      ),
+    );
+    return Stream.concat(Stream.succeed<LocalNetworkState>("unknown"), rounds).pipe(Stream.changes);
+  });

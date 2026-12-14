@@ -14,6 +14,7 @@ import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { APPROVALS_HINT, APPROVALS_LABEL, ApprovalsControl } from "./approvals-control";
 import { RowNote } from "./row-note";
 
 const EXPLANATION =
@@ -113,6 +114,9 @@ export function SandboxSection({
       <Section data-testid="settings-sandbox" title="Sandbox" description={EXPLANATION}>
         <SettingRow label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
           <Switch data-testid="sandbox-new-chats" data-checked={newChats === "on" ? "true" : "false"} checked={newChats === "on"} onCheckedChange={setNewChats} />
+        </SettingRow>
+        <SettingRow label={APPROVALS_LABEL} hint={APPROVALS_HINT}>
+          <ApprovalsControl sandbox={sandbox} onSaved={(ok) => setSwitchError(ok ? null : SAVE_FAILED)} />
         </SettingRow>
         {switchError === null ? null : (
           <RowNote data-testid="settings-error" tone="danger">

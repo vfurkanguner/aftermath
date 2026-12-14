@@ -197,6 +197,8 @@ test("harness-sandbox-skips-show-on-the-card", async () => {
   await expect(skips).toBeVisible({ timeout: UI_MS });
   await expect(skips).toContainText("1 test skipped in the sandbox");
   await expect(skips.getByTestId("drawer-test-skip")).toHaveText(["needs setuid ps — the sandbox refuses setuid ps"]);
+  // A sandbox skip keeps `drawer-test-skip`; the report's own skipped rows have their own id.
+  await expect(e.page.getByTestId("card-drawer").getByTestId("drawer-tests").getByTestId("drawer-test-skipped-row")).toHaveCount(0);
   await screenshot(e.page, "harness-sandbox-skips-show-on-the-card", "drawer");
   evidence("harness-sandbox-skips-show-on-the-card", { count: 1 });
 });

@@ -25,6 +25,7 @@ import {
   type CardRisk,
   type CardPriority,
   type CardType,
+  type TrackerSource,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -47,6 +48,12 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
+  BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -141,6 +148,15 @@ const fieldsOf = (
     ...(proof === null ? {} : { bugProof: proof }),
   };
 };
+
+/** Ticket import: an imported card's source, its ticket key and link. */
+export const ticketFieldsOf = (
+  card: Pick<CardRow, "source" | "sourceKey" | "sourceUrl">,
+): Pick<BoardCard, "source" | "issueKey" | "sourceUrl"> => ({
+  ...(card.source === null ? {} : { source: card.source }),
+  ...(card.sourceKey === null ? {} : { issueKey: card.sourceKey }),
+  ...(card.sourceUrl === null ? {} : { sourceUrl: card.sourceUrl }),
+});
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -242,6 +258,8 @@ export interface BoardServiceShape {
      */
     readonly priority?: CardPriority | undefined;
     readonly cardType?: CardType | undefined;
+    /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
+    readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   /**
    * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
@@ -362,6 +380,8 @@ export interface BoardServiceShape {
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
+    readonly quarantineReleaseAfter?: number;
+    readonly mainBatchHours?: number;
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
@@ -561,6 +581,7 @@ export const boardServiceLayer = (
         ...(harnessCard !== null ? { harnessCard } : {}),
         ...riskField(card),
         ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
+        ...ticketFieldsOf(card),
         updatedAt: card.updatedAt,
       };
     };
@@ -1050,6 +1071,7 @@ export const boardServiceLayer = (
                   parentId,
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
+                  ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -1735,10 +1757,29 @@ export const boardServiceLayer = (
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
+        // Checked with the others, before anything is written (review 2026-12-13: no half-applied update).
+        const release = p.quarantineReleaseAfter;
+        if (
+          release !== undefined &&
+          (!Number.isInteger(release) || release < QUARANTINE_RELEASE_AFTER_MIN || release > QUARANTINE_RELEASE_AFTER_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
+        const batchHours = p.mainBatchHours;
+        if (
+          batchHours !== undefined &&
+          (!Number.isInteger(batchHours) || batchHours < MAIN_BATCH_HOURS_MIN || batchHours > MAIN_BATCH_HOURS_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
         for (const [prefix, value] of fields) {
           if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        if (release !== undefined)
+          yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, p.projectId), String(release)).pipe(withDb);
+        if (batchHours !== undefined)
+          yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
         if (p.suiteUnsandboxed !== undefined) {
           yield* Settings.set(
             projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),

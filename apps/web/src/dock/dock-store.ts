@@ -690,6 +690,19 @@ export const setDraftWorktree = (panelId: string, worktree: boolean): void => {
 };
 
 /**
+ * The draft composer's project chip (UI v2): the draft moves to `projectId`, keeping its text and
+ * attachments (the composer stays mounted). Its "Worktree" toggle goes off: the new project may
+ * not be a git repository. A no-op unless `panelId` is a draft.
+ */
+export const setDraftProject = (panelId: string, projectId: string): void => {
+  const panel = dockApi?.getPanel(panelId);
+  const p = panelParams(panel);
+  if (panel === undefined || p?.kind !== "draft" || p.projectId === projectId) return;
+  panel.api.updateParameters({ ...p, projectId, worktree: undefined });
+  refresh();
+};
+
+/**
  * A group's "+" (after its tabs, as in a browser): a new chat in that group, on the project of
  * the group's shown panel, else the dock's active one, else `fallbackProjectId`; with no project
  * at all, what the sidebar's New chat does. Unlike ⌘T it stays in its group: only an untouched

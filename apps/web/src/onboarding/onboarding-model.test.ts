@@ -5,6 +5,7 @@ import {
   agentState,
   dismiss,
   machineGroups,
+  otherMachineMeta,
   nearFolders,
   nextStep,
   onboardingView,
@@ -44,8 +45,8 @@ describe("onboardingView", () => {
 
 describe("steps", () => {
   it("hides Sign in without an auth Worker", () => {
-    expect(visibleSteps(true)).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "phone"]);
-    expect(visibleSteps(false)).toEqual(["welcome", "workspace", "agents", "machines", "project", "phone"]);
+    expect(visibleSteps(true)).toEqual(["welcome", "sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"]);
+    expect(visibleSteps(false)).toEqual(["welcome", "workspace", "agents", "machines", "project", "prefs", "phone"]);
   });
   it("moves a stored hidden step on to the next shown one", () => {
     expect(shownStep("sign-in", visibleSteps(false))).toBe("workspace");
@@ -55,9 +56,11 @@ describe("steps", () => {
     const steps = visibleSteps(false);
     expect(nextStep("agents", steps)).toBe("machines");
     expect(nextStep("machines", steps)).toBe("project");
-    expect(nextStep("project", steps)).toBe("phone");
+    expect(nextStep("project", steps)).toBe("prefs");
+    expect(nextStep("prefs", steps)).toBe("phone");
     expect(nextStep("phone", steps)).toBeNull();
-    expect(previousStep("phone", steps)).toBe("project");
+    expect(previousStep("phone", steps)).toBe("prefs");
+    expect(previousStep("prefs", steps)).toBe("project");
     expect(previousStep("welcome", steps)).toBeNull();
   });
 });
@@ -157,6 +160,11 @@ describe("machines", () => {
     expect(g.cloud.map((x) => x.id)).toEqual(["c"]);
     expect(machineGroups([]).thisMac).toBeNull();
   });
+  it("says who another machine is signed in as, then online or what the Machines view says", () => {
+    expect(otherMachineMeta({ connected: true, route: "lan" }, "Signed in as a@acme.dev", "")).toBe("Signed in as a@acme.dev · online");
+    expect(otherMachineMeta({ connected: false, route: null }, "Mac", "Not connected yet")).toBe("Mac · Not connected yet");
+    expect(otherMachineMeta({ connected: true, route: null }, "Mac", "")).toBe("Mac");
+  });
 });
 
 describe("projects", () => {
@@ -177,8 +185,9 @@ describe("projects", () => {
     expect(rows[1]!.remote).toBeNull();
   });
   it("names the organization whose board a repository joins", () => {
-    const rows = projectRows([], found, [{ org: "Acme", remote: "github.com/acme/api" }]);
+    const rows = projectRows([], found, [{ org: "Acme", remote: "github.com/acme/api", cards: 15 }]);
     expect(rows.map((r) => r.board)).toEqual(["Acme", null, null]);
+    expect(rows.map((r) => r.cards)).toEqual([15, null, null]);
   });
   it("looks beside the added projects", () => {
     expect(nearFolders(["/code/api", "/code/web/", "/x/y"])).toEqual(["/code", "/x"]);

@@ -24,7 +24,7 @@ function FontRows() {
   const codeFont = useCodeFont();
   return (
     <Section title="Fonts">
-      <SettingRow label="Font" hint="Menus, chats and settings.">
+      <SettingRow label="Font">
         <Select value={uiFont} onValueChange={(v) => setUiFont(v as UiFontId)}>
           <SelectTrigger data-testid="font-ui" aria-label="Font" size="sm" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
@@ -38,7 +38,7 @@ function FontRows() {
           </SelectContent>
         </Select>
       </SettingRow>
-      <SettingRow label="Code font" hint="Code blocks, diffs, branches and paths.">
+      <SettingRow label="Code font">
         <Select value={codeFont} onValueChange={(v) => setCodeFont(v as CodeFontId)}>
           <SelectTrigger data-testid="font-code" aria-label="Code font" size="sm" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
@@ -70,8 +70,8 @@ const STEP: Readonly<Record<string, number>> = {
   ArrowUp: -1,
 };
 
-/** The theme a key moves to from index `at`, or `undefined` for a key the group ignores. */
-const targetOf = (
+/** The theme a key moves to from index `at`, or `undefined` for a key the group ignores (onboarding's picker too). */
+export const targetOf = (
   key: string,
   at: number,
 ): (typeof THEMES)[number] | undefined => {
@@ -103,13 +103,14 @@ export function AppearanceSection() {
       ?.focus();
   };
   return (
-    <div data-testid="settings-appearance" className="flex flex-col gap-6">
-      <Section title="Theme" description="Applies at once, and is kept per profile." grouped={false}>
-        <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="flex flex-col gap-4">
+    <div data-testid="settings-appearance" className="flex flex-col gap-7">
+      <Section title="Theme" description="Applies at once, and is kept per profile">
+        {/* UI v2: dark then light, each theme a small picture of the app in its colours. */}
+        <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="flex flex-col gap-3 p-4">
           {SCHEME_GROUPS.map((group) => (
-            <div key={group.scheme} role="presentation" className="flex flex-col gap-2">
-              <span className="text-ui-xs font-semibold text-text-muted">{group.label}</span>
-              <div role="presentation" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div key={group.scheme} role="presentation" className="flex flex-col gap-3 not-first:mt-2">
+              <span className="text-ui-sm text-text-muted">{group.label}</span>
+              <div role="presentation" className="flex flex-wrap gap-4">
                 {THEMES.filter((t) => t.scheme === group.scheme).map((t) => {
                   const checked = t.id === theme;
                   return (
@@ -121,28 +122,26 @@ export function AppearanceSection() {
                       tabIndex={checked ? 0 : -1}
                       data-theme-id={t.id}
                       data-testid={`theme-option-${t.id}`}
+                      title={t.hint}
                       onClick={() => setTheme(t.id)}
-                      className={cn(
-                        "flex flex-col gap-2 rounded-xl border bg-surface p-2 text-left outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
-                        checked ? "border-tint ring-1 ring-tint" : "border-border hover:border-text-muted",
-                      )}
+                      className="group flex flex-col gap-2 rounded-lg text-left text-ui-sm text-text outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
                       <span
                         aria-hidden="true"
-                        className="relative flex h-14 overflow-hidden rounded-lg border border-border"
+                        className={cn(
+                          "relative block h-18 w-28 overflow-hidden rounded-lg transition-shadow duration-(--motion-fast) ease-(--motion-easing)",
+                          checked ? "ring-2 ring-text" : "shadow-hairline group-hover:ring-1 group-hover:ring-text-muted",
+                        )}
                         style={{ background: t.swatch[0] }}
                       >
-                        <span className="m-2 flex-1 rounded-md" style={{ background: t.swatch[1] }} />
-                        <span className="absolute bottom-2 left-4 h-1.5 w-8 rounded-full" style={{ background: t.swatch[2] }} />
-                        {checked ? (
-                          <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-tint-fill text-tint-foreground">
-                            <Icon name="check" size="sm" className="size-3" />
-                          </span>
-                        ) : null}
+                        <span className="absolute top-2 bottom-2 left-2 w-7 rounded-sm" style={{ background: t.swatch[1] }} />
+                        <span className="absolute top-3 left-11 h-1.25 w-12 rounded-full opacity-85" style={{ background: t.swatch[2] }} />
+                        <span className="absolute top-6 left-11 h-1.25 w-8.5 rounded-full opacity-35" style={{ background: t.swatch[2] }} />
+                        <span className="absolute right-2.5 bottom-2.5 left-11 h-4 rounded-sm" style={{ background: t.swatch[1] }} />
                       </span>
-                      <span className="flex flex-col px-0.5">
-                        <span className="text-ui-base text-text">{t.label}</span>
-                        <span className="text-ui-sm text-text-muted">{t.hint}</span>
+                      <span className="flex items-center gap-1.5">
+                        {t.label}
+                        {checked ? <Icon name="check" size="sm" /> : null}
                       </span>
                     </button>
                   );

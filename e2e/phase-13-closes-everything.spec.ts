@@ -7,6 +7,10 @@
 //   the suite's config (the e2e CLI, its workers) is gone and the dev server's port is free (the
 //   timeout and the stop cases are `test-run-timeout-kills-tree` and `test-run-cancelled-by-move`
 //   in phase-13-test-runs.spec.ts);
+// - harness 2026-12-13: a suite runner that hangs (prints nothing, starts no process) is stopped
+//   as hung within its silence limit (`AFTERMATH_TEST_SUITE_IDLE_MS` here; `board.watchdog`'s
+//   `suiteIdleMin`, 10 min, otherwise), is gone, and its run is tried once more by itself; the
+//   second hang stops the card with its "Harness: …" card for the owner (no round spent);
 // - the device service's idle reaper shuts down a simulator left booted in Aftermath's set that
 //   nothing owns, and never touches one that is down, nor any set but its own. A stand-in `xcrun`
 //   answers for the set (no real simulator boots), and the reaper's idle time is shortened.
@@ -16,11 +20,14 @@
 //   stop used to kill the tree);
 // - a simulator Aftermath's set holds stays booted until the app quits;
 // - the reaper shuts down a simulator that is already down, or calls simctl without its set.
+// - a hung runner holds its test slot until the run's time limit (or forever, while the board has
+//   not answered its plan), or is stopped without a retry, or its retry is never tried.
 import { expect, test } from "@playwright/test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { card, rpcCard, rpcMove } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 import {
   alive,
   detailOf,
@@ -48,6 +55,8 @@ const GONE_MS = 15_000;
 const POLL = { intervals: [250] };
 /** The reaper's idle time in this spec (`AFTERMATH_TEST_SIM_REAP_MS`); its tick is a quarter of it. */
 const SIM_REAP_MS = 2_000;
+/** A suite runner silent this long, with no child process, is hung (`AFTERMATH_TEST_SUITE_IDLE_MS`). */
+const SUITE_IDLE_MS = 3_000;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -169,5 +178,72 @@ test("idle-simulator-in-aftermaths-set-shut-down", async () => {
     shutdowns: after.length,
     shutDownWithinMs: shutAfterMs,
     everyCallNamedTheSet: true,
+  });
+});
+
+/**
+ * A stand-in suite runner that hangs as the Codex card's did (2026-12-13): it notes its pid, says
+ * one line, then waits forever with no child process and no output. Guarded: it exits by itself
+ * after 5 min, so a failed run never leaks it.
+ */
+function hungRunner(dir: string): { command: string; pids: () => number[] } {
+  const script = join(dir, "hung-runner.cjs");
+  writeFileSync(
+    script,
+    `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(dir)} + "/hung-" + process.pid, "");
+console.log("Tests: selecting the affected tests");
+setInterval(() => {}, 1_000);
+setTimeout(() => process.exit(9), 300_000).unref();
+`,
+  );
+  return {
+    command: `node '${script}'`,
+    pids: () =>
+      readdirSync(dir)
+        .filter((n) => n.startsWith("hung-") && !n.endsWith(".cjs"))
+        .map((n) => Number(n.slice("hung-".length))),
+  };
+}
+
+test("hung-runner-stopped-retried-once-then-owner", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-hung-runner-"));
+  tr.dirs.push(dir);
+  const runner = hungRunner(dir);
+  const e = await setupP13E2e(tr, { AFTERMATH_TEST_SUITE_IDLE_MS: String(SUITE_IDLE_MS) });
+  await setWindowSize(e, WINDOW_WIDE);
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, testTurn: "never", e2eCommand: runner.command });
+  expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  const title = "hung runner";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await expect(card(e.page, title)).toBeVisible({ timeout: UI_MS });
+  const startedAt = Date.now();
+  await rpcMove(e.page, c.id, "test", 0);
+  // The first run hangs and is stopped; the board tries once more; that one hangs too.
+  await expect
+    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS, intervals: [500] })
+    .toEqual(["test:failed", "test:failed"]);
+  const stoppedWithinMs = Date.now() - startedAt;
+  // Both runners started, and both are gone (the board killed them; their guard is 5 min away).
+  await expect.poll(() => runner.pids().length, { timeout: GONE_MS, ...POLL }).toBe(2);
+  await expect.poll(() => runner.pids().filter(alive), { timeout: GONE_MS, ...POLL }).toEqual([]);
+  // The card stays in Test for the owner: a harness error, no round spent, its Harness card opened.
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "harness-error", { timeout: UI_MS });
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).toBe("test");
+  expect(d.lastError ?? "").toContain("the test runner hung");
+  expect(d.lastError ?? "").toContain("Stopped after 2 identical failures");
+  await expect(card(e.page, "Harness: Test run — the test runner hung (no output, no test process)")).toBeVisible({ timeout: UI_MS });
+  // Two hangs, each found within a few silence limits (never the run's time limit).
+  expect(stoppedWithinMs).toBeLessThan(TEST_RUN_MS);
+  await screenshot(e.page, "hung-runner-stopped-retried-once-then-owner", "harness-error");
+  evidence("hung-runner-stopped-retried-once-then-owner", {
+    suiteIdleMs: SUITE_IDLE_MS,
+    runs: d.runs.map((r) => `${r.kind}:${r.state}`),
+    runnersSeen: runner.pids().length,
+    runnersAlive: runner.pids().filter(alive).length,
+    stoppedWithinMs,
+    badge: "harness-error",
   });
 });

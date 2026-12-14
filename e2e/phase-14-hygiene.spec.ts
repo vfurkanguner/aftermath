@@ -241,17 +241,22 @@ const windowToken = (page: Page): Promise<string> => page.evaluate(() => (window
 // ---------------------------------------------------------------- sockets and processes
 
 /**
- * `lsof` rows (`command pid … name`) for any TCP socket on `port`, in any state, except the
- * harness's own (this worker and its children: the capture browser keeps sign-in sockets to the
- * instances' loopback servers in CLOSE_WAIT until it closes).
+ * `lsof` rows (`command pid … name`) for any TCP socket on `port`, in any state, held by our own
+ * processes: the instances' trees (`own`, read before the quit, so an orphan still counts) and
+ * this worker's descendants. Left out: the capture browser (it keeps sign-in sockets to the
+ * instances' loopback servers in CLOSE_WAIT until it closes) and every other process on the Mac.
+ * Once freed, the port is an ephemeral port like any other; another app can take it for its own
+ * connection (seen: Tailscale's IPNExtension, `10.0.20.93:<port>->…:443 (CLOSED)`). That is not a
+ * leak.
  */
-const tcpOn = (port: number): string[] => {
-  // The instances are this worker's children too: only the capture browser's tree is left out.
-  const harness = new Set(descendantsOf(process.pid).filter((r) => r.command.includes(CAPTURE_BROWSER_BINARY)).map((r) => r.pid));
+const tcpOn = (port: number, own: readonly number[]): string[] => {
+  const tree = descendantsOf(process.pid);
+  const harness = new Set(tree.filter((r) => r.command.includes(CAPTURE_BROWSER_BINARY)).map((r) => r.pid));
+  const ours = new Set([...own, ...tree.map((r) => r.pid)].filter((p) => !harness.has(p)));
   return spawnSync("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`], { encoding: "utf8" })
     .stdout.split("\n")
     .slice(1)
-    .filter((l) => l.trim() !== "" && !harness.has(Number(l.trim().split(/\s+/)[1])));
+    .filter((l) => l.trim() !== "" && ours.has(Number(l.trim().split(/\s+/)[1])));
 };
 
 /*
@@ -301,8 +306,8 @@ type Census = {
  */
 const census = (o: { pids: number[]; lanPort: number; serverPorts: number[]; type: string; roots: string[]; onlyOwnGuards?: boolean }): Census => ({
   pidsAlive: o.pids.filter(alive),
-  lanSockets: tcpOn(o.lanPort),
-  serverPortSockets: o.serverPorts.flatMap(tcpOn),
+  lanSockets: tcpOn(o.lanPort, o.pids),
+  serverPortSockets: o.serverPorts.flatMap((p) => tcpOn(p, o.pids)),
   dnsSd: dnsSdProcessesFor(o.type),
   guards: guardPidsFor(o.type).filter((p) => o.onlyOwnGuards !== true || o.pids.includes(p)),
   namedProcesses: processesNaming(o.roots),
