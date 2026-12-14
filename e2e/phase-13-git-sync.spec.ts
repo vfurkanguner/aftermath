@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { git, rpcCard, rpcMove } from "./helpers/board";
-import { openScmFromSidebar, projectGitLine, showBoardTab } from "./helpers/scm";
+import { openScmFromSidebar, projectGitLine, showBoardTab, showProjectInSidebar } from "./helpers/scm";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, START_UNDO_MS, setupP13, sleep, waitColumn } from "./helpers/phase13";
 import { pipelineDetail } from "./helpers/pipeline";
@@ -280,6 +280,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   const before = git(e.repo, "rev-parse", "HEAD");
   // The board header has no git line any more; the sidebar's says the branch.
   await expect(page.getByTestId("board-git")).toHaveCount(0);
+  await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId).getByTestId("project-git-branch")).toHaveText("main", { timeout: SYNC_MS });
 
   // A card started now branches from `before`.
@@ -321,6 +322,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   await expect(note).toHaveText("last sync was undone", { timeout: SYNC_MS });
   await expect(panel.getByTestId("scm-sync-undo")).toHaveCount(0);
   // The sidebar's line says it too.
+  await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId).getByTestId("project-git-behind")).toHaveText("1", { timeout: SYNC_MS });
   await showBoardTab(page, e.projectId);
   await expect(cardEl.getByTestId("card-stale-base")).toHaveCount(0, { timeout: SYNC_MS });
@@ -336,6 +338,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   await expect(note).toHaveText("2 behind — local changes", { timeout: SYNC_MS });
   await expect(header).toHaveText("main → origin/main ↓2", { timeout: SYNC_MS });
   await expect(panel.locator('[data-testid="scm-row"][data-group="changes"][data-path="src/app.ts"]')).toBeVisible({ timeout: SYNC_MS });
+  await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId)).toHaveAttribute("data-dirty", "true", { timeout: SYNC_MS });
   expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
   expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const a = 2; // owner's edit\n");
@@ -352,6 +355,7 @@ test("git-sync-a-card-moved-to-test-takes-main-first-and-its-stale-base-goes", a
   test.setTimeout(DISPATCH_MS * 6);
   const e = await setupP13(tr, DISPATCH_ENV, makeClonedRepo);
   const page: Page = e.page;
+  await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId).getByTestId("project-git-branch")).toHaveText("main", { timeout: SYNC_MS });
 
   // One run of the card: it gets its worktree and ends in Review (the pipeline is off).

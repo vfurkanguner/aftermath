@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./launch";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -47,12 +47,39 @@ export async function stubFolderDialog(app: ElectronApplication, path: string | 
 export const launchChat = (opts: { dataDir?: string } = {}): Promise<Launched> =>
   launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }, opts);
 
-/** Adds `repo` through the sidebar and waits for its row and the draft view. */
+/**
+ * A project's tile in the rail, by name (Sidebar panel v2: the panel lists chats, not projects;
+ * a project is its rail tile).
+ */
+export const projectTile = (page: Page, name: string): Locator =>
+  page.locator(`[data-testid="rail-project"][data-project-name="${name}"]`);
+
+/** A project's rail tile, by id. */
+export const projectTileById = (page: Page, projectId: string): Locator =>
+  page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`);
+
+/** Every project's rail tile (one per project in the current workspace). */
+export const projectTiles = (page: Page): Locator => page.getByTestId("rail-project");
+
+/** A new chat in `projectId`: its rail tile narrows the panel to it, then the panel's New chat. */
+export async function newChatIn(page: Page, projectId: string): Promise<void> {
+  await projectTileById(page, projectId).click();
+  await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`)).toBeVisible();
+  await page.getByTestId("new-chat").click();
+}
+
+/** Opens `projectId`'s board from the sidebar: its rail tile, then the panel's Board button. */
+export async function openBoardIn(page: Page, projectId: string): Promise<void> {
+  await projectTileById(page, projectId).click();
+  await page.locator(`[data-testid="sidebar-board"][data-project-id="${projectId}"]`).click();
+}
+
+/** Adds `repo` through the sidebar and waits for its rail tile and the draft view. */
 export async function addProject(launched: Launched, repo: string): Promise<void> {
   const { app, page } = launched;
   await stubFolderDialog(app, repo);
   await page.getByTestId("add-project").click();
-  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({
+  await expect(projectTile(page, repoName(repo))).toBeVisible({
     timeout: UI_TIMEOUT_MS,
   });
   await expect(page.getByTestId("draft-thread")).toBeVisible();
@@ -63,7 +90,7 @@ export async function send(page: Page, text: string): Promise<void> {
   await page.getByTestId("composer-send").click();
 }
 
-/** Hovers the status line and reads `pid: <n>` from its details. */
+/** Hovers the account button and reads `pid: <n>` from its tooltip's server details. */
 export async function serverPid(page: Page): Promise<number> {
   // The Settings modal's overlay covers the status line: close it first.
   const settings = page.getByTestId("settings-panel");
@@ -71,7 +98,7 @@ export async function serverPid(page: Page): Promise<number> {
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
   }
-  await page.getByTestId("server-status").hover();
+  await page.getByTestId("sidebar-account").hover();
   const details = page.getByTestId("server-status-details");
   await expect(details).toContainText(/pid: \d+/);
   const pid = Number(/pid: (\d+)/.exec((await details.textContent()) ?? "")?.[1]);

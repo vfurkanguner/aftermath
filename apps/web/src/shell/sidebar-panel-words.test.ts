@@ -1,6 +1,16 @@
 import type { Thread } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { fiveHourText, headerGitText, inProgressCount, inProgressText, runningChats } from "./sidebar-panel-words";
+import {
+  allProjectsText,
+  chatActivity,
+  fiveHourText,
+  headerGitText,
+  inProgressCount,
+  inProgressText,
+  recentChats,
+  runningChats,
+  runningSubline,
+} from "./sidebar-panel-words";
 
 const thread = (over: Partial<Thread> = {}): Thread =>
   ({
@@ -71,4 +81,36 @@ test("fiveHourText shows the share used, or a dash before any reading", () => {
   expect(fiveHourText(58)).toBe("42% used");
   expect(fiveHourText(100)).toBe("0% used");
   expect(fiveHourText(null)).toBe("—");
+});
+
+test("chatActivity reads the newest running subagent's task, else waiting, else Working", () => {
+  const sub = (id: string, description: string, state: "running" | "done") => ({ id, description, state });
+  expect(chatActivity(thread({ status: "running", subagents: [sub("s1", "Explore: lane drop handler", "running")] }))).toBe(
+    "Explore: lane drop handler",
+  );
+  expect(
+    chatActivity(thread({ status: "running", subagents: [sub("s1", "Old", "running"), sub("s2", "Newest", "running"), sub("s3", "Gone", "done")] })),
+  ).toBe("Newest");
+  expect(chatActivity(thread({ status: "running", subagents: [sub("s1", "Done", "done")] }))).toBe("Working");
+  expect(chatActivity(thread({ status: "running" }))).toBe("Working");
+  expect(chatActivity(thread({ status: "awaiting-approval" }))).toBe("Waiting for you");
+});
+
+test("runningSubline puts the project first only in All projects", () => {
+  const t = thread({ status: "running" });
+  expect(runningSubline(t, null)).toBe("Working");
+  expect(runningSubline(t, "aftermath")).toBe("aftermath · Working");
+});
+
+test("allProjectsText counts projects and running chats", () => {
+  expect(allProjectsText(3, 4)).toBe("3 projects · 4 running");
+  expect(allProjectsText(1, 0)).toBe("1 project");
+});
+
+test("recentChats keeps one project's order and merges several: pinned first, then newest", () => {
+  const a = thread({ id: "a", updatedAt: "2026-12-12T09:00:00Z" });
+  const b = thread({ id: "b", updatedAt: "2026-12-12T12:00:00Z" });
+  const c = thread({ id: "c", projectId: "p2", updatedAt: "2026-12-12T08:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
+  expect(recentChats([{ threads: [a, b] }]).map((t) => t.id)).toEqual(["a", "b"]);
+  expect(recentChats([{ threads: [a, b] }, { threads: [c] }]).map((t) => t.id)).toEqual(["c", "b", "a"]);
 });

@@ -32,6 +32,42 @@ export const runningChats = (projects: ReadonlyArray<{ readonly threads: Readonl
     });
 
 /**
+ * What a running chat is doing, for its row's second line (Sidebar.dc.html: "Explore: lane drop
+ * handler"): its newest running subagent's task, else that it waits for the owner, else "Working".
+ */
+export const chatActivity = (thread: Thread): string => {
+  if (thread.status === "awaiting-approval") return "Waiting for you";
+  const running = (thread.subagents ?? []).filter((s) => s.state === "running");
+  const latest = running[running.length - 1];
+  return latest === undefined || latest.description.trim() === "" ? "Working" : latest.description.trim();
+};
+
+/**
+ * A Running row's second line: the chat's activity; in All projects its project before it
+ * ("aftermath · Explore: lane drop handler"), as the rows there mix projects.
+ */
+export const runningSubline = (thread: Thread, projectName: string | null): string =>
+  projectName === null || projectName === "" ? chatActivity(thread) : `${projectName} · ${chatActivity(thread)}`;
+
+/** The All projects header's subline: "3 projects · 4 running" (the running part only when some run). */
+export const allProjectsText = (projects: number, running: number): string =>
+  [`${projects} ${projects === 1 ? "project" : "projects"}`, running > 0 ? `${running} running` : ""].filter((s) => s !== "").join(" · ");
+
+/**
+ * Recent, one flat list: the chats of every project shown, pinned first, then the most recently
+ * updated. A single project keeps the workspace's own order (already pinned first).
+ */
+export const recentChats = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): ReadonlyArray<Thread> => {
+  if (projects.length === 1) return projects[0]!.threads;
+  return projects
+    .flatMap(({ threads }) => threads)
+    .sort((a, b) => {
+      const pinned = Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined);
+      return pinned !== 0 ? pinned : b.updatedAt.localeCompare(a.updatedAt);
+    });
+};
+
+/**
  * The project header's subline (Sidebar.dc.html: `main ↑2 · uncommitted`): the branch, ↑ahead and
  * ↓behind when non-zero, then `uncommitted` or `clean`. `null` outside a git checkout.
  */
