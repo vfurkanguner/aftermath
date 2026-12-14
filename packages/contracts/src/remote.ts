@@ -57,12 +57,12 @@ export const PAIR_NONCE_BITS = 256;
 /** One `/pair` message, at most (an ID token is about 1–2 KB). */
 export const PAIR_MESSAGE_MAX_BYTES = 16 * 1024;
 /**
- * A `/pair` peer must send its `hello` and its `clientNonce` within this long (the Google step may
+ * A `/pair` peer must send its `hello` and its `clientNonce` within this long (the account step may
  * take until the window closes): an idle peer cannot hold the one pending slot.
  */
 export const PAIR_STEP_TIMEOUT_MS = 15 * 1000;
 /**
- * From `hello` to the reveal (`clientNonce`), the Google browser round included: a request that has
+ * From `hello` to the reveal (`clientNonce`), the account browser round included: a request that has
  * not shown its code by then is dropped, so a silent peer holds the one slot for this long at most.
  */
 export const PAIR_REVEAL_TIMEOUT_MS = 60 * 1000;
@@ -71,8 +71,6 @@ export const PAIR_REVEAL_TIMEOUT_MS = 60 * 1000;
  * for this pairing, minutes earlier at most).
  */
 export const PAIR_ID_TOKEN_MAX_AGE_S = PAIRING_WINDOW_MS / 1000;
-/** Google's `iss`, both spellings it documents; for Google's issuer exactly these two are accepted. */
-export const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"] as const;
 /** Names and emails a pairing carries, at most (characters). */
 export const PAIR_NAME_MAX = 100;
 export const PAIR_EMAIL_MAX = 254;
@@ -173,7 +171,7 @@ export const PAIRING_COPY = {
   codesDontMatch: "Codes don't match",
   youAnotherMac: "You (another Mac)",
   anotherPerson: "Another person",
-  verifiedByGoogle: "verified by Google",
+  verifiedByAccount: "verified by Aftermath account",
   notVerified: "not verified",
   sameAs: "Same person as {name}",
   newAccount: "New account",
@@ -208,21 +206,48 @@ export const PAIRING_COPY = {
     mismatch: "Pairing cancelled: the codes didn't match",
     timeout: "The pairing window on the other Mac closed",
     busy: "The other Mac is pairing with another device. Try again in a moment",
-    closed: "The other Mac isn't accepting pairings. Click “Pair a device” there first",
+    closed: "{hostName} isn't waiting for a pairing. Click “Pair a device” there first",
     "identity-changed": "{hostName}'s identity changed — forget it, then pair again",
+    version: "{hostName} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again",
+  },
+  /** `failed` phases (2026-12-11): the pairing never reached the other Mac's owner. */
+  failed: {
+    unreachable: "Couldn't reach {hostName}",
+    "not-signed-in": "Sign in to pair this Mac",
+    incompatible: "{hostName} runs a version of Aftermath that can't pair with this one. Update both Macs, then try again",
+    unexpected: "Pairing failed unexpectedly{detail}. Try again",
+    self: "That's this Mac. Pick the other Mac in the list",
+  },
+  /** What the OS said when the connection could not open. */
+  connectErrors: {
+    "no-route": "macOS said “No route to host”: it did not let Aftermath reach that address.",
+    refused: "Nothing answered on that port (connection refused). Is remote access on there?",
+    timeout: "The other Mac didn't answer in time.",
+    "not-found": "That address couldn't be found.",
+    other: "The connection failed{detail}.",
+  },
+  unreachableHelp:
+    "Check that Aftermath is allowed under Local Network on both Macs (System Settings › Privacy & Security › Local Network), that the other Mac's firewall lets Aftermath in, and that both Macs are on the same network with Wi-Fi client isolation off (guest networks often block Macs from reaching each other). Or type the other Mac's Tailscale address.",
+  openLocalNetwork: "Open Local Network settings",
+  localNetworkTitle: "Local Network",
+  localNetwork: {
+    unknown: "Couldn't tell yet: no other Mac on this network answered.",
+    allowed: "Aftermath can reach other Macs on this network.",
+    denied:
+      "macOS or this network is blocking Aftermath from reaching Macs here. Check that Aftermath is on under System Settings › Privacy & Security › Local Network, then quit and reopen Aftermath; if it is already on, turn it off and on again (after an update macOS may treat Aftermath as a new app). If that is not it, this network may keep devices apart (guest Wi-Fi often does), or the other Mac's firewall drops the connection.",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",
   connectingDevice: "A device is trying to pair…",
   previouslyRevoked: "This account's access was revoked before",
   review: "Review",
-  googleSameClient: "To pair your own Macs as you, save the same Google client on each of them.",
+  accountSameAccount: "To pair your own Macs as you, sign in with the same Aftermath account on each of them.",
   codesMatch: "Codes match",
   waitingForHost: "Approve on {hostName} to finish",
   waitingForDevice: "Waiting for {deviceName} to confirm the code",
   accountChoice: "Account",
   alreadyGranted: "already granted",
-  linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one Google confirmed",
+  linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one an Aftermath account confirmed",
   // iPhone spec §5.1 (plan-chosen)
   pairAPhone: "Pair a phone",
   phoneTitle: "Pair an iPhone",
@@ -231,6 +256,92 @@ export const PAIRING_COPY = {
   yourPhone: "Your iPhone (scanned the code)",
   phoneLabel: "iPhone",
 } as const;
+/**
+ * UI 14 (plan-chosen, owner may reword): the one "Add a device" flow — choose Phone · Another Mac ·
+ * Server or cloud, then one screen per step with its progress — and the host's matching steps.
+ */
+export const ADD_DEVICE_COPY = {
+  button: "Add a device",
+  title: "Add a device",
+  chooseNote: "Connect a phone, another Mac or a server to this Mac. Each takes a minute.",
+  back: "Back",
+  next: "Next",
+  done: "Done",
+  close: "Close",
+  tryAgain: "Try again",
+  choices: {
+    phone: { label: "Phone", note: "Your iPhone with the Aftermath app: see and steer your chats from anywhere." },
+    mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
+    server: { label: "Server or cloud", note: "A Linux server running the Aftermath image, or a cloud host." },
+  },
+  steps: {
+    phone: { open: "Open the app", scan: "Scan or sign in", confirm: "Confirm the code", done: "Done" },
+    mac: { ready: "Get it ready", find: "Pick the Mac", confirm: "Confirm the code", done: "Done" },
+    server: { link: "Paste the link", connect: "Connect", done: "Done" },
+    host: { open: "Open pairing", connect: "Connect", confirm: "Confirm the code", done: "Done" },
+  },
+  phone: {
+    openTitle: "Open Aftermath on your iPhone",
+    openBody: "Install Aftermath from the App Store if it isn't there yet, then open it.",
+    needsRemote: "Phones reach this Mac through remote access. Turn it on to pair a phone.",
+    turnOn: "Turn on remote access",
+    signInFirst: "Sign in on this Mac first (Settings › Sign-in): a phone pairs with its owner.",
+    accountTitle: "Sign in with the same account",
+    accountBody: "In the app, sign in with {email}. This Mac shows up in its list; tap it to connect.",
+    qrTitle: "Or scan the code",
+    qrTitleOnly: "Scan the code",
+    connecting: "Your iPhone is connecting…",
+    confirmTitle: "Check the code",
+    confirmBody: "Approve on this Mac when your iPhone shows the same code.",
+    review: "Review the request",
+    doneTitle: "Your iPhone is paired",
+    doneBody: "It shows under Accounts below, with when it was last seen.",
+    notPaired: "The iPhone wasn't paired. Open the pairing again to retry.",
+    expired: "The code expired before an iPhone scanned it.",
+    busy: "Another device is pairing with this Mac right now. Review it, or stop it to pair a phone.",
+    stop: "Stop that pairing",
+    closesIn: "Code valid for {time}",
+  },
+  mac: {
+    readyTitle: "Get the other Mac ready",
+    readyBody: "On the other Mac, open Settings › Remote access, turn it on and click “Pair a device”. It then waits for this Mac for a few minutes.",
+    findTitle: "Pick the other Mac",
+    doneTitle: "Paired with {hostName}",
+    doneBody: "It shows under Other Macs and Machines. Connect opens its window.",
+  },
+  server: {
+    connecting: "Connecting to the server…",
+    doneTitle: "Server added",
+    doneBody: "It shows under Machines.",
+  },
+  /** The staged check after a Mac could not be reached: each check, and what fixes it. */
+  checks: {
+    title: "What to check",
+    localNetwork: {
+      label: "Local Network permission",
+      denied: "macOS or this network blocks Aftermath from reaching Macs here.",
+      allowed: "Aftermath may reach Macs on this network.",
+      unknown: "Make sure Aftermath is allowed under Local Network on both Macs.",
+    },
+    remoteOn: { label: "Remote access on the other Mac", fix: "On the other Mac, turn on Settings › Remote access, then click “Pair a device”." },
+    firewall: { label: "Firewall", fix: "On the other Mac, let Aftermath through the firewall (System Settings › Network › Firewall › Options)." },
+    wifi: { label: "Same network", fix: "Put both Macs on the same network with Wi-Fi client isolation off (guest networks often block devices from reaching each other)." },
+    tailscale: { label: "Tailscale address", fix: "On another network, type the other Mac's Tailscale address (shown under its Reachable on) instead." },
+    typeAddress: "Type an address",
+  },
+  /** The other Mac is on but not waiting for a pairing (it used to say a generic "not accepting pairings"). */
+  closedTitle: "{hostName} isn't waiting for a pairing",
+  closedFix: "On {hostName}, open Settings › Remote access and click “Pair a device”, then try again here. The window stays open for a few minutes.",
+  // The host's side ("Pair a device" window and its prompt).
+  hostWaiting: "Waiting for the other device · closes in {time}",
+  hostWaitingBody: "On the other device, choose Add a device › Another Mac (or scan the phone code) and pick {hostName}.",
+  whoAsking: "Who is asking",
+  fingerprint: "Key {fingerprint}",
+  remove: "Remove",
+  lastSeen: "Last seen {date}",
+  route: { lan: "LAN", tailnet: "Tailscale", direct: "Direct" },
+} as const;
+
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
 
@@ -277,8 +388,12 @@ export const TAILSCALE_CLI_TIMEOUT_MS = 3 * 1000;
 /** A `whois` answer (and `status`'s own user) is reused this long per peer address. */
 export const TAILSCALE_WHOIS_TTL_MS = 60 * 1000;
 
-/** How a route reaches its host: the LAN (plain), or the tailnet (WireGuard, by the network). */
-export const ROUTE_KINDS = ["lan", "tailnet"] as const;
+/**
+ * How a route reaches its host: the LAN (plain), the tailnet (WireGuard, by the network), or `direct`
+ * (Cloud 2: a cloud host's or own server's public wss endpoint; the TLS is transport only, Noise IK
+ * with the host's pinned static runs inside, as on the other two).
+ */
+export const ROUTE_KINDS = ["lan", "tailnet", "direct"] as const;
 export const RouteKind = Schema.Literals(ROUTE_KINDS);
 export type RouteKind = typeof RouteKind.Type;
 
@@ -325,8 +440,8 @@ export const PairedAs = Schema.Literals(PAIRED_AS);
 export type PairedAs = typeof PairedAs.Type;
 
 /**
- * A pairing request waiting for the host owner: the account (Google's name and email when
- * verified, else as the client states them), whether Google verified it, the class (`owner` only
+ * A pairing request waiting for the host owner: the account (the Worker account's name and email
+ * when verified, else as the client states them), whether its account verified it, the class (`owner` only
  * when a verified, nonce-bound `sub` equals the host owner's), the existing account it matched by
  * verified `sub`, the device and the comparison code.
  */
@@ -338,7 +453,7 @@ export const PairingAccount = Schema.Struct({
   accountId: Schema.String,
   name: Schema.String,
   email: Schema.NullOr(Schema.String),
-  /** Google verified this account when it was paired. */
+  /** Its Aftermath account (the auth Worker) verified it when it was paired. */
   verified: Schema.Boolean,
   grants: Schema.Array(Schema.String),
 });
@@ -348,7 +463,7 @@ export const PairingRequest = Schema.Struct({
   requestId: Schema.String,
   account: Schema.Struct({ name: Schema.String, email: Schema.NullOr(Schema.String) }),
   /** `qr`: a phone that scanned this window's QR code (iPhone spec §5.2): the owner's device. */
-  verification: Schema.Literals(["google", "none", "qr"]),
+  verification: Schema.Literals(["account", "none", "qr"]),
   kind: PairedAs,
   /** A phone (pairing v2); absent for a Mac. */
   deviceKind: Schema.optionalKey(DeviceKind),
@@ -356,6 +471,8 @@ export const PairingRequest = Schema.Struct({
   /** A revoked account holds this verified `sub`: an approval makes a new account (a revoked one stays revoked). */
   previouslyRevoked: Schema.Boolean,
   deviceName: Schema.String,
+  /** UI 14: the requesting device key's fingerprint (`fingerprintOf`, groups of 4); the prompt shows its first two groups. */
+  deviceFingerprint: Schema.optionalKey(Schema.String),
   code: Schema.String,
   /** The client's user said "Codes match": only then can the owner approve. */
   clientConfirmed: Schema.Boolean,
@@ -376,19 +493,49 @@ export const DiscoveredHost = Schema.Struct({
   port: Schema.Number,
   /** This Mac already holds a pairing with it. */
   paired: Schema.Boolean,
+  /**
+   * Set when another listed Mac has the same name: what tells them apart (the host name it
+   * advertises under, else its address).
+   */
+  hint: Schema.optionalKey(Schema.String),
 });
 export type DiscoveredHost = typeof DiscoveredHost.Type;
 
 /**
  * `identity-changed` is the client's own refusal: the host answered with a key other than the one
- * this Mac pinned for that host id (Forget it first, then pair again).
+ * this Mac pinned for that host id (Forget it first, then pair again). `version`: the host does not
+ * speak the hello's protocol version (a client shows it as the `incompatible` failure).
  */
-export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed", "identity-changed"] as const;
+export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed", "identity-changed", "version"] as const;
 export const PairingRefusal = Schema.Literals(PAIRING_REFUSALS);
 export type PairingRefusal = typeof PairingRefusal.Type;
 
 /**
- * The client's pairing, step by step. `browser`: the fresh Google ID token round is waiting in the
+ * Why a pairing ended before the other Mac's owner could answer (2026-12-11): it could not be
+ * reached (`error` says what the OS said), this Mac is not signed in, the other Mac speaks another
+ * protocol, the address is this Mac itself, or something unexpected (`detail`).
+ */
+export const PAIRING_FAILURES = ["unreachable", "not-signed-in", "incompatible", "unexpected", "self"] as const;
+export const PairingFailure = Schema.Literals(PAIRING_FAILURES);
+export type PairingFailure = typeof PairingFailure.Type;
+/** The OS's reason a connection did not open: EHOSTUNREACH/ENETUNREACH, ECONNREFUSED, a timeout, an unknown name. */
+export const CONNECT_ERRORS = ["no-route", "refused", "timeout", "not-found", "other"] as const;
+export const ConnectError = Schema.Literals(CONNECT_ERRORS);
+export type ConnectError = typeof ConnectError.Type;
+
+/**
+ * Whether macOS lets this app reach Macs on the LAN (Local Network privacy): `denied` when a Mac
+ * that answers on mDNS gives "No route to host" and no LAN Mac could be reached; `unknown` until a
+ * LAN Mac was probed.
+ */
+export const LOCAL_NETWORK_STATES = ["unknown", "allowed", "denied"] as const;
+export const LocalNetworkState = Schema.Literals(LOCAL_NETWORK_STATES);
+export type LocalNetworkState = typeof LocalNetworkState.Type;
+/** System Settings › Privacy & Security › Local Network. */
+export const LOCAL_NETWORK_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+
+/**
+ * The client's pairing, step by step. `browser`: the fresh account ID token round is waiting in the
  * system browser (the renderer opens `url`, an `/auth/begin` URL of this Mac's own server).
  */
 export const PairingPhase = Schema.Union([
@@ -401,6 +548,13 @@ export const PairingPhase = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
   /** `hostName`: for `identity-changed`, the name this Mac pinned that host under (the Mac the user knows). */
   Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal, hostName: Schema.optionalKey(Schema.String) }),
+  /** The pairing ended on this side (see `PairingFailure`); `error` for `unreachable`, `detail` for `unexpected` / `other`. */
+  Schema.Struct({
+    phase: Schema.Literal("failed"),
+    reason: PairingFailure,
+    error: Schema.optionalKey(ConnectError),
+    detail: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type PairingPhase = typeof PairingPhase.Type;
 
@@ -609,6 +763,8 @@ export const REFUSAL_UNPAIRED = "unpaired";
 export const LINK_COPY = {
   windowTitle: "Aftermath — {hostName}",
   chip: "LAN · not encrypted",
+  /** Cloud 2: a direct route (plan-chosen). */
+  directChip: "Direct · encrypted by Noise",
   reconnecting: "Reconnecting to {hostName}…",
   versionMismatch: "Update Aftermath on both Macs",
   // plan-chosen
@@ -665,6 +821,8 @@ export const RemoteAccountDevice = Schema.Struct({
   /** The address of its current connection; null while offline. */
   address: Schema.NullOr(Schema.String),
   online: Schema.Boolean,
+  /** UI 14: a Mac or a phone (its row's icon); absent from an older host. */
+  kind: Schema.optionalKey(DeviceKind),
   /** How its current connection arrived (on a tailnet address of this Mac, or not); null while offline. */
   via: Schema.NullOr(RouteKind),
 });
@@ -720,11 +878,13 @@ export type RemoteAuditEntry = typeof RemoteAuditEntry.Type;
 export const ACCOUNTS_COPY = {
   // spec, exact
   accounts: "Accounts",
-  revokeDevice: "Revoke device",
+  revokeDevice: "Remove",
   revokeAccount: "Revoke account",
   resetIdentity: "Reset identity",
   chip: "{n} connected: {names}",
   connected: "{deviceName} connected",
+  /** Spec 2026-12-11: a phone admitted by its Aftermath account (no QR, no approval click). */
+  connectedByAccount: "{deviceName} connected with your account",
   // plan-chosen
   you: "you",
   owner: "owner",
@@ -734,7 +894,7 @@ export const ACCOUNTS_COPY = {
   lastSeen: "Last seen {date}",
   never: "never",
   noAccounts: "No Mac is paired with this one yet",
-  revokeDeviceConfirm: "Revoke {name}? It must pair again to connect.",
+  revokeDeviceConfirm: "Remove {name}? It must pair again to connect.",
   revokeAccountConfirm: "Revoke {name} and all of their Macs? They must pair again to connect.",
   resetIdentityHint: "Replaces this Mac's key. Every paired Mac must pair again.",
   resetIdentityConfirm: "Reset this Mac's identity? Every paired Mac must pair again.",
@@ -793,6 +953,8 @@ export const RemoteRpcs = RpcGroup.make(
   }),
   /** Client (this Mac only): the hosts its discovery sees, again on every change. */
   Rpc.make("WatchDiscoveredHosts", { payload: {}, success: Schema.Array(DiscoveredHost), error: DbError, stream: true }),
+  /** Client (this Mac only): whether macOS lets this app reach the LAN Macs discovery sees, at once and on every change. */
+  Rpc.make("WatchLocalNetwork", { payload: {}, success: LocalNetworkState, error: DbError, stream: true }),
   /** Client: pairs with the host at `address:port`; ends after `paired` or `refused`. */
   Rpc.make("StartPairing", {
     payload: { address: Schema.String, port: Schema.Number },

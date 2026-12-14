@@ -82,6 +82,8 @@ export async function resetScreen(page: Page): Promise<void> {
 
 /** Opens a thread by id from the sidebar and waits for its composer. */
 export async function openThreadById(page: Page, threadId: string): Promise<Locator> {
+  // All projects: the panel lists every project's chats (a project picked in the rail hides the others').
+  await page.getByTestId("rail-all").dispatchEvent("click");
   const row = threadRow(page, threadId);
   await row.scrollIntoViewIfNeeded();
   await row.click();
@@ -107,10 +109,11 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   const { page, seed } = ctx;
   const board = readyBoard(page, seed.boardProjectId);
   if ((await board.count()) > 0 && (await board.isVisible())) return board;
-  // The project's own "Open board" button, by its click handler: after the terminal screen the
-  // pointer click on the sidebar's + timed out at every viewport (seen 2026-12-07, `reach-failed
-  // board-busy`), and the screen under test is the board, not the button that opens it.
-  await page.locator(`[data-testid="project-board"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
+  // The project's rail tile, then the panel's Board button, by their click handlers: after the
+  // terminal screen the pointer click on the sidebar timed out at every viewport (seen 2026-12-07,
+  // `reach-failed board-busy`), and the screen under test is the board, not the buttons to it.
+  await page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
+  await page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;
 }
@@ -147,7 +150,7 @@ async function dropDemoGoal(page: Page): Promise<void> {
 }
 
 /**
- * UI 2: beacon-api's Source Control panel from the sidebar's git line, with a modified and an
+ * UI 2: beacon-api's Source Control panel from the sidebar panel header's git line, with a modified and an
  * untracked file (written once; later visits find them), the modified file's diff open.
  */
 async function openDemoScm(ctx: AuditContext): Promise<Locator> {
@@ -156,6 +159,8 @@ async function openDemoScm(ctx: AuditContext): Promise<Locator> {
   writeFileSync(join(repo, "src/server.ts"), "export const port = 8081;\n");
   writeFileSync(join(repo, "NOTES.md"), "# Notes\n");
   const projectId = seed.projectIds.beacon!;
+  // The git line is in the panel's project header: the project's view (its rail tile).
+  await page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`).first().dispatchEvent("click");
   // The window's focus re-reads the sidebar's git status at once (else on its next poll).
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const line = page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
@@ -366,6 +371,29 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await page.keyboard.press("Meta+KeyW");
     },
   },
+  // New chat screen: a project's draft chat is Home v2 (the tile, the pill, the title, the
+  // composer, the chats to pick up), in every theme; the other themes at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `new-chat-home-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        await page.getByTestId("new-chat").first().click();
+        const draft = draftPanel(page).getByTestId("draft-thread");
+        await expect(draft.getByRole("heading", { name: "What should we build?" })).toBeVisible({ timeout: UI_MS });
+        await expect(draft.getByTestId("home-recent")).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        await page.keyboard.press("Meta+KeyW");
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
   {
     name: "review-pane",
     reach: async (ctx) => {
@@ -381,7 +409,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     leave: async (ctx) => {
       // Closed through the stat's own toggle (the pane's close button was not reachable at compact).
       const stat = panelOfThread(ctx.page, ctx.seed.longThreadId).getByTestId("chat-diff-stat");
-      if ((await stat.getAttribute("aria-pressed").catch(() => null)) === "true") await stat.click();
+      // A panel under 720 px shows the pane over the conversation (inert, the stat included): its
+      // own close button closes it there (at compact since the sidebar rail took 56 px).
+      const close = panelOfThread(ctx.page, ctx.seed.longThreadId).getByTestId("review-close");
+      if (await close.isVisible().catch(() => false)) await close.click();
+      else if ((await stat.getAttribute("aria-pressed").catch(() => null)) === "true") await stat.click();
       // Round 2 (R1-M3): the close is checked, never swallowed. A pane left open would turn the
       // next viewport's reach into a close and every screen after it into the wrong picture.
       await expect(stat, "review-pane leave: the review pane did not close").toHaveAttribute("aria-pressed", "false", { timeout: UI_MS });
@@ -537,6 +569,60 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         await expect(ctx.page.getByTestId("board-toolbar")).toBeVisible({ timeout: UI_MS });
       },
       leave: async ({ page }) => {
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
+  // Sidebar panel v2: the panel (an inset card) in every theme, All projects (its header and count,
+  // the Running rows with their activity, the flat Recent list) and one project's view (its header,
+  // git line and Board). The default viewport only; the theme and the rail's All are put back on leave.
+  ...DS_THEMES.flatMap((theme) =>
+    (["all", "project"] as const).map(
+      (view): AuditScreen => ({
+        name: `sidebar-v2-${view}-${theme.id}`,
+        viewports: ["default"],
+        reach: async (ctx) => {
+          const { page, seed } = ctx;
+          dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(page, theme);
+          const target = view === "all" ? page.getByTestId("rail-all") : page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`);
+          await target.first().dispatchEvent("click");
+          await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view, { timeout: UI_MS });
+          if (view === "all") {
+            await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
+            await expect(page.getByTestId("sidebar-board")).toHaveCount(0);
+            await expect(page.getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
+          } else {
+            await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${seed.boardProjectId}"]`)).toBeVisible({ timeout: UI_MS });
+            await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${seed.boardProjectId}"]`)).toBeVisible({ timeout: UI_MS });
+          }
+        },
+        leave: async ({ page }) => {
+          await page.getByTestId("rail-all").dispatchEvent("click");
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
+  ),
+  // UI 8: the desktop launch screen (apps/web/src/launch/) in every theme, put back over the app
+  // (diagnostics `__aftermathLaunchScreen`); the audit runs under Reduce Motion, so the mark is
+  // still. The default viewport only; the theme before is put back on leave.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `launch-screen-${theme.id}`,
+      viewports: ["default"],
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await ctx.page.evaluate(() => (window as unknown as { __aftermathLaunchScreen: (open: boolean) => void }).__aftermathLaunchScreen(true));
+        await expect(ctx.page.locator('[data-testid="launch-screen"] svg.am-mark')).toBeAttached({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        await page.evaluate(() => (window as unknown as { __aftermathLaunchScreen?: (open: boolean) => void }).__aftermathLaunchScreen?.(false));
         const back = dsPrevious.theme;
         dsPrevious.theme = null;
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
@@ -762,6 +848,27 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 8: the gallery's colour section (palette, tinted icons, avatars, illustrations) scrolled
+  // into view, in every theme at the default viewport.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `design-color-${theme.id}`,
+      viewports: ["default"],
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        const gallery = await openGallery(page);
+        await gallery.getByTestId("ds-color").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      },
+      leave: async ({ page }) => {
+        await closeGallery(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        await resetScreen(page);
+      },
+    }),
+  ),
   // UI 2: Source Control, opened from the sidebar's git line, with changes in every group it can
   // show and a file's diff beside the list. The default theme at every viewport; the other themes
   // at the default viewport.
@@ -879,6 +986,34 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
+  // UI 13: Settings › Accounts (your Aftermath account, then one card per agent account) and its
+  // Add account flow at the sign-in method step, in every theme.
+  ...DS_THEMES.flatMap((theme) =>
+    (["list", "add"] as const).map(
+      (kind): AuditScreen => ({
+        name: `ui13-accounts-${kind}-${theme.id}`,
+        viewports: ["default"],
+        reach: async ({ page }) => {
+          dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+          await applyTheme(page, theme);
+          await openSettingsTab(page, "accounts");
+          if (kind === "add") {
+            const panel = page.locator('[data-testid="settings-panel"]');
+            await panel.getByTestId("account-add").click();
+            await panel.getByTestId("account-add-next").click();
+            await panel.getByTestId("account-method-subscription").click();
+            await expect(panel.locator('[data-testid="account-add-panel"][data-step="method"]')).toBeVisible({ timeout: UI_MS });
+          }
+        },
+        leave: async ({ page }) => {
+          await resetScreen(page);
+          const back = dsPrevious.theme;
+          dsPrevious.theme = null;
+          if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+        },
+      }),
+    ),
+  ),
   // Goals 2: the goals strip (one goal's filter on), Group by goal, and the goal's drawer, in every
   // theme; graphite's strip and lanes at every viewport. The drawer at the default viewport only,
   // as the UI 5 drawer screens (it lies over the toolbar's end). Each screen deletes its goal.
@@ -918,6 +1053,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         },
       }),
     ),
+  ),
+  // UI 12: the demo goal's parent card at the top of Backlog (its tinted header, its subtasks), in
+  // every theme; graphite at every viewport (the compact widths). Each screen deletes its goal.
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: `ui12-parent-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async (ctx) => {
+        dsPrevious.theme ??= await ctx.page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(ctx.page, theme);
+        await openDemoGoal(ctx);
+        const parent = ctx.page.locator('[data-testid="board-parent-card"]').filter({ hasText: DEMO_GOAL });
+        await expect(parent).toBeVisible({ timeout: UI_MS });
+        await parent.scrollIntoViewIfNeeded();
+      },
+      leave: async ({ page }) => {
+        await dropDemoGoal(page);
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
   ),
 ];
 

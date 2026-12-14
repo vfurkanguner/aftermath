@@ -1,8 +1,8 @@
-import { BOARD_COLUMNS, type BoardCard, type BoardColumn, needsYouOf } from "@aftermath/contracts";
+import { BOARD_COLUMNS, type BoardCard, type BoardColumn, needsYouOf, urgentFirst } from "@aftermath/contracts";
 
 /**
- * "Needs you" (2026-12-07): the ids of the cards waiting for the owner (`needsYouOf`), in board
- * order. Follow-ups E: also recomputed when the owner archives or restores a card (`setCardArchived`),
+ * "Needs you" (2026-12-07): the ids of the cards waiting for the owner (`needsYouOf`): Urgent
+ * cards first (card fields), then board order. Follow-ups E: also recomputed when the owner archives or restores a card (`setCardArchived`),
  * so an archived card's row leaves the strip at once, not at the next board push.
  */
 export const needsYouIds = (
@@ -17,5 +17,5 @@ export const needsYouIds = (
       if (card !== undefined && needsYouOf(card, autoRounds) !== null) ids.push(id);
     }
   }
-  return ids;
+  return urgentFirst(ids, (id) => cards.get(id)?.priority === "urgent");
 };

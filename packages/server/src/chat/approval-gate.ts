@@ -6,11 +6,20 @@ import {
   type Actor,
   ApprovalNotPending,
   ApprovalOwnerOnly,
+  COMPUTER_ACCESS_TOOL,
+  COMPUTER_ANSWER_ALLOW,
+  computerAccessApps,
   DEVICE_INSTALL_TOOL,
   DEVICE_SANDBOXED_BUILD_COPY,
   QUESTION_TOOL,
   PLAN_TOOL,
+  PRECHECK_TOOL,
   PROGRESS_TOOL,
+  FINDING_OUTCOME_TOOL,
+  PROBLEM_TOOL,
+  COMMENT_TOOL,
+  TYPE_TOOL,
+  BUG_TEST_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
   foreignMcpCall,
@@ -32,6 +41,8 @@ import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path
 import { AFTERMATH_DIR, excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
 import { clearApprovedInstalls, recordApprovedInstall } from "../device/install-approvals.js";
+import { grantComputerApps } from "../computer/grants.js";
+import { stopComputer } from "../computer/helper.js";
 
 export const WRITE_TOOLS: ReadonlyArray<string> = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 /** Task 5b fix round 4: the list lives in the contracts (the adapters' force-ask hook reads it too). */
@@ -436,6 +447,8 @@ export const isOutsideCwd = (
 ): boolean => {
   // Task 5b fix round 2: forces the CLI's `canUseTool` (the gate) for a sandboxed install, past any allow rule.
   if (sandboxed && toolName === DEVICE_INSTALL_TOOL) return true;
+  // Computer use: the access request always reaches the gate, past any allow rule.
+  if (toolName === COMPUTER_ACCESS_TOOL) return true;
   if (!WRITE_TOOLS.includes(toolName)) return false;
   try {
     const { cls } = classifyTarget(
@@ -645,6 +658,15 @@ const cardRuleFileDeny = (d: DecideInput): Decision | undefined => {
 
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
+  // Computer use (card 2026-12-11): before every mode and always-list, so nothing skips it. Access
+  // to the owner's apps is the owner's to give, app by app, every time; never remembered. A card's,
+  // an unattended or a non-owner's turn never gets the tool; if one calls it anyway, it is refused.
+  if (d.toolName === COMPUTER_ACCESS_TOOL) {
+    // Review: a sandboxed chat is refused too (another app could run what its agent wrote, unsandboxed).
+    return d.cardTurn === true || d.forceAsk === true || d.sandboxed === true
+      ? { kind: "deny" }
+      : { kind: "ask", reason: "ask-mode", allowAlways: false };
+  }
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     // Card 2026-12-08: an Xcode project (no build path) is never built for a sandboxed chat.
@@ -663,6 +685,18 @@ export const decide = (d: DecideInput): Decision => {
   }
   // C1 §7: a card turn's progress note only writes that card's own note (the tool checks it): never asked.
   if (d.cardTurn === true && d.toolName === PROGRESS_TOOL) return { kind: "allow" };
+  // 2026-12-12: so are its finding outcomes (only the findings that card holds).
+  if (d.cardTurn === true && d.toolName === FINDING_OUTCOME_TOOL) return { kind: "allow" };
+  // 2026-12-12: and its problem reports (they only add a line, a Metrics row, at most a harness card).
+  if (d.cardTurn === true && d.toolName === PROBLEM_TOOL) return { kind: "allow" };
+  // 2026-12-13: and its comments on its own card (the tool checks the card).
+  if (d.cardTurn === true && d.toolName === COMMENT_TOOL) return { kind: "allow" };
+  // Card fields: its own card's type, and a bug card's regression test record (the tools check the card).
+  if (d.cardTurn === true && (d.toolName === TYPE_TOOL || d.toolName === BUG_TEST_TOOL)) return { kind: "allow" };
+  // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run
+  // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
+  // rest). A non-owner's turn falls through to its own rules (never allowed outright).
+  if (d.cardTurn === true && d.toolName === PRECHECK_TOOL && d.forceAsk !== true) return { kind: "allow" };
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".
@@ -718,6 +752,8 @@ interface Pending {
   readonly deferred: Deferred.Deferred<ApproveOutcome>;
   /** MCP Apps: a view's own call, asked outside any running turn; it never sets the thread's status. */
   readonly app?: boolean;
+  /** Computer use: the apps a `computer_request_access` names; the owner's answer grants some of them. */
+  readonly computerApps?: ReadonlyArray<string>;
 }
 
 /** How long a view's ask waits for the owner before it is cancelled (spec 2026-12-07 §3.4). */
@@ -898,6 +934,7 @@ export const approvalGateLayer = Layer.effect(
               folder: folder ?? undefined,
               worktreesFolder,
               deferred,
+              ...(ask.toolName === COMPUTER_ACCESS_TOOL ? { computerApps: computerAccessApps(ask.input) } : {}),
             });
             const event = yield* append(turnId, {
               type: "approval-request",
@@ -1079,9 +1116,21 @@ export const approvalGateLayer = Layer.effect(
             }
             const question = request.toolName === QUESTION_TOOL;
             const answered = decision !== "deny" && question && answers !== undefined ? answers : undefined;
+            // Computer use: only the apps the owner switched on in the dialog, which shows each one's
+            // tier. A bare approve (a notification, voice, an older client) never saw the tiers or the
+            // per-app switches: it allows nothing. None allowed is a deny; the agent may ask again.
+            const computerApps = request.computerApps;
+            const computerAllowed =
+              computerApps === undefined || decision === "deny" || answers === undefined
+                ? []
+                : computerApps.filter((app) => answers[app] === COMPUTER_ANSWER_ALLOW);
+            const computerAnswers =
+              computerApps === undefined || decision === "deny"
+                ? undefined
+                : Object.fromEntries(computerApps.map((app) => [app, computerAllowed.includes(app) ? COMPUTER_ANSWER_ALLOW : "deny"]));
             // A question "approved" with no answers (a voice "approve", an older client's button)
-            // gives the agent nothing to read: it counts as skipped.
-            const skipped = question && answered === undefined;
+            // gives the agent nothing to read: it counts as skipped. An access request with no app allowed is denied.
+            const skipped = (question && answered === undefined) || (computerApps !== undefined && decision !== "deny" && computerAllowed.length === 0);
             yield* append(
               request.turnId,
               {
@@ -1089,12 +1138,15 @@ export const approvalGateLayer = Layer.effect(
                 requestId,
                 decision: skipped ? "deny" : recorded,
                 ...(answered === undefined ? {} : { answers: answered }),
+                ...(computerAnswers === undefined || skipped ? {} : { answers: computerAnswers }),
                 ...(planMode === undefined ? {} : { mode: planMode }),
                 ...(feedback === undefined ? {} : { feedback }),
               },
               actor,
             );
             pending.delete(requestId);
+            // Granted before the tool runs (it only reports them); the tool never grants.
+            if (computerApps !== undefined && !skipped) grantComputerApps(threadId, computerAllowed);
             yield* Deferred.succeed(
               request.deferred,
               feedback !== undefined
@@ -1115,6 +1167,8 @@ export const approvalGateLayer = Layer.effect(
           openTurns.delete(threadId);
           // Round 4 (deferred minor): approved installs whose call never ran end with their turn.
           clearApprovedInstalls(threadId);
+          // Computer use: Stop (and a turn's end) kills the chat's running app actions at once.
+          stopComputer(threadId);
           for (const [requestId, request] of pendingOf(threadId)) {
             // A view's own ask (MCP Apps) is no turn's: it outlives turn ends and interrupts, and
             // ends on its answer, its 10-minute timeout or a restart's recovery.

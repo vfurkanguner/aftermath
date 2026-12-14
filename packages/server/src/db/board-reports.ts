@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { buildBoardReport, REPORT_FIRST_PERIOD_MS } from "../kanban/board-report.js";
 import { pauseMs } from "../kanban/metrics.js";
-import { boardMetrics } from "./card-metrics.js";
+import { boardMetrics, projectOutcomes } from "./card-metrics.js";
 
 /*
  * Metrics 2 (roadmap C4): the daily board reports (`board_reports`, 0059), one row per report the
@@ -98,6 +98,7 @@ export const makeReport = (p: {
     const sinceMs = last !== null && last < p.nowMs ? last : p.nowMs - REPORT_FIRST_PERIOD_MS;
     const metrics = yield* boardMetrics(p.projectId, null, p.nowMs);
     const period = yield* periodNumbers(p.projectId, sinceMs, p.nowMs);
+    const outcomes = yield* projectOutcomes(p.projectId, metrics.cards, sinceMs, p.nowMs);
     const report = buildBoardReport({
       id: randomUUID(),
       projectId: p.projectId,
@@ -107,6 +108,7 @@ export const makeReport = (p: {
       stuck: p.stuck,
       rateLimit: period.rateLimit,
       costUsd: period.costUsd,
+      outcomes,
     });
     yield* insertReport(report, p.runId);
     return report;

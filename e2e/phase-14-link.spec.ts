@@ -19,7 +19,7 @@
 // - with different app versions the window does not say `Update Aftermath on both Macs`, or any
 //   RPC other than the link's own `GetAppInfo` reaches the host.
 //
-// Rig: A (host) signed in through the fake issuer, remote access on (loopback bind, a per-test
+// Rig: A (host) signed in through the fake auth Worker, remote access on (loopback bind, a per-test
 // type, the LAN tap), projects alpha and beta. B (client) holds A's pin and a device key, written
 // as `paired_hosts` exactly as a pairing stores it (the key sealed with B's own data key) while A
 // holds the matching `paired_devices` row (Task 5's `pairing-seeded-equals-paired` proves seeded
@@ -40,10 +40,11 @@ import { boardTabs, card as boardCard, createCard, dragCard, drawerTab, git as b
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
-import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { type MacNames, macNameGuard, macNameGuardFile, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
   disposeInstances,
@@ -57,18 +58,25 @@ import {
   STAND_IN_KEY_FILE,
   UI_MS,
 } from "./helpers/phase14";
-import { addProjectRpc, openSettings } from "./helpers/phase9";
-import { send } from "./helpers/project";
+import { addProjectRpc, closeSettings, openSettings } from "./helpers/phase9";
+import { send, projectTile } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
 import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
 import { openColumn } from "./helpers/phase11";
+import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it
+// (serial hid thread-move-pull behind an earlier failure). The rename guard keeps its baseline, flag
+// and checks in files (`macNameGuard`), so they outlive the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-link";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 // ---------------------------------------------------------------- spec values (restated, E2E cannot import the app)
@@ -81,7 +89,7 @@ const PROXY_PREFIX = "/remote";
 const RPC_PATH = "/rpc";
 const DB_FILE = "aftermath.db";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 /** The client's own layout row for a host's window (`dock.ts` on the client). */
 const REMOTE_LAYOUT_PREFIX = "remote:";
@@ -115,14 +123,13 @@ let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 let scratch: string[] = [];
 
-let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -138,14 +145,21 @@ test.afterEach(async () => {
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  // One entry per test run: a `--repeat-each` run repeats titles, so the repeat index is part of it.
+  guard().check(info.repeatEachIndex > 0 ? `${info.title} #${info.repeatEachIndex}` : info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(() => {
   const final = macNames();
-  evidence("phase-14-link-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  const perTest = guard().checks();
+  const unchanged = JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed();
+  evidence("phase-14-link-mac-names", { before: namesBefore, perTest, final, unchanged });
   writeReport();
+  // Every worker's afterAll sees the checks of all the tests that ran so far (any worker), once each,
+  // each measured against the one stored baseline.
+  expect(new Set(perTest.map((c) => c.test)).size, "one name check per test that ran").toBe(perTest.length);
+  for (const c of perTest) expect(c.before, `${c.test}: checked against the stored baseline`).toEqual(namesBefore);
+  expect(unchanged, "this Mac's names are unchanged and no test flagged a rename").toBe(true);
 });
 
 const capturedUrls = (inst: Instance): Promise<string[]> =>
@@ -154,11 +168,8 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -235,7 +246,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
-  const base = { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
+  const base = { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
   const a = await launchInstance("A", { env: { ...base, AFTERMATH_TEST_LAN_TAP: tap, ...(opts.aEnv ?? {}) } });
   live.push(a);
   await signInOwner(a);
@@ -292,13 +303,13 @@ const windowTitles = (app: ElectronApplication): Promise<string[]> =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()));
 
 const projectNames = async (page: Page): Promise<string[]> =>
-  (await page.getByTestId("project-row").allTextContents()).map((s) => s.trim());
+  page.getByTestId("rail-project").evaluateAll((els) => els.map((el) => el.getAttribute("data-project-name") ?? ""));
 
 /** The remote window is up and online: the chip shows, A's two projects are listed. */
 const expectOnline = async (r: Rig, remote: Page): Promise<void> => {
   await expect(remote.getByTestId("connection-chip")).toHaveText(COPY_CHIP, { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
 };
 
 type Exit = { ok: true; value: unknown } | { ok: false; tag: string };
@@ -553,7 +564,8 @@ test("link-owner-does-everything", async () => {
   await expectOnline(r, remote);
 
   // Chat with an approval, in alpha: the scripted reply streams into B's window.
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await remote.getByTestId("permission-toggle").click();
   await expect(remote.getByTestId("permission-toggle")).toHaveText("Ask");
   await send(remote, "edit-inside");
@@ -671,7 +683,8 @@ test("link-layout-on-client", async () => {
   const { remote } = await connect(r);
   await expectOnline(r, remote);
   // A change to the remote window's dock: alpha's board opens as a tab (a host-side panel no window holds).
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await openBoardViaKey(remote, r.alpha.id);
   await expect(boardTabs(remote)).toHaveCount(1);
   const remoteId = `${REMOTE_LAYOUT_PREFIX}${r.host.hostId}`;
@@ -709,7 +722,7 @@ test("link-version-mismatch", async () => {
   const tags = perConnection.flat();
   expect(tags.length).toBeGreaterThan(0);
   expect([...new Set(tags)]).toEqual(["GetAppInfo"]);
-  await expect(remote.getByTestId("project-row")).toHaveCount(0);
+  await expect(remote.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(remote, t, "b-version-mismatch");
   evidence(t, { clientVersion: TEST_APP_VERSION, rpcConnections: perConnection.length, tagsSeenByA: tags });
 });
@@ -851,7 +864,7 @@ test("link-access-removed-banner", async () => {
   const r = await rig({}, { as: "person" });
   const { remote } = await connect(r);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(1, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
   await localValue(r.a.page, "SetGrants", { accountId: r.accountId, projectIds: [] });
   await expect(remote.getByTestId("access-removed-banner")).toContainText(COPY_REMOVED(r.alpha.name), { timeout: UI_MS });
   await screenshot(remote, t, "b-access-removed");
@@ -960,7 +973,6 @@ const RSS_GROWTH_MAX_BYTES = 64 * 1024 * 1024;
 const LARGE_READ_MS = 8_000;
 const READ_THROTTLE_MS = 50;
 const RSS_SAMPLE_MS = 200;
-const TAP_POLL_MS = 50;
 const SKEW_WATCH_MS = 12_000;
 const SPOOF_WATCH_MS = 8_000;
 /** The scripted run that streams for ~30 s (`e2e/fixtures/agent/stream-freeze.json`) and its last words. */
@@ -1122,8 +1134,6 @@ const rssBytes = (pid: number): number => Number(execFileSync("/bin/ps", ["-o", 
 /** The `Aftermath-Ts` a captured request head carries. */
 const capturedTs = (head: Buffer): number => Number(/\r\naftermath-ts: *(\d+)/i.exec(head.toString("latin1"))?.[1] ?? Number.NaN);
 
-const hellosOnTap = (tap: string): number => tapRequestHeads(tap).filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`)).length;
-
 /**
  * A thread's events through B's proxy, as the renderer reads them: `SubscribeThread` from the last
  * seq seen, again after every drop. Runs until `stop()`; every seq received, in order.
@@ -1196,7 +1206,8 @@ const dbMaxSeq = (dataDir: string, threadId: string): number => sqlite<{ n: numb
 
 /** A host window: alpha opened, the long scripted run sent; its thread id once it streams. */
 const startLongRun = async (r: Rig, remote: Page): Promise<string> => {
-  await remote.getByTestId("project-group").filter({ hasText: r.alpha.name }).getByTestId("project-new-chat").click();
+  await projectTile(remote, r.alpha.name).click();
+  await remote.getByTestId("new-chat").click();
   await send(remote, STREAM_FIXTURE);
   await expect(remote.getByText(STREAM_START).first()).toBeVisible({ timeout: UI_MS });
   const threadId = await remote.getByTestId("chat-panel").first().getAttribute("data-thread-id");
@@ -1268,10 +1279,13 @@ test("replay-forged", async () => {
   const device = deviceOf(r.a, r.b, r.host.hostId);
   const sign = (o: { path: string; ts?: number; nonce?: string; hostId?: string }) =>
     signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: o.hostId ?? r.host.hostId, method: "GET", path: o.path, ...(o.ts === undefined ? {} : { ts: o.ts }), ...(o.nonce === undefined ? {} : { nonce: o.nonce }) });
-  const get = async (path: string, headers: Record<string, string>) => (await lanRequest(r.host.port, path, { headers })).status;
+  // B is a Mac with its Noise static registered (`connect` above): its signed requests travel only
+  // inside Noise, as its link sends them (Noise spec); in plaintext the host refuses even a good one.
+  const get = async (path: string, headers: Record<string, string>) => (await noiseRequest({ port: r.host.port, hostId: r.host.hostId, device }, path, headers)).status;
   const used = sign({ path: cap.url });
   const altered = cap.url.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
   const attempts = [
+    { what: "plaintext, freshly signed (a Mac's plaintext is refused)", status: (await lanRequest(r.host.port, cap.url, { headers: sign({ path: cap.url }) })).status, want: HTTP_UNAUTHORIZED },
     { what: "fresh (the key works)", status: await get(cap.url, used), want: 200 },
     { what: "ts +31 s", status: await get(cap.url, sign({ path: cap.url, ts: Date.now() + STALE_TS_MS })), want: HTTP_UNAUTHORIZED },
     { what: "reused nonce, signed afresh", status: await get(cap.url, sign({ path: cap.url, nonce: used[HEADER_NONCE]! })), want: HTTP_UNAUTHORIZED },
@@ -1381,7 +1395,7 @@ test("remote-port-taken-on-restart", async () => {
     // B finds the new port by Bonjour and comes back without a re-pair.
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: PORT_RECOVER_MS });
     const recoveredMs = Date.now() - movedAt;
-    await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+    await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
     const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
     expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
     expect(sqlite<{ deviceId: string }>(r.b.dataDir, "SELECT device_id AS deviceId FROM paired_hosts WHERE host_id = ?", r.host.hostId)).toEqual(deviceBefore);
@@ -1437,15 +1451,16 @@ test("remote-clock-skew", async () => {
   await expect(remote.getByTestId("link-overlay")).toContainText(COPY_CLOCK(r.host.hostName), { timeout: UI_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "clock-skew");
   await screenshot(remote, t, "b-clock-skew");
-  // Every `/hello` A sees, timed as it shows on the tap.
-  const arrivals: number[] = [];
-  while (Date.now() - clickedAt < SKEW_WATCH_MS) {
-    const n = hellosOnTap(r.tap);
-    while (arrivals.length < n) arrivals.push(Date.now());
-    await sleep(TAP_POLL_MS);
-  }
+  // Every `/hello` A saw in the watch window, timed as A's tap stamped it when it crossed: polling the
+  // tap stamped each hello when this test first read it, so the hellos sent while the overlay and the
+  // screenshot were awaited all got one time (gaps of 0 ms).
+  await sleep(clickedAt + SKEW_WATCH_MS - Date.now());
+  const arrivals = tapRequestHeads(r.tap)
+    .filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`) && h.at >= clickedAt && h.at < clickedAt + SKEW_WATCH_MS)
+    .map((h) => h.at);
+  expect(arrivals.length, "hellos in the watch window").toBeGreaterThan(1);
   const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i]!);
-  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! * (1 - BACKOFF_JITTER) - 2 * TAP_POLL_MS));
+  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! * (1 - BACKOFF_JITTER)));
   // Nothing signed ever left B: the proof's `Date` stopped it.
   expect(tapRequestHeads(r.tap).filter((h) => h.signed)).toEqual([]);
   // The clocks agree again: B comes online by itself.
@@ -1630,7 +1645,7 @@ test("link-repair-unwedges-window", async () => {
   seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
   resealPairedHost(r.b, r.host.hostId, keys.deviceId, keys.deviceKey);
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
-  await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await expect(remote.getByTestId("rail-project")).toHaveCount(2, { timeout: UI_MS });
   await screenshot(remote, t, "b-online-after-repair");
   evidence(t, { before: "removed", after: "online", sameWindow: true });
 });
@@ -1916,6 +1931,40 @@ test("link-test-report-viewer", async () => {
     }) as never;
   });
   const openedUrls = () => r.b.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+  // The host itself hands out the seeded report and serves it (A's own window): a failure past this
+  // point is this Mac's copy through the link.
+  const hostAnswer = await rawRpc(r.a.page, "OpenTestReport", { cardId: reportCard.id });
+  expect(hostAnswer, `the host's OpenTestReport: ${JSON.stringify(hostAnswer)}`).toMatchObject({ ok: true });
+  const hostUrl = new URL((hostAnswer as { value: { url: string } }).value.url, new URL((await windowConfig(r.a.page)).serverUrl).origin.replace(/^ws/, "http"));
+  const hostServed = await fetch(hostUrl);
+  expect(hostServed.status, `the host serves ${hostUrl.pathname}`).toBe(HTTP_OK);
+  // The same capability as B's copy fetches it: B's device key, signed, inside Noise, on the LAN port.
+  const bDevice = deviceOf(r.a, r.b, r.host.hostId);
+  const capPath = `${hostUrl.pathname}${hostUrl.search}`;
+  const viaLink = await noiseRequest(
+    { port: r.host.port, hostId: r.host.hostId, device: { deviceId: bDevice.deviceId, deviceKey: bDevice.deviceKey } },
+    capPath,
+    signedHeaders({ deviceKey: bDevice.deviceKey, deviceId: bDevice.deviceId, hostId: r.host.hostId, method: "GET", path: capPath }),
+  );
+  expect(viaLink.status, `the host serves the report to B's device over Noise: ${viaLink.body.toString("utf8").slice(0, 120)}`).toBe(HTTP_OK);
+  // The window's two steps, each on its own socket with the window's token: the host's answer through
+  // this Mac's proxy (`/remote/<hostId>/rpc`), then this Mac's copy (`/remote/<hostId>/local`).
+  const viaProxy = await rpcSession(remote, `/remote/${r.host.hostId}/rpc`);
+  let proxied: Awaited<ReturnType<typeof viaProxy.call>>;
+  try {
+    proxied = await viaProxy.call("OpenTestReport", { cardId: reportCard.id });
+  } finally {
+    viaProxy.close();
+  }
+  expect(proxied, `the host's OpenTestReport through the window: ${JSON.stringify(proxied)}`).toMatchObject({ ok: true });
+  const windowLocal = await rpcSession(remote, `/remote/${r.host.hostId}/local`);
+  let copied: Awaited<ReturnType<typeof windowLocal.call>>;
+  try {
+    copied = await windowLocal.call("OpenHostTestReport", { path: (proxied as { value: { url: string } }).value.url });
+  } finally {
+    windowLocal.close();
+  }
+  expect(copied, `this Mac's copy of the host's report: ${JSON.stringify(copied)}`).toMatchObject({ ok: true });
   const board = await openBoardViaKey(remote, r.alpha.id);
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
@@ -1923,6 +1972,11 @@ test("link-test-report-viewer", async () => {
   // UI 5: a Backlog card's drawer opens on Overview; its report is under Tests.
   await drawerTab(remote, "tests");
   await drawer.getByTestId("drawer-open-report").click();
+  // Nothing opened: say what the drawer said (the host's OpenTestReport or this Mac's copy failed).
+  const actionError = remote.getByTestId("drawer-action-error");
+  await expect
+    .poll(async () => ((await openedUrls()).length > 0 ? "opened" : (await actionError.count()) > 0 ? `drawer error: ${await actionError.first().textContent()}` : "waiting"), { timeout: UI_MS })
+    .toBe("opened");
   await expect.poll(openedUrls, { timeout: UI_MS }).toHaveLength(1);
   const url = new URL((await openedUrls())[0]!);
   const { serverUrl, token } = await windowConfig(remote);
@@ -2016,9 +2070,14 @@ test("thread-move-pull", async () => {
   const chat = await movableChat(r.a, r.alpha.id, "Move me");
   const { remote } = await connect(r);
   await expectOnline(r, remote);
-  // A's thread, in A's window on B: Move → Continue on this Mac.
+  // What the window logs from here on: on a failure below, it goes into the error.
+  const remoteErrors: string[] = [];
+  remote.on("console", (m) => {
+    if (m.type() === "error" || m.type() === "warning") remoteErrors.push(m.text().slice(0, 300));
+  });
+  // A's thread, in A's window on B: the composer's machine picker → This Mac.
   await remote.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
-  await remote.getByTestId("thread-move-menu").click();
+  await remote.getByTestId("machine-picker").click();
   await screenshot(remote, t, "b-move-menu");
   await remote.getByTestId("thread-move-continue-here").click();
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
@@ -2038,7 +2097,25 @@ test("thread-move-pull", async () => {
   const source = threadRow(r.a.dataDir, chat.threadId)!;
   expect(source.moveState).toBe("moved");
   expect(source.session).toBeNull();
-  await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  try {
+    await expect(remote.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
+  } catch (e) {
+    // Diagnostics: is it A's own workspace, B's link or the window's stream that never saw the move?
+    const chip = await remote.getByTestId("connection-chip").getAttribute("data-state").catch(() => null);
+    const aView = await streamValues(r.a.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => {
+        const w = v.at(-1) as { projects: { threads?: { id: string; move?: { state: string } }[] }[] };
+        return w.projects.flatMap((p) => p.threads ?? []).find((x) => x.id === chat.threadId)?.move?.state ?? "no move";
+      })
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    const bLink = await streamValues(r.b.page, "WatchRemoteLink", { hostId: r.host.hostId }, { until: (v) => v.length > 0, ms: UI_MS })
+      .then((v) => (v.at(-1) as LinkView).state)
+      .catch((x: unknown) => `unread: ${String(x).slice(0, 120)}`);
+    throw new Error(
+      `thread-move-banner never showed "moved" in A's window on B. Window chip: ${chip}; A's own view of the thread: ${aView}; B's link to A: ${bLink}; window console: ${JSON.stringify(remoteErrors.slice(-8))}`,
+      { cause: e },
+    );
+  }
   const bName = JSON.parse(source.movedTo!).name as string;
   await expect(remote.getByTestId("thread-move-banner")).toContainText(COPY_MOVED_TO(bName));
   await expect(remote.getByTestId("composer-input")).toHaveCount(0);
@@ -2067,6 +2144,10 @@ test("thread-move-card", async () => {
   const threadId = sqlite<{ threadId: string }>(r.a.dataDir, "SELECT thread_id AS threadId FROM cards WHERE id = ?", card.id)[0]!.threadId;
   const { remote } = await connect(r);
   await expectOnline(r, remote);
+  // The column the card is in on A when it moves (its completed first run may have taken it on to
+  // Review with the automatic pipeline): it arrives on B in that same column.
+  const fromColumn = sqlite<{ column: string }>(r.a.dataDir, "SELECT column_id AS column FROM cards WHERE id = ?", card.id)[0]!.column;
+  expect(["in_progress", "review"]).toContain(fromColumn);
   const win = await proxySession(r, remote, WINDOW_RPC_PATH);
   try {
     okValue(await win.call("ContinueThreadHere", { threadId }), "ContinueThreadHere");
@@ -2076,7 +2157,7 @@ test("thread-move-card", async () => {
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
   const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
   const moved = sqlite<{ column: string; attention: string | null; title: string }>(r.b.dataDir, "SELECT column_id AS column, attention, title FROM cards WHERE thread_id = ?", arrived)[0];
-  expect(moved).toEqual({ column: "in_progress", attention: "interrupted", title: "echo card that moves" });
+  expect(moved).toEqual({ column: fromColumn, attention: "interrupted", title: "echo card that moves" });
   // Paused: no run starts on B.
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS * 3));
   expect(sqlite<{ n: number }>(r.b.dataDir, "SELECT COUNT(*) AS n FROM card_runs")[0]?.n).toBe(0);
@@ -2103,10 +2184,72 @@ test("thread-move-push", async () => {
   const wt = worktreeOf(r.a.dataDir, arrived)!;
   expect(readFileSync(join(wt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
   await expect.poll(() => threadRow(r.b.dataDir, chat.threadId)?.moveState, { timeout: MOVE_MS }).toBe("moved");
-  // B shows the link with "Open on A" (A is paired here).
+  // B shows the link with "Open on A" (A is paired here). `connect` left B's Settings open (its
+  // Connect button is there); its overlay would take the click.
+  await closeSettings(r.b.page);
   await r.b.page.locator(`[data-testid="thread-row"][data-thread-id="${chat.threadId}"]`).click();
   await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
   evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
+});
+
+// ---------------------------------------------------------------- the Mac-name guard across workers
+
+// This spec runs in "default" mode: a failed test restarts the worker and the rest of the file goes
+// on. The guard (helpers/dns-sd.ts macNameGuard) must keep its baseline, flag and checks across that
+// restart, or a rename no afterEach caught would become the next worker's baseline. Proved here on a
+// scratch output dir (never this spec's real guard files), one guard object per simulated worker. It
+// never advertises and never changes the Mac's names: the "rename" is a stored baseline that differs.
+test("mac-name-guard-survives-worker-restart", () => {
+  const t = "mac-name-guard-survives-worker-restart";
+  const out = mkdtempSync(join(tmpdir(), "aftermath-e2e-name-guard-"));
+  scratch.push(out);
+  const spec = "guard-probe";
+  const run = "run-1";
+  const real = macNames();
+
+  // Worker 1: stores the baseline (the Mac's names now), records a clean check, sees no rename.
+  const w1 = macNameGuard(out, spec, run);
+  const b1 = w1.baseline();
+  expect(b1, "the first worker's baseline is this Mac's names").toEqual(real);
+  w1.check("probe-1", b1, real);
+  expect(w1.renamed(), "an unchanged check sets no flag").toBe(false);
+
+  // Worker 2 (after a restart): reads the stored baseline back instead of the Mac.
+  const w2 = macNameGuard(out, spec, run);
+  expect(w2.baseline(), "a later worker reads the stored baseline").toEqual(real);
+  expect(w2.renamed()).toBe(false);
+  w2.check("probe-2", real, real);
+
+  // A rename no afterEach caught: the stored baseline no longer matches the Mac's names.
+  const stale = { ...real, localHostName: `${real.localHostName}-before` };
+  writeFileSync(join(out, macNameGuardFile(spec, run, "names-before.json")), JSON.stringify(stale));
+  const w3 = macNameGuard(out, spec, run);
+  expect(w3.baseline(), "the stored baseline wins, not the renamed names").toEqual(stale);
+  expect(w3.renamed(), "the next worker flags the rename, so the spec's remaining tests skip").toBe(true);
+
+  // A check that differs also flags, and every worker's checks survive for the evidence.
+  const w4 = macNameGuard(out, `${spec}-check`, run);
+  const b4 = w4.baseline();
+  w4.check("probe-renamed", b4, { ...b4, computerName: `${b4.computerName} (2)` });
+  expect(w4.renamed(), "a differing afterEach check flags the rename").toBe(true);
+  expect(macNameGuard(out, spec, run).checks().map((c) => c.test), "checks from every worker, in order").toEqual(["probe-1", "probe-2"]);
+
+  // The next run in the same output dir (UI mode keeps it): none of run-1's files reach it. Its
+  // baseline is the Mac's names now, not run-1's stale one; no flag; no checks of run-1's.
+  const next = macNameGuard(out, spec, "run-2");
+  expect(next.baseline(), "a new run reads its own baseline from the Mac").toEqual(real);
+  expect(next.renamed(), "an earlier run's flag does not skip a new run").toBe(false);
+  expect(next.checks(), "an earlier run's checks are not in a new run's evidence").toEqual([]);
+
+  // This very run: the run-id reporter (playwright.config.ts) gave it an id before this worker
+  // started, and a guard made without an explicit id (as the specs make theirs) names its files with it.
+  const runId = process.env[RUN_ID_ENV];
+  expect(runId, "the run-id reporter set this run's id, and the worker inherited it").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(currentRunId(), "the guard's default id is the reporter's").toBe(runId);
+  macNameGuard(out, `${spec}-default`).baseline();
+  expect(existsSync(join(out, macNameGuardFile(`${spec}-default`, runId!, "names-before.json"))), "a default guard keys its files on this run's id").toBe(true);
+
+  evidence(t, { workers: 4, checks: macNameGuard(out, spec, run).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed(), nextRunFlagged: next.renamed(), runId });
 });

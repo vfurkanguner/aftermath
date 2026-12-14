@@ -20,6 +20,8 @@ export const E2E_HIDDEN_ENV = { AFTERMATH_E2E_HIDDEN: "1" } as const;
  * (phase-1 `server-gone-after-quit`); a test's cleanup only has to free the machine.
  */
 const CLEANUP_CLOSE_MS = 20_000;
+/** How long a packaged launch watches for onboarding (or its offer) to skip it. */
+const PACKAGED_ONBOARDING_MS = 60_000;
 
 /** Closes `app`, or kills its process when the quit takes longer than `ms`. Never throws. */
 export async function closeWithin(app: ElectronApplication, ms: number): Promise<void> {
@@ -246,6 +248,13 @@ export async function launchApp(
         // New owner chats: sandboxed unless a spec asks otherwise, as before Settings › Sandbox's
         // "new chats" switch (shipped default off). A spec testing that default passes `""`.
         AFTERMATH_TEST_NEW_CHAT_SANDBOX: "on",
+        // First-launch onboarding: counted as done unless a spec asks for it (`""`), so specs
+        // written before it never find it over the window.
+        AFTERMATH_TEST_ONBOARDING: "off",
+        // The app's build time, unknown unless a spec sets one: the payload is built before the
+        // run, so a harness card a spec moves to Done would otherwise read the app as stale and
+        // reports would reopen nothing (`builtBeforeLastFix`). A packaged app strips it.
+        AFTERMATH_BUILT_AT: "",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },
@@ -273,6 +282,22 @@ export async function launchApp(
     // Nothing else holds this app: close it and drop the temp dir before rethrowing.
     await cleanup();
     throw error;
+  }
+  // The packaged app ignores test switches, so its first launch shows onboarding for real (or, on
+  // data with projects, its one-time offer): skipped in the background as soon as it shows, so the
+  // packaged specs find the window as before. Nothing shows: the click simply times out. A launch
+  // that asks for onboarding (`AFTERMATH_TEST_ONBOARDING: ""`, the onboarding specs) is left alone:
+  // skipping it there would close the very dialog or offer the spec is testing.
+  if (packaged && env.AFTERMATH_TEST_ONBOARDING !== "") {
+    // The steps have no Skip setup of their own: Escape steps them aside, the paused card ends them.
+    void (async () => {
+      const shown = page.locator('[data-testid="onboarding"], [data-testid="onboarding-offer-dismiss"]').first();
+      await shown.waitFor({ timeout: PACKAGED_ONBOARDING_MS });
+      if ((await shown.getAttribute("data-testid")) === "onboarding") {
+        await page.keyboard.press("Escape");
+        await page.getByTestId("onboarding-skip-all").click({ timeout: PACKAGED_ONBOARDING_MS });
+      } else await shown.click({ timeout: PACKAGED_ONBOARDING_MS });
+    })().catch(() => undefined);
   }
   return { app, page, dataDir, output: () => output, cleanup, launchedAt };
 }

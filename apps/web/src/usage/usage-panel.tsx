@@ -2,10 +2,8 @@ import type { DockPanelParams, UsageRange, UsageSummary, UsageTotals } from "@af
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { Meter } from "@/components/ui/progress";
-import { Section } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAgents } from "@/data/store";
@@ -15,7 +13,6 @@ import { type BreakdownRow, BreakdownList, costText, totalTokens } from "./break
 import { type ChartMetric, DailyChart } from "./daily-chart";
 import { formatPct, formatTokens } from "./format";
 import { PlanLeft } from "./plan-left";
-import { StatTile } from "./stat-tile";
 
 const DEFAULT_RANGE: UsageRange = "30d";
 const RANGES: ReadonlyArray<{ readonly value: UsageRange; readonly label: string }> = [
@@ -72,14 +69,34 @@ function Segmented<T extends string>({
   );
 }
 
-function UsageTile({ range, label, totals }: { range: UsageRange; label: string; totals: UsageTotals }) {
+/** The spend card's words for a range: "Spend · last 30 days". */
+const RANGE_WORDS: Readonly<Record<UsageRange, string>> = { today: "today", "7d": "last 7 days", "30d": "last 30 days" };
+
+const subText = (t: UsageTotals): string =>
+  `${formatTokens(totalTokens(t))} tokens · ${t.turns} ${t.turns === 1 ? "turn" : "turns"}`;
+
+/** One line of the Totals card: muted label and detail, the amount at the end. */
+function TotalsRow({
+  attrs,
+  label,
+  sub,
+  value,
+}: {
+  attrs: Readonly<Record<`data-${string}`, string>>;
+  label: string;
+  sub: string;
+  value: string;
+}) {
   return (
-    <StatTile
-      attrs={{ "data-testid": "usage-tile", "data-range": range }}
-      label={label}
-      value={costText(totals)}
-      sub={`${formatTokens(totalTokens(totals))} tokens · ${totals.turns} ${totals.turns === 1 ? "turn" : "turns"}`}
-    />
+    <div {...attrs} className="flex items-baseline gap-3 border-t border-border py-3 first:border-t-0">
+      <span className="min-w-0 flex-1 truncate text-ui-sm text-text-muted">{label}</span>
+      <span data-sub title={sub} className="min-w-0 truncate text-ui-sm text-text-muted tabular-nums">
+        {sub}
+      </span>
+      <span data-value className="min-w-19 shrink-0 text-right font-mono text-ui-md font-medium text-text tabular-nums">
+        {value}
+      </span>
+    </div>
   );
 }
 
@@ -98,7 +115,7 @@ function Body({
   const [chosenMetric, setMetric] = useState<ChartMetric | null>(null);
   const hasKnownCost = summary.daily.some((d) => d.totals.turns > d.totals.unknownCostTurns);
   const metric = chosenMetric ?? (hasKnownCost ? "cost" : "tokens");
-  const cache = tileTotals(summary, range);
+  const spend = tileTotals(summary, range);
 
   const lists = useMemo(() => {
     const agentLabel = new Map(agents.map((a) => [a.id, a.label]));
@@ -131,62 +148,76 @@ function Body({
     return { byProject, byModel, threads, byAccount, accountNames };
   }, [summary, agents]);
 
-  const cachePct = cache.cacheHitRatio === null ? null : Math.round(cache.cacheHitRatio * 100);
+  const empty = summary.tiles.last30.turns === 0;
   return (
     <>
-      <PlanLeft
-        limits={summary.rateLimits}
-        extras={summary.extraUsage ?? []}
-        accountId={accountId}
-        visible={visible}
-        accountNames={lists.accountNames}
-      />
-      <Section title="Spend" grouped={false}>
-        <div className="grid grid-cols-2 gap-4 @2xl/usage:grid-cols-4">
-          {RANGES.map((r) => (
-            <UsageTile key={r.value} range={r.value} label={r.label} totals={tileTotals(summary, r.value)} />
-          ))}
-          <StatTile
-            attrs={{ "data-testid": "usage-cache", "data-range": range }}
-            label="Cache hits"
-            value={formatPct(cache.cacheHitRatio)}
-          >
-            <div className="pt-1">
-              {cachePct === null ? (
-                <div aria-hidden className="h-1.5 w-full rounded-full bg-surface-2" />
-              ) : (
-                <Meter value={cachePct} tone="neutral" aria-label="Cache hit rate" valueText={`${cachePct}%`} />
-              )}
+      {/* The design's 1.65 : 1 split, as 5 : 3 of eight columns; one column when narrow. */}
+      <div className="grid grid-cols-1 gap-4 @3xl/usage:grid-cols-8">
+        <Card
+          data-testid="usage-chart"
+          data-metric={metric}
+          role="region"
+          aria-label={`Spend, ${RANGE_WORDS[range]}`}
+          className="min-w-0 gap-5 px-5 pt-5 pb-4 @3xl/usage:col-span-5"
+        >
+          <div className="flex items-start gap-3">
+            <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="text-ui-sm text-text-muted">{`Spend · ${RANGE_WORDS[range]}`}</span>
+              <span data-value title={costText(spend)} className="usage-figure truncate font-semibold text-text tabular-nums">
+                {costText(spend)}
+              </span>
+              <span data-sub className="truncate text-ui-sm text-text-muted tabular-nums">
+                {subText(spend)}
+              </span>
             </div>
-          </StatTile>
-        </div>
-      </Section>
-      {summary.tiles.last30.turns === 0 ? (
-        <Card>
-          <EmptyState data-testid="usage-empty" icon="usage" title={EMPTY_TITLE} description={EMPTY_COPY} />
+            {empty ? null : (
+              <Segmented testId="usage-metric" label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />
+            )}
+          </div>
+          {empty ? (
+            <EmptyState data-testid="usage-empty" icon="usage" title={EMPTY_TITLE} description={EMPTY_COPY} />
+          ) : (
+            <DailyChart daily={summary.daily} metric={metric} />
+          )}
         </Card>
-      ) : (
-        <>
-          <Card data-testid="usage-chart" data-metric={metric}>
-            <CardHeader>
-              <CardTitle>Last 30 days</CardTitle>
-              <CardAction>
-                <Segmented testId="usage-metric" label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />
-              </CardAction>
-            </CardHeader>
-            <CardBody>
-              <DailyChart daily={summary.daily} metric={metric} />
-            </CardBody>
+        <div className="flex min-w-0 flex-col gap-4 @3xl/usage:col-span-3">
+          <PlanLeft
+            limits={summary.rateLimits}
+            extras={summary.extraUsage ?? []}
+            accountId={accountId}
+            visible={visible}
+            accountNames={lists.accountNames}
+          />
+          <Card role="region" aria-label="Totals" className="px-5 pt-2 pb-1">
+            {/* The ranges the spend card is not showing, so every range's total stays in view. */}
+            {RANGES.filter((r) => r.value !== range).map((r) => {
+              const t = tileTotals(summary, r.value);
+              return (
+                <TotalsRow
+                  key={r.value}
+                  attrs={{ "data-testid": "usage-tile", "data-range": r.value }}
+                  label={r.label}
+                  sub={subText(t)}
+                  value={costText(t)}
+                />
+              );
+            })}
+            <TotalsRow
+              attrs={{ "data-testid": "usage-cache", "data-range": range }}
+              label="Cache hits"
+              sub="of input tokens"
+              value={formatPct(spend.cacheHitRatio)}
+            />
           </Card>
-          <Section title="Breakdown" grouped={false}>
-            <div className="grid grid-cols-1 gap-4 @2xl/usage:grid-cols-2">
-              <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
-              <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
-              <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} wide />
-              <BreakdownList testId="usage-threads" title="Top threads" rows={lists.threads} wide />
-            </div>
-          </Section>
-        </>
+        </div>
+      </div>
+      {empty ? null : (
+        <div className="grid grid-cols-1 gap-4 @2xl/usage:grid-cols-3">
+          <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
+          <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
+          <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} />
+          <BreakdownList testId="usage-threads" title="Top threads" rows={lists.threads} wide />
+        </div>
       )}
     </>
   );
@@ -218,19 +249,21 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const timeZone = summary?.timeZone ?? currentTimeZone();
   return (
     <div data-testid="usage-panel" data-state={state} className="@container/usage h-full min-h-0 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-5xl flex-col gap-6 p-6">
-        <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 className="text-ui-lg font-semibold text-text">Usage</h2>
-          <span className="text-ui-sm text-text-muted">{`Times in ${timeZone}`}</span>
-          {summary?.computing === true ? (
-            <span data-testid="usage-computing" className="text-ui-sm text-text-muted">
-              computing…
-            </span>
-          ) : summary?.partial === true ? (
-            <span data-testid="usage-partial" className="text-ui-sm text-status-warning">
-              computing failed — partial
-            </span>
-          ) : null}
+      <div className="mx-auto flex max-w-260 flex-col gap-6 px-8 pt-8 pb-12">
+        <header className="flex flex-wrap items-center gap-3">
+          <div className="mr-auto flex min-w-0 flex-col gap-1">
+            <h2 className="usage-title font-semibold text-text">Usage</h2>
+            <div className="flex flex-wrap gap-x-3 text-ui-sm text-text-muted">
+              <span>{`Times in ${timeZone}`}</span>
+              {summary?.computing === true ? (
+                <span data-testid="usage-computing">computing…</span>
+              ) : summary?.partial === true ? (
+                <span data-testid="usage-partial" className="text-status-warning">
+                  computing failed — partial
+                </span>
+              ) : null}
+            </div>
+          </div>
           {summary !== null && summary.byAccount.length > 0 ? (
             <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
               <SelectTrigger data-testid="usage-account-filter" aria-label="Account" size="sm" className="min-w-0 max-w-48">
@@ -246,9 +279,7 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
               </SelectContent>
             </Select>
           ) : null}
-          <div className="ml-auto">
-            <Segmented testId="usage-range" label="Range" options={RANGES} value={range} onChange={setRange} />
-          </div>
+          <Segmented testId="usage-range" label="Range" options={RANGES} value={range} onChange={setRange} />
         </header>
         {summary !== null ? (
           <Body summary={summary} range={summary.range} visible={visible} accountId={accountId} />

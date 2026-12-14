@@ -1,5 +1,6 @@
 import { LINK_COPY, pairingCopy, REMOTE_COPY, type RemoteLinkHint, type RemoteLinkState } from "@aftermath/contracts";
 import { useState } from "react";
+import { Illustration } from "@/components/ui/illustration";
 import { ConnectionChip } from "./connection-chip";
 import { isRemoteWindow, localCall, remoteHost, useAccessRemoved, useRemoteLink } from "./remote-config";
 
@@ -39,11 +40,14 @@ export function LinkOverlay({ state, hostName, hint }: { readonly state: RemoteL
       role={blocking ? "alertdialog" : "status"}
       className={
         blocking
-          ? "absolute inset-0 z-40 flex items-center justify-center bg-bg/90 px-8 text-center text-sm text-text"
+          ? "absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-bg/90 px-8 text-center text-sm text-text"
           : "w-full bg-surface-2 px-4 py-2 text-center text-sm text-text-muted"
       }
     >
-      {text}
+      {/* UI 9: a window that cannot work until someone acts shows the offline illustration; the
+          passing connecting line stays a quiet banner. */}
+      {blocking ? <Illustration data-testid="link-overlay-illustration" name="error" size="md" /> : null}
+      <span className="max-w-md">{text}</span>
     </div>
   );
 }

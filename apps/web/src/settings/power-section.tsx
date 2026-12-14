@@ -3,9 +3,9 @@ import { useState } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingRow } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
-import { StatusBadge } from "@/components/ui/status";
 import { call } from "@/data/connection";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 export const KEEP_AWAKE_LABEL = "Keep the Mac awake";
 const LABEL = KEEP_AWAKE_LABEL;
@@ -23,6 +23,7 @@ const UPDATE_FAILED = "Could not save the change. Try again.";
 /** Power: when the Mac is kept from idle-sleeping (the server decides; the desktop holds it). */
 export function PowerSection({ power, keepingAwake }: { readonly power: PowerPrefs; readonly keepingAwake: boolean | undefined }) {
   const [error, setError] = useState<string | null>(null);
+  const locked = useLocked("power.keepAwake");
   const update = (keepAwake: KeepAwakeMode): void => {
     setError(null);
     void call((c) => c.UpdateSettings({ power: { keepAwake } })).then((r) => {
@@ -31,8 +32,20 @@ export function PowerSection({ power, keepingAwake }: { readonly power: PowerPre
   };
   return (
     <Section data-testid="settings-power" title="Power">
-      <SettingRow label={LABEL} hint={HINT}>
-        <Select value={power.keepAwake} onValueChange={(v) => update(v as KeepAwakeMode)}>
+      {/* UI v2: one row; its line says what the Mac is doing right now (the long note while unknown). */}
+      <SettingRow
+        label={<ManagedLabel setting="power.keepAwake">{LABEL}</ManagedLabel>}
+        hint={
+          keepingAwake === undefined ? (
+            HINT
+          ) : (
+            <span data-testid="keep-awake-now" data-awake={keepingAwake ? "true" : "false"}>
+              {keepingAwake ? "Keeping the Mac awake now" : "Not keeping the Mac awake now"}
+            </span>
+          )
+        }
+      >
+        <Select disabled={locked} value={power.keepAwake} onValueChange={(v) => update(v as KeepAwakeMode)}>
           <SelectTrigger data-testid="keep-awake-mode" aria-label={LABEL} size="sm" className="w-64 shrink-0">
             <SelectValue />
           </SelectTrigger>
@@ -45,16 +58,6 @@ export function PowerSection({ power, keepingAwake }: { readonly power: PowerPre
           </SelectContent>
         </Select>
       </SettingRow>
-      {keepingAwake === undefined ? null : (
-        <SettingRow
-          label="Right now"
-          aside={
-            <StatusBadge data-testid="keep-awake-now" tone={keepingAwake ? "running" : "neutral"} dot>
-              {keepingAwake ? "Keeping the Mac awake now" : "Not keeping the Mac awake now"}
-            </StatusBadge>
-          }
-        />
-      )}
       {error === null ? null : (
         <RowNote data-testid="settings-error" tone="danger">
           {error}

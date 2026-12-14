@@ -2,7 +2,7 @@ import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
-import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
+import { RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
 import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
@@ -26,12 +26,34 @@ const PNPM_HOME_DIR = "Library/pnpm";
  */
 export const PNPM_STORE_EXCEPTION = `${PNPM_HOME_DIR}/store`;
 
+/**
+ * Temp roots every shell command may write: the OS temp dir, and on macOS `/private/tmp` (what
+ * `/tmp` resolves to there). Linux has no `/private` (Cloud 1).
+ */
+export const tempWriteDirsFor = (platform: NodeJS.Platform, osTemp: string): ReadonlyArray<string> =>
+  platform === "darwin" ? [osTemp, "/private/tmp"] : [...new Set([osTemp, "/tmp"])];
 /** Temp roots every shell command may write. */
-export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;
+export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.platform, tmpdir());
 
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
 const CLAUDE_STATE_FILE = ".claude.json";
+/**
+ * Codex's own home (the seeded `codex-default` account's `CODEX_HOME`): `auth.json` holds its
+ * ChatGPT or API-key login in plain text, `config.toml` may hold MCP secrets. Read denied and
+ * write protected as a whole, like an account config dir; the Codex app-server reads it outside
+ * the command sandbox.
+ */
+const CODEX_DIR = ".codex";
+/**
+ * Google's agents' home: the Gemini CLI keeps its OAuth login in `oauth_creds.json` there, and
+ * Antigravity's settings may name projects and keys. Read denied and write protected as a whole,
+ * as Codex's. A sandboxed Antigravity turn's `agy` child (and so every command it runs, confined
+ * with it) gets back only agy's own folders to read and its runtime state to write
+ * (`confineAntigravity`: `AGY_READ_DIRS`, `AGY_WRITE_DIRS`); `oauth_creds.json`, settings, rules,
+ * hooks and MCP config stay unreadable or unwritable to it.
+ */
+export const GEMINI_DIR = ".gemini";
 const ROOT = "/";
 const SEP = "/";
 /**
@@ -56,7 +78,7 @@ export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
  * project root (`denyWrite`). Deeper ones (`sub/AGENTS.md`) are left to the approval gate and the
  * diff gates (`isRuleFile`): the sandbox takes fixed paths, not patterns.
  */
-const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows"] as const;
+const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows", RISK_POLICY_FILE] as const;
 
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
@@ -98,7 +120,7 @@ const missing = (path: string): boolean => {
   }
 };
 
-const realpathOrSelf = (path: string, hops = 0): string => {
+export const realpathOrSelf = (path: string, hops = 0): string => {
   // A bad entry stays as given, so the shape checks still see (and refuse) it.
   const shape = sandboxPathShapeIssue(path);
   if (shape !== null && shape !== "too-long") return path;
@@ -246,6 +268,27 @@ const depth = (path: string): number => path.split(SEP).filter((s) => s !== "").
 
 const dedupe = (paths: ReadonlyArray<string>): string[] => [...new Set(paths)];
 
+/**
+ * Computer use (review round 4): "Aftermath Computer Use.app", which alone holds Screen Recording
+ * and Accessibility. A sandboxed command may not read it (so it cannot run it, or copy it); only the
+ * Aftermath server starts it. Set once at boot (`setComputerUseBundle`); null: none on this Mac.
+ */
+let computerUseBundle: string | null = null;
+export const setComputerUseBundle = (path: string | null): void => {
+  computerUseBundle = path;
+};
+export const computerUseBundleDenied = (): string | null => computerUseBundle;
+
+/**
+ * A headless server's secrets folder (Cloud 1, `AFTERMATH_SECRETS_DIR`): it may lie outside the
+ * data dir (a Docker secret under /run/secrets), so it is denied as a root of its own: no agent
+ * command or test suite reads the token, the data key or the account token. Set once at boot.
+ */
+let secretsRoot: string | null = null;
+export const setSecretsRoot = (path: string | null): void => {
+  secretsRoot = path;
+};
+
 /** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
 const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
   paths.flatMap((p) => {
@@ -260,15 +303,15 @@ const protectedHomes = (home: string): string[] => {
 };
 
 /**
- * The credential roots, both spellings each: `~/.claude` and `~/.claude.json` of `home` and of
- * the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
+ * The credential roots, both spellings each: `~/.claude`, `~/.claude.json`, `~/.codex` and `~/.gemini` of
+ * `home` and of the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
  */
 const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] => {
   const account = accountHome();
   const homes = account === null || account === home ? [home] : [home, account];
   return dedupe(
     withRealpaths([
-      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE)]),
+      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE), join(h, CODEX_DIR), join(h, GEMINI_DIR)]),
       ...forbiddenRoots,
     ]),
   );
@@ -322,7 +365,21 @@ export const READ_DENIED_HOME_PATHS = [
   ".docker/config.json",
   "Library/Keychains",
   CLAUDE_STATE_FILE,
+  CODEX_DIR,
+  GEMINI_DIR,
 ] as const;
+
+/**
+ * Cloud 1: credentials that macOS keeps in the Keychain but Linux keeps in plain files. On Linux
+ * the CLI's login is `~/.claude/.credentials.json` (the default account's config dir is not read
+ * denied as a whole: its skills and plugins are read), and git's `store` helper writes
+ * `~/.git-credentials`. Every other account config dir is read denied whole already.
+ */
+export const LINUX_READ_DENIED_HOME_PATHS = [`${CLAUDE_DIR}/.credentials.json`, ".git-credentials", ".config/git/credentials"] as const;
+
+/** `READ_DENIED_HOME_PATHS`, plus the Linux credential files on Linux; macOS is unchanged. */
+export const readDeniedHomePathsFor = (platform: NodeJS.Platform): ReadonlyArray<string> =>
+  platform === "linux" ? [...READ_DENIED_HOME_PATHS, ...LINUX_READ_DENIED_HOME_PATHS] : READ_DENIED_HOME_PATHS;
 
 /**
  * The folders of the turn's own account config dir (`CLAUDE_CONFIG_DIR`) a sandboxed Bash must
@@ -411,13 +468,16 @@ const inProjectClaudeConfig = (path: string): boolean =>
     .split(SEP)
     .some((segment) => PROJECT_CLAUDE_NAMES.has(segment));
 
-/** C0 §1: rule-file basenames, matched at any depth (case-folded). */
-const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md"]);
+/**
+ * C0 §1: rule-file basenames, matched at any depth (case-folded). The risk policy
+ * (`RISK_POLICY_FILE`, 2026-12-12) is one: it decides how much review a change gets.
+ */
+const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md", fold(RISK_POLICY_FILE)]);
 
 /**
  * C0 §1: a path (relative to a worktree or project root, `/`-separated as git spells it) that is a
  * rule file: inside a `.claude` directory or a `.mcp.json` at any depth, a `CLAUDE.md`,
- * `CLAUDE.local.md` or `AGENTS.md` at any depth, or under `.github/workflows`. Case-folded, as on
+ * `CLAUDE.local.md`, `AGENTS.md` or `.aftermath-risk.json` at any depth, or under `.github/workflows`. Case-folded, as on
  * a case-insensitive volume `.Claude/x` and `claude.md` are the same files. The one predicate
  * `chat/`, `sandbox/` and `kanban/` share.
  */
@@ -524,7 +584,7 @@ export type SandboxPolicyResult =
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
  */
 export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult => {
-  const forbidden = [...input.accountConfigDirs, input.dataDir];
+  const forbidden = [...input.accountConfigDirs, input.dataDir, ...(secretsRoot === null ? [] : [secretsRoot])];
   const roots = credentialRoots(input.home, forbidden);
   const homes = protectedHomes(input.home);
   const account = accountHome();
@@ -557,7 +617,11 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
   const readHomes = account === null || account === input.home ? [input.home] : [input.home, account];
   const denyRead = dedupe(
-    withRealpaths([...readHomes.flatMap((h) => READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))), ...forbidden]),
+    withRealpaths([
+      ...readHomes.flatMap((h) => readDeniedHomePathsFor(process.platform).map((rel) => join(h, rel))),
+      ...forbidden,
+      ...(computerUseBundle === null ? [] : [computerUseBundle]),
+    ]),
   );
   const turnDir = input.turnConfigDir;
   // Only this thread's own attachment folder, never the attachments dir itself: since any file

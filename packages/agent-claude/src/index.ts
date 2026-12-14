@@ -1,6 +1,7 @@
 import {
   AgentError,
   CLAUDE_MODELS,
+  COMPUTER_ACCESS_TOOL,
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
   QUESTION_TOOL,
@@ -42,6 +43,8 @@ import {
   childEnvOptionsFor,
   claudeAccountRecipe,
   isLoopbackTestApi,
+  projectEnvFor,
+  agentCredentialEnvFor,
   unexpectedOwnEnvKey,
   unexpectedSpawnEnvKey,
   withoutPrivateEnv,
@@ -53,6 +56,7 @@ import { planUsageFromSdk } from "./plan-usage.js";
 import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
+import { makeTimeSignal } from "./time-signal.js";
 export { READ_DENIED_MESSAGE, READ_DENY_TOOLS, fileToolReadDenied } from "./read-deny.js";
 
 export {
@@ -76,6 +80,12 @@ export {
   PASS_THROUGH_ENV_KEYS,
   SDK_SET_ENV_KEYS,
   isAccountStrippedEnvKey,
+  projectEnvFor,
+  agentCredentialEnvFor,
+  AGENT_CREDENTIAL_ENV_KEYS,
+  SUBPROCESS_ENV_SCRUB,
+  unexpectedSpawnEnvKey,
+  unexpectedOwnEnvKey,
   FAKE_API_KEY,
   childEnvFor,
   childEnvOptionsFor,
@@ -105,6 +115,8 @@ const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
 
 /** The device install tool (Task 5b): its full name, anchored (a PreToolUse matcher is a pattern). */
 const DEVICE_INSTALL_MATCHER = `^${DEVICE_INSTALL_TOOL}$`;
+/** Computer use (card 2026-12-11): the access request, anchored the same way. */
+const COMPUTER_ACCESS_MATCHER = `^${COMPUTER_ACCESS_TOOL}$`;
 
 const DENY_MESSAGE = "The user denied this action.";
 
@@ -346,6 +358,26 @@ const makeForceAskHook =
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
+/**
+ * Card agents: a board run's turn (`ctx.timeLimit`) is told how long it has run of its limit, as
+ * context added after a tool call (`time-signal.ts` says when). A turn with no limit: nothing.
+ */
+const makeTimeSignalHook = (live: () => TurnContext | undefined): HookCallback => {
+  const next = makeTimeSignal();
+  return async (input) => {
+    if (input.hook_event_name !== "PostToolUse") return {};
+    const ctx = live();
+    if (ctx?.timeLimit === undefined) return {};
+    let text: string | null;
+    try {
+      text = next(ctx.turnId, ctx.timeLimit.elapsedMs(), ctx.timeLimit.limitMs);
+    } catch {
+      return {};
+    }
+    return text === null ? {} : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } };
+  };
+};
+
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const done = new Promise<false>((resolve) => {
@@ -424,10 +456,17 @@ interface TurnProcess {
   /** Set when the spawn was refused because the child env held an unexpected stripped key. */
   readonly envRefused: () => boolean;
   /**
-   * SIGTERMs the live child now, without the SDK's stdin-EOF grace: an account or sandbox failure
+   * SIGKILLs the live child now, without the SDK's stdin-EOF grace: an account or sandbox failure
    * ends the attempt at once (R9-2), and the CLI must not send its own retries in the meantime.
+   * Not SIGTERM: the CLI shuts down gracefully on it (~0.6 s, exit 143) and its 401 retry timer
+   * still fires during that shutdown, so one more request went out after the failure.
    */
   readonly killNow: () => void;
+  /**
+   * SIGSTOPs the live child: it sends nothing more, yet keeps its children (still findable by a
+   * process-tree walk). `killNow` ends it afterwards; SIGKILL works on a stopped process.
+   */
+  readonly freezeNow: () => void;
 }
 
 /** Logs a refused child-env key by NAME only (never its value). */
@@ -515,17 +554,23 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions, threadId: string): TurnProc
     return tail === "" || message.includes(tail) ? message : `${message}. stderr: ${tail}`;
   };
 
-  const killNow = (): void => {
+  const signalLive = (signal: NodeJS.Signals): void => {
     const child = live;
     if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
     try {
-      child.kill("SIGTERM");
+      child.kill(signal);
     } catch {
       // Already gone.
     }
   };
 
-  return { spawn: spawnChild, withStderr, envRefused: () => refused, killNow };
+  return {
+    spawn: spawnChild,
+    withStderr,
+    envRefused: () => refused,
+    freezeNow: () => signalLive("SIGSTOP"),
+    killNow: () => signalLive("SIGKILL"),
+  };
 };
 
 /**
@@ -955,9 +1000,16 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
       // A sandboxed card or review turn (C0 trust §2) inherits only the allowlist plus the
       // project's `agentEnvAllow`; an owner chat keeps the denylist.
+      // Plus the project environment's vars and secrets (cloud spec UX 2): set by the owner, so
+      // past the allowlist; stripped names dropped again (`projectEnvFor`).
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
+      // Plus the host's agent credential (Settings › Agent account: an API key, or Bedrock / Vertex
+      // credentials), before the project's own env; a project with its own `ANTHROPIC_API_KEY` gets
+      // no host credential at all (`agentCredentialEnvFor`).
       const env: Options["env"] = {
         ...childEnvFor(ctx.account, opts.testApi, childEnvOptionsFor(ctx.agentEnvAllow)),
+        ...agentCredentialEnvFor(ctx.agentCredentialEnv, opts.testApi, ctx.projectEnv),
+        ...projectEnvFor(ctx.projectEnv, opts.testApi),
         ...ctx.agentEnv,
       };
       const key = keyOf(ctx, env, plainMcp);
@@ -1056,7 +1108,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             threadId: ctx.threadId,
             turnId: ctx.turnId,
             accountId: ctx.account.id,
-            notOwnLogin: notOwnLogin && ctx.account.configDir !== null,
+            // The host's own API key (Settings › Agent account) is the owner's chosen credential.
+            notOwnLogin: notOwnLogin && ctx.account.configDir !== null && ctx.agentCredentialEnv === undefined,
           });
         } catch {
           // A failing report never fails the turn.
@@ -1151,15 +1204,24 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
             // reason: the child goes (the next turn starts a new one). A turn that ended on its
             // own result leaves the session open for the next turn and its background work.
-            const closing = !Exit.isSuccess(exit) || state.failedWith !== null;
+            const onReason = state.failedWith !== null;
+            const closing = !Exit.isSuccess(exit) || onReason;
             // C1 §8: a card turn's whole tree goes with it. The tree is walked while the child
             // still runs (once it exits, what it spawned is reparented to launchd and cannot be
-            // found), so the session closes only after every process in it was signalled.
-            const endTree = closing && ctx.cardTurn === true ? opts.endProcessTree : undefined;
+            // found), so the session closes only after every process in it was signalled. An
+            // account or sandbox reason walks it in any chat: the child is SIGKILLed below and
+            // cannot end what it spawned itself.
+            const endTree = closing && (ctx.cardTurn === true || onReason) ? opts.endProcessTree : undefined;
             // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
-            // is retried with backoff) is ended now, not after the SDK's grace (R9-2). The tree
-            // end signals the child itself.
-            if (state.failedWith !== null && endTree === undefined) child.killNow();
+            // is retried with backoff) is ended now, not after the SDK's grace (R9-2). SIGKILL,
+            // after the tree walk when there is one: before the session closes, so before the
+            // turn's terminal is stored, the child can send nothing more. With a walk, the child
+            // is frozen (SIGSTOP) first, so its retry timer cannot fire while `ps` runs.
+            const killOnReason = (): void => {
+              if (onReason) child.killNow();
+            };
+            if (endTree === undefined) killOnReason();
+            else if (onReason) child.freezeNow();
             // The engine stopped pulling (its terminal arrived, or it cut the turn).
             detach(s, turn);
             if (!closing) return Effect.void;
@@ -1171,7 +1233,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
                   const name = cause instanceof Error ? cause.name : typeof cause;
                   console.error(`[server] agent claude: process tree not ended (${name})`);
                 }),
-            ).pipe(Effect.ensuring(Effect.sync(() => closeSession(s))));
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  killOnReason();
+                  closeSession(s);
+                }),
+              ),
+            );
           }),
         ),
       );
@@ -1232,11 +1301,15 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
           // past any allow rule in the owner's or the project's settings.
           { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
+          // Computer use: access to the owner's apps always reaches the gate (the owner answers app by app).
+          { matcher: COMPUTER_ACCESS_MATCHER, hooks: [makeOutsideCwdHook(latest)] },
           // C0 §2 "Reads": a sandboxed thread's file tools cannot read credential locations.
           ...(ctx.sandbox === null ? [] : [{ matcher: READ_DENY_MATCHER, hooks: [makeReadDenyHook(latest)] }]),
           // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
           ...(ctx.forceAsk === true ? [{ hooks: [makeForceAskHook(latest)] }] : []),
         ],
+        // Card agents: a board run's time used of its limit (every tool; a turn with no limit: nothing).
+        PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],
       },
       includePartialMessages: true,
       // Stop must end the turn, not the background subagents it left running: without this

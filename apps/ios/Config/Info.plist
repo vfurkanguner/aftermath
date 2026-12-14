@@ -8,6 +8,10 @@
 	<!-- The app's own group (its device key; older builds' hosts and push keys, moved out on launch). -->
 	<key>AftermathKeychainOwnGroup</key>
 	<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
+	<!-- Account sign-in (spec 2026-12-11): the auth Worker's public URL, from AFTERMATH_AUTH_URL
+	     (Config/Aftermath.xcconfig). Empty: no account sign-in, QR pairing only. -->
+	<key>AftermathAuthURL</key>
+	<string>$(AFTERMATH_AUTH_URL)</string>
 	<!-- The launch screen is the splash's first frame (Theme.bg, light or dark: the LaunchBackground
 	     colour in App/Assets.xcassets), so the animated splash starts without a flash. -->
 	<key>UILaunchScreen</key>

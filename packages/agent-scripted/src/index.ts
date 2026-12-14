@@ -13,6 +13,8 @@ import {
   differenceUsage,
   primaryModel,
   PROGRESS_HEADING,
+  COMMENTS_HEADING,
+  CARD_TYPE_HEADING,
   PROGRESS_LAST_FAILED,
   planAttachmentDelivery,
 } from "@aftermath/contracts";
@@ -54,6 +56,23 @@ const info: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS, 
 const toError = (cause: unknown): AgentError =>
   new AgentError({ message: cause instanceof Error ? cause.message : String(cause) });
 
+/**
+ * Card fields: a card run's prompt may end with the card's type section (`CARD_TYPE_HEADING`, its
+ * own last paragraph). It is the harness's, not the card's text: a fixture's `{{prompt}}`,
+ * `{{promptLast}}` and `{{promptWord.<n>}}` read the prompt without it.
+ */
+export const withoutTypeSection = (text: string): string => {
+  const at = text.lastIndexOf(`\n\n${CARD_TYPE_HEADING}`);
+  return at === -1 ? text : text.slice(0, at);
+};
+
+/**
+ * The start of the note an In progress run's prompt opens with when merging main conflicts
+ * (`conflictNote` in the server's `git/card-sync.ts`): the card's own prompt follows it, so the
+ * card keeps its fixture (2026-12-12, the steward's resolve run).
+ */
+const MAIN_CONFLICT_NOTE_START = "Before anything else: this card's branch is behind ";
+
 /** The fixture a word names, when there is one. */
 const fixtureFor = (dir: string, text: string): string | undefined => {
   const word = text.trim().split(/\s+/)[0] ?? "";
@@ -65,14 +84,21 @@ const fixtureFor = (dir: string, text: string): string | undefined => {
 /**
  * The first whitespace-separated word picks the fixture; missing file falls back to echo. C1 §7:
  * a card run's prompt may start with the card's progress note and the previous run's failure
- * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`); then the first later paragraph whose first word
+ * (`PROGRESS_HEADING`, `PROGRESS_LAST_FAILED`), the main-conflict note (`MAIN_CONFLICT_NOTE_START`) or the
+ * comments that mention the agent (`COMMENTS_HEADING`);
+ * then the first later paragraph whose first word
  * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
  */
 const pickFixturePath = (dir: string, text: string): string => {
   const trimmed = text.trim();
   const direct = fixtureFor(dir, trimmed);
   if (direct !== undefined) return direct;
-  if (trimmed.startsWith(PROGRESS_HEADING) || trimmed.startsWith(PROGRESS_LAST_FAILED)) {
+  if (
+    trimmed.startsWith(PROGRESS_HEADING) ||
+    trimmed.startsWith(PROGRESS_LAST_FAILED) ||
+    trimmed.startsWith(MAIN_CONFLICT_NOTE_START) ||
+    trimmed.startsWith(COMMENTS_HEADING)
+  ) {
     for (const paragraph of trimmed.split(/\n\s*\n/).slice(1)) {
       const found = fixtureFor(dir, paragraph);
       if (found !== undefined) return found;
@@ -218,6 +244,24 @@ const bashEnv = (ctx: TurnContext, keys: ReadonlyArray<string>): Promise<string>
     child.on("close", () =>
       resolveEnv(keys.map((key) => (seen.has(key) ? `${key}=${seen.get(key)}` : `${key} unset`)).join("\n")),
     );
+  });
+
+/** The `exec` step: `command` as a child of the server (the agent's env, the turn's cwd); its stdout. */
+const execChild = (ctx: TurnContext, command: string, args: ReadonlyArray<string>): Promise<{ ok: boolean; output: string }> =>
+  new Promise((resolveExec) => {
+    if (!isAbsolute(command)) return resolveExec({ ok: false, output: "exec needs an absolute path" });
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith(SERVER_ENV_PREFIX)) env[key] = value;
+    }
+    const child = spawn(command, [...args], { cwd: ctx.cwd, env: { ...env, ...ctx.agentEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout!.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    child.stderr!.on("data", (c: Buffer) => (err += c.toString("utf8")));
+    child.on("error", () => resolveExec({ ok: false, output: "spawn failed" }));
+    // A failed command's stderr follows its stdout, so a test sees why (e.g. a sandbox's denial).
+    child.on("close", (code) => resolveExec({ ok: code === 0, output: (code === 0 ? out : `${out}\n${err}`).trim() }));
   });
 
 const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
@@ -489,6 +533,11 @@ export interface ScriptedAdapterOptions {
    * spawns a CLI.
    */
   readonly accountRecipe?: AgentAdapter["accountRecipe"];
+  /**
+   * The agent this one stands in for (default: Claude). E2E runs a scripted Codex with Codex's
+   * info, so a Codex chat or card replays the same fixtures as a Claude one.
+   */
+  readonly info?: AgentInfo;
 }
 
 const NOW_PLACEHOLDER = /^\{\{now([+-]\d+)(s|ms)\}\}$/;
@@ -707,6 +756,20 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           ),
         );
       }
+      case "exec": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const fill = (text: string) => fillToolInput(text, vars.prompt ?? "", saved);
+        const command = fill(step.command);
+        const args = step.args.map(fill);
+        return Stream.concat(
+          Stream.make({ type: "tool-call", toolCallId, name: "Bash", input: { command: [command, ...args].join(" ") } } as AgentEvent),
+          Stream.fromEffect(
+            Effect.promise(() => execChild(ctx, command, args)).pipe(
+              Effect.map((r): AgentEvent => ({ type: "tool-result", toolCallId, output: r.output, isError: !r.ok })),
+            ),
+          ),
+        );
+      }
       case "mcpProbe": {
         const toolCallId = `${ctx.turnId}-tool-${index}`;
         const name = `mcp__${step.server}__${step.call ?? "tools_list"}`;
@@ -842,7 +905,7 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         const vars = {
           cwd: ctx.cwd,
           attachments,
-          prompt: ctx.input.text,
+          prompt: withoutTypeSection(ctx.input.text),
           sessionId,
           resumedFrom: ctx.resumeSessionId ?? NO_RESUME,
         };
@@ -930,5 +993,5 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       };
     }));
 
-  return { info, startTurn, interrupt, accountRecipe, draftText, planUsage };
+  return { info: opts.info ?? info, startTurn, interrupt, accountRecipe, draftText, planUsage };
 };

@@ -1,30 +1,31 @@
-import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { type AppleClient, DB_FILE, type EmailSender } from "@aftermath/contracts";
+import { DB_FILE, type SERVER_TO_SHELL } from "@aftermath/contracts";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AUTH_AFTERMATH_DDL, AUTH_BETTER_AUTH_DDL } from "../db/auth-schema.js";
+import { makeAccountTokenStore } from "./account-token.js";
 import { AuthService, type AuthServiceShape, authServiceLayer } from "./auth-service.js";
-import { makeAppleClientHolder, makeEmailSenderHolder, makeGoogleClientHolder } from "./google-client.js";
 
 /*
- * Amendment 2026-12-10, end to end inside the server: the real `authServiceLayer` and Better Auth,
- * driven through `/auth/begin`, the callbacks and `/auth/done` as a browser would, with Apple's
- * OIDC endpoints and Cloudflare's API mocked (`fetch`). Covers sign-up off/on, Apple sign-in and a
- * foreign Apple ID, magic-link sign-up and sign-in, a used and an expired link, the per-address
- * limit, a test mail, and no network call at all while every method is off.
+ * Spec 2026-12-11 ("Desktop"), end to end inside the server: the real `authServiceLayer` and
+ * Better Auth with the one `aftermath` provider, driven through `/auth/begin`, the Worker's
+ * authorize redirect, the loopback callback and `/auth/done` as a browser would, with the auth
+ * Worker mocked (`fetch`): discovery, JWKS, the token endpoint (code + PKCE, refresh rotation),
+ * revocation and the directory. Covers: no Worker → no account sign-in and no network; sign-in
+ * keeps the refresh token only in the token store (the main's Keychain), never on disk; the
+ * directory row is written with a rotated token and deleted at sign-out, the token revoked; a
+ * second Worker account is refused on an owned Mac and keeps no token.
  */
 
 const PORT = 47_123;
 const ORIGIN = `http://localhost:${PORT}`;
-const APPLE_ISSUER = "https://appleid.apple.com";
-const APPLE_DISCOVERY = `${APPLE_ISSUER}/.well-known/openid-configuration`;
-const CF_BASE = "http://127.0.0.1:9/cf";
-
-const sender: EmailSender = { accountId: "0123456789abcdef0123456789abcdef", apiToken: "cf-token-0123456789abcdef", from: "signin@example.com" };
+const WORKER = "https://auth.example.test";
+const DISCOVERY = `${WORKER}/.well-known/openid-configuration`;
+const CALLBACK = `${ORIGIN}/api/auth/oauth2/callback/aftermath`;
 
 /** A tiny cookie jar: what a browser would send to `path`. */
 class Jar {
@@ -48,127 +49,182 @@ class Jar {
   }
 }
 
+const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const KID = "worker-kid";
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("base64url");
+const jwt = (claims: Record<string, unknown>): string => {
+  const head = `${b64({ alg: "ES256", kid: KID, typ: "JWT" })}.${b64(claims)}`;
+  return `${head}.${sign("sha256", Buffer.from(head), { key: keys.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+};
+
+interface Code {
+  readonly sub: string;
+  readonly email: string;
+  readonly nonce: string | undefined;
+  readonly challenge: string;
+  readonly redirectUri: string;
+}
+
+/** The mocked Worker: what it was asked, and its live refresh tokens. */
+interface World {
+  readonly calls: string[];
+  readonly codes: Map<string, Code>;
+  /** Live refresh tokens → account `sub`. */
+  readonly refresh: Map<string, string>;
+  readonly revoked: string[];
+  /** The directory: host id → row, as last written. */
+  readonly macs: Map<string, { name: string; noisePub: string; routes: unknown; sub: string }>;
+  readonly forms: URLSearchParams[];
+  /** Who the next authorize signs in as. */
+  next: { sub: string; email: string };
+  /** The discovery's `aftermath_providers` (absent unless a test sets it). */
+  providers?: unknown;
+}
+
 interface Rig {
   readonly dataDir: string;
   readonly auth: AuthServiceShape;
-  readonly apple: ReturnType<typeof makeAppleClientHolder>;
-  readonly email: ReturnType<typeof makeEmailSenderHolder>;
-  readonly mails: { to: string; text: string }[];
-  readonly calls: string[];
-  /** The Apple account the mocked token endpoint answers for next. */
-  nextApple: { sub: string; email: string };
-  /** While true, the mocked Cloudflare refuses every send (a bad token, say). */
-  emailRefuses: boolean;
+  readonly world: World;
+  /** What the server told the main (`account-token`). */
+  readonly posted: SERVER_TO_SHELL[];
+  readonly tokens: ReturnType<typeof makeAccountTokenStore>;
   readonly close: () => Promise<void>;
 }
 
-const appleKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
-const idTokenKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
-const ID_TOKEN_KID = "test-kid";
+const makeWorld = (): World => ({
+  calls: [],
+  codes: new Map(),
+  refresh: new Map(),
+  revoked: [],
+  macs: new Map(),
+  forms: [],
+  next: { sub: "acct-owner", email: "owner@example.com" },
+});
 
-const appleClient: AppleClient = {
-  servicesId: "com.example.aftermath.signin",
-  teamId: "ABCDE12345",
-  keyId: "KEY1234567",
-  privateKey: appleKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  returnUrl: "https://signin.example.com/apple/callback",
+const nowS = () => Math.floor(Date.now() / 1000);
+
+const issue = (world: World, sub: string, email: string, nonce: string | undefined) => {
+  const refreshToken = `rt-${randomBytes(12).toString("hex")}`;
+  world.refresh.set(refreshToken, sub);
+  return {
+    id_token: jwt({ iss: WORKER, aud: "aftermath-desktop", sub, email, email_verified: true, iat: nowS(), exp: nowS() + 600, ...(nonce === undefined ? {} : { nonce }) }),
+    access_token: jwt({ iss: WORKER, aud: WORKER, sub, scope: "directory", iat: nowS(), exp: nowS() + 3600 }),
+    refresh_token: refreshToken,
+    token_type: "Bearer",
+    expires_in: 3600,
+    scope: "openid email directory",
+  };
 };
 
-const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("base64url");
-const idToken = (claims: Record<string, unknown>): string => {
-  const head = `${b64({ alg: "ES256", kid: ID_TOKEN_KID, typ: "JWT" })}.${b64(claims)}`;
-  return `${head}.${sign("sha256", Buffer.from(head), { key: idTokenKeys.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+const subOfBearer = (init: RequestInit | undefined): string | undefined => {
+  const auth = new Headers(init?.headers).get("authorization") ?? "";
+  const token = auth.replace(/^Bearer /, "");
+  try {
+    return (JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { sub?: string }).sub;
+  } catch {
+    return undefined;
+  }
 };
 
-/** The nonce each authorize URL asked for, by state (the token endpoint puts it back in the ID token). */
-const nonces = new Map<string, string>();
+const worker = (world: World) =>
+  vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    world.calls.push(url.split("?")[0]!);
+    if (url === DISCOVERY) {
+      return Response.json({
+        issuer: WORKER,
+        authorization_endpoint: `${WORKER}/authorize`,
+        token_endpoint: `${WORKER}/token`,
+        revocation_endpoint: `${WORKER}/revoke`,
+        jwks_uri: `${WORKER}/jwks`,
+        response_types_supported: ["code"],
+        subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["ES256"],
+        code_challenge_methods_supported: ["S256"],
+        aftermath_providers: world.providers,
+      });
+    }
+    if (url === `${WORKER}/jwks`) return Response.json({ keys: [{ ...keys.publicKey.export({ format: "jwk" }), kid: KID, alg: "ES256", use: "sig" }] });
+    if (url === `${WORKER}/token`) {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      world.forms.push(form);
+      // A public client: its id, never a secret.
+      if (form.get("client_id") !== "aftermath-desktop" || form.has("client_secret")) return Response.json({ error: "invalid_client" }, { status: 401 });
+      if (form.get("grant_type") === "authorization_code") {
+        const code = world.codes.get(form.get("code") ?? "");
+        world.codes.delete(form.get("code") ?? "");
+        const verifier = form.get("code_verifier") ?? "";
+        if (code === undefined || createHash("sha256").update(verifier).digest("base64url") !== code.challenge || form.get("redirect_uri") !== code.redirectUri) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        return Response.json(issue(world, code.sub, code.email, code.nonce));
+      }
+      if (form.get("grant_type") === "refresh_token") {
+        const old = form.get("refresh_token") ?? "";
+        const sub = world.refresh.get(old);
+        if (sub === undefined) return Response.json({ error: "invalid_grant" }, { status: 400 });
+        world.refresh.delete(old);
+        return Response.json(issue(world, sub, "", undefined));
+      }
+      return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
+    }
+    if (url === `${WORKER}/revoke`) {
+      const token = new URLSearchParams(String(init?.body ?? "")).get("token") ?? "";
+      world.revoked.push(token);
+      world.refresh.delete(token);
+      return new Response(null, { status: 200 });
+    }
+    const mac = /^https:\/\/auth\.example\.test\/directory\/macs\/([^/]+)$/.exec(url);
+    if (mac !== null) {
+      const sub = subOfBearer(init);
+      if (sub === undefined) return Response.json({ error: "invalid_token" }, { status: 401 });
+      const hostId = decodeURIComponent(mac[1]!);
+      if (init?.method === "PUT") {
+        world.macs.set(hostId, { ...(JSON.parse(String(init.body)) as { name: string; noisePub: string; routes: unknown }), sub });
+        return Response.json({ ok: true });
+      }
+      if (init?.method === "DELETE") return world.macs.delete(hostId) ? new Response(null, { status: 204 }) : Response.json({ error: "not_found" }, { status: 404 });
+    }
+    return new Response(null, { status: 599 });
+  });
 
-const makeRig = async (options: { attemptTtlMs?: number; apple?: boolean; email?: boolean } = {}): Promise<Rig> => {
+const makeRig = async (options: { worker?: boolean; token?: string; seed?: (db: DatabaseSync) => void } = {}): Promise<Rig> => {
   const dataDir = mkdtempSync(join(tmpdir(), "aftermath-auth-flows-"));
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   for (const statement of [...AUTH_BETTER_AUTH_DDL, ...AUTH_AFTERMATH_DDL]) db.exec(statement);
   db.exec(`DROP TABLE auth_binding; CREATE TABLE auth_binding (session_id TEXT PRIMARY KEY REFERENCES auth_session(id) ON DELETE CASCADE,
-    method TEXT NOT NULL CHECK (method IN ('google', 'passkey', 'apple', 'magic-link')), bound_at TEXT NOT NULL)`);
+    method TEXT NOT NULL CHECK (method IN ('account', 'passkey', 'google', 'apple', 'magic-link')), bound_at TEXT NOT NULL)`);
+  options.seed?.(db);
   db.close();
-  const mails: { to: string; text: string }[] = [];
-  const calls: string[] = [];
-  const rig = { mails, calls, nextApple: { sub: "apple-sub-owner", email: "owner@privaterelay.appleid.com" } } as unknown as Rig & { nextApple: { sub: string; email: string } };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      calls.push(url);
-      if (url === APPLE_DISCOVERY) {
-        return Response.json({
-          issuer: APPLE_ISSUER,
-          authorization_endpoint: `${APPLE_ISSUER}/auth/authorize`,
-          token_endpoint: `${APPLE_ISSUER}/auth/token`,
-          jwks_uri: `${APPLE_ISSUER}/auth/keys`,
-          response_types_supported: ["code"],
-          subject_types_supported: ["pairwise"],
-          id_token_signing_alg_values_supported: ["ES256"],
-        });
-      }
-      if (url === `${APPLE_ISSUER}/auth/keys`) {
-        return Response.json({ keys: [{ ...idTokenKeys.publicKey.export({ format: "jwk" }), kid: ID_TOKEN_KID, alg: "ES256", use: "sig" }] });
-      }
-      if (url === `${APPLE_ISSUER}/auth/token`) {
-        const form = new URLSearchParams(String(init?.body ?? ""));
-        // The client secret is the minted ES256 JWT, never a static value.
-        if ((form.get("client_secret") ?? "").split(".").length !== 3) return Response.json({ error: "invalid_client" }, { status: 400 });
-        const now = Math.floor(Date.now() / 1000);
-        return Response.json({
-          access_token: "at",
-          token_type: "Bearer",
-          id_token: idToken({
-            iss: APPLE_ISSUER,
-            aud: appleClient.servicesId,
-            sub: rig.nextApple.sub,
-            email: rig.nextApple.email,
-            email_verified: "true",
-            iat: now,
-            exp: now + 600,
-            nonce: nonces.get(form.get("code") ?? ""),
-          }),
-        });
-      }
-      if (url.startsWith(`${CF_BASE}/accounts/`)) {
-        if (rig.emailRefuses) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }], result: null }, { status: 403 });
-        const body = JSON.parse(String(init?.body)) as { to: string; text: string };
-        mails.push({ to: body.to, text: body.text });
-        return Response.json({ success: true, errors: [], result: { delivered: [body.to], permanent_bounces: [], queued: [] } });
-      }
-      return new Response(null, { status: 599 });
-    }),
-  );
-  const apple = makeAppleClientHolder(options.apple === true ? appleClient : null);
-  const email = makeEmailSenderHolder(options.email === true ? sender : null);
+  const world = makeWorld();
+  vi.stubGlobal("fetch", worker(world));
+  const posted: SERVER_TO_SHELL[] = [];
+  const tokens = makeAccountTokenStore(options.token ?? null, (m) => posted.push(m));
   const scope = Effect.runSync(Scope.make());
   const context = await Effect.runPromise(
     Layer.buildWithScope(
       authServiceLayer({
         dataDir,
-        secrets: { sealer: undefined, googleClient: makeGoogleClientHolder(null), appleClient: apple, emailSender: email },
-        discoveryUrl: "http://127.0.0.1:9/google",
-        appleDiscoveryUrl: APPLE_DISCOVERY,
-        emailApiBase: CF_BASE,
-        attemptTtlMs: options.attemptTtlMs,
+        secrets: { sealer: undefined, accountToken: tokens },
+        authUrl: options.worker === false ? undefined : WORKER,
+        attemptTtlMs: undefined,
       }),
       scope,
     ),
   );
   const auth = (context as unknown as { mapUnsafe: Map<string, AuthServiceShape> }).mapUnsafe.get(AuthService.key)!;
   auth.setPort(PORT, false);
-  return Object.assign(rig, {
+  return {
     dataDir,
     auth,
-    apple,
-    email,
+    world,
+    posted,
+    tokens,
     close: async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       rmSync(dataDir, { recursive: true, force: true });
     },
-  });
+  };
 };
 
 const get = (rig: Rig, jar: Jar, target: string): Promise<Response> => {
@@ -177,45 +233,45 @@ const get = (rig: Rig, jar: Jar, target: string): Promise<Response> => {
   return url.pathname.startsWith("/api/auth/") ? rig.auth.handleApi(request) : rig.auth.handleCeremony(request);
 };
 
-/** Follows `/auth/begin` → … → `/auth/done` the way a browser would; returns the last page's text. */
-const follow = async (rig: Rig, jar: Jar, start: string): Promise<{ status: number; html: string; trail: string[] }> => {
-  const trail: string[] = [];
+/** Follows a loopback URL → … → a page the way a browser would; the Worker's authorize answers at once. */
+const follow = async (rig: Rig, jar: Jar, start: string): Promise<{ status: number; html: string; authorize: URL | undefined }> => {
   let next: string | null = start;
+  let authorize: URL | undefined;
   for (let hop = 0; hop < 10 && next !== null; hop++) {
-    trail.push(next);
+    if (next.startsWith(`${WORKER}/authorize`)) {
+      // The Worker: the account signs in, the code goes back to the loopback redirect with the state.
+      authorize = new URL(next);
+      const code = randomBytes(8).toString("hex");
+      rig.world.codes.set(code, {
+        ...rig.world.next,
+        nonce: authorize.searchParams.get("nonce") ?? undefined,
+        challenge: authorize.searchParams.get("code_challenge") ?? "",
+        redirectUri: authorize.searchParams.get("redirect_uri") ?? "",
+      });
+      next = `${authorize.searchParams.get("redirect_uri")}?code=${code}&state=${authorize.searchParams.get("state")}&iss=${encodeURIComponent(WORKER)}`;
+      continue;
+    }
     const response = await get(rig, jar, next);
     jar.take(response);
-    if (response.status !== 302) return { status: response.status, html: await response.text(), trail };
+    if (response.status !== 302) return { status: response.status, html: await response.text(), authorize };
     next = response.headers.get("location");
   }
-  throw new Error(`no page after ${trail.join(" → ")}`);
+  throw new Error("no page");
 };
 
-const startUrl = (rig: Rig, method: "apple" | "magic-link" | "passkey" | "google", purpose: "sign-in" | "link-apple" | "verify-email" = "sign-in", email?: string) =>
-  Effect.runPromise(rig.auth.start(method, purpose, email)).then((r) => r.url);
-const startFails = (rig: Rig, method: "apple" | "magic-link" | "passkey" | "google", purpose: "sign-in" | "link-apple" | "verify-email" = "sign-in", email?: string) =>
-  Effect.runPromise(Effect.flip(rig.auth.start(method, purpose, email))).then((e) => e.reason);
+const startUrl = (
+  rig: Rig,
+  method: "account" | "passkey",
+  purpose: "sign-in" | "link-account" = "sign-in",
+  hint?: { provider?: "apple" | "google" | "email"; email?: string },
+) => Effect.runPromise(rig.auth.start(method, purpose, hint)).then((r) => r.url);
+const startFails = (rig: Rig, method: "account" | "passkey", purpose: "sign-in" | "link-account" = "sign-in") =>
+  Effect.runPromise(Effect.flip(rig.auth.start(method, purpose))).then((e) => e.reason);
 const options = (rig: Rig) => Effect.runPromise(rig.auth.options);
 const signedIn = (rig: Rig) => Effect.runPromise(rig.auth.signedIn);
-const linkOf = (text: string): string => /http:\/\/localhost:\d+\S+/.exec(text)![0];
-
-/** Apple's side of a sign-in: the relay URL `/auth/begin` sent the browser to, answered with `code`. */
-const appleRound = async (rig: Rig, jar: Jar, url: string): Promise<string> => {
-  const begin = await get(rig, jar, url);
-  jar.take(begin);
-  expect(begin.status).toBe(302);
-  const relay = new URL(begin.headers.get("location")!);
-  expect(`${relay.origin}${relay.pathname}`).toBe("https://signin.example.com/apple/start");
-  expect(relay.searchParams.get("port")).toBe(String(PORT));
-  const authorize = new URL(relay.searchParams.get("to")!);
-  expect(`${authorize.origin}${authorize.pathname}`).toBe(`${APPLE_ISSUER}/auth/authorize`);
-  expect(authorize.searchParams.get("redirect_uri")).toBe(appleClient.returnUrl);
-  expect(authorize.searchParams.get("response_mode")).toBe("form_post");
-  const code = randomBytes(8).toString("hex");
-  nonces.set(code, authorize.searchParams.get("nonce") ?? "");
-  // The relay turns Apple's form_post into this GET on the loopback listener.
-  return `/api/auth/oauth2/callback/apple?code=${code}&state=${authorize.searchParams.get("state")}`;
-};
+/** Every file of the data dir, as bytes (the database, its WAL). */
+const onDisk = (rig: Rig): Buffer => Buffer.concat(readdirSync(rig.dataDir).map((f) => readFileSync(join(rig.dataDir, f))));
+const settle = () => new Promise((r) => setTimeout(r, 20));
 
 let rig: Rig | undefined;
 beforeEach(() => {
@@ -226,238 +282,175 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("every method off", () => {
-  it("changes nothing and makes no network call", async () => {
-    rig = await makeRig();
-    expect(await options(rig)).toEqual({
-      google: false,
-      ownerExists: false,
-      accountHasGoogle: false,
-      apple: false,
-      magicLink: false,
-      allowSignUp: false,
-      accountHasApple: false,
-      ownerEmailVerified: false,
-    });
-    expect(await startFails(rig, "apple")).toBe("apple-not-set-up");
-    expect(await startFails(rig, "magic-link", "sign-in", "a@example.com")).toBe("email-not-set-up");
+describe("no auth Worker in this build", () => {
+  it("offers no account sign-in and makes no network call; passkeys still work", async () => {
+    rig = await makeRig({ worker: false });
+    expect(await options(rig)).toEqual({ account: false, ownerExists: false, accountLinked: false, accountConnected: false });
+    expect(await startFails(rig, "account")).toBe("account-not-set-up");
     const jar = new Jar();
-    // A passkey sign-up still opens (the zero-setup default).
     expect((await follow(rig, jar, await startUrl(rig, "passkey"))).status).toBe(200);
-    for (const path of ["/api/auth/magic-link/verify?token=x", "/api/auth/oauth2/callback/apple?code=x&state=y", "/api/auth/sign-in/magic-link"]) {
-      expect((await get(rig, jar, path)).status).toBe(404);
+    for (const path of ["/api/auth/oauth2/callback/aftermath?code=x&state=y", "/api/auth/callback/aftermath?code=x&state=y", "/api/auth/sign-in/social"]) {
+      expect((await get(rig, jar, path)).status).not.toBe(302);
     }
-    expect(rig.calls).toEqual([]);
+    expect(rig.world.calls).toEqual([]);
   });
 });
 
-describe("Sign in with Apple", () => {
-  it("makes the first owner only with Allow sign-up on, then signs in only that Apple ID", async () => {
-    rig = await makeRig({ apple: true });
-    expect(await startFails(rig, "apple")).toBe("sign-up-off");
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
+describe("sign-in through the auth Worker", () => {
+  it("signs in with PKCE as a public client; the refresh token goes to the Keychain only", async () => {
+    rig = await makeRig();
+    expect(await options(rig)).toMatchObject({ account: true, ownerExists: false });
+    // Passkey-first sign-up is for builds without account sign-in.
+    expect(await startFails(rig, "passkey")).toBe("method-unavailable");
 
     const jar = new Jar();
-    const callback = await appleRound(rig, jar, await startUrl(rig, "apple"));
-    const done = await follow(rig, jar, callback);
+    const done = await follow(rig, jar, await startUrl(rig, "account"));
+    expect(done.html).toContain("re signed in to Aftermath");
+    const authorize = done.authorize!;
+    expect(authorize.searchParams.get("client_id")).toBe("aftermath-desktop");
+    expect(authorize.searchParams.get("redirect_uri")).toBe(CALLBACK);
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorize.searchParams.get("scope")?.split(" ")).toEqual(expect.arrayContaining(["openid", "email", "directory"]));
+
+    expect(await signedIn(rig)).toBe(true);
+    expect(await options(rig)).toEqual({ account: true, ownerExists: true, accountLinked: true, accountConnected: true });
+    expect((await Effect.runPromise(rig.auth.connectedAccount))?.sub).toBe("acct-owner");
+    const kept = rig.tokens.get();
+    expect(kept).toMatch(/^rt-/);
+    expect(rig.posted).toEqual([{ type: "account-token", refreshToken: kept }]);
+    // Never on disk: not the refresh token, not the ID token's email claim as a token, nothing.
+    expect(onDisk(rig).includes(Buffer.from(kept!))).toBe(false);
+  });
+
+  it("hands the sign-in screen's way in to the Worker: provider, and an email link's address", async () => {
+    rig = await makeRig();
+    const google = await follow(rig, new Jar(), await startUrl(rig, "account", "sign-in", { provider: "google", email: "ignored@example.com" }));
+    expect(google.authorize!.searchParams.get("provider")).toBe("google");
+    expect(google.authorize!.searchParams.has("login_hint")).toBe(false);
+    await Effect.runPromise(rig.auth.signOut);
+
+    const email = await follow(rig, new Jar(), await startUrl(rig, "account", "sign-in", { provider: "email", email: " ada@example.com " }));
+    expect(email.authorize!.searchParams.get("provider")).toBe("email");
+    expect(email.authorize!.searchParams.get("login_hint")).toBe("ada@example.com");
+    await Effect.runPromise(rig.auth.signOut);
+
+    // No way picked (Settings' plain Sign in): the Worker's own page, as before.
+    const plain = await follow(rig, new Jar(), await startUrl(rig, "account"));
+    expect(plain.authorize!.searchParams.has("provider")).toBe(false);
+  });
+
+  it("lists the ways in the Worker's discovery offers, read once", async () => {
+    rig = await makeRig();
+    rig.world.providers = ["google", "email", "magic"];
+    expect((await options(rig)).providers).toBeUndefined();
+    await expect.poll(async () => (await options(rig!)).providers).toEqual(["google", "email"]);
+    const reads = rig.world.calls.filter((c) => c === DISCOVERY).length;
+    await options(rig);
+    await settle();
+    expect(rig.world.calls.filter((c) => c === DISCOVERY).length).toBe(reads);
+  });
+
+  it("writes this Mac's directory row with a rotated token, and sign-out deletes it and revokes the token", async () => {
+    rig = await makeRig();
+    const jar = new Jar();
+    await follow(rig, jar, await startUrl(rig, "account"));
+    const first = rig.tokens.get()!;
+    rig.auth.setDirectoryRow(() => ({ hostId: "host-0123456789", name: "Studio", noisePub: Buffer.alloc(32, 7).toString("base64url"), routes: ["10.0.0.2:52345"] }));
+    await vi.waitFor(() => expect(rig!.world.macs.get("host-0123456789")).toMatchObject({ name: "Studio", sub: "acct-owner", routes: ["10.0.0.2:52345"] }));
+    // The refresh rotated: the old token is dead at the Worker, the new one is the main's.
+    const second = rig.tokens.get()!;
+    expect(second).not.toBe(first);
+    expect(rig.world.refresh.has(first)).toBe(false);
+    expect(rig.posted.at(-1)).toEqual({ type: "account-token", refreshToken: second });
+
+    // An unchanged row is not written again; a changed one is.
+    const puts = () => rig!.world.calls.filter((c) => c.includes("/directory/macs/")).length;
+    const before = puts();
+    rig.auth.directoryChanged();
+    await settle();
+    expect(puts()).toBe(before);
+
+    // Remote access goes off: the row goes, so phones stop dialing routes nothing answers on.
+    let remoteOn = false;
+    rig.auth.setDirectoryRow(() => (remoteOn ? { hostId: "host-0123456789", name: "Studio", noisePub: Buffer.alloc(32, 7).toString("base64url"), routes: ["10.0.0.2:52345"] } : undefined));
+    await vi.waitFor(() => expect(rig!.world.macs.has("host-0123456789")).toBe(false));
+    remoteOn = true;
+    rig.auth.directoryChanged();
+    await vi.waitFor(() => expect(rig!.world.macs.has("host-0123456789")).toBe(true));
+
+    await Effect.runPromise(rig.auth.signOut);
+    expect(rig.world.macs.has("host-0123456789")).toBe(false);
+    expect(rig.world.revoked).toContain(second);
+    expect(rig.tokens.get()).toBeNull();
+    expect(rig.posted.at(-1)).toEqual({ type: "account-token", refreshToken: null });
+    expect(await signedIn(rig)).toBe(false);
+    expect(await options(rig)).toMatchObject({ accountConnected: false });
+  });
+
+  it("refuses another Worker account on an owned Mac, and keeps none of its tokens", async () => {
+    rig = await makeRig();
+    const jar = new Jar();
+    await follow(rig, jar, await startUrl(rig, "account"));
+    await Effect.runPromise(rig.auth.signOut);
+    const postedBefore = rig.posted.length;
+
+    rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
+    const refused = await follow(rig, jar, await startUrl(rig, "account"));
+    expect(refused.html).toContain("This Mac belongs to another account");
+    expect(await signedIn(rig)).toBe(false);
+    expect(rig.tokens.get()).toBeNull();
+    expect(rig.posted.length).toBe(postedBefore);
+
+    // The owner again: signed in, connected again.
+    rig.world.next = { sub: "acct-owner", email: "owner@example.com" };
+    expect((await follow(rig, jar, await startUrl(rig, "account"))).html).toContain("re signed in to Aftermath");
+    expect(rig.tokens.get()).toMatch(/^rt-/);
+  });
+
+  it("a token held while nobody is signed in here writes nothing", async () => {
+    rig = await makeRig({ token: "rt-revoked-elsewhere" });
+    rig.auth.setDirectoryRow(() => ({ hostId: "host-0123456789", name: "Studio", noisePub: Buffer.alloc(32, 7).toString("base64url"), routes: [] }));
+    // Not signed in here: nothing is written, the token is not even used.
+    await settle();
+    expect(rig.world.forms).toEqual([]);
+  });
+});
+
+/** An owner made before 2026-12-11: a verified user whose only way in was Google (`passkey`: also a passkey). */
+const legacyOwner =
+  (opts: { passkey?: boolean } = {}) =>
+  (db: DatabaseSync): void => {
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u-legacy', 'Owner', 'owner@example.com', 1, ?, ?)`).run(now, now);
+    db.prepare(`INSERT INTO auth_account (id, accountId, providerId, userId, createdAt, updatedAt) VALUES ('a-google', 'google-sub-owner', 'google', 'u-legacy', ?, ?)`).run(now, now);
+    if (opts.passkey === true) {
+      db.prepare(`INSERT INTO auth_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp, createdAt) VALUES ('pk1', 'x', 'u-legacy', 'cred1', 0, 'singleDevice', 0, ?)`).run(now);
+    }
+  };
+
+describe("an owner made before the auth Worker", () => {
+  it("whose only way in was Google is claimed by a Worker sign-in with the same verified email", async () => {
+    rig = await makeRig({ seed: legacyOwner() });
+    expect(await options(rig)).toMatchObject({ ownerExists: true, accountLinked: false });
+    const done = await follow(rig, new Jar(), await startUrl(rig, "account"));
     expect(done.html).toContain("re signed in to Aftermath");
     expect(await signedIn(rig)).toBe(true);
-    expect(await options(rig)).toMatchObject({ ownerExists: true, accountHasApple: true, ownerEmailVerified: true });
+    expect((await Effect.runPromise(rig.auth.owner)).pipe((o) => (o._tag === "Some" ? o.value : undefined))).toMatchObject({ userId: "u-legacy", accountSub: "acct-owner" });
+    expect(rig.tokens.get()).toMatch(/^rt-/);
+  });
 
-    // The owner again: signs in.
-    await Effect.runPromise(rig.auth.signOut);
-    const again = await follow(rig, jar, await appleRound(rig, jar, await startUrl(rig, "apple")));
-    expect(again.html).toContain("re signed in to Aftermath");
-
-    // Another Apple ID: refused, even with sign-up on.
-    await Effect.runPromise(rig.auth.signOut);
-    rig.nextApple = { sub: "apple-sub-stranger", email: "stranger@example.com" };
-    const refused = await follow(rig, jar, await appleRound(rig, jar, await startUrl(rig, "apple")));
-    expect(refused.html).toContain("This Mac belongs to another account");
-    expect(refused.html).toContain("link Apple");
+  it("whose email differs is refused (no second account), and so is any other email of a claimed owner", async () => {
+    rig = await makeRig({ seed: legacyOwner() });
+    rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
     expect(await signedIn(rig)).toBe(false);
+    expect(rig.tokens.get()).toBeNull();
   });
 
-  it("with sign-up off, the callback is refused too (a sign-up started before the switch went off)", async () => {
-    rig = await makeRig({ apple: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    const jar = new Jar();
-    const callback = await appleRound(rig, jar, await startUrl(rig, "apple"));
-    await Effect.runPromise(rig.auth.setAllowSignUp(false));
-    const done = await follow(rig, jar, callback);
-    expect(done.html).toContain("Sign-up is off on this Mac");
-    expect(await options(rig)).toMatchObject({ ownerExists: false });
-  });
-});
-
-describe("email magic links", () => {
-  it("signs up with sign-up on, then signs the owner in; a used link does nothing", async () => {
-    rig = await makeRig({ email: true });
-    expect(await startFails(rig, "magic-link", "sign-in", "owner@example.com")).toBe("sign-up-off");
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    expect(await startFails(rig, "magic-link", "sign-in", "not an address")).toBe("email-invalid");
-
-    const jar = new Jar();
-    const sent = await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    expect(sent.html).toContain("Check your inbox");
-    expect(sent.html).toContain("o•••@example.com");
-    expect(sent.html).not.toContain("owner@example.com");
-    expect(rig.mails).toHaveLength(1);
-    expect(rig.mails[0]!.to).toBe("owner@example.com");
-    const link = linkOf(rig.mails[0]!.text);
-    expect(link.startsWith(`${ORIGIN}/api/auth/magic-link/verify?token=`)).toBe(true);
-
-    const done = await follow(rig, jar, link);
-    expect(done.html).toContain("re signed in to Aftermath");
-    expect(await options(rig)).toMatchObject({ ownerExists: true, ownerEmailVerified: true });
-    // The new account is named after the address's local part, never "".
-    expect((await Effect.runPromise(rig.auth.account))?.name).toBe("owner");
-
-    // Used: never again.
-    await Effect.runPromise(rig.auth.signOut);
-    const reused = await follow(rig, jar, link);
-    expect(reused.html).toContain("This link was used or has expired");
+  it("with a passkey is not claimed by email: it signs in with its passkey and connects the account itself", async () => {
+    rig = await makeRig({ seed: legacyOwner({ passkey: true }) });
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
     expect(await signedIn(rig)).toBe(false);
-
-    // The owner signs in again; a typed address is ignored (the owner's is used).
-    const second = await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "someone-else@example.com"));
-    expect(second.html).toContain("Check your inbox");
-    expect(rig.mails[1]!.to).toBe("owner@example.com");
-    expect((await follow(rig, jar, linkOf(rig.mails[1]!.text))).html).toContain("re signed in to Aftermath");
-  });
-
-  it("refuses a link opened without its attempt's cookie (another browser)", async () => {
-    rig = await makeRig({ email: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    const elsewhere = await follow(rig, new Jar(), linkOf(rig.mails[0]!.text));
-    expect(elsewhere.html).toContain("This link was used or has expired");
-    expect(await signedIn(rig)).toBe(false);
-  });
-
-  it("an expired link does nothing", async () => {
-    rig = await makeRig({ email: true, attemptTtlMs: 50 });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    const jar = new Jar();
-    await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    const expired = await follow(rig, jar, linkOf(rig.mails[0]!.text));
-    expect(expired.html).toContain("This link was used or has expired");
-    expect(await options(rig)).toMatchObject({ ownerExists: false });
-  });
-
-  it("sends at most 3 links (and test mails) per address per window", async () => {
-    rig = await makeRig({ email: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    await Effect.runPromise(rig.auth.sendTestEmail("owner@example.com"));
-    for (let i = 0; i < 2; i++) {
-      expect((await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "Owner@Example.com"))).html).toContain("Check your inbox");
-    }
-    const fourth = await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    expect(fourth.html).toContain("Too many links to this address");
-    expect(rig.mails).toHaveLength(3);
-    const test = await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")));
-    expect(test.reason).toBe("rate-limited");
-  });
-
-  it("a send Cloudflare refuses does not count against the limit", async () => {
-    rig = await makeRig({ email: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    rig.emailRefuses = true;
-    for (let i = 0; i < 4; i++) {
-      expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")))).reason).toBe("rejected");
-      expect((await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "owner@example.com"))).html).toContain("The sign-in link could");
-    }
-    // The setup fixed: the address still has its 3 sends.
-    rig.emailRefuses = false;
-    for (let i = 0; i < 3; i++) await Effect.runPromise(rig.auth.sendTestEmail("owner@example.com"));
-    expect(rig.mails).toHaveLength(3);
-  });
-
-  it("says the minutes the link really has left, and that it opens only in this browser", async () => {
-    rig = await makeRig({ email: true, attemptTtlMs: 5 * 60_000 });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    const jar = new Jar();
-    const sent = await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    // The attempt started before the send: at most 5 whole minutes are left (4 once a millisecond passed).
-    expect(sent.html).toMatch(/expires in [45] minutes/);
-    expect(rig.mails[0]!.text).toMatch(/expires in [45] minutes/);
-    expect(sent.html).not.toContain("Hide My Email");
-    const elsewhere = await follow(rig, new Jar(), linkOf(rig.mails[0]!.text));
-    expect(elsewhere.html).toContain("only in the browser where you started");
-  });
-
-  it("warns that Apple's Hide My Email relay needs the sender registered", async () => {
-    rig = await makeRig({ email: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    const sent = await follow(rig, new Jar(), await startUrl(rig, "magic-link", "sign-in", "abc123@privaterelay.appleid.com"));
-    expect(sent.html).toContain("Check your inbox");
-    expect(sent.html).toContain("Hide My Email");
-  });
-
-  it("a magic-link owner may delete their only passkey while email links are set up", async () => {
-    rig = await makeRig({ email: true });
-    await Effect.runPromise(rig.auth.setAllowSignUp(true));
-    const jar = new Jar();
-    await follow(rig, jar, await startUrl(rig, "magic-link", "sign-in", "owner@example.com"));
-    expect((await follow(rig, jar, linkOf(rig.mails[0]!.text))).html).toContain("re signed in to Aftermath");
-    const me = (await Effect.runPromise(rig.auth.account))!;
-    const addPasskey = (id: string) => {
-      const db = new DatabaseSync(join(rig!.dataDir, DB_FILE));
-      db.prepare(
-        `INSERT INTO auth_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp) VALUES (?, 'pk', ?, ?, 0, 'singleDevice', 0)`,
-      ).run(id, me.userId, `cred-${id}`);
-      db.close();
-    };
-    addPasskey("p1");
-    await Effect.runPromise(rig.auth.deletePasskey("p1"));
-    expect(await Effect.runPromise(rig.auth.listPasskeys)).toEqual([]);
-
-    // With the sender cleared, the email link is no way in: the last passkey stays.
-    addPasskey("p2");
-    rig.email.set(null);
-    expect((await Effect.runPromise(Effect.flip(rig.auth.deletePasskey("p2")))).reason).toBe("last-credential");
-  });
-
-  it("refused sends are capped per Mac too, so a revoked token cannot make unbounded calls", async () => {
-    rig = await makeRig({ email: true });
-    rig.emailRefuses = true;
-    for (let i = 0; i < 20; i++) {
-      expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail(`owner${i}@example.com`)))).reason).toBe("rejected");
-    }
-    const calls = rig.calls.length;
-    expect((await Effect.runPromise(Effect.flip(rig.auth.sendTestEmail("owner@example.com")))).reason).toBe("rate-limited");
-    expect(rig.calls.length).toBe(calls);
-  });
-
-  it("a passkey-first owner verifies their email before magic-link sign-in", async () => {
-    rig = await makeRig({ email: true });
-    // A passkey-first owner, signed in: a self-asserted email, not verified.
-    const db = new DatabaseSync(join(rig.dataDir, DB_FILE));
-    const now = new Date().toISOString();
-    db.prepare(`INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u1', 'Deniz', 'owner@example.com', 0, ?, ?)`).run(now, now);
-    db.prepare(
-      `INSERT INTO auth_passkey (id, publicKey, userId, credentialID, counter, deviceType, backedUp) VALUES ('p1', 'pk', 'u1', 'cred', 0, 'singleDevice', 0)`,
-    ).run();
-    db.prepare(`INSERT INTO auth_session (id, expiresAt, token, createdAt, updatedAt, userId) VALUES ('s1', ?, 'sha256.x', ?, ?, 'u1')`).run(now, now, now);
-    db.prepare(`INSERT INTO auth_binding (session_id, method, bound_at) VALUES ('s1', 'passkey', ?)`).run(now);
-    db.close();
-
-    expect(await startFails(rig, "magic-link")).toBe("email-not-verified");
-    const jar = new Jar();
-    const sent = await follow(rig, jar, await startUrl(rig, "magic-link", "verify-email"));
-    expect(sent.html).toContain("Check your inbox");
-    const link = linkOf(rig.mails[0]!.text);
-    expect(link.startsWith(`${ORIGIN}/auth/verify-email?token=`)).toBe(true);
-    expect((await follow(rig, jar, link)).html).toContain("Email verified");
-    expect(await options(rig)).toMatchObject({ ownerEmailVerified: true });
-    // Single use.
-    expect((await follow(rig, jar, link)).html).toContain("This link was used or has expired");
-
-    // Now a magic link signs the owner in, and the passkey is still there.
-    await Effect.runPromise(rig.auth.signOut);
-    await follow(rig, jar, await startUrl(rig, "magic-link"));
-    expect((await follow(rig, jar, linkOf(rig.mails[1]!.text))).html).toContain("re signed in to Aftermath");
-    expect(await options(rig)).toMatchObject({ ownerExists: true });
+    expect(await options(rig)).toMatchObject({ accountLinked: false });
   });
 });

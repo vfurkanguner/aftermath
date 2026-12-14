@@ -25,8 +25,23 @@ const EXIT_OK = 0;
 const KILL_SIGNAL = "SIGKILL";
 /** The executable when the bundled CLI cannot be found: `claude` from the owner's `PATH`. */
 const PATH_CLAUDE = "claude";
+/** The Codex CLI, found on PATH (Settings offers to install it when missing). */
+const PATH_CODEX = "codex";
+/** Google's Antigravity CLI, found on PATH (Settings offers Google's own installer when missing). */
+const PATH_ANTIGRAVITY = "agy";
 
-export type AuthAction = "login" | "logout" | "status";
+export type AuthAction = "login" | "login-code" | "logout" | "status" | "install";
+
+/**
+ * The CLI's install command per agent (the owner's own npm, in a terminal they watch). Claude's
+ * CLI ships with the app's SDK: none.
+ */
+const INSTALL_COMMANDS: Partial<Record<AccountKind, { readonly file: string; readonly args: ReadonlyArray<string> }>> = {
+  codex: { file: "npm", args: ["install", "-g", "@openai/codex"] },
+  // Google's own installer (https://antigravity.google/docs/getting-started?tab=cli): the
+  // unmodified runtime into `~/.local/bin/agy`; Aftermath never ships or repackages it.
+  antigravity: { file: "/bin/sh", args: ["-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"] },
+};
 
 type CliConfig = Pick<ServerConfig, "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli">;
 
@@ -79,6 +94,10 @@ const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
   switch (kind) {
     case "claude":
       return claudeExecutablePath() ?? PATH_CLAUDE;
+    case "codex":
+      return PATH_CODEX;
+    case "antigravity":
+      return PATH_ANTIGRAVITY;
   }
 };
 
@@ -94,8 +113,14 @@ export const authCommand = (
   recipe: AccountRecipe,
   config: CliConfig,
 ): AccountCommand | null => {
-  const args = recipe.authArgv(action);
   const file = cliFile(account.kind, config);
+  if (action === "install") {
+    const install = INSTALL_COMMANDS[account.kind];
+    // A test run (no CLI may run, or only the stand-in) never installs anything.
+    if (install === undefined || file === null || testSwitchesActive(config)) return null;
+    return { file: install.file, args: [...install.args], env: withoutCredentials(shellEnv(process.env)) };
+  }
+  const args = recipe.authArgv(action);
   if (args === null || file === null) return null;
   return { file, args, env: { ...withoutCredentials(shellEnv(process.env)), ...recipe.env(account) } };
 };
@@ -149,7 +174,12 @@ export interface AuthStatus {
  * children's record), so a hard-killed server's next boot sweeps it. A spawn failure, a non-zero
  * exit, a signal or the timeout all read as not logged in.
  */
-export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
+/**
+ * Runs the status check. Claude's `auth status --json` names the login; Codex's `login status`
+ * (no JSON form) is read by its exit code only, so a Codex account shows logged in or not, and
+ * no identity.
+ */
+export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "claude"): Promise<AuthStatus> =>
   new Promise((resolve) => {
     let settled = false;
     const done = (status: AuthStatus): void => {
@@ -160,7 +190,7 @@ export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
     const out: Buffer[] = [];
     let outBytes = 0;
     try {
-      const child = spawn(command.file, [...command.args, JSON_FLAG], {
+      const child = spawn(command.file, kind === "claude" ? [...command.args, JSON_FLAG] : [...command.args], {
         cwd: homedir(),
         env: command.env,
         stdio: ["ignore", "pipe", "ignore"],
@@ -176,7 +206,10 @@ export const runAuthStatus = (command: AccountCommand): Promise<AuthStatus> =>
       child.once("error", () => done({ ok: false, identity: null }));
       const finish = (code: number | null): void => {
         const ok = code === EXIT_OK;
-        const identity = ok && outBytes <= AUTH_STATUS_MAX_BYTES ? parseAuthIdentity(Buffer.concat(out).toString("utf8")) : null;
+        const identity =
+          kind === "claude" && ok && outBytes <= AUTH_STATUS_MAX_BYTES
+            ? parseAuthIdentity(Buffer.concat(out).toString("utf8"))
+            : null;
         done({ ok, identity });
       };
       // `close` waits for stdout to end, which a descendant still holding the pipe could delay

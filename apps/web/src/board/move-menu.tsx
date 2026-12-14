@@ -1,4 +1,15 @@
-import { ARCHIVE_LABEL, BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn } from "@aftermath/contracts";
+import {
+  ARCHIVE_LABEL,
+  BOARD_COLUMN_LABELS,
+  BOARD_COLUMNS,
+  type BoardColumn,
+  CARD_PRIORITIES,
+  CARD_PRIORITY_LABELS,
+  CARD_TYPE_LABELS,
+  CARD_TYPES,
+  type CardPriority,
+  type CardType,
+} from "@aftermath/contracts";
 import { forwardRef, type ComponentProps } from "react";
 import {
   DropdownMenu,
@@ -9,7 +20,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { setCardArchived } from "@/data/board";
+import { setCardArchived, setCardFields } from "@/data/board";
+import { FIELDS_COPY, PRIORITY_ICON, TYPE_ICON } from "./card-drawer/fields-view";
 import { useBoardActions } from "./board-context";
 import { Icon } from "@/components/ui/icon";
 
@@ -49,10 +61,15 @@ export function MoveMenu({
   onOpenChange,
   onOpenCard,
   onClosed,
+  priority,
+  type,
 }: {
   cardId: string;
   column: BoardColumn;
   title: string;
+  /** Card fields: the card's priority and type (Priority ▸ and Type ▸ mark the current one). */
+  priority?: CardPriority;
+  type?: CardType | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenCard: () => void;
@@ -101,6 +118,46 @@ export function MoveMenu({
                 onSelect={() => requestMove(cardId, c, 0)}
               >
                 {BOARD_COLUMN_LABELS[c]}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger data-testid="card-menu-priority">{FIELDS_COPY.priority}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent data-testid="card-menu-priorities">
+            {CARD_PRIORITIES.map((p) => (
+              <DropdownMenuItem
+                key={p}
+                data-testid="card-menu-priority-option"
+                data-priority={p}
+                data-current={p === priority ? "true" : undefined}
+                onSelect={() => {
+                  if (p !== priority) void setCardFields(cardId, { priority: p });
+                }}
+              >
+                <Icon name={PRIORITY_ICON[p]} size="sm" aria-hidden="true" />
+                {CARD_PRIORITY_LABELS[p]}
+                {p === priority ? <Icon name="check" size="sm" className="ml-auto" aria-label="Current" /> : null}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger data-testid="card-menu-type">{FIELDS_COPY.type}</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent data-testid="card-menu-types">
+            {CARD_TYPES.map((t) => (
+              <DropdownMenuItem
+                key={t}
+                data-testid="card-menu-type-option"
+                data-type={t}
+                data-current={t === type ? "true" : undefined}
+                onSelect={() => {
+                  if (t !== type) void setCardFields(cardId, { type: t });
+                }}
+              >
+                <Icon name={TYPE_ICON[t]} size="sm" aria-hidden="true" />
+                {CARD_TYPE_LABELS[t]}
+                {t === type ? <Icon name="check" size="sm" className="ml-auto" aria-label="Current" /> : null}
               </DropdownMenuItem>
             ))}
           </DropdownMenuSubContent>

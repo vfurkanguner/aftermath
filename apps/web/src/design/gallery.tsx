@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Avatar } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardBody, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -13,7 +15,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field, SettingRow } from "@/components/ui/field";
-import { Icon } from "@/components/ui/icon";
+import { HUE_TEXT, HUE_TINT, HUES } from "@/components/ui/hue";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { ILLUSTRATION_NAMES, Illustration, illustrationTitle } from "@/components/ui/illustration";
 import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListItem } from "@/components/ui/list-item";
@@ -21,7 +25,10 @@ import { Meter, Progress } from "@/components/ui/progress";
 import { Section } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { STATUS_TONES, StatusBadge, StatusDot } from "@/components/ui/status";
+import { STEP_TONE_LABEL, STEP_TONES, StepMark } from "@/components/ui/step-mark";
+import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
+import { ColorDot, TintedIcon } from "@/components/ui/tinted-icon";
 import { Toolbar, ToolbarButton, ToolbarGroup, ToolbarOverflow, ToolbarSeparator } from "@/components/ui/toolbar";
 
 /** Every primitive of `components/ui`, built only on tokens, on one sheet (see `gallery-host.tsx`). */
@@ -98,6 +105,9 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
                 Discard
               </Button>
               <Button size="sm">Merge</Button>
+              <Button data-testid="ds-primary-lit" size="sm" variant="primary">
+                Ship
+              </Button>
             </CardFooter>
           </Card>
         </div>
@@ -154,6 +164,21 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           <Meter aria-label="Weekly usage" value={82} warnAt={75} dangerAt={95} valueText="82 percent" />
         </div>
 
+        <ColorFoundation />
+
+        <Stepper
+          data-testid="ds-stepper"
+          aria-label="Setup steps"
+          steps={[
+            { id: "welcome", label: "Welcome" },
+            { id: "agent", label: "Agent" },
+            { id: "project", label: "Project" },
+            { id: "phone", label: "Phone" },
+          ]}
+          current="project"
+          done={["welcome"]}
+        />
+
         <div className="grid grid-cols-2 gap-6">
           <div data-testid="ds-list" className="flex flex-col gap-0.5 rounded-xl border border-border bg-surface p-1">
             <ContextMenu>
@@ -195,5 +220,97 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One icon per hue in the tinted-icon row (UI 8). */
+const HUE_ICONS: readonly IconName[] = ["branch", "board", "terminal", "chat", "settings", "usage", "review", "test"];
+const PEOPLE = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Katherine Johnson", "Linus", "Margaret Hamilton", "Claude", "Barbara Liskov"];
+
+/** UI 15: a step kind per tone, as the activity timeline draws them. */
+const STEP_ICON: Readonly<Record<(typeof STEP_TONES)[number], IconName>> = {
+  neutral: "move",
+  running: "play",
+  success: "approve",
+  warning: "review",
+  danger: "test",
+  info: "auto",
+  accent: "account",
+};
+
+/**
+ * UI 8: the categorical palette (each hue's text on its tint, its dot and badge), tinted icons
+ * at every size, the step marks of every tone (UI 15), avatars and the illustration set, so the
+ * audit sees them in every theme.
+ */
+function ColorFoundation() {
+  return (
+    <div data-testid="ds-color" className="flex flex-col gap-6">
+      <div data-testid="ds-palette" className="grid grid-cols-4 gap-2">
+        {HUES.map((hue) => (
+          <div key={hue} data-testid={`ds-hue-${hue}`} data-hue={hue} className={`flex items-center gap-2 rounded-lg px-3 py-2 text-ui-sm font-medium ${HUE_TINT[hue]} ${HUE_TEXT[hue]}`}>
+            <ColorDot hue={hue} />
+            {hue}
+          </div>
+        ))}
+      </div>
+      <div data-testid="ds-badges" className="flex flex-wrap items-center gap-2">
+        {HUES.map((hue) => (
+          <Badge key={hue} hue={hue}>
+            {hue}
+          </Badge>
+        ))}
+      </div>
+      <div data-testid="ds-tinted-icons" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {HUES.map((hue, n) => (
+            <TintedIcon key={hue} hue={hue} name={HUE_ICONS[n]!} data-testid={`ds-tinted-${hue}`} />
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <TintedIcon hue="violet" name="board" size="sm" />
+          <TintedIcon hue="violet" name="board" size="md" />
+          <TintedIcon hue="violet" name="board" size="lg" />
+          <TintedIcon hue="green" name="success" size="lg" weight="fill" label="Done" />
+        </div>
+      </div>
+      <div data-testid="ds-step-marks" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          {STEP_TONES.map((tone) => (
+            <span key={tone} data-testid={`ds-step-${tone}`} data-tone={tone} className="inline-flex items-center gap-2 text-ui-sm text-text">
+              <StepMark name={STEP_ICON[tone]} tone={tone} />
+              {STEP_TONE_LABEL[tone]}
+            </span>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <StepMark name="terminal" tone="running" size="xs" pulse />
+          <StepMark name="fileEdit" tone="success" size="xs" />
+          <StepMark name="search" tone="danger" size="xs" />
+          <StepMark name="play" tone="running" pulse label="Running" />
+        </div>
+      </div>
+      <div data-testid="ds-avatars" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {PEOPLE.map((name) => (
+            <Avatar key={name} name={name} seed={name} size="md" />
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <Avatar name="Grace Hopper" size="xs" />
+          <Avatar name="Grace Hopper" size="sm" />
+          <Avatar name="Grace Hopper" size="md" />
+          <Avatar name="Grace Hopper" size="lg" label="Grace Hopper" />
+        </div>
+      </div>
+      <div data-testid="ds-illustrations" className="grid grid-cols-5 gap-4">
+        {ILLUSTRATION_NAMES.map((name) => (
+          <figure key={name} className="flex flex-col items-center gap-2">
+            <Illustration name={name} data-testid={`ds-illustration-${name}`} />
+            <figcaption className="text-ui-xs text-text-muted">{illustrationTitle(name)}</figcaption>
+          </figure>
+        ))}
+      </div>
+    </div>
   );
 }

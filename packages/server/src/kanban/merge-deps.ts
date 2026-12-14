@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
-import { lstat, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
+import { plainRm } from "./plain-rm.js";
 import { childEnv } from "./test-run.js";
 
 /*
@@ -30,6 +32,74 @@ import { childEnv } from "./test-run.js";
  * of the last install (`node_modules/.pnpm/lock.yaml`) matches the checkout's lockfile; otherwise
  * the install runs.
  */
+
+/*
+ * 2026-12-12: `INSTALL_COMMAND` runs no lifecycle scripts, so the repo's own postinstall
+ * (`scripts/node-pty-helper.mjs`) never ran after the harness's installs: node-pty@1.1.0 ships
+ * `prebuilds/darwin-*\/spawn-helper` as 0644, and every terminal of a card that changed its
+ * dependencies was refused ("helper-not-executable"). The harness does that one step itself after
+ * each of its installs (`fixPrebuiltHelpers`): it runs no card code (the card could edit the script).
+ */
+
+/** The prebuilt executables a package ships without the exec bit: `[package, path under it]`. */
+const PREBUILT_HELPERS: ReadonlyArray<readonly [string, (prebuild: string) => string | null]> = [
+  ["node-pty", (prebuild) => (prebuild.startsWith("darwin-") ? join("prebuilds", prebuild, "spawn-helper") : null)],
+];
+
+/**
+ * After the harness's own install in `cwd`: every prebuilt helper of a package in its virtual
+ * store (`node_modules/.pnpm/<name>@*`) or hoisted at `node_modules/<name>` given the exec bit
+ * when it lacks it. Only files that resolve inside `cwd` (pnpm's hard links do; a symlink out is
+ * left alone). Returns how many it fixed; never fails.
+ */
+export const fixPrebuiltHelpers = async (cwd: string): Promise<number> => {
+  const root = await realpath(cwd).catch(() => null);
+  if (root === null) return 0;
+  let fixed = 0;
+  const store = join(root, "node_modules", ".pnpm");
+  const storeEntries = await readdir(store).catch(() => [] as string[]);
+  for (const [name, helperOf] of PREBUILT_HELPERS) {
+    const pkgDirs = [
+      join(root, "node_modules", name),
+      ...storeEntries.filter((e) => e.startsWith(`${name}@`)).map((e) => join(store, e, "node_modules", name)),
+    ];
+    const seen = new Set<string>();
+    for (const pkgDir of pkgDirs) {
+      const real = await realpath(pkgDir).catch(() => null);
+      if (real === null || seen.has(real) || !real.startsWith(`${root}/`)) continue;
+      seen.add(real);
+      for (const prebuild of await readdir(join(real, "prebuilds")).catch(() => [] as string[])) {
+        const rel = helperOf(prebuild);
+        if (rel === null) continue;
+        const helper = await realpath(join(real, rel)).catch(() => null);
+        if (helper === null || !helper.startsWith(`${root}/`)) continue;
+        if (await addExecBits(helper)) fixed += 1;
+      }
+    }
+  }
+  return fixed;
+};
+
+/**
+ * The exec bits added to a regular file, through one handle: opened without following a final
+ * symlink (non-blocking: a FIFO swapped in never hangs), checked and changed with fstat/fchmod, so
+ * a path swapped after the realpath check never redirects the change. Only `| 0o111`: read access
+ * never widens. True when it changed the mode.
+ */
+const addExecBits = async (path: string): Promise<boolean> => {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
+  if (handle === null) return false;
+  try {
+    const s = await handle.stat();
+    if (!s.isFile() || (s.mode & 0o111) === 0o111) return false;
+    await handle.chmod((s.mode & 0o7777) | 0o111);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+};
 
 /** The harness's install command (fixed; nothing from the card goes in it). */
 export const INSTALL_COMMAND =
@@ -185,7 +255,7 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       if (real !== join(mergePath, dir)) return card(SYMLINKED_PACKAGE_REASON);
     }
     const wipe = Effect.promise(() =>
-      Promise.all(dirs.map((dir) => rm(join(mergePath, dir, "node_modules"), { recursive: true, force: true }))),
+      Promise.all(dirs.map((dir) => plainRm(join(mergePath, dir, "node_modules")))),
     );
     yield* wipe;
 
@@ -232,5 +302,6 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       const reason = installFailedReason(outcome);
       return outcome.tail.includes(OUTDATED_LOCKFILE) ? card(reason) : harness(reason);
     }
+    yield* Effect.promise(() => fixPrebuiltHelpers(mergePath));
     return { kind: "installed" } as const;
   });

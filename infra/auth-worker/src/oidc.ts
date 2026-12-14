@@ -17,7 +17,19 @@ export const TYP = {
   code: "aftermath-code+jwt",
   request: "aftermath-request+jwt",
   state: "aftermath-state+jwt",
+  host: "aftermath-host+jwt",
 } as const;
+
+/**
+ * Cloud 2: a host admission token, for one host and one client key. A Mac (or phone) asks for it
+ * with its access token just before it connects to a cloud host or own server: `aud` names that
+ * host alone (`aftermath-host:<hostId>`) and `nonce` is the caller's hash of its own Noise static,
+ * so a host that receives it can neither present it to another host nor use it with another key.
+ */
+export const HOST_TOKEN_TTL_S = 2 * 60;
+export const HOST_AUDIENCE_PREFIX = "aftermath-host:";
+const HOST_ID = /^[a-z2-7]{1,64}$/;
+const B64URL_32 = /^[A-Za-z0-9_-]{43}$/;
 
 export const ID_TOKEN_TTL_S = 10 * 60;
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
@@ -164,11 +176,6 @@ interface Issued {
 /** ID + access token, and the next refresh token of `family` (generation `generation`). Throws when the generation already exists. */
 const issue = async (ctx: Ctx, account: Account, clientId: string, family: string, generation: number, extra: JwtPayload = {}): Promise<Issued> => {
   const refresh = randomToken(32);
-  await ctx.env.DB.prepare(
-    "INSERT INTO refresh_tokens (token_hash, family_id, generation, account_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(await hashRefresh(refresh), family, generation, account.id, clientId, ctx.nowS, ctx.nowS + REFRESH_TOKEN_TTL_S)
-    .run();
   const idToken = await signJwt(ctx.keys, TYP.id, {
     iss: ctx.issuer,
     aud: clientId,
@@ -188,6 +195,12 @@ const issue = async (ctx: Ctx, account: Account, clientId: string, family: strin
     exp: ctx.nowS + ACCESS_TOKEN_TTL_S,
     jti: randomToken(16),
   });
+  // Stored last: a signing failure leaves no generation behind, so the app's retry is not read as reuse.
+  await ctx.env.DB.prepare(
+    "INSERT INTO refresh_tokens (token_hash, family_id, generation, account_id, client_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(await hashRefresh(refresh), family, generation, account.id, clientId, ctx.nowS, ctx.nowS + REFRESH_TOKEN_TTL_S)
+    .run();
   return { id_token: idToken, access_token: accessToken, refresh_token: refresh, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_S, scope: `openid email ${DIRECTORY_SCOPE}` };
 };
 
@@ -208,7 +221,12 @@ const clientOf = (request: Request, form: URLSearchParams): string | null | "con
     return "conflict";
   }
   const colon = decoded.indexOf(":");
-  const id = decodeURIComponent(colon < 0 ? decoded : decoded.slice(0, colon));
+  let id: string;
+  try {
+    id = decodeURIComponent(colon < 0 ? decoded : decoded.slice(0, colon));
+  } catch {
+    return "conflict";
+  }
   const secret = colon < 0 ? "" : decoded.slice(colon + 1);
   if (secret !== "" || (fromForm !== null && fromForm !== id)) return "conflict";
   return id;
@@ -381,3 +399,27 @@ export const discovery = (ctx: Ctx): Response => {
 };
 
 export const jwks = (ctx: Ctx): Response => json(200, { keys: ctx.keys.jwks }, { "cache-control": "public, max-age=300" });
+
+/** `POST /host-token` `{ hostId, nonce }` with an access token: `{ token }`, a host admission token. */
+export const hostToken = async (ctx: Ctx): Promise<Response> => {
+  const who = await bearer(ctx);
+  if (who === null) return unauthorized();
+  const body = (await ctx.request.json().catch(() => null)) as { hostId?: unknown; nonce?: unknown } | null;
+  const hostId = body?.hostId;
+  const nonce = body?.nonce;
+  if (typeof hostId !== "string" || !HOST_ID.test(hostId) || typeof nonce !== "string" || !B64URL_32.test(nonce))
+    return json(400, { error: "invalid_request", error_description: "hostId and nonce are required" });
+  const account = await accountById(ctx.env.DB, who.sub);
+  if (account === null) return unauthorized();
+  const token = await signJwt(ctx.keys, TYP.host, {
+    iss: ctx.issuer,
+    aud: `${HOST_AUDIENCE_PREFIX}${hostId}`,
+    sub: account.id,
+    ...(account.email === null ? {} : { email: account.email }),
+    client_id: who.clientId,
+    nonce,
+    iat: ctx.nowS,
+    exp: ctx.nowS + HOST_TOKEN_TTL_S,
+  });
+  return json(200, { token }, { "cache-control": "no-store" });
+};

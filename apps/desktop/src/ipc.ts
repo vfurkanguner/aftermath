@@ -43,26 +43,15 @@ export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
  */
 export const WINDOW_BACKGROUND_CHANNEL = "aftermath:window-background";
 
+/**
+ * Renderer → main (Settings › Computer use): opens System Settings at one privacy pane (`screen` or
+ * `accessibility`), where the owner finds "Aftermath Computer Use". Aftermath itself never asks for
+ * those permissions (decision 2026-12-12): the computer-use app asks for its own.
+ */
+export const OPEN_PRIVACY_PANE_CHANNEL = "aftermath:open-privacy-pane";
+
 /** Renderer → main request to choose a folder; resolves to its path, or `null` when cancelled. */
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";
-
-/**
- * Renderer → main (Settings → Sign-in): save the owner's Google OAuth client in the Keychain and
- * hand it to the server, or clear it with `null`. Resolves when saved; nothing is returned.
- */
-export const SET_GOOGLE_CLIENT_CHANNEL = "aftermath:set-google-client";
-
-/** Renderer → main: whether a Google OAuth client is saved (a boolean, never the client). */
-export const GOOGLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:google-client-configured";
-
-/** Renderer → main (Settings → Sign-in → Apple): save Sign in with Apple's client in the Keychain, or clear it with `null`. */
-export const SET_APPLE_CLIENT_CHANNEL = "aftermath:set-apple-client";
-/** Renderer → main: whether an Apple client is saved (a boolean, never the client). */
-export const APPLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:apple-client-configured";
-/** Renderer → main (Settings → Sign-in → Email): save the Cloudflare sender in the Keychain, or clear it with `null`. */
-export const SET_EMAIL_SENDER_CHANNEL = "aftermath:set-email-sender";
-/** Renderer → main: whether an email sender is saved (a boolean, never the token). */
-export const EMAIL_SENDER_CONFIGURED_CHANNEL = "aftermath:email-sender-configured";
 
 /**
  * Renderer → main (Settings → Sign-in): open a sign-in URL in the system browser. Only the app's
@@ -76,6 +65,18 @@ export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
  * Connect focuses it). Resolves `false` for an unknown host.
  */
 export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
+
+/**
+ * Renderer → main (pairing failed, Settings › Remote access): open System Settings › Privacy &
+ * Security › Local Network. No payload: the URL is fixed in main. Resolves `false` when refused.
+ */
+export const OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL = "aftermath:open-local-network-settings";
+
+/**
+ * Renderer → main (sign-in, "Check your email" › Open Mail): opens Apple Mail (`message://`, not the default mail app). No
+ * payload: the URL is fixed in main. Resolves `false` when refused.
+ */
+export const OPEN_MAIL_APP_CHANNEL = "aftermath:open-mail-app";
 
 /**
  * Dictation (the composer's microphone). Renderer → main, invoke: get ready to dictate. Starts the

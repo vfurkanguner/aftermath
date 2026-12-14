@@ -30,6 +30,8 @@ const COPY = {
   doneGoals: (n: number) => `Done goals (${n})`,
   noCards: "No cards yet",
   goalOf: (title: string) => `Goal: ${title}`,
+  needsYou: (n: number) => `${n} card${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`,
+  auto: "Approve goal plans automatically",
 } as const;
 
 // oxlint-disable-next-line no-empty-pattern
@@ -62,6 +64,13 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(chip(e, "Write the docs").getByTestId("goal-chip-progress")).toHaveText("0/1");
   // (Its cards carry its title in their goal chip: match the card title itself.)
   await expect(card(e.page, "Ship goals")).toHaveCount(0);
+  // UI 12: each goal shows as a parent card instead, at the top of Backlog (its cards are all there),
+  // and is not counted as one of the column's cards (4: ship a, ship b, docs a, plain card).
+  const backlogParent = (goalId: string) => column(e.page, "backlog").locator(`[data-testid="board-parent-card"][data-goal-id="${goalId}"]`);
+  await expect(backlogParent(ship.id)).toBeVisible({ timeout: UI_MS });
+  await expect(backlogParent(docs.id)).toBeVisible();
+  await expect(backlogParent(ship.id).getByTestId("parent-subtask")).toHaveCount(2);
+  await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("4");
 
   // Child cards carry their goal's chip; an ordinary card none.
   await expect(card(e.page, "ship a").getByTestId("card-goal-chip")).toHaveAttribute("data-goal-id", ship.id, { timeout: UI_MS });
@@ -80,6 +89,9 @@ test("goals-ui-strip-filter-and-child-chips", async () => {
   await expect(card(e.page, "ship b")).toBeVisible();
   // Backlog holds "ship b", "docs a" and "plain card" ("ship a" is Done): only "ship b" shows.
   await expect(column(e.page, "backlog").getByTestId("board-column-count")).toHaveText("1/3");
+  // UI 12: the goal filter keeps only its own goal's parent card.
+  await expect(e.page.locator(`[data-testid="board-parent-card"][data-goal-id="${docs.id}"]`)).toBeHidden({ timeout: UI_MS });
+  await expect(e.page.locator(`[data-testid="board-parent-card"][data-goal-id="${ship.id}"]`)).toBeVisible();
   await screenshot(e.page, "goals-ui-strip-filter-and-child-chips", "filtered");
   await chip(e, "Ship goals").getByTestId("goal-chip-filter").click();
   await expect(card(e.page, "plain card")).toBeVisible({ timeout: UI_MS });
@@ -113,6 +125,11 @@ test("goals-ui-new-goal-add-card-and-drawer", async () => {
   await expect(drawer.getByTestId("goal-children-empty")).toBeVisible();
   await expect(drawer.getByTestId("goal-plan")).toBeVisible();
   await expect(drawer.getByTestId("drawer-tab")).toHaveCount(0);
+  // UI v2 (GoalDrawer.dc.html): 620 px, tinted in the goal's hue, "Approve goal plans automatically" last.
+  await expect(drawer).toHaveAttribute("data-hue", /^(blue|teal|green|amber|orange|red|pink|violet)$/);
+  expect((await drawer.boundingBox())?.width).toBe(620);
+  await expect(drawer.getByTestId("goal-drawer-kind")).toHaveText("Goal");
+  await expect(drawer.getByTestId("goal-plan-auto-row")).toContainText(COPY.auto);
 
   // "Add card to this goal": the Backlog form opens with the goal picked.
   await drawer.getByTestId("goal-add-card").click();
@@ -130,6 +147,7 @@ test("goals-ui-new-goal-add-card-and-drawer", async () => {
   await expect(drawer.getByTestId("goal-progress")).toHaveText("0/1", { timeout: UI_MS });
   await expect(drawer.getByTestId("goal-child")).toHaveCount(1);
   await expect(drawer.getByTestId("goal-child-column")).toHaveText("Backlog");
+  await expect(drawer.getByTestId("goal-child-owner")).toBeVisible();
   await screenshot(e.page, "goals-ui-new-goal-add-card-and-drawer", "drawer");
   await drawer.getByTestId("goal-child").click();
   await expect(e.page.locator('[data-testid="card-drawer"]:not([data-kind="goal"])')).toBeVisible({ timeout: UI_MS });
@@ -225,6 +243,6 @@ test("goals-ui-needs-you-row-names-goal", async () => {
   await chip(e, "Stuck goal").getByTestId("goal-chip-open").click();
   const drawer = e.page.locator('[data-testid="card-drawer"][data-kind="goal"]');
   await expect(drawer.locator(`[data-testid="goal-child"][data-card-id="${child.id}"]`)).toHaveAttribute("data-needs-you", "true", { timeout: UI_MS });
-  await expect(drawer.getByTestId("goal-status-badge")).toHaveText("Needs you");
+  await expect(drawer.getByTestId("goal-status-badge")).toHaveText(COPY.needsYou(1));
   evidence("goals-ui-needs-you-row-names-goal", { rowsNamingGoal: 1 });
 });

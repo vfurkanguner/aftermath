@@ -5,6 +5,7 @@ import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 /** Spec copy (plan 2026-11-30-device-panel, Global Constraints). */
 const LABEL = "Let Claude use the device";
@@ -31,6 +32,7 @@ const useSimslimInstalled = (): boolean | null => {
 
 /** Device: the switch for Claude's device tools (`aftermath-device`). */
 export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
+  const locked = useLocked("device.claudeUsesDevice");
   const [error, setError] = useState<string | null>(null);
   const simslim = useSimslimInstalled();
   const update = (claudeUsesDevice: boolean): void => {
@@ -41,8 +43,9 @@ export function DeviceSection({ device }: { readonly device: DevicePrefs }) {
   };
   return (
     <Section data-testid="settings-device" title="Device">
-      <SettingRow label={LABEL} hint={HINT}>
+      <SettingRow label={<ManagedLabel setting="device.claudeUsesDevice">{LABEL}</ManagedLabel>} hint={HINT}>
         <Switch
+          disabled={locked}
           data-testid="device-toggle-claude"
           data-checked={device.claudeUsesDevice ? "true" : "false"}
           checked={device.claudeUsesDevice}

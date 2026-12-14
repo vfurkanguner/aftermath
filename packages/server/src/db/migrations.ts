@@ -1,12 +1,23 @@
 import { REVIEW_THREAD_TITLE_PREFIX, TITLE_MAX } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { authMethodsMigration, authMigration } from "./auth-schema.js";
+import { authAccountMigration, authMethodsMigration, authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
+import { projectEnvironmentsMigration } from "./environments-schema.js";
+import { agentCredentialMigration } from "./agent-credential-schema.js";
+import { cardCommentsMigration } from "./card-comments.js";
+import { grantPermissionsMigration } from "./remote-grants.js";
+import { testQuarantineMigration } from "./test-quarantine.js";
+import { mainTestResultsMigration } from "./main-test-results.js";
 import { boardReportsMigration } from "./board-reports.js";
 import { cardMetricsMigration } from "./card-metrics.js";
-import { iphoneDevicesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
+import { cardPrechecksMigration } from "./card-prechecks.js";
+import { outcomesMigration } from "./outcomes.js";
+import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { accountApiKeysMigration } from "./account-api-keys.js";
+import { guestLinksMigration } from "./guest-links.js";
+import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
 import { SEARCH_DDL } from "./search-schema.js";
@@ -254,6 +265,34 @@ const accounts = Effect.gen(function* () {
     ORDER BY observed_at`;
   yield* sql`DROP TABLE rate_limits`;
   yield* sql`ALTER TABLE rate_limits_new RENAME TO rate_limits`;
+});
+
+/**
+ * Codex as a second agent: the seeded default Codex account, as `claude-default` is Claude's.
+ * Config dir `NULL`: the CLI's own home (`~/.codex`) and the owner's own `codex login`, which
+ * Aftermath only runs and never reads.
+ */
+const codexDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('codex-default', 'codex', 'Codex (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.codex', 'codex-default')
+    ON CONFLICT(key) DO NOTHING`;
+});
+
+/**
+ * Antigravity as an ACP agent: the seeded default Antigravity account, as `codex-default` is
+ * Codex's. Config dir `NULL`: agy's own Google login (in the OS keyring), which Aftermath only
+ * runs (`agy login`) and never reads.
+ */
+const antigravityDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('antigravity-default', 'antigravity', 'Antigravity (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.antigravity', 'antigravity-default')
+    ON CONFLICT(key) DO NOTHING`;
 });
 
 /**
@@ -725,6 +764,59 @@ const runRetryMigration = Effect.gen(function* () {
   if (!has("failure_class")) yield* sql`ALTER TABLE card_runs ADD COLUMN failure_class TEXT`;
   if (!has("retry_count")) yield* sql`ALTER TABLE card_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0`;
   if (!has("not_before")) yield* sql`ALTER TABLE card_runs ADD COLUMN not_before INTEGER`;
+});
+
+/**
+ * 0062 (risk policy, 2026-12-12): `cards.risk`, the level the project's risk policy gave the card's
+ * change at its last review's start (JSON `ChangeRisk`; NULL: never read), and `cards.risk_raised`,
+ * the owner's raise (`light`/`normal`/`strict`; NULL: none). Idempotent.
+ */
+const cardRiskMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "risk")) yield* sql`ALTER TABLE cards ADD COLUMN risk TEXT`;
+  if (!columns.some((c) => c.name === "risk_raised")) yield* sql`ALTER TABLE cards ADD COLUMN risk_raised TEXT`;
+});
+
+/**
+ * 0065 (card fields, 2026-12-12): `cards.priority` (`urgent`/`high`/`medium`/`low`/`none`; existing
+ * cards: Low for a follow-up card, else Medium), `cards.card_type` (`bug`/`feature`/`chore`; NULL:
+ * not set, the agent infers it at its next run) and `cards.bug_proof` (a bug card's regression test,
+ * JSON `BugProof`; NULL: none recorded). Idempotent.
+ */
+const cardFieldsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "priority")) yield* sql`ALTER TABLE cards ADD COLUMN priority TEXT`;
+  if (!columns.some((c) => c.name === "card_type")) yield* sql`ALTER TABLE cards ADD COLUMN card_type TEXT`;
+  if (!columns.some((c) => c.name === "bug_proof")) yield* sql`ALTER TABLE cards ADD COLUMN bug_proof TEXT`;
+  yield* sql`UPDATE cards SET priority = CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END WHERE priority IS NULL`;
+});
+
+/**
+ * 0071 (ticket import, 2026-12-14): `cards.source` (`jira`/`linear`; NULL: an Aftermath card),
+ * `cards.source_key` (the ticket's key, "ATT-123") and `cards.source_url` (its link), with one card
+ * per (project, source, key). Idempotent. Undone by e2e/helpers/later-migrations.ts.
+ */
+const cardSourceMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "source")) yield* sql`ALTER TABLE cards ADD COLUMN source TEXT`;
+  if (!columns.some((c) => c.name === "source_key")) yield* sql`ALTER TABLE cards ADD COLUMN source_key TEXT`;
+  if (!columns.some((c) => c.name === "source_url")) yield* sql`ALTER TABLE cards ADD COLUMN source_url TEXT`;
+  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS cards_source_key ON cards (project_id, source, source_key) WHERE source_key IS NOT NULL`;
+});
+
+/**
+ * 0076 (Cloud 4b, attribution): on `cards`, the paired account that made the card over a remote
+ * link (`created_by_account_id`, and its name as this host stored it then), shown as "by {name}".
+ * NULL: this Mac's own window (the host owner), an agent or a scheduled task. Idempotent.
+ */
+const cardAccountAttributionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "created_by_account_id")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_id TEXT`;
+  if (!columns.some((c) => c.name === "created_by_account_name")) yield* sql`ALTER TABLE cards ADD COLUMN created_by_account_name TEXT`;
 });
 
 /**
@@ -1312,4 +1404,24 @@ export const migrations = {
   "0057_notes": notesMigration,
   "0058_card_metrics": cardMetricsMigration,
   "0059_board_reports": boardReportsMigration,
+  "0060_card_prechecks": cardPrechecksMigration,
+  "0061_auth_account": authAccountMigration,
+  "0062_card_risk": cardRiskMigration,
+  "0063_outcomes": outcomesMigration,
+  "0064_problem_reports": problemReportsMigration,
+  "0065_card_fields": cardFieldsMigration,
+  "0066_machines": machinesMigration,
+  "0067_project_environments": projectEnvironmentsMigration,
+  "0068_card_comments": cardCommentsMigration,
+  "0069_main_test_results": mainTestResultsMigration,
+  "0070_test_quarantine": testQuarantineMigration,
+  "0071_card_source": cardSourceMigration,
+  "0072_problem_report_stale": problemReportStaleMigration,
+  "0073_grant_permissions": grantPermissionsMigration,
+  "0074_codex_default": codexDefaultAccountMigration,
+  "0075_account_api_keys": accountApiKeysMigration,
+  "0076_card_account_attribution": cardAccountAttributionMigration,
+  "0077_guest_links": guestLinksMigration,
+  "0078_antigravity_default": antigravityDefaultAccountMigration,
+  "0079_agent_credential": agentCredentialMigration,
 };

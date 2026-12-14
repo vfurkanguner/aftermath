@@ -3,13 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import * as CardActivity from "../db/card-activity.js";
+import { boardMetrics } from "../db/card-metrics.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { conflictWaitMessage } from "../git/card-sync.js";
-import { mainConflictWrite } from "./engine.js";
+import { mainConflictStewardWrite, mainConflictWrite } from "./engine.js";
+import { MAIN_CONFLICT_RESOLVE_TRIES, mainConflictReport, mainConflictStep, mainConflictStewardLine, stewardTries } from "./pipeline.js";
 
 /**
  * 2026-12-07: a Review or Test run whose card cannot take main cleanly (`mainConflictWrite`, the
@@ -77,6 +80,70 @@ for (const column of ["review", "test"] as const) {
     );
   });
 }
+
+describe("board steward: automatic resolve runs for a main conflict, no round spent", () => {
+  test("the pipeline on, fewer tries than the limit for this main commit: a resolve run", () => {
+    expect(mainConflictStep({ autoPipeline: true, tries: 0 })).toEqual({ kind: "resolve" });
+    expect(mainConflictStep({ autoPipeline: true, tries: MAIN_CONFLICT_RESOLVE_TRIES - 1 })).toEqual({ kind: "resolve" });
+  });
+  test("the tries for this main commit used up, or the pipeline off: the owner", () => {
+    expect(mainConflictStep({ autoPipeline: true, tries: MAIN_CONFLICT_RESOLVE_TRIES })).toEqual({ kind: "owner" });
+    expect(mainConflictStep({ autoPipeline: false, tries: 0 })).toEqual({ kind: "owner" });
+  });
+  test("UI 15 (c5304651): a try that ended in a harness error, then the owner's move: the next conflict on the same main gets a run", () => {
+    const line = mainConflictStewardLine("main", "9fee4b18".padEnd(40, "0"));
+    const activity = [
+      { text: "Moved to Code Review by Claude (chat “x”)" },
+      { text: "Merging main into the card's branch conflicts." },
+      { text: line },
+      { text: "Harness error (Worktree dependencies: the harness could not install the dependencies) → no round spent, waiting for the owner" },
+    ];
+    // Before: one try on 9fee4b1 was enough to send the next conflict to the owner. Now one more is left.
+    expect(stewardTries(activity, line)).toBe(1);
+    expect(mainConflictStep({ autoPipeline: true, tries: stewardTries(activity, line) })).toEqual({ kind: "resolve" });
+    // The owner's move gives the steward fresh tries.
+    const after = [...activity, { text: line }, { text: "Moved to Code Review by Claude for the owner (chat “x”); automatic rounds reset" }];
+    expect(stewardTries(after, line)).toBe(0);
+    // Another main commit is another conflict: its own tries.
+    expect(stewardTries(activity, mainConflictStewardLine("main", "a".repeat(40)))).toBe(0);
+  });
+  test("the marker line names main and its commit; the report tells the agent to merge that commit", () => {
+    const sha = "b".repeat(40);
+    expect(mainConflictStewardLine("main", sha)).toBe("Merging main (bbbbbbb) conflicts → automatic run to resolve it");
+    const report = mainConflictReport("main", sha, message);
+    expect(report.verdict).toBe("changes");
+    expect(report.summary).toContain(`git merge ${sha}`);
+    expect(report.findings).toEqual([{ severity: "blocker", text: message }]);
+  });
+
+  for (const column of ["review", "test"] as const) {
+    test(`${column}: the writes: card to In progress, no round counted, marker line; Metrics shows the stall, owner acted: no`, async () => {
+      const line = mainConflictStewardLine("main", "c".repeat(40));
+      await boot(
+        column,
+        "queued",
+        Effect.gen(function* () {
+          yield* Cards.setAutoRounds("card-1", 2);
+          yield* mainConflictWrite("run-1", "card-1", message, new Date().toISOString(), true);
+          const card = Option.getOrThrow(yield* Cards.get("card-1"));
+          yield* mainConflictStewardWrite(card, line);
+          const after = Option.getOrThrow(yield* Cards.get("card-1"));
+          expect(after.column).toBe("in_progress");
+          expect(after.autoRounds).toBe(2);
+          expect(yield* CardActivity.hasLine("card-1", line)).toBe(true);
+          // The resolve run's insert clears the attention (`insertLive`): the stall ends with no owner action.
+          yield* Cards.setAttention("card-1", null, null);
+          const metrics = yield* boardMetrics(after.projectId, null);
+          const stalls = metrics.cards.find((c) => c.cardId === "card-1")?.stalls ?? [];
+          const stall = stalls.find((s) => s.reason === "main-conflict");
+          expect(stall).toBeDefined();
+          expect(stall?.clearedAt).not.toBeNull();
+          expect(stall?.ownerActed).toBe(false);
+        }),
+      );
+    });
+  }
+});
 
 test("a run that is no longer waiting: nothing is written", async () => {
   await boot(

@@ -255,7 +255,7 @@ test("add-project", async () => {
   const path = repo();
   await addProject(launched, path);
   const { page } = launched;
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path));
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path));
   await expect(page.getByTestId("draft-thread")).toBeVisible();
   expect(existsSync(join(launched.dataDir, "aftermath.db"))).toBe(true);
   await screenshot(page, "add-project", "added");
@@ -267,7 +267,7 @@ test("add-project-cancel", async () => {
   await page.getByTestId("add-project").click();
   await expect(page.getByTestId("projects-empty")).toBeVisible();
   await expect(page.getByTestId("sidebar-error")).toHaveCount(0);
-  await expect(page.getByTestId("project-row")).toHaveCount(0);
+  await expect(page.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(page, "add-project-cancel", "cancelled");
 });
 
@@ -277,7 +277,7 @@ test("add-project-rejects-non-git", async () => {
   await stubFolderDialog(app, plain);
   await page.getByTestId("add-project").click();
   await expect(page.getByTestId("sidebar-error")).toContainText("Not a git repository");
-  await expect(page.getByTestId("project-row")).toHaveCount(0);
+  await expect(page.getByTestId("rail-project")).toHaveCount(0);
   await screenshot(page, "add-project-rejects-non-git", "rejected");
 });
 
@@ -287,7 +287,7 @@ test("add-project-duplicate", async () => {
   await addProject(launched, path);
   await screenshot(launched.page, "add-project-duplicate", "first");
   await addProject(launched, path);
-  await expect(launched.page.getByTestId("project-row")).toHaveCount(1);
+  await expect(launched.page.getByTestId("rail-project")).toHaveCount(1);
   await expect(launched.page.getByTestId("sidebar-error")).toHaveCount(0);
   await screenshot(launched.page, "add-project-duplicate", "second");
 });
@@ -350,6 +350,10 @@ test("markdown-streams", async () => {
   await expect(page.getByTestId("thread-row")).toHaveText("markdown");
   // A thread's model is fixed: it reads as text, not as a disabled control (unslop item 8).
   await expect(page.getByTestId("model-picker")).toHaveAttribute("data-fixed", "true");
+  // The whole agent and model pill is fixed text in a chat (UI v2): no menu opens from it.
+  const pill = page.getByTestId("composer-controls").getByTestId("agent-picker");
+  await expect(pill).toHaveAttribute("data-fixed", "true");
+  await expect(pill).not.toHaveAttribute("aria-haspopup", /.+/);
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
   expect(violations).toEqual([]);
   expect(consoleCsp).toEqual([]);
@@ -624,7 +628,7 @@ test("claude-worktree-allow-all", async () => {
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAttribute("title", join(root, ".claude/worktrees"));
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAccessibleName("Always allow all worktrees of this repo");
   await expect(pending.getByTestId("approval-worktrees")).toHaveText(
-    `All worktrees remembers ${join(root, ".claude/worktrees")}, new ones included.`,
+    `All worktrees: remembers ${join(root, ".claude/worktrees")}, new worktrees included.`,
   );
   await screenshot(page, "claude-worktree-allow-all", "asks");
 
@@ -1173,6 +1177,8 @@ test("pin-thread", async () => {
   expect(await sidebarOrder(page)).toEqual([newer, older]);
 
   await threadMenu(page, older, "pin");
+  // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
+  await page.mouse.move(2, 2);
   await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([older, newer]);
   await expect(rowOf(page, older)).toHaveAttribute("data-pinned", "true");
   await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(1);
@@ -1197,6 +1203,7 @@ test("pin-thread", async () => {
   await rowOf(page, older).click({ button: "right" });
   await expect(page.getByTestId("thread-menu-pin")).toHaveText("Unpin");
   await page.getByTestId("thread-menu-pin").click();
+  await page.mouse.move(2, 2);
   await expect.poll(() => sidebarOrder(page), { timeout: UI_TIMEOUT_MS }).toEqual([newer, older]);
   await expect(page.getByTestId("thread-pinned-icon")).toHaveCount(0);
   await screenshot(page, "pin-thread", "unpinned");
@@ -1290,7 +1297,7 @@ test("resume-after-restart", async () => {
 
   const second = await chat({ dataDir });
   const { page } = second;
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path), { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("thread-row")).toBeVisible();
   await page.getByTestId("thread-row").click();
   await expect(page.getByText("You said: echo first")).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -1601,19 +1608,19 @@ test("add-project-subfolder-resolves-root", async () => {
   await stubFolderDialog(app, sub);
   await page.getByTestId("add-project").click();
   // The project is the repo root, not the picked subfolder.
-  await expect(page.getByTestId("project-row")).toHaveText(repoName(path), { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("rail-project")).toHaveAttribute("data-project-name", repoName(path), { timeout: UI_TIMEOUT_MS });
   const viaSub = await rawRpc(page, "AddProject", { path: sub });
   const viaRoot = await rawRpc(page, "AddProject", { path });
   const stored = (r: typeof viaSub) => (r.ok ? (r.value as { id: string; path: string }) : null);
   expect(stored(viaSub)?.path).toBe(realPath(path));
   expect(stored(viaRoot)?.id).toBe(stored(viaSub)?.id);
-  await expect(page.getByTestId("project-row")).toHaveCount(1);
+  await expect(page.getByTestId("rail-project")).toHaveCount(1);
   await screenshot(page, "add-project-subfolder-resolves-root", "root-project");
   evidence("add-project-subfolder-resolves-root", {
     picked: "<repo>/src",
     storedPathIsRepoRoot: stored(viaSub)?.path === realPath(path),
     sameProjectAsRoot: stored(viaRoot)?.id === stored(viaSub)?.id,
-    projectRows: await page.getByTestId("project-row").count(),
+    projectRows: await page.getByTestId("rail-project").count(),
   });
 });
 
@@ -2036,17 +2043,23 @@ test("approval-guard-allow-outside-exact-once", async () => {
   }
 });
 
-/** The server's `TEMP_WRITE_DIRS` source line, read as text (e2e never imports server source). */
+/**
+ * The server's macOS temp roots, read as text (e2e never imports server source): the `darwin`
+ * branch of `tempWriteDirsFor(platform, osTemp)`, which `TEMP_WRITE_DIRS` is built from with
+ * `tmpdir()` (Cloud 1 split the list per platform; this suite runs on macOS).
+ */
 const POLICY_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/server/src/sandbox/policy.ts");
-const TEMP_WRITE_DIRS_LINE = /export const TEMP_WRITE_DIRS = \[([^\]]*)\] as const;/;
+const TEMP_WRITE_DIRS_FOR = /export const tempWriteDirsFor = \(platform: NodeJS\.Platform, osTemp: string\)[^=]*=>\s*platform === "darwin" \? \[([^\]]*)\]/;
+const TEMP_WRITE_DIRS_FROM_TMPDIR = /export const TEMP_WRITE_DIRS[^=]*= tempWriteDirsFor\(process\.platform, tmpdir\(\)\);/;
 
-/** `tmpdir()` and string literals only: anything else in the list fails the pin. */
+/** `osTemp` (the OS temp dir) and string literals only: anything else in the list fails the pin. */
 function policyTempRoots(): string[] {
-  const match = TEMP_WRITE_DIRS_LINE.exec(readFileSync(POLICY_SOURCE, "utf8"));
-  if (match === null) throw new Error("TEMP_WRITE_DIRS not found in policy.ts");
+  const source = readFileSync(POLICY_SOURCE, "utf8");
+  const match = TEMP_WRITE_DIRS_FOR.exec(source);
+  if (match === null || !TEMP_WRITE_DIRS_FROM_TMPDIR.test(source)) throw new Error("TEMP_WRITE_DIRS not found in policy.ts");
   return match[1]!.split(",").map((part) => {
     const item = part.trim();
-    if (item === "tmpdir()") return tmpdir();
+    if (item === "osTemp") return tmpdir();
     const literal = /^"([^"]*)"$/.exec(item);
     if (literal === null) throw new Error(`TEMP_WRITE_DIRS holds an entry the pin cannot read: ${item}`);
     return literal[1]!;

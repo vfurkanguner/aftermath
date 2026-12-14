@@ -39,7 +39,10 @@ export const FOLLOW_UPS_TASK_PROMPT =
  * (the suite is told `E2E_NIGHTLY_ENV`). No agent turn. A scheduled slot is skipped when main has
  * not moved since its last green run (`skipped-unchanged`); Run now always runs. Green: main's sha
  * is recorded. Red: one To do card "main is red: <specs>" is opened, or updated (never a second),
- * and it waits in Needs you. Only the owner adds one (one per project).
+ * and it waits in Needs you. One per project. Harness 2026-12-14: none was ever added, so neither the
+ * nightly nor the main batch ever ran and main's baseline stayed empty: it is seeded once for each
+ * project with cards whose suite may run outside the sandbox (`seedMainE2eTasks`); the owner can
+ * turn it off or delete it (deleted, it stays deleted).
  */
 export const MAIN_E2E_TASK_TITLE = "Nightly e2e on main";
 export const MAIN_E2E_TASK_SCHEDULE = "every day at 03:00";
@@ -58,6 +61,8 @@ export const BOARD_REPORT_TASK_PROMPT =
   "Builds this project's daily report from the board's numbers: what merged and reverted since the last report, what is stuck and the one action that unblocks it, rate-limit pauses and the time they cost, and $ spent. Shown in the Metrics panel, sent as one notification and to your iPhone. No agent turn runs for it.";
 /** Told to the nightly's suite (`1`): run the whole suite, whatever changed (scripts/board-e2e: `--nightly`). */
 export const E2E_NIGHTLY_ENV = "E2E_NIGHTLY";
+/** 2026-12-13: told to a main batch's bisection probe: the merge's first parent, the base its affected tests are selected against. */
+export const E2E_BASE_ENV = "E2E_BASE";
 
 export const SCHEDULED_RUN_TRIGGERS = ["schedule", "catch-up", "manual"] as const;
 export type ScheduledRunTrigger = (typeof SCHEDULED_RUN_TRIGGERS)[number];

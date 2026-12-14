@@ -48,7 +48,7 @@ export const VERDICT_APPROVE_WITH_BLOCKERS =
  * alone never send a card back: the review approves, and the harness opens a follow-up card.
  */
 export const VERDICT_CHANGES_WITHOUT_BLOCKERS =
-  "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness opens a follow-up card listing them.";
+  "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness puts the minor ones on a follow-up card and keeps the nits in the card's progress note.";
 /** C0 §4 (the engine's check, `approveRefusal`): there is no change to approve. */
 export const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
 /** The severities that block a merge: an approve cannot leave them open; changes needs one. */
@@ -377,7 +377,11 @@ export const reviewToolServer = (
           required: true,
           values: VERDICTS,
         },
-        { name: "summary", description: `What you checked and why you decided so (at most ${REVIEW_TEXT_MAX} characters).`, required: true },
+        {
+          name: "summary",
+          description: `What you checked and why you decided so (at most ${REVIEW_TEXT_MAX} characters). If the card has no changes because its work is already on main, approve and name the main commit(s) that hold it here: the harness then closes the card as already on main.`,
+          required: true,
+        },
         {
           name: "findings",
           description: `A JSON array string of new findings (never repeat a previous one: check it in previous), each {"file"?: string, "line"?: positive integer, "severity": one of ${SEVERITY_LIST}, "text": string with a concrete failure scenario, "origin"?: "older" for code this change did not write, "kind"?: "${FINDING_KIND_EVIDENCE}"}; at most ${REVIEW_FINDINGS_MAX}. Default []. Judge the diff: a missing e2e run, test run or runtime evidence is never a blocker or major finding (the Test stage runs the suite right after an approve); a finding that only asks for a run is kind "${FINDING_KIND_EVIDENCE}" and becomes a test instruction, or put it in testInstructions.`,

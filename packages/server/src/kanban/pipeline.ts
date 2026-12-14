@@ -174,11 +174,44 @@ export const followUpsLine = (count: number): string =>
 export const FOLLOW_UPS_OPENED_LINE = "Opened by the harness: minor and nit findings of an approved review";
 
 /**
- * The findings an approve leaves for a follow-up card: all of them (the review tool lets an
+ * The findings an approve leaves for a follow-up card: its minor ones (the review tool lets an
  * approve carry only minor and nit ones; anything heavier is never passed on as a follow-up).
+ * 2026-12-12 (review precision): nits no longer open or join a follow-up card (`noteFindings`).
  */
 export const followUpFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
-  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor" || f.severity === "nit");
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "minor");
+
+/**
+ * 2026-12-12 (review precision): an approve's nits. In 3 days reviews left ~120 minor/nit findings
+ * and 62 follow-up cards, 46 of them archived unworked: a nit stays in the reviewed card's progress
+ * note (the next run of that card sees it), never on a follow-up card or a fix round.
+ */
+export const noteFindings = (report: ReviewReport): ReadonlyArray<ReviewFinding> =>
+  report.verdict !== "approve" ? [] : report.findings.filter((f) => f.severity === "nit");
+
+/** The progress note's heading over an approve's nits. */
+export const NITS_NOTE_HEADING = "Review nits (kept here, no follow-up card):";
+/** Card activity when an approve's nits go to the progress note (exact copy). */
+export const nitsNotedLine = (count: number): string =>
+  `Review approved with ${count} nit${count === 1 ? "" : "s"} → kept in the progress note`;
+
+/**
+ * The progress note with `nits` added under `NITS_NOTE_HEADING` (one line each, `findingLabel`),
+ * a line the note already has left out, as many as fit `max` characters. Null: nothing added.
+ */
+export const noteWithNits = (note: string | null, nits: ReadonlyArray<ReviewFinding>, max: number): string | null => {
+  let out = (note ?? "").trimEnd();
+  let added = false;
+  for (const f of nits) {
+    const line = `- ${findingLabel(f)}`;
+    if (out.includes(line)) continue;
+    const next = out.includes(NITS_NOTE_HEADING) ? `${out}\n${line}` : `${out === "" ? "" : `${out}\n\n`}${NITS_NOTE_HEADING}\n${line}`;
+    if (Array.from(next).length > max) continue;
+    out = next;
+    added = true;
+  }
+  return added ? out : null;
+};
 
 /*
  * No follow-ups of follow-ups (owner decision 2026-12-08): a follow-up card's approve that left
@@ -257,6 +290,21 @@ export const reviewAnchorOf = (last: LastVerdict | null, followUp = false): Revi
   if (!followUp) return null;
   const { introduced } = polishSplit(followUpFindings(last.report));
   return introduced.length === 0 ? null : { report: { ...last.report, findings: introduced }, sinceHead };
+};
+
+/**
+ * The verdict a review's `previous` checks number, among the card's earlier verdicts (newest
+ * first): the newest one that is not a reuse of the same verdict. A review skipped on unchanged
+ * content (`unchangedReviewWrite`) stores the reused verdict's report and thread verbatim, so a
+ * verdict on the same review thread, or with the same report, is that verdict again: the anchor
+ * lies before it. Null: none.
+ */
+export const anchorVerdictOf = (
+  shown: { readonly threadId: string | null; readonly report: ReviewReport },
+  earlier: ReadonlyArray<LastVerdict>,
+): LastVerdict | null => {
+  const same = JSON.stringify(shown.report);
+  return earlier.find((v) => !((shown.threadId !== null && v.threadId === shown.threadId) || JSON.stringify(v.report) === same)) ?? null;
 };
 
 /** The findings a re-review must check (`board_submit_review`'s `previous`): the anchor's. */
@@ -507,6 +555,163 @@ export const mergeReport = (kind: "conflict" | "check-failed", note: string): Re
       : "The merge queue's checks failed on the merged tree (this card merged with its base branch). Fix the card so the check passes, and commit.",
   findings: [{ severity: "blocker", text: note }],
 });
+
+/*
+ * 2026-12-11 (board steward): a Review or Test run that stopped on a main conflict (`main-conflict`)
+ * gets one automatic run: the card goes to In progress with a fix run that merges main and resolves
+ * the conflicts (its own main update prepends the merge note), then on through Review as usual.
+ * Once per main commit (the activity line names it), and only with the pipeline on and a round
+ * left; otherwise, or when that run did not resolve it, the card waits for the owner as before.
+ */
+
+/** Card activity of the steward's resolve run; also its once-per-main-commit marker (exact copy). */
+export const mainConflictStewardLine = (main: string, mainSha: string): string =>
+  `Merging ${main} (${mainSha.slice(0, 7)}) conflicts → automatic run to resolve it`;
+
+/** Card activity when the resolve run could not be made: the card waits for its owner (exact copy). */
+export const MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE = "Automatic run to resolve the main conflict did not start → waits for the owner";
+
+/** The resolve run's prompt source: a `changes` report whose one blocker is the wait message. */
+export const mainConflictReport = (main: string, mainSha: string, message: string): ReviewReport => ({
+  verdict: "changes",
+  summary:
+    `This card's branch is behind ${main}, and merging ${main} into it conflicts. Run \`git merge ${mainSha}\`, ` +
+    `resolve the conflicts keeping both this card's change and ${main}'s, run the affected tests, and commit the merge. Change nothing else.`,
+  findings: [{ severity: "blocker", text: message }],
+});
+
+/*
+ * 2026-12-12 (card "Steward: main conflicts and catching up with main never cost a round"): the
+ * resolve run spends no fix round (a conflict with main is not the card's bug), and the steward
+ * tries up to `MAIN_CONFLICT_RESOLVE_TRIES` resolve runs per main commit since the owner last
+ * acted. UI 15 (c5304651) waited on `main-conflict` because its one try for main 9fee4b1 ended in
+ * a harness error (dependencies) before its agent ran: the marker line was there, so the next
+ * conflict on the same commit went to the owner. A try that never got to resolve now leaves one
+ * more, and the owner's own move (or a reply) gives the steward fresh tries.
+ */
+export const MAIN_CONFLICT_RESOLVE_TRIES = 2;
+
+export type MainConflictStep = { readonly kind: "resolve" } | { readonly kind: "owner" };
+
+/** What a main conflict does: the steward's resolve run (no round spent), or wait for the owner. */
+export const mainConflictStep = (p: {
+  readonly autoPipeline: boolean;
+  /** Resolve runs already made for this main commit since the owner last acted (`stewardTries`). */
+  readonly tries: number;
+}): MainConflictStep => (!p.autoPipeline || p.tries >= MAIN_CONFLICT_RESOLVE_TRIES ? { kind: "owner" } : { kind: "resolve" });
+
+/**
+ * An activity line that says the owner acted: "… by the owner", or an agent's move "… for the
+ * owner (chat …)". Not "waiting for the owner" (a stop, not an action).
+ */
+export const isOwnerLine = (text: string): boolean => text.includes("by the owner") || text.includes("for the owner (");
+
+/** How many times `line` was written since the newest owner line (`lines` oldest first). */
+export const stewardTries = (lines: ReadonlyArray<{ readonly text: string }>, line: string): number => {
+  let n = 0;
+  for (const l of lines) {
+    if (isOwnerLine(l.text)) n = 0;
+    else if (l.text === line) n++;
+  }
+  return n;
+};
+
+/**
+ * Card activity of a merge-queue conflict sent back with the steward's resolve run (exact copy).
+ * It names the main commit the merge conflicted with, so the tries (`MAIN_CONFLICT_RESOLVE_TRIES`)
+ * count per main commit like the steward's other resolve runs: a resolve run that worked and a
+ * later conflict on a newer main start fresh (follow-up review 2026-12-14).
+ */
+export const mergeConflictResolveLine = (mainSha: string): string =>
+  `Merge conflict on main ${mainSha.slice(0, 7)} → automatic run to resolve it, no round spent`;
+
+/*
+ * Catching up with main: a Test run that failed while the card's branch lacked main's newest
+ * commit (main moved during the run, or the update before it was skipped) is not a fix round: the
+ * card stays in Test and is tested again on main as it is now (the run's own update merges it).
+ * Once per main commit; a second failure on the same main is the card's.
+ */
+export const testCatchUpLine = (main: string, mainSha: string): string =>
+  `Tests failed on an old ${main}; ${main} is now ${mainSha.slice(0, 7)} → updating from ${main} and testing again, no round spent`;
+
+/**
+ * Follow-up review 2026-12-14: catch-up retests in a row (no fix round between them) since the
+ * owner last acted. On a busy board main moves during most Test runs, so without a cap a card with
+ * a real bug (whose failures have no baseline verdict) would retest for free again and again and
+ * its fix agent would never see the failure.
+ */
+export const TEST_CATCH_UP_TRIES = 2;
+
+const TEST_CATCH_UP_PREFIX = "Tests failed on an old ";
+
+/** Catch-up retests since the newest owner line or fix round (`lines` oldest first). */
+export const testCatchUpTries = (lines: ReadonlyArray<{ readonly text: string }>): number => {
+  let n = 0;
+  for (const l of lines) {
+    if (isOwnerLine(l.text) || ROUND_LINE.test(l.text)) n = 0;
+    else if (l.text.startsWith(TEST_CATCH_UP_PREFIX)) n++;
+  }
+  return n;
+};
+
+/** Whether the failed Test run catches up with main instead of a fix round. */
+export const testCatchUpStep = (p: {
+  readonly autoPipeline: boolean;
+  readonly updateFromMain: boolean;
+  /** Main's commit the card's branch lacks (null: the branch has main). */
+  readonly behind: { readonly main: string; readonly mainSha: string } | null;
+  /** `testCatchUpLine` for that commit is already on the card. */
+  readonly tried: boolean;
+  /** Catch-up retests in a row so far (`testCatchUpTries`). */
+  readonly tries: number;
+}): boolean => p.autoPipeline && p.updateFromMain && p.behind !== null && !p.tried && p.tries < TEST_CATCH_UP_TRIES;
+
+/*
+ * A rounds-exhausted card whose rounds all went on catching up with main (merge conflicts sent
+ * back before they stopped counting a round) gets its rounds back once, and
+ * the fix goes on (`ROUNDS_CATCH_UP_RETRY_LINE`). Once since the owner last acted.
+ */
+export const ROUNDS_CATCH_UP_RETRY_LINE = "Rounds went only on catching up with main → rounds reset once, automatic retry";
+
+const ROUND_LINE = /→ fix run \d+\/\d+$/;
+/* Only the merge queue's conflict send-back counted a round for main (the steward's resolve line never names one). */
+const MAIN_ROUND_LINE = /^Merge conflict → fix run \d+\/\d+$/;
+
+/** Whether the card's last `limit` round-spending lines (oldest first) were all main catch-up, and no retry yet. */
+export const roundsWentOnMain = (lines: ReadonlyArray<{ readonly text: string }>, limit: number): boolean => {
+  let since: Array<string> = [];
+  for (const l of lines) {
+    if (isOwnerLine(l.text)) since = [];
+    else since.push(l.text);
+  }
+  if (since.includes(ROUNDS_CATCH_UP_RETRY_LINE)) return false;
+  const rounds = since.filter((t) => ROUND_LINE.test(t) || MAIN_ROUND_LINE.test(t)).slice(-limit);
+  return rounds.length > 0 && rounds.every((t) => MAIN_ROUND_LINE.test(t));
+};
+
+/*
+ * Every automatic action of the steward shows in Metrics as a stall the owner never acted on: a
+ * main conflict by its attention (`main-conflict`) or merge state (`conflict`), the rest by its
+ * activity line (`stewardStallOf`, read with the card's lines).
+ */
+export const UNCOMMITTED_SAVED_PREFIX = "Saved the worktree's uncommitted changes";
+
+/** The Metrics stall reason of a steward activity line, or null. */
+export const stewardStallOf = (text: string): string | null =>
+  text.startsWith("Tests failed on an old ")
+    ? "main-catch-up"
+    : text === ROUNDS_CATCH_UP_RETRY_LINE
+      ? "rounds-catch-up"
+      : text.startsWith(UNCOMMITTED_SAVED_PREFIX)
+        ? "uncommitted-saved"
+        : null;
+
+/** SQL `LIKE` patterns that find the lines `stewardStallOf` names. */
+export const STEWARD_STALL_LIKE: ReadonlyArray<string> = [
+  "Tests failed on an old %",
+  ROUNDS_CATCH_UP_RETRY_LINE,
+  `${UNCOMMITTED_SAVED_PREFIX}%`,
+];
 
 export type GateOutcome =
   | { readonly kind: "clean" }
@@ -805,6 +1010,52 @@ export const testTurnChangedFinding = (paths: ReadonlyArray<string>): string =>
 
 /** Card activity of a suite settle that sent the card to Code Review (exact copy). */
 export const PRODUCT_CHANGED_LINE = "Unreviewed product code → Code Review";
+
+/**
+ * Harness 2026-12-13 ("Unreviewed product code → Code Review" never started the review): whether
+ * a suite settle that sent the card to Code Review (`suiteSettleColumn` "review") also requests
+ * its review run, like a completed implement run that lands in Review. With the pipeline on and a
+ * card that has run (`reviewWouldStart`): yes, so the card goes on by itself (a round counts only
+ * if that review asks for changes; a start failure is retried like any review's). Not from a
+ * background retry of the settle's write (it never starts a run), and not with the pipeline off:
+ * the card then waits in Review with `review-error` and the finding (Retry review).
+ */
+export const productChangedReviewStarts = (p: {
+  readonly autoPipeline: boolean;
+  readonly cardThreadId: string | null;
+  /** The settle's write is a background retry (`settle`'s second write). */
+  readonly retry: boolean;
+  /**
+   * Follow-up 2026-12-14: the card's earlier settles that already sent it to Code Review since its
+   * last implement or fix run (`productChangeBounces`). Such a review approves without a round, so
+   * a test turn that edits product code each time would bounce Test → Review → Test forever: past
+   * `PRODUCT_CHANGE_BOUNCES_MAX` the card stops on `review-error` again (Retry review).
+   */
+  readonly bounces: number;
+}): boolean => !p.retry && p.bounces < PRODUCT_CHANGE_BOUNCES_MAX && reviewWouldStart(p);
+
+/** Settles in a row (no implement or fix run between) whose review starts by itself. */
+export const PRODUCT_CHANGE_BOUNCES_MAX = 2;
+
+/** Card activity when the bounce limit stops the card in Review (exact copy). */
+export const PRODUCT_CHANGE_BOUNCES_LINE = `Unreviewed product code ${PRODUCT_CHANGE_BOUNCES_MAX + 1} times in a row: review not started (Retry review)`;
+
+/** The run kinds that write the card's code on its implement thread (a bounce chain ends there). */
+const IMPLEMENT_RUN_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "reply", "fix"]);
+
+/**
+ * How many settles already sent the card to Code Review with unreviewed product code
+ * (`PRODUCT_CHANGED_LINE`) since its newest implement or fix run was requested (all of them when it
+ * has none). `activity` and `runs` in any order; timestamps are ISO strings.
+ */
+export const productChangeBounces = (
+  activity: ReadonlyArray<{ readonly at: string; readonly text: string }>,
+  runs: ReadonlyArray<{ readonly kind: string; readonly requestedAt: string }>,
+): number => {
+  let since = "";
+  for (const r of runs) if (IMPLEMENT_RUN_KINDS.has(r.kind) && r.requestedAt > since) since = r.requestedAt;
+  return activity.filter((a) => a.text === PRODUCT_CHANGED_LINE && a.at >= since).length;
+};
 
 /** C0 §4: the card's changes could not be read once its test turn ended (fail closed). */
 export const PRODUCT_CHANGES_UNREAD_COPY = "the card's changes could not be checked against its approval.";

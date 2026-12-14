@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { BOARD_CARDS_MAX } from "@aftermath/contracts";
+import { BOARD_CARDS_MAX, type ProblemKind } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as CardActivity from "../db/card-activity.js";
+import * as ProblemReports from "../db/problem-reports.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import {
@@ -15,7 +16,18 @@ import {
   type HarnessReason,
   harnessStreak,
 } from "./harness-failures.js";
+import {
+  builtBeforeLastFix,
+  isHarnessKind,
+  problemActivityLine,
+  problemCountSince,
+  problemEvidence,
+  problemHarnessDescription,
+  problemHarnessTitle,
+  problemRepeated,
+} from "./problem-reports.js";
 import { rankAt } from "./ranks.js";
+import { HARNESS_CARD_FIELDS } from "./card-fields.js";
 
 /**
  * A failure classified `harness` (`harness-failures.ts`), where it happened. A `transient` one
@@ -71,35 +83,97 @@ export const harnessFailureWrite = (card: CardRow, f: HarnessFailure) =>
       detail: f.detail,
       at: new Date().toISOString(),
     });
-    const existing = yield* Cards.openByTitle(card.projectId, title);
-    let harnessCardId: string | null = null;
-    if (Option.isSome(existing)) {
-      harnessCardId = existing.value.id;
-      const description = harnessCardWithEvidence(existing.value.description, card.id, evidence);
-      if (description !== null) yield* Cards.update(existing.value.id, { description });
-    } else if ((yield* Cards.countByProject(card.projectId)) < BOARD_CARDS_MAX) {
-      const ranks = yield* Cards.neighbours(card.projectId, "todo");
-      const opened = yield* Cards.insert({
-        id: randomUUID(),
-        projectId: card.projectId,
-        column: "todo",
-        rank: rankAt(ranks, ranks.length),
-        title,
-        description: harnessCardDescription(f.where, f.reason, evidence),
-        agent: card.agent,
-        model: card.model,
-        permissionMode: card.permissionMode,
-        accountId: card.accountId,
-      }).pipe(Effect.option);
-      if (Option.isSome(opened)) {
-        harnessCardId = opened.value.id;
-        yield* CardActivity.add(opened.value.id, `Opened by the harness: “${card.title}” stopped on it`);
-      }
-    }
+    const harnessCardId = yield* openHarnessCard(card, {
+      title,
+      description: harnessCardDescription(f.where, f.reason, evidence),
+      evidence,
+      openedLine: `Opened by the harness: “${card.title}” stopped on it`,
+    });
     const message = harnessErrorCopy({ where: f.where, reason: f.reason, detail: f.detail, stoppedFor: title, retried: f.retried });
     yield* Cards.setAttention(card.id, "harness-error", message);
     yield* CardActivity.add(card.id, harnessFailureLine(f.where, f.reason, true, f.retried));
     return { stopped: true, harnessCardId, message } satisfies HarnessOutcome;
+  });
+
+/**
+ * The project's one open "Harness: …" card titled `title`: `card`'s evidence added to it (once per
+ * card), or it is opened in Todo with `description` (on `card`'s agent, model and account) when
+ * none is open and the board has room. Its id, or null (the board is full).
+ */
+export const openHarnessCard = (
+  card: CardRow,
+  p: { readonly title: string; readonly description: string; readonly evidence: string; readonly openedLine: string },
+) =>
+  Effect.gen(function* () {
+    const existing = yield* Cards.openByTitle(card.projectId, p.title);
+    if (Option.isSome(existing)) {
+      const description = harnessCardWithEvidence(existing.value.description, card.id, p.evidence);
+      if (description !== null) yield* Cards.update(existing.value.id, { description });
+      return existing.value.id;
+    }
+    if ((yield* Cards.countByProject(card.projectId)) >= BOARD_CARDS_MAX) return null;
+    const ranks = yield* Cards.neighbours(card.projectId, "todo");
+    const opened = yield* Cards.insert({
+      id: randomUUID(),
+      projectId: card.projectId,
+      column: "todo",
+      rank: rankAt(ranks, ranks.length),
+      title: p.title,
+      description: p.description,
+      agent: card.agent,
+      model: card.model,
+      permissionMode: card.permissionMode,
+      accountId: card.accountId,
+      // Card fields: the harness's own cards are urgent bugs.
+      ...HARNESS_CARD_FIELDS,
+    }).pipe(Effect.option);
+    if (Option.isNone(opened)) return null;
+    yield* CardActivity.add(opened.value.id, p.openedLine);
+    return opened.value.id;
+  });
+
+/**
+ * 2026-12-12: the database side of `board_report_problem` (inside the caller's project lock): the
+ * report stored, a line on the card's activity, and for an environment kind reported again within
+ * the window (`problemRepeated`) the project's one "Harness: agents report …" card opened in Todo
+ * with every reporting card's evidence, or this card's added to it. The card itself is untouched.
+ * The harness card's title, or null when none tracks it.
+ */
+export const problemReportWrite = (
+  card: CardRow,
+  p: {
+    readonly id: string;
+    readonly kind: ProblemKind;
+    readonly message: string;
+    readonly nowMs: number;
+    /** When the running app was built (ISO; null or absent when unknown, a dev run). */
+    readonly builtAt?: string | null;
+  },
+) =>
+  Effect.gen(function* () {
+    const at = new Date(p.nowMs).toISOString();
+    const title = isHarnessKind(p.kind) ? problemHarnessTitle(p.kind) : null;
+    // Only reports since the last such harness card reached Done count (`problemCountSince`).
+    const lastDoneAt = title === null ? null : Option.getOrNull(yield* Cards.lastDoneAtByTitle(card.projectId, title));
+    // An app built before that card's fix merged cannot hold it: it reopens nothing
+    // (`builtBeforeLastFix`), and its report never counts later either (stored as stale).
+    const stale = builtBeforeLastFix(p.builtAt, lastDoneAt);
+    yield* ProblemReports.insert({ id: p.id, projectId: card.projectId, cardId: card.id, cardTitle: card.title, kind: p.kind, message: p.message, at, stale });
+    yield* CardActivity.add(card.id, problemActivityLine(p.kind, p.message));
+    if (title === null || stale) return null;
+    const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, problemCountSince(p.nowMs, lastDoneAt));
+    // Each reporting card once, with its latest report (this one last).
+    const latest = new Map(recent.map((r) => [r.cardId, r]));
+    if (!problemRepeated(p.kind, latest.size)) return null;
+    const evidenceOf = (r: (typeof recent)[number]) =>
+      problemEvidence({ cardTitle: r.cardTitle, cardId: r.cardId, kind: r.kind, message: r.message, at: r.at });
+    const opened = yield* openHarnessCard(card, {
+      title,
+      description: problemHarnessDescription(p.kind, [...latest.values()].map(evidenceOf).join("\n")),
+      evidence: evidenceOf(latest.get(card.id)!),
+      openedLine: `Opened by the harness: card agents reported “${p.kind}” problems from ${latest.size} cards`,
+    });
+    return opened === null ? null : title;
   });
 
 /** The card passed where it failed before (a merge check ran clean): its streak starts over. */

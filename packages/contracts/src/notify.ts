@@ -15,8 +15,46 @@ export type NotifyWhen = (typeof NOTIFY_WHEN)[number];
 
 export const NOTIFY_TITLE_MAX = 64;
 export const NOTIFY_BODY_MAX = 160;
-/** Thread ids one `ReportPresence` may name. */
+/** Thread ids one `ReportPresence` may name (and card ids, and board project ids, each). */
 export const PRESENCE_THREADS_MAX = 32;
+
+/*
+ * Cloud 4b (presence): who is looking at a chat, a card or a board of a project right now. Fed by
+ * `ReportPresence` (each connection's report, with the caller the host verified) and read with
+ * `WatchViewers` (access class `project`: a person sees viewers of granted projects only, and only
+ * of that project's chats, cards and board, so no name crosses projects).
+ */
+
+/**
+ * One viewer. `isOwner`: the host owner (this Mac's own window, or one of the owner's own Macs),
+ * with no `accountId`/`name` (clients show the owner as they know them). Otherwise a paired
+ * account, named as this host stores it (`remote_accounts.name`), never as a request said.
+ */
+export const Viewer = Schema.Struct({
+  accountId: Schema.NullOr(Schema.String),
+  name: Schema.NullOr(Schema.String),
+  isOwner: Schema.Boolean,
+});
+export type Viewer = typeof Viewer.Type;
+
+/** The host owner as a viewer. */
+export const OWNER_VIEWER: Viewer = { accountId: null, name: null, isOwner: true };
+
+/** A viewer's stable key (one entry per person, however many windows or devices they look from). */
+export const viewerKey = (v: Viewer): string => (v.isOwner ? "owner" : `account:${v.accountId ?? ""}`);
+
+/**
+ * `WatchViewers`' value: the project's viewers now. `people`: everyone looking at any of its chats,
+ * cards or its board (owner first, then by name); `threads` / `cards`: per chat and card with at
+ * least one viewer (sorted by id). Re-sent only when it changes.
+ */
+export const ProjectViewers = Schema.Struct({
+  projectId: Schema.String,
+  people: Schema.Array(Viewer),
+  threads: Schema.Array(Schema.Struct({ threadId: Schema.String, viewers: Schema.Array(Viewer) })),
+  cards: Schema.Array(Schema.Struct({ cardId: Schema.String, viewers: Schema.Array(Viewer) })),
+});
+export type ProjectViewers = typeof ProjectViewers.Type;
 
 export const NotifySettings = Schema.Struct({
   enabled: Schema.Boolean,
@@ -40,7 +78,11 @@ export type NotifySettings = typeof NotifySettings.Type;
  * Goals 3: `goal-planned`: a goal's plan was applied automatically ("Approve goal plans
  * automatically"), under the needs-you switch.
  */
-export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned"] as const;
+/**
+ * Card fields (2026-12-12): `urgent-stalled`: an Urgent card is not moving (it waits in To do, or
+ * its run waits for a slot, a login or a rate limit), under the needs-you switch.
+ */
+export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned", "urgent-stalled"] as const;
 export type BoardNoticeKind = (typeof BOARD_NOTICE_KINDS)[number];
 
 /** Whether the owner's switches let a board notice of `kind` through (the master switch included). */

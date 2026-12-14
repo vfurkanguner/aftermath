@@ -27,6 +27,7 @@ const TAB_SECTIONS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["sandbox", "settings-sandbox"],
   ["device", "settings-device"],
   ["accounts", "settings-accounts"],
+  ["machines", "settings-machines"],
   ["remote", "settings-remote"],
 ];
 

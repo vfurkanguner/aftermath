@@ -15,7 +15,7 @@
 // - the phone's P-256 signature is refused, or a tampered one is accepted.
 //
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
-// in through the fake issuer; the host binds loopback and advertises a per-test service type.
+// in to an Aftermath account through the fake auth Worker; the host binds loopback and advertises a per-test service type.
 import { createDecipheriv, createHash, createHmac, createECDH, type ECDH, generateKeyPairSync, hkdfSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
@@ -27,10 +27,11 @@ import WebSocket from "ws";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { rpcCard, streamValues } from "./helpers/board";
-import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { type MacNames, macNameGuard, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { closeSettings, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { closeSettings, createThread, openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
 import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -57,7 +58,7 @@ const TURN_TEXT = "hello from the phone test";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`). */
 const COPY_PAIR_A_PHONE = "Pair a phone";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_PHONE_WAITING = /^Waiting for your iPhone · closes in \d+:\d{2}$/;
@@ -67,7 +68,13 @@ const COPY_PHONE_LABEL = "iPhone";
 const COPY_ANOTHER_PERSON = "Another person";
 const COPY_NOT_VERIFIED = "not verified";
 
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test tears down its own rig, so one failure must not skip the tests after it. The rename
+// guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive the worker
+// restart a failure causes, and a rename stops the rest of the spec as serial did.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-phone-pairing";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type PhoneHost = {
@@ -82,10 +89,14 @@ type PhoneHost = {
 let live: Instance[] = [];
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
-let namesBefore: ReturnType<typeof macNames> | undefined;
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
+});
+test.beforeEach(() => {
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -98,7 +109,9 @@ test.afterEach(async () => {
   issuer = undefined;
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
-  expect(macNames(), "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
+  const after = macNames();
+  guard().check(info.title, namesBefore, after);
+  expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(() => {
   writeReport();
@@ -106,7 +119,7 @@ test.afterAll(() => {
 
 // ---------------------------------------------------------------- the rig
 
-/** The host: loopback, its own Bonjour type, signed in as the owner through the fake issuer. */
+/** The host: loopback, its own Bonjour type, signed in as the owner through the fake auth Worker. */
 const launchHost = async (env: Record<string, string> = {}): Promise<Instance> => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
@@ -114,7 +127,7 @@ const launchHost = async (env: Record<string, string> = {}): Promise<Instance> =
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...env,
     },
@@ -129,12 +142,9 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
-  await section.getByTestId("sign-in-google").click();
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -170,14 +180,24 @@ const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Pro
   const pairPhone = section.getByTestId("remote-pair-phone");
   await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
   await pairPhone.click();
+  // UI 14: "Pair a phone" opens the Add a device flow on the phone path; its window opens at once.
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "open");
   const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
-  const qr = section.getByTestId("remote-phone-pairing");
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  const qr = dialog.getByTestId("remote-phone-pairing");
   await expect(qr).toBeVisible({ timeout: UI_MS });
   await expect(qr.getByTestId("remote-phone-qr")).toBeVisible();
   await expect(qr.getByTestId("remote-phone-qr")).toHaveAttribute("aria-label", COPY_PHONE_TITLE);
   await expect(qr.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
-  await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
+  await expect(dialog.getByTestId("add-device-countdown")).toBeVisible();
   await screenshot(a.page, t, "a-phone-qr");
+  // The window stays open with its countdown once the dialog is closed.
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
   const raw = host.pairing!.phoneUrl!;
   expect(raw.startsWith(PHONE_URL_PREFIX)).toBe(true);
   return { a, section, url: new URL(raw), host };
@@ -330,6 +350,145 @@ test("phone-pairing-qr-owner", async () => {
   expect((await signedProbe(host.port!, host.hostId!, deviceId, makePhone().key)).status).toBe(HTTP_UNAUTHORIZED);
 });
 
+test("ui14-phone-guided-flow", async () => {
+  // UI 14: Remote access › Add a device › Phone walks Open the app → Scan or sign in → Confirm the
+  // code → Done. The account path is offered first when signed in (the QR stays as the fallback);
+  // the host's prompt shows the same steps, a countdown and who is asking (name, device, short key
+  // fingerprint); the paired phone is listed with its phone icon and Remove. Every theme screenshotted.
+  const t = "ui14-phone-guided-flow";
+  const a = await launchHost();
+  await signInOwner(a);
+  const section = await remoteSection(a.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await remoteHost(a.page, (h) => h.on);
+
+  await section.getByTestId("remote-add-device").click();
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "choose", { timeout: UI_MS });
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `choose-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+  await dialog.getByTestId("add-device-phone").click();
+  await expect(dialog).toHaveAttribute("data-step", "open", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-stepper").locator('[data-slot="stepper-step"]')).toHaveCount(4);
+  await expect(dialog.locator('[data-slot="illustration"][data-illustration="phonePairing"]')).toBeVisible();
+  const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  // Signed in with an account: the account path comes before the QR code.
+  const accountPath = dialog.getByTestId("add-device-account-path");
+  if ((await accountPath.count()) > 0) {
+    const order = await dialog.evaluate((el) => {
+      const ids = Array.from(el.querySelectorAll("[data-testid]")).map((n) => n.getAttribute("data-testid"));
+      return [ids.indexOf("add-device-account-path"), ids.indexOf("remote-phone-qr")];
+    });
+    expect(order[0]).toBeLessThan(order[1]!);
+  }
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("add-device-countdown")).toHaveText(/\d:\d\d/);
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `scan-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+
+  // The window closes before any phone scanned (its countdown ran out; here closed on the host):
+  // the scan step says the code expired and offers Try again, which opens a fresh window and QR.
+  await rpcValue(a.page, "ClosePairingWindow", {});
+  const notPaired = dialog.getByTestId("add-device-not-paired");
+  await expect(notPaired).toHaveAttribute("data-reason", "expired", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveCount(0);
+  await expect(dialog.getByTestId("add-device-countdown")).toHaveCount(0);
+  await screenshot(a.page, t, "scan-expired");
+  await dialog.getByTestId("add-device-retry").click();
+  const reopened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined && h.pairing.phoneUrl !== host.pairing!.phoneUrl);
+  await expect(notPaired).toHaveCount(0, { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(reopened.pairing!.phoneUrl!);
+
+  const url = new URL(reopened.pairing!.phoneUrl!);
+  const q = url.searchParams;
+  const phone = makePhone();
+  const { socket, code } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
+  await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
+  await expect(prompt.getByTestId("pairing-prompt-fingerprint")).toHaveText(/^Key [A-Z2-7]{4} [A-Z2-7]{4}$/);
+  // Behind the prompt, the dialog is at the same step with the same code.
+  await expect(dialog).toHaveAttribute("data-step", "confirm", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
+  for (const theme of DS_THEMES) {
+    await applyTheme(a.page, theme);
+    await screenshot(a.page, t, `prompt-${theme.id}`);
+  }
+  await applyTheme(a.page, DS_THEMES[0]);
+  socket.send({ confirm: "match" });
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await approve.click();
+  expect(await socket.next()).toMatchObject({ paired: true, pairedAs: "owner" });
+  socket.close();
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-done")).toBeVisible();
+  await screenshot(a.page, t, "done");
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
+
+  // The paired phone: its phone icon, last seen, Remove.
+  const row = section.getByTestId("remote-device").filter({ hasText: PHONE_NAME });
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await expect(row.locator('[data-slot="tinted-icon"]').first()).toBeVisible();
+  await expect(row.getByTestId("remote-device-last-seen")).toBeVisible();
+  await expect(row.getByTestId("remote-device-revoke")).toHaveText("Remove");
+  await screenshot(a.page, t, "paired-list");
+});
+
+test("ui14-phone-busy-while-a-mac-window-is-open", async () => {
+  // UI 14 review: Add a device › Phone never replaces a window another device is pairing through.
+  // While "Pair a device" (a Mac's window) is open, the phone path says another device is pairing,
+  // offers Stop, and opens its own window (with its QR) only after that one is stopped.
+  const t = "ui14-phone-busy-while-a-mac-window-is-open";
+  const a = await launchHost();
+  await signInOwner(a);
+  const section = await remoteSection(a.page);
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  await toggle.click();
+  await remoteHost(a.page, (h) => h.on);
+  await section.getByTestId("remote-pair-open").click();
+  const macWindow = await remoteHost(a.page, (h) => h.pairing !== null);
+  expect(macWindow.pairing!.phoneUrl).toBeUndefined();
+
+  await section.getByTestId("remote-add-device").click();
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await dialog.getByTestId("add-device-phone").click();
+  await dialog.getByTestId("add-device-next").click();
+  const busy = dialog.getByTestId("add-device-phone-busy");
+  await expect(busy).toBeVisible({ timeout: UI_MS });
+  await expect(busy).toContainText("Another device is pairing with this Mac");
+  // No request is waiting, so only Stop is offered; the Mac's window is still the open one.
+  await expect(dialog.getByTestId("add-device-busy-review")).toHaveCount(0);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveCount(0);
+  const still = await remoteHost(a.page, (h) => h.pairing !== null);
+  expect(still.pairing!.phoneUrl).toBeUndefined();
+  expect(still.pairing!.closesAt).toBe(macWindow.pairing!.closesAt);
+  await screenshot(a.page, t, "busy");
+
+  // Stop: the Mac's window closes, then the phone's opens with its QR.
+  await dialog.getByTestId("add-device-busy-stop").click();
+  const phoneWindow = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
+  await expect(busy).toHaveCount(0, { timeout: UI_MS });
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(phoneWindow.pairing!.phoneUrl!);
+  await screenshot(a.page, t, "phone-window-after-stop");
+});
+
 /** QR scanned, codes match, the owner approves: the phone's device id. */
 const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof makePhone>): Promise<string> => {
   const q = url.searchParams;
@@ -348,6 +507,23 @@ const pairOwnerPhone = async (a: Instance, url: URL, phone: ReturnType<typeof ma
 };
 
 type WireEvent = { threadId: string; seq: number; turnId: string; body: { type: string; text?: string } };
+
+type DeltaBody = Record<string, unknown>;
+const DELTA_TYPES = new Set(["text-delta", "reasoning-delta"]);
+const isDelta = (b: DeltaBody): boolean => DELTA_TYPES.has(String(b.type));
+/** Two adjacent stored deltas the replay merges into one event (server `compactHistory`; these texts stay far below its cap). */
+const sameRun = (a: { turnId: string; body: DeltaBody }, b: { turnId: string; body: DeltaBody }): boolean =>
+  isDelta(a.body) && isDelta(b.body) && a.turnId === b.turnId && a.body.type === b.body.type && a.body.partId === b.body.partId && a.body.parentToolCallId === b.body.parentToolCallId;
+/**
+ * The seqs a `SubscribeThread` replay of `rows` sends: replay compaction merges each run of adjacent
+ * deltas into one event carrying the run's LAST seq (stored rows unchanged), so a client's lastSeq
+ * stays exact. A merged delta's earlier seqs are not on the wire; that is not a gap.
+ */
+const replaySeqs = (rows: readonly { seq: number; turnId: string; body: DeltaBody }[]): number[] =>
+  rows.filter((row, i) => rows[i + 1] === undefined || !sameRun(row, rows[i + 1]!)).map((row) => row.seq);
+/** Every delta's text in order: merging must neither drop nor repeat any. */
+const deltaText = (rows: readonly { body: DeltaBody }[]): string =>
+  rows.map((r) => (isDelta(r.body) && typeof r.body.text === "string" ? r.body.text : "")).join("");
 type WireWorkspace = { projects: { project: { id: string; name: string }; threads: { id: string; title: string; status: string; updatedAt: string }[] }[] };
 
 // iPhone M2 (spec §3, §7.2): what the app's AftermathKit does once paired, over the same wire. `/hello`
@@ -397,13 +573,15 @@ test("phone-app-rpc-wire", async () => {
     await workspace.waitFor((v) => v.some((w) => (w as WireWorkspace).projects.some((p) => p.threads.some((x) => x.id === thread.id && x.status === "idle"))), UI_MS);
     workspace.interrupt();
 
-    // SubscribeThread from 0: the whole thread, seq 1.. without gaps, the message and the turn's end.
+    // SubscribeThread from 0: the whole thread as the replay sends it (adjacent deltas merged under
+    // their run's last seq), nothing skipped or repeated, the message and the turn's end.
     const stored = storedEvents(a.dataDir, thread.id);
     const last = stored.at(-1)!.seq;
     const all = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
     const events = (await all.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
     all.interrupt();
-    expect(events.map((e) => e.seq)).toEqual(stored.map((e) => e.seq));
+    expect(events.map((e) => e.seq)).toEqual(replaySeqs(stored));
+    expect(deltaText(events)).toBe(deltaText(stored));
     expect(events.find((e) => e.body.type === "user-message")?.body.text).toBe(TURN_TEXT);
     expect(events.some((e) => e.body.type === "turn-completed")).toBe(true);
 
@@ -412,7 +590,7 @@ test("phone-app-rpc-wire", async () => {
     const rest = session.stream("SubscribeThread", { threadId: thread.id, afterSeq: k });
     const resumed = (await rest.waitFor((v) => (v.at(-1) as WireEvent | undefined)?.seq === last, UI_MS)) as WireEvent[];
     rest.interrupt();
-    expect(resumed.map((e) => e.seq)).toEqual(stored.filter((e) => e.seq > k).map((e) => e.seq));
+    expect(resumed.map((e) => e.seq)).toEqual(replaySeqs(stored.filter((e) => e.seq > k)));
 
     // An unknown thread is NotFound, a typed failure the phone shows as words.
     const missing = session.stream("SubscribeThread", { threadId: "no-such-thread", afterSeq: 0 });

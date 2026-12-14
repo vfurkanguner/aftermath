@@ -6,15 +6,23 @@ import { ACCOUNT_STATUSES, AccountInvalid, AccountKind, AccountNotFound, Account
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
+import { BoardSharingRpcs } from "./board-sharing.js";
 import { NoteRpcs } from "./notes.js";
+import { GuestRpcs } from "./guest.js";
 import { FrameRpcs } from "./browser.js";
+import { ComputerRpcs } from "./computer.js";
 import { McpAppRpcs } from "./mcp-apps.js";
 import { McpServerRpcs } from "./mcp-servers.js";
+import { SkillsRpcs } from "./skills.js";
 import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
+import { MachineRpcs } from "./machines.js";
+import { TeamRpcs } from "./teams.js";
 import { PushRpcs } from "./push.js";
+import { EnvironmentRpcs } from "./environments.js";
+import { AgentCredentialRpcs } from "./agent-credentials.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
@@ -297,6 +305,7 @@ export const AftermathRpcs = AppRpcs.merge(
   FrameRpcs,
   McpAppRpcs,
   McpServerRpcs,
+  SkillsRpcs,
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
@@ -307,11 +316,15 @@ export const AftermathRpcs = AppRpcs.merge(
   SettingsRpcs,
   SearchRpcs,
   BookmarkRpcs,
+  BoardSharingRpcs,
   NoteRpcs,
+  GuestRpcs,
   DeviceRpcs,
   SimulatorRpcs,
   AuthRpcs,
   RemoteRpcs,
+  MachineRpcs,
+  TeamRpcs,
   AccessRpcs,
   OutsideSessionRpcs,
   ScmRpcs,
@@ -319,4 +332,7 @@ export const AftermathRpcs = AppRpcs.merge(
   ScheduledRpcs,
   ThreadMoveRpcs,
   PushRpcs,
+  EnvironmentRpcs,
+  AgentCredentialRpcs,
+  ComputerRpcs,
 ).middleware(AccessGuard);

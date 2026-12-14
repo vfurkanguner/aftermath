@@ -1,6 +1,7 @@
-// UI 2 (owner request 2026-12-08): Source Control moved from the board to the sidebar. Each
-// project row has a compact git line (branch, ↑↓, a dirty dot) that opens the project's Source
-// Control panel, and the row's context menu offers it too; the board header has no git line or
+// UI 2 (owner request 2026-12-08): Source Control moved from the board to the sidebar. The
+// sidebar panel's project header (Sidebar panel v2: a project's view) has a mono git line
+// ("main ↑1 · uncommitted") that opens the project's Source Control panel, and the header's
+// context menu offers it too; the board header has no git line or
 // Source Control button any more. On the real built app, the project a clone of a local bare
 // remote (allowed only by the e2e switch `AFTERMATH_TEST_GIT_FILE_REMOTE`).
 //
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { git } from "./helpers/board";
-import { openScmFromSidebar, projectGitLine } from "./helpers/scm";
+import { openScmFromSidebar, projectGitLine, showProjectInSidebar } from "./helpers/scm";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
 
@@ -72,19 +73,30 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   await expect(page.getByTestId("board-git")).toHaveCount(0);
   await expect(page.getByTestId("board-git-scm")).toHaveCount(0);
 
-  // The sidebar's line: the branch, in sync, clean.
+  // The sidebar panel header's line (the project's view): the branch, in sync, clean.
+  await showProjectInSidebar(page, e.projectId);
   const line = projectGitLine(page, e.projectId);
+  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main · clean", { timeout: UI_MS });
   await expect(line.getByTestId("project-git-branch")).toHaveText("main", { timeout: UI_MS });
   await expect(line).toHaveAttribute("data-dirty", "false");
   await expect(line.getByTestId("project-git-ahead")).toHaveCount(0);
   await expect(line.getByTestId("project-git-behind")).toHaveCount(0);
   await expect(line).toHaveAttribute("aria-label", /: main, clean$/);
+  // A 24 px hit target (WCAG 2.5.8; main was red: phase-10-audit hit-target on project-git), its
+  // text still the one 14 px mono line.
+  const box = await line.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height };
+  });
+  expect(box.height, "the git line's hit target is at least 24 px tall").toBeGreaterThanOrEqual(24);
+  expect(box.width, "the git line's hit target is at least 24 px wide").toBeGreaterThanOrEqual(24);
 
   // A new file: the window's focus re-reads it, the dirty dot shows.
   writeFileSync(join(e.repo, "notes.md"), "hello\n");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(line).toHaveAttribute("data-dirty", "true", { timeout: UI_MS });
   await expect(line.getByTestId("project-git-dirty")).toBeVisible();
+  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main · uncommitted");
 
   // The line opens this project's Source Control as a dock tab, with its three views.
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);
@@ -92,7 +104,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   for (const view of ["changes", "history", "pr"]) await expect(panel.getByTestId(`scm-tab-${view}`)).toBeVisible();
   const row = panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="notes.md"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await expect(row.locator('[data-slot="status-badge"]')).toHaveText("U");
+  await expect(row.getByTestId("scm-row-status")).toHaveText("U");
   await screenshot(page, "ui2-sidebar-git-line-opens-source-control-and-follows-it", "panel");
 
   // Stage and commit in the panel: the sidebar says ↑1 at once (no poll to wait for).
@@ -120,7 +132,9 @@ test("ui2-project-context-menu-opens-source-control", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, ENV, makeClonedRepo);
   const page = e.page;
-  const projectRow = page.locator(`[data-testid="project-row"][data-project-id="${e.projectId}"]`);
+  // The project's header in the sidebar panel (its view), with its git line.
+  await showProjectInSidebar(page, e.projectId);
+  const projectRow = page.locator(`[data-testid="sidebar-project-header"][data-project-id="${e.projectId}"]`);
   await expect(projectGitLine(page, e.projectId)).toBeVisible({ timeout: UI_MS });
 
   // Right-click: Board, New chat and Source Control (enabled for a git checkout).
@@ -139,8 +153,8 @@ test("ui2-project-context-menu-opens-source-control", async () => {
   await expect(panel.getByTestId("scm-clean")).toContainText("No changes");
   await expect(panel.getByTestId("scm-row")).toHaveCount(0);
 
-  // From the keyboard: Shift+F10 on the focused row opens the same menu.
-  await projectRow.focus();
+  // From the keyboard: Shift+F10 on the header's focused git line opens the same menu.
+  await projectGitLine(page, e.projectId).focus();
   await page.keyboard.press("Shift+F10");
   await expect(menu).toBeVisible({ timeout: UI_MS });
   await page.keyboard.press("Escape");

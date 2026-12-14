@@ -42,7 +42,8 @@ public struct RGB: Equatable, Sendable {
 }
 
 /// The status tones of the design system (`--status-{tone}-*`): `info` (link), `success`,
-/// `warning`, `danger`, `neutral` (muted, no judgement), `running` (the accent: work in progress).
+/// `warning`, `danger`, `neutral` (muted, no judgement), `running` (work in progress: the
+/// palette's violet, `--hue-violet-fg`, since UI 8).
 public enum StatusTone: String, CaseIterable, Sendable {
     case info, success, warning, danger, neutral, running
 }
@@ -53,6 +54,18 @@ public struct StatusColors: Equatable, Sendable {
     public let fg: RGB
     public let bg: RGB
     public let border: RGB
+}
+
+/// The categorical palette (UI 8, `--hue-*`): eight hues that say *which one* (a kind of
+/// thing, an illustration), not *how it is*. Ported for the iPhone's illustrations (UI 9).
+public enum Hue: String, CaseIterable, Sendable {
+    case blue, teal, green, amber, orange, red, pink, violet
+}
+
+/// One hue's ink (`--hue-{hue}-fg`) and its soft tint over the surface (`--hue-{hue}-bg`).
+public struct HueColors: Equatable, Sendable {
+    public let fg: RGB
+    public let bg: RGB
 }
 
 /// One scheme's colours, ported from `apps/web/src/styles.css`: Graphite (the default dark theme)
@@ -79,8 +92,16 @@ public struct Palette: Equatable, Sendable {
     /// The shadow under a lifted thing (toast, splash mark).
     public let shadow: RGB
     public let status: [StatusTone: StatusColors]
+    /// The categorical palette (`--hue-*`), the tint mixed over `surface` as the CSS mixes it.
+    public let hues: [Hue: HueColors]
 
     public func status(_ tone: StatusTone) -> StatusColors { status[tone]! }
+    public func hue(_ hue: Hue) -> HueColors { hues[hue]! }
+
+    /// The illustrations' line, paper and shade (`--illo-line/paper/shade`).
+    public var illoLine: RGB { textMuted }
+    public var illoPaper: RGB { surface }
+    public var illoShade: RGB { surface2 }
 
     /// Graphite (`:root` in styles.css).
     public static let graphite: Palette = {
@@ -97,7 +118,7 @@ public struct Palette: Equatable, Sendable {
             .warning: RGB(hex: 0xF59E0B),
             .danger: dangerText.mix(75, text),
             .neutral: textMuted,
-            .running: tint.mix(65, text),
+            .running: RGB(hex: 0xC4B5FD),
         ]
         let surface2 = RGB(hex: 0x232323)
         return Palette(
@@ -106,7 +127,12 @@ public struct Palette: Equatable, Sendable {
             tintFill: RGB(hex: 0x0071E3), onTint: RGB(hex: 0xFFFFFF), dangerFill: RGB(hex: 0xC62828),
             brandClaude: RGB(hex: 0xD97757), selection: RGB(hex: 0x0A84FF, alpha: 0.18),
             shadow: RGB(hex: 0x000000, alpha: 0.45),
-            status: statuses(fg, mix: 14, surface: surface, surface2: surface2, border: border)
+            status: statuses(fg, mix: 14, surface: surface, surface2: surface2, border: border),
+            hues: hues([
+                .blue: RGB(hex: 0x7CACF8), .teal: RGB(hex: 0x5EEAD4), .green: RGB(hex: 0x22C55E),
+                .amber: RGB(hex: 0xF59E0B), .orange: RGB(hex: 0xFDBA74), .red: dangerText.mix(75, text),
+                .pink: RGB(hex: 0xF9A8D4), .violet: RGB(hex: 0xC4B5FD),
+            ], mix: 14, surface: surface)
         )
     }()
 
@@ -124,7 +150,7 @@ public struct Palette: Equatable, Sendable {
             .warning: RGB(hex: 0x9C4500),
             .danger: RGB(hex: 0xC4000F),
             .neutral: textMuted,
-            .running: tint.mix(72, text),
+            .running: RGB(hex: 0x6D3FD1),
         ]
         let surface2 = RGB(hex: 0xECECEE)
         return Palette(
@@ -133,9 +159,18 @@ public struct Palette: Equatable, Sendable {
             tintFill: RGB(hex: 0x0071E3), onTint: RGB(hex: 0xFFFFFF), dangerFill: RGB(hex: 0xC62828),
             brandClaude: RGB(hex: 0xB5532F), selection: RGB(hex: 0x007AFF, alpha: 0.10),
             shadow: RGB(hex: 0x000000, alpha: 0.14),
-            status: statuses(fg, mix: 10, surface: surface, surface2: surface2, border: border)
+            status: statuses(fg, mix: 10, surface: surface, surface2: surface2, border: border),
+            hues: hues([
+                .blue: link.mix(88, text), .teal: RGB(hex: 0x0F6B64), .green: RGB(hex: 0x1A6E2F),
+                .amber: RGB(hex: 0x9C4500), .orange: RGB(hex: 0xA33208), .red: RGB(hex: 0xC4000F),
+                .pink: RGB(hex: 0xB4185A), .violet: RGB(hex: 0x6D3FD1),
+            ], mix: 10, surface: surface)
         )
     }()
+
+    private static func hues(_ fg: [Hue: RGB], mix: Double, surface: RGB) -> [Hue: HueColors] {
+        fg.mapValues { HueColors(fg: $0, bg: $0.mix(mix, surface)) }
+    }
 
     private static func statuses(_ fg: [StatusTone: RGB], mix: Double, surface: RGB, surface2: RGB, border: RGB) -> [StatusTone: StatusColors] {
         var out: [StatusTone: StatusColors] = [:]

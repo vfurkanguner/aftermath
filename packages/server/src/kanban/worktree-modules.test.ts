@@ -1,5 +1,18 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -16,6 +29,7 @@ import {
   missingPackages,
   MODULES_STAMP,
   packageOf,
+  PNPM_WORKSPACE_STATE,
   refreshMainInstall,
   syncWorktreeModules,
   workspaceDirs,
@@ -160,6 +174,73 @@ describe("syncWorktreeModules: the mirror", () => {
     rmSync(join(root, "node_modules"), { recursive: true });
     expect(await sync(root, wt)).toEqual({ kind: "none" });
   });
+
+  // Harness 2026-12-14: without it, `pnpm exec` in a mirrored worktree reinstalled into main's store.
+  test("the mirror gets pnpm's workspace state, its projects moved to the worktree, on every sync", async () => {
+    const { root, wt } = setup();
+    const mainState = {
+      lastValidatedTimestamp: 1,
+      projects: {
+        [root]: { name: "r" },
+        [join(root, "apps/web")]: { name: "web" },
+        [join(root, "packages/contracts")]: { name: "@aftermath/contracts" },
+        [join(root, "packages/gone")]: { name: "gone" },
+      },
+      pnpmfiles: [],
+      settings: { dev: true },
+    };
+    write(join(root, "node_modules", PNPM_WORKSPACE_STATE), JSON.stringify(mainState));
+    const before = Date.now();
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    const path = join(wt, "node_modules", PNPM_WORKSPACE_STATE);
+    // A file of the worktree's own (main's holds main's paths), never a link to main's.
+    expect(lstatSync(path).isFile()).toBe(true);
+    const state = JSON.parse(readFileSync(path, "utf8")) as typeof mainState;
+    expect(state.projects).toEqual({
+      [wt]: { name: "r" },
+      [join(wt, "apps/web")]: { name: "web" },
+      [join(wt, "packages/contracts")]: { name: "@aftermath/contracts" },
+    });
+    expect(state.settings).toEqual({ dev: true });
+    expect(state.lastValidatedTimestamp).toBeGreaterThanOrEqual(before);
+    // An existing mirror (stamp current) gets it too.
+    rmSync(path);
+    expect(await sync(root, wt)).toEqual({ kind: "current" });
+    expect(existsSync(path)).toBe(true);
+  });
+
+  test("the state file and the stamp are never written through a link the worktree planted", async () => {
+    const { root, wt } = setup();
+    write(join(root, "node_modules", PNPM_WORKSPACE_STATE), JSON.stringify({ projects: { [root]: { name: "r" } } }));
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    // Links to files outside the worktree (main's own state, any other file), on the "current" path.
+    const decoy = join(dir, `decoy${n}`);
+    writeFileSync(decoy, "untouched\n");
+    const mainStatePath = join(root, "node_modules", PNPM_WORKSPACE_STATE);
+    const mainState = readFileSync(mainStatePath, "utf8");
+    const state = join(wt, "node_modules", PNPM_WORKSPACE_STATE);
+    const stamp = join(wt, "node_modules", MODULES_STAMP);
+    rmSync(state);
+    symlinkSync(mainStatePath, state);
+    expect(await sync(root, wt)).toEqual({ kind: "current" });
+    expect(readFileSync(mainStatePath, "utf8")).toBe(mainState);
+    expect(lstatSync(state).isFile()).toBe(true);
+    // A stamp link: it reads as no stamp, the mirror is redone and the stamp rewritten, not through it.
+    rmSync(stamp);
+    symlinkSync(decoy, stamp);
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    expect(readFileSync(decoy, "utf8")).toBe("untouched\n");
+    expect(lstatSync(stamp).isFile()).toBe(true);
+    // A root node_modules that is a link out of the worktree: mirrored again as a real folder, nothing written through it.
+    const outside = join(dir, `outside${n}`);
+    mkdirSync(outside);
+    writeFileSync(join(outside, PNPM_WORKSPACE_STATE), "untouched\n");
+    rmSync(join(wt, "node_modules"), { recursive: true });
+    symlinkSync(outside, join(wt, "node_modules"));
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    expect(lstatSync(join(wt, "node_modules")).isDirectory()).toBe(true);
+    expect(readFileSync(join(outside, PNPM_WORKSPACE_STATE), "utf8")).toBe("untouched\n");
+  });
 });
 
 describe("syncWorktreeModules: the card's own dependencies", () => {
@@ -215,6 +296,46 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
     const calls: string[] = [];
     expect((await sync(root, wt, passing(calls))).kind).toBe("mirrored");
     expect(calls).toEqual([]);
+  });
+
+  test("after its own install (no lifecycle scripts), node-pty's spawn-helper gets the exec bit", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# pty\n`);
+    const pkg = join(wt, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty");
+    const helper = join(pkg, "prebuilds/darwin-arm64/spawn-helper");
+    const linux = join(pkg, "prebuilds/linux-x64/pty.node");
+    // A helper outside the worktree, reached by a link: never touched.
+    const outside = join(dir, `outside${n}/spawn-helper`);
+    const install = (cwd: string) =>
+      Effect.sync(() => {
+        write(helper, "#!/bin/sh\n");
+        write(linux, "x");
+        chmodSync(helper, 0o644);
+        chmodSync(linux, 0o644);
+        write(outside, "#!/bin/sh\n");
+        chmodSync(outside, 0o644);
+        mkdirSync(join(cwd, "node_modules/.pnpm/node-pty@9.9.9/node_modules/node-pty/prebuilds/darwin-x64"), { recursive: true });
+        symlinkSync(outside, join(cwd, "node_modules/.pnpm/node-pty@9.9.9/node_modules/node-pty/prebuilds/darwin-x64/spawn-helper"));
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await sync(root, wt, install)).toEqual({ kind: "installed" });
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    expect(statSync(linux).mode & 0o777).toBe(0o644);
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+
+  test("an install stamped before the helper fix: the current stamp still gives spawn-helper the exec bit", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}# pty-old\n`);
+    const helper = join(wt, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
+    const calls: string[] = [];
+    expect(await sync(root, wt, passing(calls))).toEqual({ kind: "installed" });
+    // The old harness's install: the helper left at 0644 under a current stamp.
+    write(helper, "#!/bin/sh\n");
+    chmodSync(helper, 0o644);
+    expect(await sync(root, wt, passing(calls))).toEqual({ kind: "current" });
+    expect(calls).toHaveLength(1);
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
   });
 
   test("a failed install is a clear harness error, never a build failure", async () => {

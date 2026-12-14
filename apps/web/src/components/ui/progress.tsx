@@ -10,6 +10,7 @@ const FILL: Record<StatusTone, string> = {
   danger: "bg-status-danger",
   neutral: "bg-status-neutral",
   running: "bg-status-running",
+  waiting: "bg-status-waiting",
 };
 
 /** Share of `max`, clamped to 0–100. */
@@ -50,7 +51,8 @@ function Progress({
 /**
  * A measured amount within a known range (`role="meter"`): usage, quota, disk. Not a task's
  * progress (use `Progress`). The tone turns warning/danger past the thresholds, when given;
- * `tone` sets it outright (a share LEFT, where low is bad).
+ * `tone` sets it outright (a share LEFT, where low is bad). `segments`: a count out of a few
+ * (rounds 2 of 5) drawn as that many short bars, `value` of them filled.
  */
 function Meter({
   value,
@@ -60,6 +62,7 @@ function Meter({
   dangerAt,
   tone: toneProp,
   valueText,
+  segments,
   className,
   ...props
 }: React.ComponentProps<"div"> & {
@@ -70,10 +73,31 @@ function Meter({
   readonly dangerAt?: number;
   readonly tone?: StatusTone;
   readonly valueText?: string;
+  readonly segments?: number;
 }) {
   const tone: StatusTone =
     toneProp ??
     (dangerAt !== undefined && value >= dangerAt ? "danger" : warnAt !== undefined && value >= warnAt ? "warning" : "info");
+  if (segments !== undefined && segments > 0) {
+    const filled = Math.round(Math.min(Math.max(value - min, 0), segments));
+    return (
+      <div
+        role="meter"
+        data-slot="meter"
+        data-tone={tone}
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuetext={valueText}
+        className={cn("inline-flex gap-0.75", className)}
+        {...props}
+      >
+        {Array.from({ length: segments }, (_, i) => (
+          <span key={i} aria-hidden="true" className={cn("h-1.25 w-4.5 rounded-full", i < filled ? FILL[tone] : "bg-border")} />
+        ))}
+      </div>
+    );
+  }
   return (
     <div
       role="meter"

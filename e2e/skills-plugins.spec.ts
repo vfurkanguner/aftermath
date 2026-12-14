@@ -1,0 +1,186 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test, expect } from "@playwright/test";
+import { type Launched, launchApp, makeScratchHome, removeTempRoot } from "./helpers/launch";
+import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+/*
+ * Skills and Plugins (UI v2, Goal 7; docs/design/ui-v2/V2Skills.dc.html, V2Plugins.dc.html). The
+ * rail's Skills opens one dock panel with every skill the agent can load: the project's
+ * .claude/skills, Personal (~/.claude/skills) and the enabled plugins'; All / Project / Personal,
+ * search, a switch that writes a `Skill(<name>)` deny rule to ~/.claude/settings.json, and New
+ * skill, which writes a SKILL.md. The rail's Plugins lists the installed plugins (switch:
+ * `enabledPlugins`) and the marketplace's others under Discover. Runs on a scratch HOME.
+ *
+ * How this can fail: the rail buttons stay disabled or open nothing; a skill source is missed;
+ * the switch does not reach settings.json (or drops its other keys); New skill writes nothing.
+ */
+
+const { screenshot, record, writeReport } = createReporter("skills-plugins");
+
+const UI_MS = 10_000;
+
+let apps: Launched[] = [];
+let roots: string[] = [];
+let tempDirs: string[] = [];
+
+// Playwright rejects a hook whose first parameter is not an object pattern.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const root of roots) removeTempRoot(root);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    apps = [];
+    roots = [];
+    tempDirs = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+const put = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+const skillMd = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`;
+
+/** A scratch HOME whose ~/.claude holds a personal skill, two installed plugins and a marketplace. */
+function seedHome(): { root: string; home: string; config: string } {
+  const { root, home } = makeScratchHome();
+  const config = join(home, ".claude");
+  put(join(config, "skills", "release-notes", "SKILL.md"), skillMd("release-notes", "Write release notes from merged cards"));
+  const kit = join(config, "plugins", "cache", "team", "design-kit", "1.0.0");
+  put(join(kit, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "design-kit", description: "Theme tokens and component rules", author: { name: "Your team" } }));
+  put(join(kit, "skills", "design-tokens", "SKILL.md"), skillMd("design-tokens", "Keep UI changes on the theme tokens"));
+  put(join(kit, "commands", "tokens.md"), "# tokens\n");
+  const github = join(config, "plugins", "cache", "team", "github", "1.0.0");
+  put(join(github, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "github", description: "Pull requests and checks" }));
+  put(join(github, ".mcp.json"), "{}\n");
+  put(
+    join(config, "plugins", "installed_plugins.json"),
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        "design-kit@team": [{ scope: "user", installPath: kit }],
+        "github@team": [{ scope: "user", installPath: github }],
+      },
+    }),
+  );
+  const market = join(config, "plugins", "marketplaces", "team");
+  put(
+    join(market, ".claude-plugin", "marketplace.json"),
+    JSON.stringify({ name: "team", owner: { name: "Team" }, plugins: [{ name: "linear", description: "Turn issues into board cards", category: "productivity" }] }),
+  );
+  put(join(config, "plugins", "known_marketplaces.json"), JSON.stringify({ team: { installLocation: market } }));
+  put(join(config, "settings.json"), JSON.stringify({ model: "opus", enabledPlugins: { "design-kit@team": true, "github@team": false } }));
+  return { root, home, config };
+}
+
+const settings = (config: string) => JSON.parse(readFileSync(join(config, "settings.json"), "utf8")) as Record<string, unknown>;
+
+test("skills-panel-list-filter-switch-new", async () => {
+  test.setTimeout(90_000);
+  const { root, home, config } = seedHome();
+  roots.push(root);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  put(join(repo, ".claude", "skills", "code-review", "SKILL.md"), skillMd("code-review", "Review the diff for bugs"));
+
+  const launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }, { home });
+  apps.push(launched);
+  const { page } = launched;
+  await addProject(launched, repo);
+
+  await page.getByTestId("rail-skills").click();
+  const panel = page.getByTestId("skills-panel");
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator('[data-kind="skills"]').first()).toBeVisible();
+
+  // Project, Personal, then the enabled plugin's skill (named plugin:skill).
+  const rows = panel.getByTestId("skills-row");
+  await expect(rows).toHaveCount(3, { timeout: UI_MS });
+  await expect(rows.nth(0)).toHaveAttribute("data-name", "code-review");
+  await expect(rows.nth(1)).toHaveAttribute("data-name", "release-notes");
+  await expect(rows.nth(2)).toHaveAttribute("data-name", "design-kit:design-tokens");
+  await expect(rows.nth(2)).toContainText("From design-kit");
+  await screenshot(page, "skills-panel-list-filter-switch-new", "list");
+
+  // The filter and the search narrow the list.
+  await panel.getByTestId("skills-filter-personal").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-name", "release-notes");
+  await panel.getByTestId("skills-filter-all").click();
+  await panel.getByTestId("skills-search").fill("diff");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-name", "code-review");
+  await panel.getByTestId("skills-search").fill("");
+
+  // The switch writes the deny rule and keeps settings.json's other keys.
+  const review = panel.locator('[data-testid="skills-row"][data-name="code-review"]');
+  await review.getByTestId("skills-switch").click();
+  await expect(review.getByTestId("skills-switch")).toHaveAttribute("aria-checked", "false");
+  await expect.poll(() => settings(config)["permissions"], { timeout: UI_MS }).toEqual({ deny: ["Skill(code-review)"] });
+  expect(settings(config)["model"]).toBe("opus");
+  await review.getByTestId("skills-switch").click();
+  await expect.poll(() => settings(config)["permissions"], { timeout: UI_MS }).toEqual({ deny: [] });
+
+  // New skill writes a Personal SKILL.md and lists it.
+  await panel.getByTestId("skills-new").click();
+  const dialog = page.getByTestId("skills-new-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("skills-new-name").fill("migration-check");
+  await dialog.getByTestId("skills-new-description").fill("Check database migrations for gaps");
+  await dialog.getByTestId("skills-new-create").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.locator('[data-testid="skills-row"][data-name="migration-check"]')).toBeVisible({ timeout: UI_MS });
+  expect(readFileSync(join(config, "skills", "migration-check", "SKILL.md"), "utf8")).toContain('description: "Check database migrations for gaps"');
+});
+
+test("plugins-panel-installed-switch-discover", async () => {
+  test.setTimeout(90_000);
+  const { root, home, config } = seedHome();
+  roots.push(root);
+
+  const launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }, { home });
+  apps.push(launched);
+  const { page } = launched;
+
+  await page.getByTestId("rail-plugins").click();
+  const panel = page.getByTestId("plugins-panel");
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator('[data-kind="plugins"]').first()).toBeVisible();
+  await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
+
+  // Installed: each with what it adds; Discover suggests the marketplace's other plugin.
+  const installed = panel.getByTestId("plugins-installed").getByTestId("plugins-card");
+  await expect(installed).toHaveCount(2);
+  const kit = panel.locator('[data-key="design-kit@team"]');
+  await expect(kit).toContainText("1 command");
+  await expect(kit).toContainText("design-tokens skill");
+  await expect(panel.locator('[data-key="github@team"]')).toContainText("MCP server");
+  await expect(panel.getByTestId("plugins-discover").getByTestId("plugins-card")).toHaveCount(1);
+  await expect(panel.locator('[data-key="linear@team"]')).toContainText("Turn issues into board cards");
+  await screenshot(page, "plugins-panel-installed-switch-discover", "installed");
+
+  // The switch sets enabledPlugins and keeps the other keys.
+  const github = panel.locator('[data-key="github@team"]');
+  await github.getByTestId("plugins-switch").click();
+  await expect(github.getByTestId("plugins-switch")).toHaveAttribute("aria-checked", "true");
+  await expect
+    .poll(() => settings(config)["enabledPlugins"], { timeout: UI_MS })
+    .toEqual({ "design-kit@team": true, "github@team": true });
+  expect(settings(config)["model"]).toBe("opus");
+
+  // Discover: every plugin not installed, with a search.
+  await panel.getByTestId("plugins-view-discover").click();
+  await expect(panel.getByTestId("plugins-search")).toBeVisible();
+  await panel.getByTestId("plugins-search").fill("productivity");
+  await expect(panel.getByTestId("plugins-card")).toHaveCount(1);
+  await panel.getByTestId("plugins-search").fill("zzz");
+  await expect(panel.getByTestId("plugins-discover-empty")).toBeVisible();
+});

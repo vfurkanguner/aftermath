@@ -1,6 +1,6 @@
 import type { BoardMetrics, CardMetrics } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { cardsBehind, durationText, panelNumbers, sinceOf, stallRows, usdText } from "./board-metrics";
+import { cardsBehind, durationText, panelNumbers, problemRows, riskRows, sinceOf, stallRows, usdText } from "./board-metrics";
 
 /** Metrics 2: the Metrics tab's numbers, read from a `BoardMetrics` fixture. */
 
@@ -54,6 +54,7 @@ const fixture: BoardMetrics = {
     testTime: { wholeMs: 6 * MIN, affectedMs: 5 * MIN, otherMs: 0 },
     rateLimit: { pauses: 2, pausedMs: 20 * MIN },
     behind: { merged: ["a", "b"], firstPass: ["a"], stuck: ["c"], "stall:tests-failed": ["b", "c", "gone"], cost: ["a", "missing"] },
+    byRisk: [],
   },
 };
 
@@ -70,6 +71,26 @@ describe("the Metrics tab's numbers", () => {
     expect(byId.testAffected).toMatchObject({ value: "5 min", link: "testAffected" });
     expect(byId.cost).toMatchObject({ value: "$6.00", hint: "$3.00 per finished card", link: "cost" });
     expect(byId.rateLimit).toMatchObject({ value: "2", hint: "20 min lost", link: "rateLimit" });
+  });
+
+  test("main red after a merge counts red events: it opens no card list (Broke later is its own)", () => {
+    const withOutcomes: BoardMetrics = {
+      ...fixture,
+      aggregates: {
+        ...fixture.aggregates,
+        outcomes: {
+          mainRedNightly: 2,
+          mainRedMergeCheck: 1,
+          mainRedCards: 1,
+          traced: 1,
+          brokeLater: [{ cardId: "a", title: "Login fix", why: "reverted" }],
+          findings: [],
+        },
+      },
+    };
+    const byId = Object.fromEntries(panelNumbers(withOutcomes).map((n) => [n.id, n]));
+    expect(byId.mainRed).toMatchObject({ value: "3", link: null });
+    expect(byId.brokeLater).toMatchObject({ value: "1", link: "brokeLater" });
   });
 
   test("nothing merged: no yield, no wait", () => {
@@ -97,6 +118,19 @@ describe("the Metrics tab's numbers", () => {
     expect(stallRows(fixture)).toEqual([{ reason: "tests-failed", count: 3, ownerActed: 1, median: "5 min", link: "stall:tests-failed" }]);
   });
 
+  test("risk policy: first-pass yield and $ per finished card by level, levels with cards only", () => {
+    expect(riskRows(fixture)).toEqual([]);
+    const byRisk = [
+      { level: "light" as const, cards: 3, merged: 2, firstPassYieldPct: 100, costUsd: 1.5, costPerFinishedCardUsd: 0.5 },
+      { level: "normal" as const, cards: 0, merged: 0, firstPassYieldPct: null, costUsd: 0, costPerFinishedCardUsd: null },
+      { level: "strict" as const, cards: 1, merged: 0, firstPassYieldPct: null, costUsd: 9, costPerFinishedCardUsd: null },
+    ];
+    expect(riskRows({ ...fixture, aggregates: { ...fixture.aggregates, byRisk } })).toEqual([
+      { level: "light", label: "Light", cards: 3, firstPass: "100%", perCard: "$0.50", spent: "$1.50" },
+      { level: "strict", label: "Strict", cards: 1, firstPass: "—", perCard: "—", spent: "$9.00" },
+    ]);
+  });
+
   test("the period's start: today's local midnight, or 7 / 30 days back", () => {
     const now = new Date(2026, 11, 11, 15, 30).getTime();
     expect(sinceOf("today", now)).toBe(new Date(2026, 11, 11, 0, 0).toISOString());
@@ -107,5 +141,29 @@ describe("the Metrics tab's numbers", () => {
   test("durations and dollars", () => {
     expect(durationText(185 * MIN)).toBe("3 h 5 min");
     expect(usdText(0.001)).toBe("<$0.01");
+  });
+});
+
+describe("problemRows (2026-12-12: Harness problems)", () => {
+  test("lists the reports newest first with what their kind means; none from an older server", () => {
+    expect(problemRows(fixture)).toEqual([]);
+    const reported: BoardMetrics = {
+      ...fixture,
+      aggregates: {
+        ...fixture.aggregates,
+        problems: [{ id: "r1", cardId: "a", cardTitle: "Login fix", kind: "browser", message: "Chromium: EPERM", at: "2026-12-10T00:00:00.000Z" }],
+      },
+    };
+    expect(problemRows(reported)).toEqual([
+      {
+        id: "r1",
+        kind: "browser",
+        meaning: "the browser or the app could not launch",
+        cardId: "a",
+        cardTitle: "Login fix",
+        message: "Chromium: EPERM",
+        at: "2026-12-10T00:00:00.000Z",
+      },
+    ]);
   });
 });

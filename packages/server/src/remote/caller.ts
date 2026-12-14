@@ -11,13 +11,33 @@ import type { RemoteCaller } from "./signing.js";
  * imports so any handler can read it.
  */
 
-export type CallerValue = { readonly _tag: "Local" } | { readonly _tag: "Remote"; readonly remote: RemoteCaller };
+/**
+ * Cloud 4c: a guest link's bound browser. It reaches one chat (`threadId`) through the guest route
+ * only; the access guard refuses it every tag but `GUEST_TAGS`, and asks `alive` on each call (an
+ * expired or revoked link, or another browser, ends it).
+ */
+export interface GuestCaller {
+  readonly linkId: string;
+  readonly threadId: string;
+  readonly alive: Effect.Effect<boolean>;
+}
+
+export type CallerValue =
+  | { readonly _tag: "Local" }
+  | { readonly _tag: "Remote"; readonly remote: RemoteCaller }
+  | { readonly _tag: "Guest"; readonly guest: GuestCaller };
 
 /** Who is calling: this Mac's own window (the loopback app), or a paired device (the LAN app). */
 export class Caller extends Context.Service<Caller, CallerValue>()("aftermath/Caller") {}
 
 export const LOCAL_CALLER: CallerValue = { _tag: "Local" };
 export const remoteCallerOf = (remote: RemoteCaller): CallerValue => ({ _tag: "Remote", remote });
+export const guestCallerOf = (guest: GuestCaller): CallerValue => ({ _tag: "Guest", guest });
+
+/** The guest of the current request, if it is one (the guest handlers only). */
+export const currentGuest: Effect.Effect<GuestCaller | undefined> = Effect.map(Effect.serviceOption(Caller), (c) =>
+  Option.isSome(c) && c.value._tag === "Guest" ? c.value.guest : undefined,
+);
 
 /** The remote caller of the current request, if any (handlers: uploads, `AddProject`, filters). */
 export const currentRemote: Effect.Effect<RemoteCaller | undefined> = Effect.map(Effect.serviceOption(Caller), (c) =>

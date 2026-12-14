@@ -8,12 +8,16 @@ import {
   BoardColumn,
   CardAttention,
   CardKindSchema,
+  CardPriority,
+  CardType,
   type CardKind,
   MERGE_STATES,
   MergeQueuedBy,
   MergeState,
   PermissionMode,
+  RiskLevel,
   SandboxSkips,
+  TrackerSource,
 } from "@aftermath/contracts";
 
 /** The card's stored `attention` flag (`CARD_ATTENTIONS`): set by boot recovery, a failed run and a test run. */
@@ -93,6 +97,32 @@ export const CardRow = Schema.Struct({
   followUpOf: Schema.NullOr(Schema.String),
   /** Goals (0055): a child card's goal (null: no goal). Two levels only (`kanban/goals.ts`). */
   parentId: Schema.NullOr(Schema.String),
+  /**
+   * Risk policy (0062): the level the policy gave the card's change at its last review's start
+   * (JSON `ChangeRisk`, `kanban/risk-policy.ts`; null: never read), and the owner's raise.
+   */
+  risk: Schema.NullOr(Schema.String),
+  riskRaised: Schema.NullOr(RiskLevel),
+  /**
+   * Card fields (0065): the card's priority, its type (null: not set yet, its agent infers it) and
+   * a bug card's recorded regression test (JSON `BugProof`; null: none).
+   */
+  priority: CardPriority,
+  cardType: Schema.NullOr(CardType),
+  bugProof: Schema.NullOr(Schema.String),
+  /**
+   * Ticket import (0071): where the card came from (null: Aftermath), the ticket's key and its
+   * link. One card per (project, source, key).
+   */
+  source: Schema.NullOr(TrackerSource),
+  sourceKey: Schema.NullOr(Schema.String),
+  sourceUrl: Schema.NullOr(Schema.String),
+  /**
+   * Cloud 4b (0076): the paired account that made the card over a remote link, and its name as
+   * this host stored it then; null: this Mac's own window (the host owner), an agent or a task.
+   */
+  createdByAccountId: Schema.NullOr(Schema.String),
+  createdByAccountName: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -128,7 +158,11 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
-  parent_id AS parentId, created_at AS createdAt, updated_at AS updatedAt`;
+  parent_id AS parentId, risk, risk_raised AS riskRaised,
+  COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
+  card_type AS cardType, bug_proof AS bugProof,
+  source, source_key AS sourceKey, source_url AS sourceUrl,
+  created_by_account_id AS createdByAccountId, created_by_account_name AS createdByAccountName, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -150,6 +184,12 @@ const byId = SqlSchema.findOneOption({
   Request: Schema.String,
   Result: CardRow,
   execute: (id) => query(`SELECT ${COLUMNS} FROM cards WHERE id = ?`, [id]),
+});
+const byTicketQuery = SqlSchema.findOneOption({
+  Request: Schema.Struct({ projectId: Schema.String, source: Schema.String, key: Schema.String }),
+  Result: CardRow,
+  execute: (r) =>
+    query(`SELECT ${COLUMNS} FROM cards WHERE project_id = ? AND source = ? AND source_key = ? LIMIT 1`, [r.projectId, r.source, r.key]),
 });
 const byThreadId = SqlSchema.findOneOption({
   Request: Schema.String,
@@ -248,26 +288,39 @@ export const insert = (c: {
   readonly accountId: string;
   /** Set for a card an agent makes with the board tools (see `CardRow.createdBy*`). */
   readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
-  /** Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. */
-  readonly createdByTask?: { readonly label: string; readonly runId: string };
+  /**
+   * Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. `runId` null: made by the
+   * board itself, not by a scheduled task's run (only the label is stored).
+   */
+  readonly createdByTask?: { readonly label: string; readonly runId: string | null };
   /** 2026-12-08: a harness follow-up card's kind and its findings' keys. */
   readonly kind?: CardKind;
   readonly followUpKeys?: ReadonlyArray<string>;
   /** Goals (2026-12-11): the child card's goal; the caller checked the two-level rules. */
   readonly parentId?: string | null;
+  /** Card fields: absent → Low for a follow-up card, else Medium (`defaultPriority` decides the rest). */
+  readonly priority?: CardPriority;
+  readonly cardType?: CardType | null;
+  /** Ticket import: the tracker, key and link of an imported ticket. */
+  readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null };
+  /** Cloud 4b: the paired account that made it over a remote link (absent: this Mac's own window). */
+  readonly createdByAccount?: { readonly accountId: string; readonly name: string };
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     const by = c.createdBy;
     const task = c.createdByTask;
+    const account = c.createdByAccount;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        parent_id, created_at, updated_at)
+        parent_id, priority, card_type, source, source_key, source_url, created_by_account_id, created_by_account_name, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
-        ${c.parentId ?? null}, ${now}, ${now})`;
+        ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
+        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null},
+        ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -536,6 +589,9 @@ export const setProgress = (id: string, text: string) =>
     (sql, now) => sql`UPDATE cards SET progress = ${text === "" ? null : text}, updated_at = ${now} WHERE id = ${id}`,
   );
 
+/** Moves the card's `updated_at` (a comment was added: open drawers read the card again). */
+export const touch = (id: string) => write((sql, now) => sql`UPDATE cards SET updated_at = ${now} WHERE id = ${id}`);
+
 /** The card's progress note; null when none was written or the card is gone. */
 export const progress = (id: string) =>
   Effect.gen(function* () {
@@ -543,6 +599,77 @@ export const progress = (id: string) =>
     const rows = yield* sql<{ readonly progress: string | null }>`SELECT progress FROM cards WHERE id = ${id}`;
     return rows[0]?.progress ?? null;
   }).pipe(Effect.orDie);
+
+/** Risk policy: the level the policy gave the card's change (JSON `ChangeRisk`). */
+export const setRisk = (id: string, json: string) =>
+  write((sql, now) => sql`UPDATE cards SET risk = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Risk policy: the owner's raise (null: none). */
+export const setRiskRaised = (id: string, raised: RiskLevel | null) =>
+  write((sql, now) => sql`UPDATE cards SET risk_raised = ${raised}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Card fields: the card's priority. */
+export const setPriority = (id: string, priority: CardPriority) =>
+  write((sql, now) => sql`UPDATE cards SET priority = ${priority}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Card fields: the card's type (null: not set). */
+export const setCardType = (id: string, type: CardType | null) =>
+  write((sql, now) => sql`UPDATE cards SET card_type = ${type}, updated_at = ${now} WHERE id = ${id}`);
+
+/** Ticket import: the project's card for this ticket (any column, archived included), if any. */
+export const byTicket = (projectId: string, source: TrackerSource, key: string) =>
+  byTicketQuery({ projectId, source, key }).pipe(Effect.map(Option.getOrNull), Effect.orDie);
+
+/** Ticket import: sets (or, with null, clears) the card's ticket. */
+export const setTicket = (
+  id: string,
+  ticket: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | null,
+) =>
+  write(
+    (sql, now) =>
+      sql`UPDATE cards SET source = ${ticket?.source ?? null}, source_key = ${ticket?.key ?? null},
+        source_url = ${ticket?.url ?? null}, updated_at = ${now} WHERE id = ${id}`,
+  );
+
+/** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
+export const setBugProof = (id: string, json: string | null) =>
+  write((sql, now) => sql`UPDATE cards SET bug_proof = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/**
+ * Card fields (aging): when each of `ids` last entered To do (epoch ms), from its transitions
+ * (`card_transitions`, 0058). A card with none is absent.
+ */
+export const todoSince = (ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const out = new Map<string, number>();
+    if (ids.length === 0) return out;
+    const rows = yield* query(
+      `SELECT card_id AS cardId, MAX(at) AS at FROM card_transitions
+       WHERE field = 'column' AND value = 'todo' AND card_id IN (${ids.map(() => "?").join(", ")}) GROUP BY card_id`,
+      ids,
+    );
+    for (const r of rows as ReadonlyArray<{ readonly cardId: unknown; readonly at: unknown }>) {
+      const ms = typeof r.at === "string" ? Date.parse(r.at) : Number.NaN;
+      if (typeof r.cardId === "string" && !Number.isNaN(ms)) out.set(r.cardId, ms);
+    }
+    return out;
+  }).pipe(Effect.orDie);
+
+/** When each of `ids` last entered `column` (ISO, from `card_transitions`); a card with none is absent. */
+const lastEnteredAt = (ids: ReadonlyArray<string>, column: string) =>
+  Effect.gen(function* () {
+    const out = new Map<string, string>();
+    if (ids.length === 0) return out;
+    const rows = yield* query(
+      `SELECT card_id AS cardId, MAX(at) AS at FROM card_transitions
+       WHERE field = 'column' AND value = ? AND card_id IN (${ids.map(() => "?").join(", ")}) GROUP BY card_id`,
+      [column, ...ids],
+    );
+    for (const r of rows as ReadonlyArray<{ readonly cardId: unknown; readonly at: unknown }>) {
+      if (typeof r.cardId === "string" && typeof r.at === "string") out.set(r.cardId, r.at);
+    }
+    return out;
+  });
 
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>
@@ -594,6 +721,28 @@ export const openByTitle = (projectId: string, title: string) =>
     Effect.map((rows) => Option.fromNullishOr(rows.find((r) => r.title === title && r.column !== "done"))),
     Effect.orDie,
   );
+
+/**
+ * When the project's latest Done card titled `title` moved into Done (its last `column` → `done`
+ * transition, 0058), or none. Not `updated_at`: any later write (a progress note, a thread, a
+ * follow-up link) bumps that, and a build made after the real move would read as older than the
+ * fix (`builtBeforeLastFix`, harness card -7 review). A card with no transition falls back to it.
+ */
+export const lastDoneAtByTitle = (projectId: string, title: string) =>
+  Effect.gen(function* () {
+    const done = (yield* byProject(projectId)).filter((r) => r.title === title && r.column === "done");
+    if (done.length === 0) return Option.none<string>();
+    const moved = yield* lastEnteredAt(
+      done.map((r) => r.id),
+      "done",
+    );
+    return Option.fromNullishOr(
+      done
+        .map((r) => moved.get(r.id) ?? r.updatedAt)
+        .sort()
+        .at(-1),
+    );
+  }).pipe(Effect.orDie);
 
 /**
  * Sets the cards this card depends on (`dependsOn`; the caller has checked them with

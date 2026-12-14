@@ -7,6 +7,7 @@ struct HostsView: View {
     @Environment(AppModel.self) private var model
     @State private var newChat = false
     @State private var opened: OpenedThread?
+    @State private var signingIn = false
 
     /// The hosts that offer "New chat" (contract ≥ 1.2).
     private var newChatHosts: [HostModel] { model.hosts.filter(\.offersNewChat) }
@@ -15,7 +16,7 @@ struct HostsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.s4) {
                 if model.hosts.isEmpty {
-                    EmptyState(icon: .computer, title: "No Mac yet", message: "Pair this iPhone with a Mac running Aftermath.")
+                    EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath with its QR code, or sign in to find yours.")
                         .padding(.top, Theme.Space.s12)
                 } else {
                     SectionHeader("Macs")
@@ -30,9 +31,14 @@ struct HostsView: View {
                         .accessibilityIdentifier("host-\(host.id)")
                     }
                 }
+                AccountMacsSection()
                 VStack(spacing: Theme.Space.s3) {
                     PrimaryButton("Add a Mac", icon: .scan, fullWidth: true) { model.addMac() }
                         .accessibilityIdentifier("add-mac")
+                    if model.account.available, !model.account.signedIn {
+                        SecondaryButton("Sign in to find your Macs", icon: .account, fullWidth: true) { signingIn = true }
+                            .accessibilityIdentifier("hosts-sign-in")
+                    }
                     if model.hosts.isEmpty {
                         Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
                             .font(Theme.Typeface.base)
@@ -44,6 +50,9 @@ struct HostsView: View {
             }
             .padding(Theme.Space.s4)
         }
+        // Spec 2026-12-11: pull-to-refresh reloads the account's Macs (and redials).
+        .refreshable { await model.refresh() }
+        .sheet(isPresented: $signingIn) { OnboardingView(start: .signIn) }
         .themedScreen()
         .navigationTitle("Aftermath")
         .toolbar {
@@ -100,6 +109,69 @@ struct HostCard: View {
                         Chip(text: "Encrypted", icon: .lock, tone: .success)
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The signed-in account's Macs that are not on this iPhone yet, each one tap from connecting
+/// (spec 2026-12-11). A Mac that does not answer asks "Is Tailscale on, on both devices?".
+struct AccountMacsSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var problem: Problem?
+
+    struct Problem: Identifiable {
+        let title: String
+        let message: String
+        let mac: DirectoryMac
+        var id: String { title + mac.hostId }
+    }
+
+    var body: some View {
+        let account = model.account
+        let fresh = account.entries(paired: model.hosts.map(\.paired)).filter { $0.status == .new }
+        if account.signedIn, !fresh.isEmpty || isFailed {
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                SectionHeader("On your account")
+                if case let .failed(why) = account.macsState {
+                    InlineNotice(text: why)
+                }
+                ForEach(fresh) { entry in
+                    Button { connect(entry.mac) } label: {
+                        DirectoryMacCard(entry: entry, connecting: account.connecting == entry.id)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(account.connecting != nil)
+                    .accessibilityIdentifier("directory-mac-\(entry.id)")
+                }
+            }
+            .alert(item: $problem) { p in
+                Alert(
+                    title: Text(p.title),
+                    message: Text(p.message),
+                    primaryButton: .default(Text("Try again")) { connect(p.mac) },
+                    secondaryButton: .cancel()
+                )
+            }
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = model.account.macsState { return true }
+        return false
+    }
+
+    private func connect(_ mac: DirectoryMac) {
+        Task {
+            switch await model.connect(mac) {
+            case .connected:
+                break
+            case .noAnswer:
+                problem = Problem(title: "Is Tailscale on, on both devices?", message: "\(mac.name) didn't answer. Away from its network, this iPhone reaches it over Tailscale: open Tailscale on this iPhone and on the Mac, then try again.", mac: mac)
+            case .refused:
+                problem = Problem(title: "\(mac.name) said no", message: refusedWords(mac.name), mac: mac)
+            case let .failed(why):
+                problem = Problem(title: "Couldn't connect to \(mac.name)", message: why, mac: mac)
             }
         }
     }

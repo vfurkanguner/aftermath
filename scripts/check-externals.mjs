@@ -31,7 +31,7 @@
 //   - a runtime peer is not a declared dependency.
 // Desktop (`main.js`, `preload.cjs`), when given: any bare import other than DESKTOP_EXTERNALS
 // fails, because the packaged app has no node_modules beside the desktop code.
-// Node builtins (`node:x` or a bare builtin name) are always allowed.
+// Node builtins (`node:x` or a bare builtin name) and ELECTRON_BUILTINS are always allowed.
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -61,7 +61,13 @@ const KIND = { LOADER: "loader", CREATE_REQUIRE: "createRequire", MODULE_NS: "mo
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ts = createRequire(join(root, "package.json"))("typescript");
-const builtins = new Set(builtinModules);
+/**
+ * Electron's own builtins, present in every Electron process the bundles run in (the server's
+ * utilityProcess, the desktop main): `original-fs` is Node's fs without Electron's `.asar` reading
+ * (the harness's recursive deletes need it, see packages/server/src/kanban/plain-rm.ts).
+ */
+export const ELECTRON_BUILTINS = ["original-fs"];
+const builtins = new Set([...builtinModules, ...ELECTRON_BUILTINS]);
 
 const isBare = (spec) => !spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:");
 const isRelative = (spec) => spec.startsWith("./") || spec.startsWith("../");

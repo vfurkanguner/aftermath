@@ -8,8 +8,12 @@ export const SETTINGS_TABS = [
   "sandbox",
   "device",
   "browser",
+  "computer",
   "mcp",
+  "org",
   "accounts",
+  "agent",
+  "machines",
   "remote",
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];

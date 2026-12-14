@@ -3,9 +3,10 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
 import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
+import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
 import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
-import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
+import { NotifySettings, PRESENCE_THREADS_MAX, ProjectViewers, ShellEvent } from "./notify.js";
 
 /*
  * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
@@ -39,10 +40,21 @@ export const SANDBOX_PATH_MAX = 1024;
  */
 export const NEW_CHAT_SANDBOX_DEFAULT: SandboxMode = "off";
 
+/** The modes a new owner chat can start in (Plan is picked per chat, never by default). */
+export const NEW_CHAT_MODES = ["auto", "ask"] as const;
+export type NewChatMode = (typeof NEW_CHAT_MODES)[number];
+/** `DEFAULT_PERMISSION_MODE`: new chats run on their own unless the owner asks for approvals. */
+export const NEW_CHAT_MODE_DEFAULT: NewChatMode = "auto";
+
 export const SandboxPrefs = Schema.Struct({
   extraWritePaths: Schema.Array(Schema.String).check(Schema.isMaxLength(SANDBOX_EXTRA_PATHS_MAX)),
   /** Absent in settings stored before it existed: `NEW_CHAT_SANDBOX_DEFAULT`. */
   newChats: Schema.optionalKey(Schema.Literals(SANDBOX_MODES)),
+  /**
+   * Approvals (onboarding's Preferences, Settings › Sandbox): the mode a chat the owner opens
+   * starts in, `ask` (every edit and command asks) or `auto`. Absent: `NEW_CHAT_MODE_DEFAULT`.
+   */
+  newChatMode: Schema.optionalKey(Schema.Literals(NEW_CHAT_MODES)),
 });
 export type SandboxPrefs = typeof SandboxPrefs.Type;
 
@@ -50,6 +62,9 @@ export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
 
 /** The sandbox a new owner chat starts with under `prefs`. */
 export const newChatSandbox = (prefs: SandboxPrefs): SandboxMode => prefs.newChats ?? NEW_CHAT_SANDBOX_DEFAULT;
+
+/** The permission mode a new owner chat starts in under `prefs`. */
+export const newChatMode = (prefs: SandboxPrefs | null | undefined): NewChatMode => prefs?.newChatMode ?? NEW_CHAT_MODE_DEFAULT;
 
 /**
  * C0 trust §2: a project's extra env names its sandboxed card and review agents inherit from the
@@ -146,6 +161,38 @@ export type SelfUpdatePrefs = typeof SelfUpdatePrefs.Type;
 export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
 
 /**
+ * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): Welcome → sign-in (only when this
+ * build has an auth Worker) → workspace → the agents on this Mac → machines → projects → preferences
+ * (theme, approvals, notifications, computer use) → your phone, then a summary. `status`: `new` (never shown or offered),
+ * `open` (shown and not finished: the next launch reopens it at `step`), `done` (finished, skipped
+ * whole, or its one-time offer to an existing user dismissed). Settings → "Run setup again" sets
+ * it `open` at the first step. `finished` lists the steps the owner went through (each step is
+ * skippable, so a step absent here was skipped or never reached).
+ */
+export const ONBOARDING_SETTINGS_KEY = "onboarding";
+export const ONBOARDING_STEPS = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"] as const;
+export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+export const ONBOARDING_STATUSES = ["new", "open", "done"] as const;
+export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
+/**
+ * Where the owner's boards live (UI v2 onboarding, Workspace): `join` the organization matched by
+ * their email's domain, `personal` ("Just me": boards stay local, in Personal), or `create` an
+ * organization. Absent until the owner picks one.
+ */
+export const ONBOARDING_WORKSPACE_CHOICES = ["join", "personal", "create"] as const;
+export type OnboardingWorkspaceChoice = (typeof ONBOARDING_WORKSPACE_CHOICES)[number];
+export const OnboardingPrefs = Schema.Struct({
+  status: Schema.Literals(ONBOARDING_STATUSES),
+  step: Schema.Literals(ONBOARDING_STEPS),
+  finished: Schema.Array(Schema.Literals(ONBOARDING_STEPS)).check(Schema.isMaxLength(ONBOARDING_STEPS.length)),
+  workspace: Schema.optionalKey(Schema.Literals(ONBOARDING_WORKSPACE_CHOICES)),
+});
+export type OnboardingPrefs = typeof OnboardingPrefs.Type;
+export const ONBOARDING_DEFAULTS: OnboardingPrefs = { status: "new", step: "welcome", finished: [] };
+/** What a host from before onboarding answers with: nothing to show. */
+const ONBOARDING_ABSENT: OnboardingPrefs = { status: "done", step: "welcome", finished: [] };
+
+/**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
  * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
  * `root` (`/` or a top-level dir); `home` (`$HOME` itself or above it); `protected` (is, holds or
@@ -167,12 +214,25 @@ const SANDBOX_PATH_ISSUES_LIST = [
   "duplicate",
 ] as const;
 
+/** Cloud 4d: what the apps need of a team policy (`team-policy.ts`). */
+export const TeamPolicyView = Schema.Struct({
+  teamId: Schema.String,
+  version: Schema.Number,
+  /** The locked `LOCKABLE_SETTINGS` keys. */
+  locked: Schema.Array(Schema.String),
+  allowedModels: Schema.NullOr(Schema.Array(Schema.String)),
+  minAppVersion: Schema.NullOr(Schema.String),
+});
+export type TeamPolicyView = typeof TeamPolicyView.Type;
+
 export const AppSettings = Schema.Struct({
   notify: NotifySettings,
   sandbox: SandboxPrefs,
   device: DevicePrefs,
   /** The browser pane (spec 2026-12-07); absent from an older host: the defaults. */
   browser: BrowserPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<BrowserPrefs>(BROWSER_DEFAULTS))),
+  /** Computer use (card 2026-12-11); absent from an older host: off. */
+  computer: ComputerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ComputerPrefs>(COMPUTER_DEFAULTS))),
   /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
   /** Attachment size caps (owner request 2026-12-10); absent from an older host: the defaults. */
@@ -181,6 +241,8 @@ export const AppSettings = Schema.Struct({
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Absent from an older host: self-update off. */
   selfUpdate: SelfUpdatePrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SelfUpdatePrefs>({ repoPath: null }))),
+  /** Desktop onboarding's progress; absent from an older host: nothing to show. */
+  onboarding: OnboardingPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<OnboardingPrefs>(ONBOARDING_ABSENT))),
   /** The commit the running app was packaged from (absent: a dev run, or an older host). Not stored. */
   buildSha: Schema.optionalKey(Schema.String),
   /** The self-update loop's last state line ("Up to date", "Building abc1234…"). Not stored. */
@@ -192,6 +254,12 @@ export const AppSettings = Schema.Struct({
    * a symlink). Absent means "not checked yet".
    */
   sandboxPathIssues: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.Literals(SANDBOX_PATH_ISSUES_LIST)))),
+  /**
+   * Cloud 4d: the team policy in force on this host (its signature checked), absent when none.
+   * Its locked settings already hold their locked values above; Settings disables their controls
+   * and marks them "Managed by your team". Not stored.
+   */
+  policy: Schema.optionalKey(TeamPolicyView),
 });
 export type AppSettings = typeof AppSettings.Type;
 
@@ -199,14 +267,15 @@ export type AppSettings = typeof AppSettings.Type;
 export const SANDBOX_PATH_ISSUES = SANDBOX_PATH_ISSUES_LIST;
 export type SandboxPathIssue = (typeof SANDBOX_PATH_ISSUES)[number];
 
-/** `SettingsInvalid` reasons: a sandbox path issue. */
-export const SETTINGS_INVALID_REASONS = SANDBOX_PATH_ISSUES;
+/** `SettingsInvalid` reasons: a sandbox path issue, or `locked` (Cloud 4d: the team locked that setting). */
+export const SETTINGS_INVALID_REASONS = [...SANDBOX_PATH_ISSUES, "locked"] as const;
 export type SettingsInvalidReason = (typeof SETTINGS_INVALID_REASONS)[number];
 
-/** `index` names the offending `extraWritePaths` entry. */
+/** `index` names the offending `extraWritePaths` entry; `key` the locked setting (`locked`). */
 export class SettingsInvalid extends Schema.TaggedError<SettingsInvalid>()("SettingsInvalid", {
   reason: Schema.Literals(SETTINGS_INVALID_REASONS),
   index: Schema.optionalKey(Schema.Int),
+  key: Schema.optionalKey(Schema.String),
 }) {}
 
 export const SettingsRpcs = RpcGroup.make(
@@ -219,19 +288,36 @@ export const SettingsRpcs = RpcGroup.make(
       sandbox: Schema.optionalKey(SandboxPrefs),
       device: Schema.optionalKey(DevicePrefs),
       browser: Schema.optionalKey(BrowserPrefs),
+      computer: Schema.optionalKey(ComputerPrefs),
       power: Schema.optionalKey(PowerPrefs),
       selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),
+      onboarding: Schema.optionalKey(OnboardingPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),
   }),
-  /** The thread panels visible right now. Sent only on change (debounced), never on a timer. */
+  /**
+   * The thread panels visible right now, and (Cloud 4b) the cards whose drawer is open and the
+   * projects whose board is shown. Sent only on change (debounced), never on a timer.
+   */
   Rpc.make("ReportPresence", {
     payload: {
       visibleThreadIds: Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX)),
+      visibleCardIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
+      visibleBoardProjectIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
     },
     error: DbError,
+  }),
+  /**
+   * Cloud 4b (presence): who is viewing the project's chats, cards and board, now and on every
+   * change (`ProjectViewers`). The caller's own presence is included.
+   */
+  Rpc.make("WatchViewers", {
+    payload: { projectId: Schema.String },
+    success: ProjectViewers,
+    error: DbError,
+    stream: true,
   }),
   /** Notification clicks to act on; emits only on a click. */
   Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),

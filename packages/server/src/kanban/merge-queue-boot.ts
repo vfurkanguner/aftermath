@@ -6,6 +6,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
+import * as MainTestResults from "../db/main-test-results.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -15,7 +16,12 @@ import type { BoardServiceShape } from "./board-service.js";
 import { projectKey } from "./e2e-config.js";
 import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
+import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
+import { openMainRedTitle } from "./main-red.js";
+import * as Outcomes from "../db/outcomes.js";
+import { culpritsOf } from "./outcomes.js";
 import {
+  mainRedHoldLine,
   makeMergeQueue,
   type MergeCard,
   type MergeQueue,
@@ -23,6 +29,7 @@ import {
   parseMergeChecks,
   parseMergePaused,
   type RevertCard,
+  whyIsOpenCard,
 } from "./merge-queue.js";
 
 /*
@@ -63,6 +70,7 @@ export const startMergeQueue = (
           title: row.title,
           column: row.column,
           mergeState: row.mergeState,
+          mergeReason: row.mergeReason,
           queuedBy: row.mergeQueuedBy,
           mergeQueuedAt: row.mergeQueuedAt,
           hadWorktree: Option.isSome(w),
@@ -129,6 +137,33 @@ export const startMergeQueue = (
           // The harness failure is behind it: its flag goes with it.
           if (card.value.attention === "harness-error") yield* Cards.setAttention(cardId, null, null);
         }).pipe(withDb),
+      // Harness 2026-12-14: the merge check's affected e2e results are main's baseline at the merge.
+      mergedTestResults: (projectId, sha, results) =>
+        MainTestResults.record(projectId, results, { sha, source: "merge-check", at: new Date().toISOString() }).pipe(withDb),
+      // 2026-12-11 (board steward): a merge held while main is red.
+      mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
+      held: (cardId, why, mainSha) =>
+        Effect.gen(function* () {
+          yield* CardActivity.add(cardId, mainRedHoldLine(why));
+          yield* recordStewardStall(cardId, "merge", MAIN_RED_STALL);
+          // 2026-12-12 (outcome metrics): a merge check that fails on main alone found main red
+          // after a merge: traced to the card whose merge is main's commit, when one is.
+          if (!whyIsOpenCard(why)) {
+            const card = yield* Cards.get(cardId);
+            if (Option.isSome(card)) {
+              const projectId = card.value.projectId;
+              yield* Outcomes.recordMainRed({
+                projectId,
+                source: "merge-check",
+                sha: mainSha,
+                mainRedCardId: null,
+                cardTitle: null,
+                opened: false,
+                culprits: culpritsOf([mainSha], yield* Outcomes.mergedCards(projectId)),
+              });
+            }
+          }
+        }).pipe(withDb, orElse<void>(undefined)),
       checks: (projectId) =>
         Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
@@ -213,6 +248,9 @@ export const startMergeQueue = (
             column: "todo",
             title: fix.title,
             description: fix.body,
+            // Card fields: a reverted merge's fix is a bug (Metrics traces it to the reverted card).
+            priority: "high",
+            cardType: "bug",
           });
           yield* CardActivity.add(card.id, `Fix card opened: ${fix.title}`).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
           yield* board.changed(card.projectId);

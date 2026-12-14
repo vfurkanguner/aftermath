@@ -1,10 +1,13 @@
 import {
   type BoardMetrics,
   type BoardReports,
+  CARD_PRIORITY_LABELS,
   type CardMetrics,
   durationText,
   type MetricsLinkKey,
   type MetricsSpread,
+  PROBLEM_KIND_COPY,
+  RISK_LEVEL_LABELS,
   stallLinkKey,
   usdText,
 } from "@aftermath/contracts";
@@ -38,19 +41,24 @@ export { durationText, usdText };
 
 const NONE = "–";
 
-/** One number of the panel: what it is, its value, a line under it, and the `behind` key of its cards. */
+/**
+ * One number of the panel: what it is, its value, a line under it, and the `behind` key of its
+ * cards (null: no card list counts it, so it opens none).
+ */
 export interface PanelNumber {
   readonly id: string;
   readonly label: string;
   readonly value: string;
   readonly hint: string | null;
-  readonly link: string;
+  readonly link: string | null;
 }
 
 const spread = (s: MetricsSpread): { value: string; hint: string | null } =>
   s.medianMs === null
     ? { value: NONE, hint: null }
     : { value: durationText(s.medianMs), hint: `median · p90 ${durationText(s.p90Ms ?? s.medianMs)} · ${s.count} card${s.count === 1 ? "" : "s"}` };
+
+const EMPTY_SPREAD: MetricsSpread = { count: 0, medianMs: null, p90Ms: null };
 
 const link = (key: MetricsLinkKey): string => key;
 
@@ -72,6 +80,8 @@ export const panelNumbers = (m: BoardMetrics): PanelNumber[] => {
     { id: "reverted", label: "Reverted", value: String(a.reverted), hint: null, link: link("reverted") },
     { id: "stuck", label: "Stuck", value: String(a.stuck), hint: a.stuck === 0 ? null : "waiting for you now", link: link("stuck") },
     { id: "approvedToTest", label: "Approved → test", ...toTest, link: link("approvedToTest") },
+    // Harness 2026-12-13: how long test runs waited for their slots (request → start).
+    { id: "testQueued", label: "Test run queued", ...spread(a.testQueued ?? EMPTY_SPREAD), link: link("testQueued") },
     { id: "approvedToMerge", label: "Approved → merged", ...toMerge, link: link("approvedToMerge") },
     { id: "testWhole", label: "Whole-suite runs", value: durationText(t.wholeMs), hint: null, link: link("testWhole") },
     { id: "testAffected", label: "Affected-test runs", value: durationText(t.affectedMs), hint: null, link: link("testAffected") },
@@ -89,8 +99,71 @@ export const panelNumbers = (m: BoardMetrics): PanelNumber[] => {
       hint: a.rateLimit.pauses === 0 ? null : `${durationText(a.rateLimit.pausedMs)} lost`,
       link: link("rateLimit"),
     },
+    ...outcomeNumbers(m),
   ];
 };
+
+/**
+ * 2026-12-12 (outcome metrics): what broke after a merge: main found red (the nightly, a merge
+ * check failing on main alone) and the merged cards that later needed a fix-forward or a revert.
+ * None when the numbers carry no outcomes (an older server).
+ */
+const outcomeNumbers = (m: BoardMetrics): PanelNumber[] => {
+  const o = m.aggregates.outcomes;
+  if (o === undefined) return [];
+  const red = o.mainRedNightly + o.mainRedMergeCheck;
+  return [
+    {
+      id: "mainRed",
+      label: "Main red after a merge",
+      value: String(red),
+      hint: red === 0 ? null : `nightly ${o.mainRedNightly} · merge check ${o.mainRedMergeCheck} · ${o.mainRedCards} “main is red” cards · ${o.traced} traced`,
+      // Red events, not cards: "Broke later" is a different count, so this opens no list.
+      link: null,
+    },
+    {
+      id: "brokeLater",
+      label: "Broke later",
+      value: String(o.brokeLater.length),
+      hint:
+        o.brokeLater.length === 0
+          ? null
+          : `${o.brokeLater.filter((c) => c.why === "fix-forward").length} fix-forward · ${o.brokeLater.filter((c) => c.why === "reverted").length} reverted`,
+      link: link("brokeLater"),
+    },
+  ];
+};
+
+/**
+ * 2026-12-12 (review precision): per severity, the findings approves left open and the share of
+ * the follow-up ones that led to a change (fixed of fixed + skipped). Only severities that had any.
+ */
+export const findingRows = (m: BoardMetrics) =>
+  (m.aggregates.outcomes?.findings ?? [])
+    .filter((f) => f.raised > 0)
+    .map((f) => ({
+      severity: f.severity,
+      raised: f.raised,
+      followUp: f.followUp,
+      note: f.note,
+      worked: `${f.fixed} fixed · ${f.skipped} skipped`,
+      ledToChange: f.ledToChangePct === null ? "—" : `${Math.round(f.ledToChangePct)}%`,
+    }));
+
+/**
+ * 2026-12-12: the problems card agents reported (`board_report_problem`), newest first: kind, what
+ * it means, the card and the message. None when the numbers carry none (or an older server).
+ */
+export const problemRows = (m: BoardMetrics) =>
+  (m.aggregates.problems ?? []).map((p) => ({
+    id: p.id,
+    kind: p.kind,
+    meaning: PROBLEM_KIND_COPY[p.kind],
+    cardId: p.cardId,
+    cardTitle: p.cardTitle,
+    message: p.message,
+    at: p.at,
+  }));
 
 /** The top stall reasons, each with its `behind` key. */
 export const stallRows = (m: BoardMetrics) =>
@@ -100,6 +173,46 @@ export const stallRows = (m: BoardMetrics) =>
     ownerActed: r.ownerActed,
     median: r.medianMs === null ? null : durationText(r.medianMs),
     link: stallLinkKey(r.reason),
+  }));
+
+/**
+ * Risk policy: first-pass yield and cost per risk level (light → strict), only the levels that
+ * have cards ("—": none merged, or no finished card with a known cost).
+ */
+export const riskRows = (m: BoardMetrics) =>
+  (m.aggregates.byRisk ?? [])
+    .filter((r) => r.cards > 0)
+    .map((r) => ({
+      level: r.level,
+      label: RISK_LEVEL_LABELS[r.level],
+      cards: r.cards,
+      firstPass: r.firstPassYieldPct === null ? "—" : `${Math.round(r.firstPassYieldPct)}%`,
+      perCard: r.costPerFinishedCardUsd === null ? "—" : usdText(r.costPerFinishedCardUsd),
+      spent: usdText(r.costUsd),
+    }));
+
+/**
+ * Card fields: cards and time to start per priority (urgent → none), only the priorities that have
+ * cards ("—": none started yet).
+ */
+export const priorityRows = (m: BoardMetrics) =>
+  (m.aggregates.byPriority ?? [])
+    .filter((p) => p.cards > 0)
+    .map((p) => ({
+      priority: p.priority,
+      label: CARD_PRIORITY_LABELS[p.priority],
+      cards: p.cards,
+      started: p.started,
+      median: p.timeToStart.medianMs === null ? "—" : durationText(p.timeToStart.medianMs),
+      p90: p.timeToStart.p90Ms === null ? "—" : durationText(p.timeToStart.p90Ms),
+    }));
+
+/** Card fields: the window's bug cards, each with the merged cards it was traced to (none: not known). */
+export const bugRows = (m: BoardMetrics) =>
+  (m.aggregates.outcomes?.bugs ?? []).map((b) => ({
+    cardId: b.cardId,
+    title: b.title,
+    causedBy: b.causedBy,
   }));
 
 /** The cards behind a number (`behind[key]`), in that order; a deleted card's row is kept (not openable). */

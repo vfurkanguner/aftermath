@@ -226,3 +226,14 @@ export const deviceTransportOf = (deviceId: string) =>
       SELECT device_kind AS kind, noise_pub AS noisePub FROM paired_devices WHERE id = ${deviceId}`;
     return rows[0];
   }).pipe(Effect.orDie);
+
+/**
+ * Cloud 2 (Machines): what kind of machine a pairing is (`mac`, or a `cloud` host / own `server`
+ * admitted over its direct endpoint) and when it was last reached from here (the honest state:
+ * never reached is `unknown`, never `done`).
+ */
+export const machinesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE paired_hosts ADD COLUMN machine_kind TEXT NOT NULL DEFAULT 'mac' CHECK (machine_kind IN ('mac', 'cloud', 'server'))`;
+  yield* sql`ALTER TABLE paired_hosts ADD COLUMN last_seen_at TEXT`;
+});

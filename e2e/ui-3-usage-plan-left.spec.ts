@@ -1,20 +1,19 @@
 // UI 3: Usage — how much of the plan is left, per account (the "Plan left" cards and the sidebar's
-// Usage chip). On the real built app with the scripted agent, whose `planUsage` stands in for
+// 5-hour bar; the sidebar's plan chip left with Sidebar panel v2, 2026-12-13: not in the design).
+// On the real built app with the scripted agent, whose `planUsage` stands in for
 // Claude's no-turn usage check (five_hour 30 % used, seven_day 38 %, seven_day_opus 85 %, extra
 // usage $12.50 of $50.00).
 //  - plan-left-no-data-then-check: before any turn the account's card says why it is empty and
-//    offers "Check now"; the check fills it: weekly large (62 % left, success), Opus under it (15 %
-//    left, danger), the 5-hour window last (70 % left), extra usage this month; the sidebar chip
-//    reads "Weekly 62% left". Meter values are the share LEFT.
-//  - plan-left-every-theme: the cards in all ten themes; each meter's fill is its status token's
-//    colour, and the "% left" text reads on the card (4.5:1); the sidebar chip and its tooltip
-//    read too, and the chip's fill is its status token's.
-//  - plan-chip-follows-selected-account (owner request 2026-12-11): the chip shows the account
-//    picked last in the composer, never another's: a new account without data reads "—" with a
-//    tooltip saying why, its Check now fills it (its own numbers, set by the scripted agent's
+//    offers "Check now"; the check fills it (Usage v2: the share USED): the 5-hour window first
+//    (30 % used), weekly (38 % used, success), Opus under it (85 % used, danger), extra usage this
+//    month; the sidebar's 5-hour bar reads "30% used".
+//  - plan-left-every-theme: the cards in all themes; each meter's fill is the text colour, or its
+//    status token's when warning or danger, and the "% used" text reads on the card (4.5:1).
+//  - plan-chip-follows-selected-account (owner request 2026-12-11): the sidebar's account and
+//    5-hour bar show the account picked last in the composer, never another's: a new account
+//    without data reads "—", its Check now fills it (its own numbers, set by the scripted agent's
 //    per-account override), the Usage panel marks it "Current", the choice survives a restart,
-//    and picking the first account again brings its numbers back. The tooltip names the account
-//    and lists each window with its share left and reset.
+//    and picking the first account again brings its numbers back.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, no agent turn, no real CLI.
 import { writeFileSync } from "node:fs";
@@ -41,16 +40,9 @@ test.afterAll(() => writeReport());
 const row = (scope: Page | Locator, window: string): Locator =>
   scope.locator(`[data-testid="usage-rate-limit"][data-window="${window}"]`);
 
-const chipOf = (page: Page): Locator => page.getByTestId("usage-plan-chip");
-
-/** Hovers the chip; its tooltip (Radix also renders a hidden copy for screen readers: the first). */
-async function chipTooltip(page: Page): Promise<Locator> {
-  await page.mouse.move(0, 0);
-  await chipOf(page).hover();
-  const tip = page.locator('[data-slot="tooltip-content"]').getByTestId("usage-plan-chip-tooltip");
-  await expect(tip).toBeVisible({ timeout: UI_MS });
-  return tip;
-}
+/** The sidebar's 5-hour figure ("30% used", "—" before any reading). */
+const fiveHourOf = (page: Page): Locator => page.getByTestId("usage-five-hour-text");
+const accountNameOf = (page: Page): Locator => page.getByTestId("sidebar-account-name");
 
 /** Picks `name` in a new draft's composer account picker. */
 async function pickInComposer(page: Page, name: string | RegExp): Promise<void> {
@@ -74,16 +66,10 @@ async function openUsageAndCheck(page: Page): Promise<Locator> {
 test("plan-left-no-data-then-check", async () => {
   const t = "plan-left-no-data-then-check";
   const { page } = await launchTracked(tr, homeOf(tr));
-  // The selected account has no data yet: "—", and the tooltip says whose and why.
-  await expect(chipOf(page)).toHaveText("—", { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveAttribute("data-has-data", "false");
-  await expect(chipOf(page)).toHaveAttribute("data-tone", "neutral");
-  const emptyTip = await chipTooltip(page);
-  await expect(emptyTip.getByTestId("usage-plan-chip-account")).toHaveText(DEFAULT_ACCOUNT_NAME);
-  await expect(emptyTip.getByTestId("usage-plan-chip-reason")).toContainText("No plan limits yet");
-  await expect(emptyTip.getByTestId("usage-plan-chip-reason")).toContainText("Appears after the first Claude turn on this account.");
-  await screenshot(page, t, "chip-no-data");
-  await page.mouse.move(0, 0);
+  // The selected account has no data yet: the sidebar's 5-hour bar reads "—".
+  await expect(fiveHourOf(page)).toHaveText("—", { timeout: UI_MS });
+  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
+  await screenshot(page, t, "bar-no-data");
   await page.getByTestId("open-usage").click();
   const empty = page.getByTestId("usage-plan-empty").first();
   await expect(empty).toBeVisible({ timeout: UI_MS });
@@ -95,26 +81,24 @@ test("plan-left-no-data-then-check", async () => {
   const card = await openUsageAndCheck(page);
   const weekly = row(card, "seven_day");
   await expect(weekly).toContainText("Weekly");
-  await expect(weekly).toContainText("62% left");
+  await expect(weekly).toContainText("38% used");
   await expect(weekly).toHaveAttribute("data-tone", "success");
-  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "62");
+  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "38");
   await expect(weekly).toContainText(/resets [A-Z][a-z]{2} \d{2}:\d{2}/);
-  await expect(row(card, "seven_day_opus")).toContainText("15% left");
+  await expect(row(card, "seven_day_opus")).toContainText("85% used");
   await expect(row(card, "seven_day_opus")).toHaveAttribute("data-tone", "danger");
   const five = row(card, "five_hour");
-  await expect(five).toContainText("70% left");
+  await expect(five).toContainText("30% used");
   await expect(five).toContainText(/resets in 2 h (9|10) m/);
-  // Weekly first, Opus under it, the 5-hour window last.
+  // Usage v2: the 5-hour window first, then weekly, Opus under it.
   const order = await card.locator('[data-testid="usage-rate-limit"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-window")));
-  expect(order).toEqual(["seven_day", "seven_day_opus", "five_hour"]);
+  expect(order).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
   await expect(card.getByTestId("usage-extra")).toContainText("$12.50 of $50.00 spent this month");
-  // Opus has 15 % left, under 20 %: the chip shows that, the most constraining window, not weekly.
-  await expect(chipOf(page)).toHaveText("Weekly · Opus 15% left");
-  await expect(chipOf(page)).toHaveAttribute("data-window", "seven_day_opus");
-  await expect(chipOf(page)).toHaveAttribute("data-tone", "danger");
+  // The sidebar's 5-hour bar: 30 % of the window used.
+  await expect(fiveHourOf(page)).toHaveText("30% used");
   await expect(card.getByTestId("usage-current-badge")).toHaveText("Current");
   await screenshot(page, t, "checked");
-  evidence(t, { order, chip: "Weekly · Opus 15% left" });
+  evidence(t, { order, fiveHour: "30% used" });
 });
 
 test("plan-left-every-theme", async () => {
@@ -122,7 +106,6 @@ test("plan-left-every-theme", async () => {
   const { page } = await launchTracked(tr, homeOf(tr));
   const card = await openUsageAndCheck(page);
   const minContrast: Record<string, number> = {};
-  const tooltipContrast: Record<string, number> = {};
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
     const result = await card.evaluate((root) => {
@@ -149,13 +132,15 @@ test("plan-left-every-theme", async () => {
       const surface = rgb(getComputedStyle(root).backgroundColor);
       const fills = [...root.querySelectorAll<HTMLElement>('[role="meter"]')].map((m) => {
         const probe = document.createElement("div");
-        probe.className = `bg-status-${m.dataset.tone}`;
+        // Usage v2: the line is the text colour; warning and danger take their status token.
+        const tone = m.dataset.tone;
+        probe.className = tone === "warning" || tone === "danger" ? `bg-status-${tone}` : "bg-text";
         document.body.append(probe);
         const want = getComputedStyle(probe).backgroundColor;
         probe.remove();
         return { tone: m.dataset.tone, matches: getComputedStyle(m.firstElementChild as HTMLElement).backgroundColor === want };
       });
-      // The label and the "% left" amount (the muted reset line is the theme's own muted text).
+      // The label and the "% used" amount (the muted reset line is the theme's own muted text).
       const texts = [...root.querySelectorAll<HTMLElement>('[data-testid="usage-rate-limit"] > div:first-child > span')].map((s) =>
         ratio(rgb(getComputedStyle(s).color), surface),
       );
@@ -166,66 +151,8 @@ test("plan-left-every-theme", async () => {
     minContrast[theme.id] = Math.round(result.minText * 100) / 100;
     await screenshot(page, t, theme.id);
 
-    // The sidebar chip (its status token's fill and text) and its tooltip read in this theme.
-    const tip = await chipTooltip(page);
-    const chip = await chipOf(page).evaluate((el) => {
-      const probe = document.createElement("span");
-      probe.className = `bg-status-${el.dataset.tone}-bg text-status-${el.dataset.tone}`;
-      document.body.append(probe);
-      const want = getComputedStyle(probe);
-      const got = getComputedStyle(el);
-      const matches = got.backgroundColor === want.backgroundColor && got.color === want.color;
-      probe.remove();
-      return { tone: el.dataset.tone, matches };
-    });
-    expect(chip.matches, `${theme.id} chip ${chip.tone} token`).toBe(true);
-    const ratios = await tip.evaluate((root) => {
-      const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-      ctx.canvas.width = 1;
-      ctx.canvas.height = 1;
-      const rgb = (color: string, under?: string): number[] => {
-        ctx.clearRect(0, 0, 1, 1);
-        if (under !== undefined) {
-          ctx.fillStyle = under;
-          ctx.fillRect(0, 0, 1, 1);
-        }
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 1, 1);
-        return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
-      };
-      const lum = (c: number[]) => {
-        const [r, g, b] = c.map((v) => {
-          const s = v / 255;
-          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-      };
-      const ratio = (a: number[], b: number[]) => {
-        const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
-        return (hi! + 0.05) / (lo! + 0.05);
-      };
-      const bubble = root.closest<HTMLElement>('[data-slot="tooltip-content"]')!;
-      const bgColor = getComputedStyle(bubble).backgroundColor;
-      const bg = rgb(bgColor);
-      // Each text node's colour, its opacity folded in over the bubble.
-      return [...root.querySelectorAll<HTMLElement>("span")]
-        .filter((s) => s.children.length === 0 && s.textContent !== "")
-        .map((s) => {
-          const style = getComputedStyle(s);
-          let opacity = 1;
-          for (let el: HTMLElement | null = s; el !== null && el !== bubble; el = el.parentElement) opacity *= Number(getComputedStyle(el).opacity);
-          ctx.globalAlpha = opacity;
-          const fg = rgb(style.color, bgColor);
-          ctx.globalAlpha = 1;
-          return ratio(fg, bg);
-        });
-    });
-    expect(Math.min(...ratios), `${theme.id} chip tooltip text`).toBeGreaterThanOrEqual(4.5);
-    tooltipContrast[theme.id] = Math.round(Math.min(...ratios) * 100) / 100;
-    await screenshot(page, t, `${theme.id}-chip-tooltip`);
-    await page.mouse.move(0, 0);
   }
-  evidence(t, { minContrast, tooltipContrast });
+  evidence(t, { minContrast });
 });
 
 test("plan-chip-follows-selected-account", async () => {
@@ -236,25 +163,20 @@ test("plan-chip-follows-selected-account", async () => {
   // The first account has data (the default scripted windows).
   const first = await openUsageAndCheck(page);
   const firstId = (await first.getAttribute("data-testid"))!.replace("rate-limits-account-", "");
-  await expect(chipOf(page)).toHaveAttribute("data-account-id", firstId);
-  await expect(chipOf(page)).toHaveText("Weekly · Opus 15% left");
+  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
+  await expect(fiveHourOf(page)).toHaveText("30% used");
 
   // A second account, its own windows (weekly 90 % left, 5-hour 95 %), not checked yet.
   const b = await createAccount(page, "B", { shareSetup: false });
   writeFileSync(join(b.configDir!, PLAN_USAGE_OVERRIDE_FILE), JSON.stringify({ seven_day: 10, five_hour: 5 }));
 
-  // Picking B in the composer: the chip follows at once, and never shows the first account's numbers.
+  // Picking B in the composer: the sidebar follows at once, and never shows the first account's numbers.
   await pickInComposer(page, /^B$/);
-  await expect(chipOf(page)).toHaveAttribute("data-account-id", b.id, { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveText("—");
-  const emptyTip = await chipTooltip(page);
-  await expect(emptyTip.getByTestId("usage-plan-chip-account")).toHaveText("B");
-  await expect(emptyTip.getByTestId("usage-plan-chip-reason")).toContainText("No plan limits yet");
-  await expect(emptyTip.getByTestId("usage-plan-chip-window")).toHaveCount(0);
+  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("—");
   await screenshot(page, t, "picked-b-no-data");
-  await page.mouse.move(0, 0);
 
-  // The Usage panel keeps every account and marks B "Current"; B's Check now fills the chip live.
+  // The Usage panel keeps every account and marks B "Current"; B's Check now fills the bar live.
   await page.getByTestId("open-usage").click();
   const bCard = page.getByTestId(`rate-limits-account-${b.id}`);
   await expect(bCard).toHaveAttribute("data-current", "true", { timeout: UI_MS });
@@ -263,38 +185,20 @@ test("plan-chip-follows-selected-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${firstId}`).getByTestId("usage-current-badge")).toHaveCount(0);
   await bCard.getByTestId(`usage-check-now-${b.id}`).click();
   await expect(bCard).toHaveAttribute("data-has-data", "true", { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveText("Weekly 90% left", { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveAttribute("data-tone", "success");
+  await expect(fiveHourOf(page)).toHaveText("5% used", { timeout: UI_MS });
   await screenshot(page, t, "b-checked");
 
-  // The tooltip: B's name, then each window with its share left and its reset.
-  const tip = await chipTooltip(page);
-  await expect(tip.getByTestId("usage-plan-chip-account")).toHaveText("B");
-  const windows = tip.getByTestId("usage-plan-chip-window");
-  await expect(windows).toHaveCount(2);
-  await expect(windows.nth(0)).toHaveAttribute("data-window", "seven_day");
-  await expect(windows.nth(0)).toContainText("Weekly");
-  await expect(windows.nth(0)).toContainText("90% left");
-  await expect(windows.nth(0)).toContainText(/resets [A-Z][a-z]{2} \d{2}:\d{2}/);
-  await expect(windows.nth(1)).toHaveAttribute("data-window", "five_hour");
-  await expect(windows.nth(1)).toContainText("5-hour");
-  await expect(windows.nth(1)).toContainText("95% left");
-  await expect(windows.nth(1)).toContainText(/resets in 2 h (9|10) m/);
-  const tipText = await tip.innerText();
-  await screenshot(page, t, "tooltip");
-  await page.mouse.move(0, 0);
-
-  // A restart keeps the selection (and the stored limits): the chip still reads B.
+  // A restart keeps the selection (and the stored limits): the sidebar still reads B.
   env = await relaunchP10(tr, env);
   page = env.page;
-  await expect(chipOf(page)).toHaveAttribute("data-account-id", b.id, { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveText("Weekly 90% left");
+  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("5% used");
   await screenshot(page, t, "after-restart");
 
   // Picking the first account again brings its numbers back.
   await pickInComposer(page, DEFAULT_ACCOUNT_NAME);
-  await expect(chipOf(page)).toHaveAttribute("data-account-id", firstId, { timeout: UI_MS });
-  await expect(chipOf(page)).toHaveText("Weekly · Opus 15% left");
+  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME, { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("30% used");
   await screenshot(page, t, "picked-first-again");
-  evidence(t, { firstId, b: b.id, emptyChip: "—", bChip: "Weekly 90% left", tooltip: tipText, persistedAcrossRestart: true });
+  evidence(t, { firstId, b: b.id, empty: "—", bFiveHour: "5% used", persistedAcrossRestart: true });
 });

@@ -27,7 +27,8 @@
 //   `dns-sd` of ours may be left.
 //
 // Each test runs its instance on a fresh scratch HOME, data dir and Keychain stand-in, window hidden,
-// signed in (when it needs to be) through the fake issuer and a headless capture browser.
+// signed in (when it needs to be) to an Aftermath account through the fake auth Worker and a
+// headless capture browser.
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -36,10 +37,10 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { advertGuardPidsFor, browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, type MacNames, macNameGuard, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapConnectionFor, tapLines } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
@@ -90,11 +91,17 @@ const ABSENT_WAIT_MS = 3_000;
 
 const SECTION_TITLE = "Remote access";
 const COPY_SIGN_IN_FIRST = "Sign in to turn on remote access";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test sets up and tears down its own rig, so one failure must not skip the tests after it.
+// The rename guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive
+// the worker restart a failure causes.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-listener";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 type RemoteHost = {
@@ -135,8 +142,7 @@ test.afterEach(async () => {
   // to turn into a rename (2.7 s in the 2026-12-01 incident), so a read before it would miss one.
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const after = macNames();
-  nameChecks.push({ test: info.title, before: namesBefore, after });
-  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  guard().check(info.title, namesBefore, after);
   expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 
@@ -144,19 +150,18 @@ test.afterEach(async () => {
 // itself). Read before the first test; checked after every test's teardown and once at the end. A
 // change stops the rest of the spec: no further advert runs on a Mac that just renamed itself.
 const NAMES_SETTLE_MS = 5_000;
-let namesBefore: ReturnType<typeof macNames> | undefined;
-let renamed = false;
-const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
 });
 test.beforeEach(() => {
-  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterAll(async () => {
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
   const final = macNames();
-  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: guard().checks(), final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) && !guard().renamed() });
   writeReport();
   expect(final, "this Mac's names changed by the end of the spec").toEqual(namesBefore);
 });
@@ -186,11 +191,11 @@ const listenersOf = (pid: number): string[] => {
 const portOf = (listener: string): number => Number(listener.slice(listener.lastIndexOf(":") + 1));
 
 const authEnv = (): Record<string, string> => {
-  if (issuer === undefined) throw new Error("no fake issuer");
-  return { AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
+  if (issuer === undefined) throw new Error("no fake auth Worker");
+  return { AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
 };
 
-/** A remote-ready instance: loopback bind, its own service type, a LAN tap, the fake issuer. */
+/** A remote-ready instance: loopback bind, its own service type, a LAN tap, the fake auth Worker. */
 const launchHost = async (opts: { auth?: boolean; env?: Record<string, string> } = {}) => {
   const type = testType();
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-lan-"));
@@ -219,15 +224,12 @@ const remoteSection = async (page: Page): Promise<Locator> => {
   return section;
 };
 
-/** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
+/** Settings → Sign-in, then a full Aftermath account sign-in as the owner. */
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   const url = (await capturedUrls(inst)).at(-1)!;
   issuer!.setNextLogin("owner");
@@ -436,7 +438,10 @@ test("remote-host-proof", async () => {
   const answer = await hello(host.port!, c);
   expect(answer.status).toBe(HTTP_OK);
   expect(answer.json).not.toBeNull();
-  expect(Object.keys(answer.json!).sort()).toEqual(["hostId", "sig"]);
+  // `contract`: the host's contract version (added with the iPhone host side, ffb3720fe), read by a
+  // client before it links. Nothing else rides on the unauthenticated answer.
+  expect(Object.keys(answer.json!).sort()).toEqual(["contract", "hostId", "sig"]);
+  expect(typeof (answer.json as Record<string, unknown>).contract, "the contract version is a string").toBe("string");
   expect(answer.json!.hostId).toBe(host.hostId);
   expect(hostProofVerifies(host.hostPub!, host.hostId!, c, answer.json!.sig!)).toBe(true);
   // The proof is bound to the challenge: it does not verify for another one.
@@ -820,7 +825,11 @@ test("remote-advert-retries-exhausted", async () => {
   const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
   writeStub("exit 1");
-  const guards = guardPidsFor(type.env);
+  // The advert's one guard (`dns-sd -R`). A signed-in host also browses its own type under a guard of
+  // the same kind (bonjour.ts `-B`), which this must not count or kill: killing the browse leaves the
+  // advert up and the host never reaches advert-retrying.
+  await expect.poll(() => advertGuardPidsFor(type.env).length, { timeout: UI_MS, message: "one advert guard for this host's type" }).toBe(1);
+  const guards = advertGuardPidsFor(type.env);
   expect(guards.length).toBe(1);
   process.kill(guards[0]!, "SIGKILL");
   await remoteHost(inst.page, (h) => h.problem === "advert-retrying");

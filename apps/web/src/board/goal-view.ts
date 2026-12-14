@@ -1,6 +1,10 @@
-import { BOARD_COLUMNS, type BoardCard, type BoardColumn, type GoalProgress } from "@aftermath/contracts";
+import { BOARD_COLUMNS, type BoardCard, type BoardColumn, type GoalPlan, type GoalProgress, isArchived } from "@aftermath/contracts";
+import { type Hue, hueOf } from "@/components/ui/hue";
 import type { StatusTone } from "@/components/ui/status";
 import type { ColumnLists } from "@/data/board";
+import { BADGE_LAMP, badgeText } from "./badge-view";
+import { matchesFilter } from "./board-ui-store";
+import { LAMP_TONE } from "./card-drawer/drawer-status";
 
 /*
  * Goals 2 (2026-12-11): what the board's goal views say, as pure functions. A goal's column,
@@ -107,3 +111,143 @@ export const laneLists = (
 
 /** The needs-you row's "Goal: Ship onboarding" (nothing for a card of no goal). */
 export const goalOfText = (title: string): string => `Goal: ${title}`;
+
+/*
+ * UI 12 (2026-12-12): parent cards on the board. A goal shows as a card at the top of its derived
+ * column, in its own hue, with its subtasks listed under it; its child cards carry the same hue.
+ */
+
+/** A goal's colour: fixed by its id (`hueOf`), so a rename keeps it, and its children reuse it. */
+export const goalHue = (goalId: string): Hue => hueOf(goalId);
+
+/** Each column's hue on a subtask's state icon (red is left for failures and needs-you). */
+export const COLUMN_HUE: Readonly<Record<BoardColumn, Hue>> = {
+  backlog: "orange",
+  todo: "blue",
+  in_progress: "violet",
+  review: "amber",
+  test: "teal",
+  merge: "pink",
+  done: "green",
+};
+
+/** How many subtasks a parent card lists before "+N more". */
+export const SUBTASKS_SHOWN = 4;
+
+/** The subtasks a parent card lists: its cards that are not archived, in board order. */
+export const subtaskIds = (ids: readonly string[], card: (id: string) => BoardCard | undefined): string[] =>
+  ids.filter((id) => {
+    const c = card(id);
+    return c !== undefined && !isArchived(c);
+  });
+
+/**
+ * The titles of a goal's subtasks, read from the board's column lists (the column's "is a parent
+ * card shown" check): the same cards `subtaskIds` lists, so an archived card's title never keeps
+ * a parent card the card itself hides (UI 12 follow-up).
+ */
+export const subtaskTitles = (
+  goalId: string,
+  lists: ColumnLists,
+  card: (id: string) => BoardCard | undefined,
+): string[] =>
+  subtaskIds(
+    BOARD_COLUMNS.flatMap((c) => lists[c].filter((id) => card(id)?.parentId === goalId)),
+    card,
+  ).map((id) => card(id)?.title ?? "");
+
+/**
+ * UI v2: the progress is one segment per card up to this many; a bigger goal gets one bar (a
+ * segment would be too thin to read).
+ */
+export const MAX_PROGRESS_SEGMENTS = 12;
+
+/** The progress segments, each done or not (none past `MAX_PROGRESS_SEGMENTS`: draw one bar). */
+export const progressSegments = (p: GoalProgress): readonly boolean[] | null =>
+  p.total === 0 || p.total > MAX_PROGRESS_SEGMENTS ? null : Array.from({ length: p.total }, (_, i) => i < p.done);
+
+/** "Open goal" in a parent card's footer. */
+export const OPEN_GOAL = "Open goal";
+
+/** What the list shows: the first `SUBTASKS_SHOWN` (all once expanded) and how many are folded. */
+export const visibleSubtasks = (
+  ids: readonly string[],
+  expanded: boolean,
+): { readonly shown: readonly string[]; readonly more: number } =>
+  expanded || ids.length <= SUBTASKS_SHOWN
+    ? { shown: ids, more: 0 }
+    : { shown: ids.slice(0, SUBTASKS_SHOWN), more: ids.length - SUBTASKS_SHOWN };
+
+export const moreSubtasksText = (n: number): string => `+${n} more`;
+export const FEWER_SUBTASKS = "Show fewer";
+
+/** The ids of the goals whose derived column is `column` (the parent cards of that column). */
+export const goalsInColumn = (
+  goals: readonly string[],
+  column: BoardColumn,
+  card: (id: string) => BoardCard | undefined,
+): string[] => goals.filter((id) => card(id)?.column === column);
+
+/**
+ * Whether a parent card passes the board's filters: the goal filter keeps only its own goal; the
+ * text filter keeps it when its title or one of its subtasks' titles holds the text.
+ */
+export const parentMatches = (
+  goalId: string,
+  goalTitle: string,
+  childTitles: readonly string[],
+  query: string,
+  goalFilter: string | null,
+): boolean => {
+  if (goalFilter !== null && goalFilter !== goalId) return false;
+  return matchesFilter(goalTitle, query) || childTitles.some((t) => matchesFilter(t, query));
+};
+
+/*
+ * UI v2 goal drawer (`docs/design/ui-v2/GoalDrawer.dc.html`): the header's badge, each card's
+ * state at its row's end, and the plan's steps.
+ */
+
+/** "1 card needs you", "2 cards need you". */
+export const goalNeedsYouText = (n: number): string => `${n} card${n === 1 ? "" : "s"} need${n === 1 ? "s" : ""} you`;
+
+/** The header's badge: how many cards need the owner when any do, else the goal's derived status. */
+export const goalHeaderBadge = (goal: BoardCard): GoalStatusView => {
+  const n = goalNeedsYou(goal);
+  return n > 0 ? { label: goalNeedsYouText(n), tone: "warning" } : goalStatusView(goal);
+};
+
+/** A goal card's state at its row's end: its words and their tone (nothing at rest). */
+export interface GoalChildState {
+  readonly text: string;
+  readonly tone: StatusTone;
+}
+
+export const goalChildState = (
+  card: Pick<BoardCard, "badge" | "queuePosition" | "liveKind" | "column" | "merge">,
+  needsReason: string | null,
+): GoalChildState | null => {
+  if (needsReason !== null) return { text: needsReason, tone: "warning" };
+  if (card.badge !== null) {
+    const text = badgeText({ badge: card.badge, queuePosition: card.queuePosition, liveKind: card.liveKind, testing: card.column === "test" });
+    return { text, tone: LAMP_TONE[BADGE_LAMP[card.badge]] };
+  }
+  if (card.merge?.state === "merged") return { text: "Merged", tone: "success" };
+  return null;
+};
+
+/**
+ * Which steps of an applied plan are done: a step is its card (`cardId` on a re-plan, else the
+ * applied card at its place when the plan made one card per step) and is done once that card is.
+ */
+export const planStepsDone = (
+  plan: Pick<GoalPlan, "cards" | "appliedCardIds" | "state">,
+  card: (id: string) => Pick<BoardCard, "column"> | undefined,
+): readonly boolean[] => {
+  const aligned = plan.appliedCardIds.length === plan.cards.length;
+  return plan.cards.map((step, i) => {
+    if (plan.state !== "applied") return false;
+    const id = step.cardId ?? (aligned ? plan.appliedCardIds[i] : undefined);
+    return id !== undefined && card(id)?.column === "done";
+  });
+};

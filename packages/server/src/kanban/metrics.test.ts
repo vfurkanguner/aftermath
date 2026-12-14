@@ -11,6 +11,8 @@ import {
   metricsToolResult,
   parseSince,
   percentile,
+  prioritySplit,
+  timeToStartOf,
 } from "./metrics.js";
 
 /** Metrics 1: derivation from fixture runs, transitions and activity, and the aggregates. */
@@ -95,7 +97,7 @@ describe("deriveCardMetrics", () => {
     // Review approved at 48, the test started at 52; the test ended at 65, merged at 75.
     expect(m.approvedToTestMs).toBe(4 * 60_000);
     expect(m.testToMergeMs).toBe(10 * 60_000);
-    expect(m.testRuns).toEqual([{ runId: expect.any(String), durationMs: 600_000, scope: "affected", passed: true }]);
+    expect(m.testRuns).toEqual([{ runId: expect.any(String), durationMs: 600_000, scope: "affected", passed: true, queuedMs: 0 }]);
     expect(m.cost).toEqual({ inputTokens: 1400, outputTokens: 280, costUsd: 2.25, unknownCostTurns: 0 });
     expect(m.stalls).toEqual([]);
     expect(m.reverted).toBe(false);
@@ -206,6 +208,42 @@ describe("deriveCardMetrics", () => {
     ]);
   });
 
+  test("board steward: its automatic actions are stalls cleared with no owner action", () => {
+    const m = deriveCardMetrics(
+      input({
+        column: "merge",
+        transitions: [
+          col(0, "review"),
+          // A review with no verdict, retried once: the retry's start clears it.
+          att(5, "review-error"),
+          att(6, null),
+          // A main conflict: the steward's resolve run clears it.
+          att(10, "main-conflict"),
+          col(10, "in_progress"),
+          att(11, null),
+          col(30, "merge"),
+          // Held while main is red (the state's own row, then the steward's), until main moves.
+          merge(40, "waiting"),
+          merge(40, "main-red"),
+          merge(70, "merging"),
+          merge(71, "merged"),
+        ],
+        runs: [run("review", 6, 9), run("fix", 11, 25)],
+      }),
+      T0 + 90 * 60_000,
+    );
+    expect(m.stalls.map((s) => [s.reason, s.durationMs / 60_000, s.ownerActed])).toEqual([
+      ["review-error", 1, false],
+      ["main-conflict", 1, false],
+      ["main-red", 30, false],
+    ]);
+  });
+
+  test("a red-main hold still set is not a Needs-you stall", () => {
+    const m = deriveCardMetrics(input({ column: "merge", transitions: [col(0, "merge"), merge(10, "main-red")] }), T0 + 20 * 60_000);
+    expect(m.stalls).toEqual([{ reason: "main-red", startedAt: min(10), clearedAt: null, durationMs: 10 * 60_000, ownerActed: false }]);
+  });
+
   test("a stall still set counts to now and needs the owner when it is a Needs-you kind", () => {
     const m = deriveCardMetrics(
       input({ column: "review", transitions: [col(0, "review"), att(10, "rule-file")] }),
@@ -285,6 +323,24 @@ describe("aggregates", () => {
     expect(a.columns.in_progress?.count).toBe(4);
   });
 
+  test("risk policy: first-pass yield and cost split by level (no level read counts as normal)", () => {
+    const usd = (costUsd: number | null) => ({ inputTokens: 1, outputTokens: 1, costUsd, unknownCostTurns: costUsd === null ? 1 : 0 });
+    const cards = [
+      card({ cardId: "l1", risk: "light", merged: true, firstPassYield: true, finishedAt: min(1), cost: usd(1) }),
+      card({ cardId: "l2", risk: "light", merged: true, firstPassYield: false, finishedAt: min(2), cost: usd(3) }),
+      card({ cardId: "n1", risk: null, merged: true, firstPassYield: true, finishedAt: min(3), cost: usd(10) }),
+      card({ cardId: "n2", cost: usd(5) }),
+      card({ cardId: "s1", risk: "strict", cost: usd(null) }),
+    ];
+    expect(aggregateMetrics(cards).byRisk).toEqual([
+      { level: "light", cards: 2, merged: 2, firstPassYieldPct: 50, costUsd: 4, costPerFinishedCardUsd: 2 },
+      { level: "normal", cards: 2, merged: 1, firstPassYieldPct: 100, costUsd: 15, costPerFinishedCardUsd: 10 },
+      { level: "strict", cards: 1, merged: 0, firstPassYieldPct: null, costUsd: 0, costPerFinishedCardUsd: null },
+    ]);
+    // The level rides on the card's metrics row.
+    expect(deriveCardMetrics(input({ column: "review", transitions: [col(0, "review")] }), T0).risk).toBeNull();
+  });
+
   test("nothing merged: no yield, no rounds, no cost per card", () => {
     const a = aggregateMetrics([card({})]);
     expect(a.firstPassYieldPct).toBeNull();
@@ -335,5 +391,53 @@ describe("board_metrics helpers", () => {
     expect(r.aggregates.cards).toBe(40);
     expect(r.cards[0]).toMatchObject({ id: "c0", deleted: true });
     expect(r.cards[1]).not.toHaveProperty("deleted");
+  });
+});
+
+describe("card fields: time to start per priority", () => {
+  test("from the last entry into To do before the first start (else creation) to that start; never started: null", () => {
+    expect(timeToStartOf(min(0), [col(0, "backlog"), col(10, "todo"), col(25, "in_progress"), col(40, "review")])).toBe(15 * 60_000);
+    expect(timeToStartOf(min(0), [col(0, "todo"), col(5, "backlog"), col(30, "todo"), col(31, "in_progress")])).toBe(60_000);
+    expect(timeToStartOf(min(0), [col(3, "in_progress")])).toBe(3 * 60_000);
+    expect(timeToStartOf(min(0), [col(0, "todo")])).toBeNull();
+  });
+  test("derived on the card with its priority and type", () => {
+    const m = deriveCardMetrics(
+      { ...input({ column: "in_progress", transitions: [col(0, "todo"), col(20, "in_progress")] }), card: { id: "c1", title: "Card", column: "in_progress", createdAt: min(0), mergeState: null, priority: "urgent", type: "bug" } },
+      T0 + 30 * 60_000,
+    );
+    expect(m.timeToStartMs).toBe(20 * 60_000);
+    expect(m.priority).toBe("urgent");
+    expect(m.type).toBe("bug");
+  });
+  test("split urgent → none; a row with no priority counts as medium", () => {
+    const row = (priority: CardMetrics["priority"], timeToStartMs: number | null) =>
+      ({ ...deriveCardMetrics(input({ column: "todo" }), T0), ...(priority === undefined ? {} : { priority }), timeToStartMs }) as CardMetrics;
+    const split = prioritySplit([row("urgent", 60_000), row("urgent", 180_000), row(undefined, 600_000), row("low", null)]);
+    expect(split.map((p) => p.priority)).toEqual(["urgent", "high", "medium", "low", "none"]);
+    expect(split[0]).toMatchObject({ cards: 2, started: 2, timeToStart: { count: 2 } });
+    expect(split[2]).toMatchObject({ cards: 1, started: 1, timeToStart: { medianMs: 600_000 } });
+    expect(split[3]).toMatchObject({ cards: 1, started: 0, timeToStart: { count: 0, medianMs: null } });
+  });
+});
+
+describe("test runs' time queued (harness 2026-12-13)", () => {
+  test("each started test run: request → start; the aggregate's spread and its cards", () => {
+    const m = deriveCardMetrics(
+      input({
+        column: "test",
+        transitions: [col(0, "test")],
+        runs: [
+          run("test", 70, 80, { requestedAt: min(5), test: { slot: "test", runMs: 600_000, durationMs: 600_000, failed: 0 } }),
+          // Still queued: not started, so no time queued yet (Needs you flags it meanwhile).
+          run("test", 0, 0, { state: "queued", requestedAt: min(90), startedAt: null, endedAt: null }),
+        ],
+      }),
+      T0 + 100 * 60_000,
+    );
+    expect(m.testRuns.map((r) => r.queuedMs)).toEqual([65 * 60_000]);
+    const a = aggregateMetrics([m]);
+    expect(a.testQueued).toEqual({ count: 1, medianMs: 65 * 60_000, p90Ms: 65 * 60_000 });
+    expect(a.behind.testQueued).toEqual(["c1"]);
   });
 });

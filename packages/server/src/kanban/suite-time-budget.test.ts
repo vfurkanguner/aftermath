@@ -11,7 +11,7 @@ import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { harnessFailureWrite } from "./harness-write.js";
 import { suiteSettleColumn } from "./pipeline.js";
-import { incompleteTimeBudgetCopy, SUITE_HARNESS_WHERE } from "./test-run.js";
+import { hungCopy, incompleteTimeBudgetCopy, SUITE_HARNESS_WHERE } from "./test-run.js";
 import { SUITE_HISTORY_RUNS, suiteBudgetMs, suiteRunSampleOf } from "./test-slots.js";
 
 /*
@@ -138,4 +138,45 @@ test("a budget stop spends no round: the card stays in Test with harness-error a
   expect(after.lastError).toContain("12 tests not run");
   expect(after.lastError).toContain("no automatic round spent");
   expect(after.harnessReason).toBe("Test run: time-budget");
+});
+
+test("harness 2026-12-13: a hung runner is tried once more, then the card stops with its Harness card for the owner", async () => {
+  const [first, second] = await boot(
+    Effect.gen(function* () {
+      yield* Cards.setAutoRounds("card-1", 1);
+      const hung = {
+        origin: "harness" as const,
+        where: SUITE_HARNESS_WHERE,
+        reason: "hung" as const,
+        detail: hungCopy(10 * MIN),
+        retried: true,
+      };
+      const first = yield* harnessFailureWrite(Option.getOrThrow(yield* Cards.get("card-1")), hung);
+      const afterFirst = Option.getOrThrow(yield* Cards.get("card-1"));
+      // The retest run hangs too.
+      const second = yield* harnessFailureWrite(afterFirst, hung);
+      return [
+        { out: first, card: afterFirst },
+        { out: second, card: Option.getOrThrow(yield* Cards.get("card-1")) },
+      ] as const;
+    }),
+  );
+  // First hang: not stopped (the engine starts the retest), no round spent.
+  expect(first.out.stopped).toBe(false);
+  expect(first.card.autoRounds).toBe(1);
+  expect(first.card.column).toBe("test");
+  expect(first.card.lastError).toContain("the test runner hung");
+  expect(first.card.lastError).toContain("no output and no CPU use for 10 min");
+  // Second hang in a row: stopped, a "Harness: …" card opened for the owner.
+  expect(second.out.stopped).toBe(true);
+  expect(second.out.harnessCardId).not.toBeNull();
+  expect(second.card.attention).toBe("harness-error");
+  expect(second.card.autoRounds).toBe(1);
+  // A hung run's time is no whole-suite sample; a budget stop's is.
+  expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 30 * MIN, incomplete: "hung" })).toBeNull();
+  expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 30 * MIN, incomplete: "time-budget" })).toEqual({
+    workers: 4,
+    ms: 30 * MIN,
+    incomplete: true,
+  });
 });

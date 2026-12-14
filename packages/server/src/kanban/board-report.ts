@@ -1,5 +1,6 @@
 import {
   type Board,
+  type BoardOutcomes,
   type BoardReport,
   type BoardReportCard,
   type BoardReportStuck,
@@ -10,6 +11,7 @@ import {
   needsYouOf,
 } from "@aftermath/contracts";
 import { durationText, usdText } from "./metrics.js";
+import { outcomeLines } from "./outcomes.js";
 
 /*
  * Metrics 2 (roadmap C4): the daily board report, built from the numbers (no agent turn). Pure:
@@ -53,6 +55,8 @@ export interface ReportInput {
   readonly rateLimit: CardRateLimit;
   /** $ of the project's turns in the period. */
   readonly costUsd: number;
+  /** 2026-12-12: the period's outcomes (main red after a merge, what broke later, findings). */
+  readonly outcomes?: BoardOutcomes;
 }
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -93,6 +97,7 @@ export const buildBoardReport = (input: ReportInput): BoardReport => {
   if (input.rateLimit.pauses > 0) {
     lines.push(`Rate-limit pauses: ${input.rateLimit.pauses} (${durationText(input.rateLimit.pausedMs)} lost).`);
   }
+  if (input.outcomes !== undefined) lines.push(...outcomeLines(input.outcomes));
   lines.push(`Spent: ${usdText(input.costUsd)}.`);
 
   return {
@@ -105,6 +110,7 @@ export const buildBoardReport = (input: ReportInput): BoardReport => {
     stuck,
     rateLimit: input.rateLimit,
     costUsd: input.costUsd,
+    ...(input.outcomes === undefined ? {} : { outcomes: input.outcomes }),
     headline,
     text: lines.join("\n"),
   };

@@ -3,8 +3,10 @@ import {
   AccessRemoved,
   type AccessClass,
   APP_SCOPE,
+  guestMayCall,
   NotFound,
   OWN_UPLOAD_TAGS,
+  projectPermissionFor,
   REMOTE_ACCESS,
 } from "@aftermath/contracts";
 import { Deferred, Duration, Effect, Layer, Option } from "effect";
@@ -14,11 +16,11 @@ import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
-import { recordAccessCheck } from "./remote-stats.js";
+import { recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
-export { Caller, type CallerValue, currentRemote, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
-import { Caller } from "./caller.js";
+export { Caller, type CallerValue, currentGuest, currentRemote, guestCallerOf, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
+import { Caller, type GuestCaller } from "./caller.js";
 
 /*
  * The access guard (remote-access spec, "Access table, project grants and attribution"): one RPC
@@ -29,8 +31,13 @@ import { Caller } from "./caller.js";
  * - `Local`: everything, unchanged;
  * - remote, `host-only`: refused; `owner-remote`: the owner's Macs only; `open`: anyone paired (an
  *   upload by id only by its own account); `project`: the owner's Macs, or a person whose grants
- *   hold the project the payload resolves to; `filtered`: passes (the handler's filter, `filters.ts`,
+ *   hold the project the payload resolves to with the permission the tag needs
+ *   (`projectPermissionFor`: read, write or board management); `filtered`: passes (the handler's filter, `filters.ts`,
  *   narrows what a person sees).
+ *
+ * Cloud 4c: a `Guest` (a guest link's bound browser) is refused every tag but `GUEST_TAGS`, whatever
+ * its `REMOTE_ACCESS` class; an allowed call runs only while its link is alive (not expired, not
+ * revoked, still this browser's), checked before the handler and again after a unary result.
  *
  * Every refusal is a `NotFound`: for a resolved id, exactly the one a missing id gets; for a tag the
  * caller may not use, `{ what: "rpc", id: <tag> }`. A remote caller's streams are registered with
@@ -43,6 +50,23 @@ const RPC_WHAT = "rpc";
 const NO_CALLER = "access guard: a request reached the RPC server with no caller";
 
 const refuse = (tag: string) => Effect.fail(new NotFound({ what: RPC_WHAT, id: tag }));
+
+/**
+ * Cloud 4c, the guest class: only `GUEST_TAGS`, and only while the link is alive (checked before the
+ * handler runs and again before a result leaves). Every refusal is the bare `NotFound` an unknown tag gets.
+ */
+export const guardGuest = <A, E, R>(
+  guest: GuestCaller,
+  tag: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | NotFound, R> =>
+  Effect.gen(function* () {
+    if (!guestMayCall(tag)) return yield* refuse(tag);
+    if (!(yield* guest.alive)) return yield* refuse(tag);
+    const result = yield* effect;
+    if (!(yield* guest.alive)) return yield* refuse(tag);
+    return result;
+  });
 
 export interface AccessGuardOptions {
   /**
@@ -68,7 +92,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
       uploaderOf: (attachmentId) => store.uploaderOf(attachmentId),
       chatOfDeviceSession: (deviceSessionId) => devices.chatOfSession(deviceSessionId),
       deviceSessionGrantee: (deviceSessionId) => devices.grantedToOf(deviceSessionId),
-      granted: (caller, projectId) => registry.isGranted(caller.accountId, caller.isOwner, projectId),
+      granted: (caller, projectId, need) => registry.isGranted(caller.accountId, caller.isOwner, projectId, need),
     };
 
     return AccessGuard.of((effect, { rpc, payload }) =>
@@ -76,6 +100,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         const caller = yield* Effect.serviceOption(Caller);
         if (Option.isNone(caller)) return yield* Effect.die(new Error(NO_CALLER));
         if (caller.value._tag === "Local") return yield* effect;
+        if (caller.value._tag === "Guest") return yield* guardGuest(caller.value.guest, rpc._tag, effect);
         const remote = caller.value.remote;
         // Task 13 (perf): this call's access/grant resolution, guard entry to its check passed.
         const startedAt = performance.now();
@@ -95,6 +120,8 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void, stillGranted: Effect.Effect<boolean> = Effect.succeed(true)) =>
           Effect.scoped(
             Effect.gen(function* () {
+              // Cloud 3: a person using this host remotely (the heartbeat's `active`).
+              yield* Effect.acquireRelease(Effect.sync(() => remoteCallOpened()), () => Effect.sync(() => remoteCallClosed()));
               const removed = yield* Deferred.make<void>();
               yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
               const accessRemoved = new AccessRemoved({ projectId: scope });
@@ -133,8 +160,10 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
             if (resolution.projectId === null) return yield* run(APP_SCOPE, resolution.secondary);
             const projectId = resolution.projectId;
             // The grant first, then the payload's other ids: an ungranted project answers exactly as
-            // a missing one, whatever else the payload names.
-            const granted = registry.isGranted(remote.accountId, false, projectId);
+            // a missing one, whatever else the payload names. Cloud 4: the grant must also hold the
+            // permission this RPC needs (reading, writing or managing the board); one that does not
+            // answers the same way.
+            const granted = registry.isGranted(remote.accountId, false, projectId, projectPermissionFor(tag));
             const check = granted.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
             return yield* run(projectId, check, granted);
           }

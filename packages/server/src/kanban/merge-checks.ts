@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { SANDBOX_SKIP_MARKER, type SandboxPolicy, type SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { parseSandboxSkips } from "./harness-failures.js";
-import { KILL_GRACE_MS, sandboxedChildEnv, seatbeltProfile, spawnGroup } from "./test-run.js";
+import type { SuiteSandbox } from "../sandbox/suite-sandbox.js";
+import { KILL_GRACE_MS, sandboxedChildEnv, spawnGroup, suiteSandboxFor } from "./test-run.js";
 
 /*
  * C3 §2 step 4: one merge check, run in the merge worktree. The merged tree's own code runs here
@@ -62,7 +63,7 @@ export const runCheck = (spec: {
       ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1" }),
       ...spec.env,
     }),
-    ...(spec.sandbox === null ? {} : { sandboxProfile: seatbeltProfile(spec.sandbox) }),
+    ...(spec.sandbox === null ? {} : { sandbox: suiteSandboxFor(spec.sandbox) }),
     timeoutMs: spec.timeoutMs ?? MERGE_CHECK_TIMEOUT_MS,
   });
 
@@ -77,14 +78,14 @@ export const runGroup = (spec: {
   readonly cwd: string;
   readonly command: string;
   readonly env: Record<string, string>;
-  readonly sandboxProfile?: string;
+  readonly sandbox?: SuiteSandbox;
   readonly timeoutMs: number;
 }): Effect.Effect<CheckOutcome> =>
   Effect.callback<CheckOutcome>((resume, signal) => {
     const child = spawnGroup(spec.command, [], {
       cwd: spec.cwd,
       env: spec.env,
-      ...(spec.sandboxProfile === undefined ? {} : { sandboxProfile: spec.sandboxProfile }),
+      ...(spec.sandbox === undefined ? {} : { sandbox: spec.sandbox }),
     });
     let tail = "";
     // Skip markers are printed early (when a test file is collected), so the tail may have lost

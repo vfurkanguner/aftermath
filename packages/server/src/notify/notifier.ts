@@ -101,7 +101,8 @@ export interface NotifierShape {
   /** `SendTestNotification`: fixed text, bypasses visibility and the window, not the master switch. */
   readonly sendTest: Effect.Effect<void>;
   /** Remote access (Task 10): `{deviceName} connected`, to the host's present owner (the master switch applies). */
-  readonly remoteConnected: (deviceName: string, accountName: string) => Effect.Effect<void>;
+  /** `byAccount`: a phone admitted by its Aftermath account just now (spec 2026-12-11). */
+  readonly remoteConnected: (deviceName: string, accountName: string, byAccount?: boolean) => Effect.Effect<void>;
   /**
    * Remote access (fix round 1, I1): a thread on an open remote host asks for an approval or ended
    * its turn. The kind switches apply; it shows while this app is in the background (or always, when
@@ -525,13 +526,6 @@ export const notifierLayer = (params: NotifierParams) =>
                 };
                 return PubSub.publish(shellHub, event).pipe(Effect.andThen(syncPruner()));
               }
-              // Remote access's Google client messages are for the sign-in holder, not the notifier.
-              case "google-client":
-              case "google-client-cleared":
-              case "apple-client":
-              case "apple-client-cleared":
-              case "email-sender":
-              case "email-sender-cleared":
               // Sleep and wake are the board's (`KanbanEngine.onPower`).
               case "power":
               // The browser pane's answers are the browser tools' (`browser/shell-browser.ts`).
@@ -580,10 +574,10 @@ export const notifierLayer = (params: NotifierParams) =>
         post({ type: "notify", notificationId: crypto.randomUUID(), ...testText(), silent: silent() });
       });
 
-      const remoteConnected = (deviceName: string, accountName: string) =>
+      const remoteConnected = (deviceName: string, accountName: string, byAccount = false) =>
         Effect.sync(() => {
           if (!port.connected || !settings.get().notify.enabled) return;
-          post({ type: "notify", notificationId: crypto.randomUUID(), ...remoteConnectedText(deviceName, accountName), silent: silent() });
+          post({ type: "notify", notificationId: crypto.randomUUID(), ...remoteConnectedText(deviceName, accountName, byAccount), silent: silent() });
         });
 
       const remoteThread: NotifierShape["remoteThread"] = (a) =>

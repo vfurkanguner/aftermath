@@ -16,7 +16,6 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
-import { StatusBadge } from "@/components/ui/status";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { call } from "@/data/connection";
@@ -26,12 +25,13 @@ import { useThreadMeta } from "@/data/store";
 import { openScm } from "@/dock/dock-store";
 import type { ActiveChat } from "@/dock/dock-store";
 import { type DiffStyle, FileDiffBody } from "@/review/file-diff";
-import { fileIconOf } from "@/scm/file-icon";
+import { ChangeBadge, DirHeader, FileIcon, FilePath } from "@/scm/git-file";
+import { CHANGE_LOOK, changeOfDiffStatus, dirGroupsOf } from "@/scm/git-status";
 import { requestScmReveal } from "@/scm/scm-reveal";
 import { errorText, splitPath } from "@/scm/scm-view";
 import { openInEditorLater } from "../editor/open-later";
 import { onTabClosed, type SideTab } from "../side-tabs-store";
-import { baseText, DISCARD_CONFIRM_TEXT, emptyText, firstChangedLine, inStatus, STATUS_BADGE, writesOf } from "./changes-view";
+import { baseText, DISCARD_CONFIRM_TEXT, emptyText, firstChangedLine, inStatus, writesOf } from "./changes-view";
 
 /*
  * The side panel's Changes tab (owner request 2026-12-10, "git diff on the right side, when
@@ -184,22 +184,17 @@ function FileAction({
   );
 }
 
-function FileRow({ file, selected, onSelect }: { file: DiffFile; selected: boolean; onSelect: () => void }) {
-  const badge = STATUS_BADGE[file.status];
-  const { dir, name } = splitPath(file.path);
+/** UI 11: a file of the list, as Source Control draws one (its type's icon, its change's tinted badge). */
+function FileRow({ file, nested, selected, onSelect }: { file: DiffFile; nested: boolean; selected: boolean; onSelect: () => void }) {
+  const change = changeOfDiffStatus(file.status);
   const renamed = file.oldPath !== undefined && file.oldPath !== file.path;
   return (
-    <li data-testid="changes-row" data-path={file.path} data-status={badge.letter} data-selected={selected || undefined} className="flex">
+    <li data-testid="changes-row" data-path={file.path} data-status={CHANGE_LOOK[change].letter} data-selected={selected || undefined} className="flex">
       <ListItem
         asChild
         selected={selected}
-        icon={<Icon name={fileIconOf(file.path)} />}
-        title={
-          <span title={renamed ? `${file.oldPath} → ${file.path}` : file.path}>
-            <span className="font-medium">{name}</span>
-            {dir !== "" ? <span className="pl-1.5 text-ui-sm text-text-muted">{dir}</span> : null}
-          </span>
-        }
+        icon={<FileIcon path={file.path} />}
+        title={<FilePath path={file.path} {...(renamed ? { from: file.oldPath } : {})} showDir={false} />}
         trailing={
           <span className="flex items-center gap-2 text-ui-sm">
             {file.additions !== null && file.deletions !== null ? (
@@ -209,12 +204,10 @@ function FileRow({ file, selected, onSelect }: { file: DiffFile; selected: boole
                 <DiffCounts additions={file.additions} deletions={file.deletions} muted={selected} />
               </span>
             ) : null}
-            <StatusBadge tone={badge.tone} className="w-5 justify-center px-0 font-mono" aria-label={badge.label} title={badge.label}>
-              {badge.letter}
-            </StatusBadge>
+            <ChangeBadge change={change} />
           </span>
         }
-        className="w-full py-1.5 pr-3"
+        className={nested ? "w-full py-1.5 pl-6" : "w-full py-1.5"}
       >
         <button type="button" aria-current={selected || undefined} onClick={onSelect} />
       </ListItem>
@@ -272,8 +265,11 @@ function ChangesBody({
 
   const ok = result?.state === "ok" ? result : null;
   const files = useMemo(() => ok?.files ?? [], [ok]);
+  // UI 11: the list reads by folder (root files first), so "the first one" is the first shown.
+  const dirs = useMemo(() => dirGroupsOf(files, (f) => splitPath(f.path).dir), [files]);
+  const shown = useMemo(() => dirs.flatMap((d) => d.items), [dirs]);
   // The selected file, else the first one; a file gone from the list gives way to the first.
-  const selected = files.find((f) => f.path === selectedPath) ?? files[0] ?? null;
+  const selected = files.find((f) => f.path === selectedPath) ?? shown[0] ?? null;
   const selectedKey = selected?.path ?? null;
   useEffect(() => {
     if (selectedKey === null) return;
@@ -330,7 +326,7 @@ function ChangesBody({
       data-chat={chat.key}
       className="flex h-full min-h-0 flex-col @container"
     >
-      <Toolbar aria-label="Changes" className="border-b border-border">
+      <Toolbar aria-label="Changes" className="border-b border-border px-3">
         <ToolbarGroup>
           <SegmentedControl
             aria-label="Compare with"
@@ -372,7 +368,8 @@ function ChangesBody({
         </ToolbarGroup>
       </Toolbar>
       {ok !== null ? (
-        <div data-testid="changes-summary" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-text-muted">
+        <div data-testid="changes-summary" className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-ui-sm text-text-muted">
+          <Icon name="diff" size="sm" className="text-hue-blue" />
           <span className="min-w-0 truncate" data-testid="changes-base-text" data-kind={baseKnown ?? undefined}>
             {`${ok.totals.files} ${ok.totals.files === 1 ? "file" : "files"} ${baseText(ok.base)}`}
           </span>
@@ -383,47 +380,62 @@ function ChangesBody({
       ) : null}
       {/* Why Stage and Discard are off: a card's running agent, or a merge or rebase in progress. */}
       {writeBlock !== null && checkout?.scm != null ? (
-        <div data-testid="changes-readonly" role="status" className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-text-muted">
-          <Icon name="lock" size="sm" />
+        <div data-testid="changes-readonly" role="status" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-text-muted">
+          <Icon name="lock" size="sm" className="text-hue-amber" />
           {writeBlock}
         </div>
       ) : null}
       {notice !== null ? (
-        <div data-testid="changes-notice" role="alert" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
+        <div data-testid="changes-notice" role="alert" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
+          <Icon name="failed" size="sm" />
           {notice}
         </div>
       ) : null}
       {error !== null && result !== null ? (
-        <div data-testid="changes-stale" className="shrink-0 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
+        <div data-testid="changes-stale" className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-ui-sm text-danger-text">
+          <Icon name="warning" size="sm" />
           {`Out of date: ${FAILURE_COPY[error]}`}
         </div>
       ) : null}
       {state === "loading" ? (
-        <div data-testid="changes-loading" className="flex items-center gap-2 p-4 text-ui-sm text-text-muted">
+        <div data-testid="changes-loading" className="flex items-center gap-2 p-3 text-ui-sm text-text-muted">
           <Spinner className="size-icon-sm" />
           Computing changes…
         </div>
       ) : state === "failed" && error !== null ? (
-        <EmptyState className="h-full" icon="warning" title="Could not compute the diff" description={FAILURE_COPY[error]} />
+        <EmptyState className="h-full" illustration="error" title="Could not compute the diff" description={FAILURE_COPY[error]} />
       ) : state === "no-git" ? (
-        <EmptyState className="h-full" icon="sourceControl" title="Not a git repository" description="There is no history to compare this folder with." />
+        <EmptyState className="h-full" illustration="noResults" title="Not a git repository" description="There is no history to compare this folder with." />
       ) : state === "missing" ? (
-        <EmptyState className="h-full" icon="warning" title="Folder missing" description="This chat's checkout could not be found." />
+        <EmptyState className="h-full" illustration="error" title="Folder missing" description="This chat's checkout could not be found." />
       ) : files.length === 0 ? (
-        <EmptyState data-testid="changes-empty" className="h-full" icon="check" title="No changes" description={emptyText(base, worktree)} />
+        <EmptyState data-testid="changes-empty" className="h-full" illustration="noChanges" title="No changes" description={emptyText(base, worktree)} />
       ) : (
         <>
           <ul data-testid="changes-files" aria-label="Changed files" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto border-b border-border p-1">
-            {files.map((f) => (
-              <FileRow key={f.path} file={f} selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />
-            ))}
+            {dirs.flatMap((d) =>
+              d.dir === ""
+                ? d.items.map((f) => <FileRow key={f.path} file={f} nested={false} selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />)
+                : [
+                    <li key={`dir:${d.dir}`} className="flex flex-col">
+                      <ul className="flex flex-col">
+                        <DirHeader dir={d.dir} count={d.items.length} />
+                        {d.items.map((f) => (
+                          <FileRow key={f.path} file={f} nested selected={f.path === selected?.path} onSelect={() => setSelected(f.path)} />
+                        ))}
+                      </ul>
+                    </li>,
+                  ],
+            )}
           </ul>
           {selected !== null ? (
             <section data-testid="changes-file" data-path={selected.path} aria-label={`Diff of ${selected.path}`} className="flex min-h-0 flex-1 flex-col">
-              <div className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-1">
+              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3">
+                <FileIcon path={selected.path} size="sm" />
                 <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-text" title={selected.path}>
                   {selected.path}
                 </span>
+                <ChangeBadge change={changeOfDiffStatus(selected.status)} />
                 <FileAction
                   label="Open in Editor"
                   icon="code"
@@ -480,7 +492,7 @@ function ChangesBody({
 export function ChangesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const meta = useThreadMeta(chat.threadId);
   if (chat.threadId === null || meta === undefined) {
-    return <EmptyState className="h-full" icon="diff" title="No changes yet" description="This chat's changes show here after its first message." />;
+    return <EmptyState className="h-full" illustration="noChanges" title="No changes yet" description="This chat's changes show here after its first message." />;
   }
   const worktree = meta.worktree !== undefined;
   return (

@@ -160,7 +160,7 @@ test("BoardMetrics: runs, usage by run (review threads included), stalls; finish
   const c1 = result.first.cards[0]!;
   expect(c1.runs).toEqual({ implement: 1, review: 1, test: 1, fix: 0, mergeCheck: 0 });
   expect(c1.cost).toEqual({ inputTokens: 150, outputTokens: 15, costUsd: 1.75, unknownCostTurns: 0 });
-  expect(c1.testRuns).toEqual([{ runId: "c1-turn-3", durationMs: 2000, scope: "whole", passed: true }]);
+  expect(c1.testRuns).toEqual([{ runId: "c1-turn-3", durationMs: 2000, scope: "whole", passed: true, queuedMs: expect.any(Number) }]);
   expect(c1.merged).toBe(true);
   expect(c1.firstPassYield).toBe(true);
   expect(c1.stalls).toMatchObject([{ reason: "harness-error", ownerActed: true }]);
@@ -258,4 +258,24 @@ test("since keeps the cards finished in the window and the ones on the way", asy
   );
   expect(m.cards.map((c) => c.cardId)).toEqual(["live"]);
   expect(m.since).toBe("2026-06-01T00:00:00.000Z");
+});
+
+test("passedTestSummaries reads only passed and durationMs of the newest report (a report listing every test stays cheap)", async () => {
+  const dir = freshDir();
+  const results = Array.from({ length: 3 }, (_, i) => ({ file: "a.e2e.ts", title: `t${i}`, status: "passed" }));
+  const summaries = await boot(
+    dir,
+    Effect.gen(function* () {
+      const projectId = yield* seed(dir, "D1", "done");
+      yield* seed(dir, "D2", "merge");
+      yield* seed(dir, "D3", "done");
+      yield* seed(dir, "T1", "todo");
+      yield* addRun("D1", "test", "u1", { test: JSON.stringify({ passed: 3, failed: 0, durationMs: 4200, failures: [], results }) });
+      yield* addRun("D2", "test", "u2", { test: JSON.stringify({ passed: 1.5, failed: 0, durationMs: 10, failures: [] }) });
+      yield* addRun("D3", "test", "u3", { test: "not json" });
+      yield* addRun("T1", "test", "u4", { test: JSON.stringify({ passed: 9, failed: 0, durationMs: 1, failures: [] }) });
+      return yield* CardRuns.passedTestSummaries(projectId);
+    }),
+  );
+  expect([...summaries]).toEqual([["D1", { passed: 3, durationMs: 4200 }]]);
 });

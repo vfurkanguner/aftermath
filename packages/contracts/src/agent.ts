@@ -127,8 +127,12 @@ export interface SandboxPolicy {
 export interface AccountRecipe {
   /** The env keys the agent child gets for `account` (e.g. `CLAUDE_CONFIG_DIR`). */
   env(account: AccountContext): Record<string, string>;
-  /** The argv (after the executable) of the agent's auth action; `null` when it has none. */
-  authArgv(action: "login" | "logout" | "status"): ReadonlyArray<string> | null;
+  /**
+   * The argv (after the executable) of the agent's auth action; `null` when it has none.
+   * `login-code`: a sign-in with no browser on this computer (a remote server): the CLI prints a
+   * link and the owner pastes the code from the provider's page.
+   */
+  authArgv(action: "login" | "login-code" | "logout" | "status"): ReadonlyArray<string> | null;
   /** The setup entries of the agent's default home an account may share by symlink. */
   readonly sharedEntries: ReadonlyArray<string>;
 }
@@ -186,6 +190,21 @@ export interface TurnContext {
    */
   readonly agentEnvAllow?: ReadonlyArray<string>;
   /**
+   * Project environments (cloud spec UX 2): the project's own vars and secrets, set explicitly by
+   * the owner, so they reach the child past the allowlist or denylist (applied after the adapter's
+   * filtered env, before `agentEnv`). Secret values: never log or persist this. The server already
+   * refused names the adapter strips (credentials, routing, `AFTERMATH_*`) except
+   * `ANTHROPIC_API_KEY` (BYOK); the adapter drops any such name again. Absent: none.
+   */
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  /**
+   * The host's agent credential (Settings › Agent account): the owner's API key, or Bedrock /
+   * Vertex credentials, as the provider's env variables, opened from the data-key-sealed store for
+   * this turn only. Secret: never log or persist this. Applied after the adapter's filtered env and
+   * before `projectEnv`. Absent: the host uses the CLI's own login.
+   */
+  readonly agentCredentialEnv?: Readonly<Record<string, string>>;
+  /**
    * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */
@@ -235,6 +254,12 @@ export interface TurnContext {
    * scheduled chat's task setting. Absent: no cap.
    */
   readonly maxTurns?: number;
+  /**
+   * A board run's time limit (the watchdog's total for its kind) and how long the turn has run so
+   * far (the Mac's sleep left out, as the watchdog counts it). The adapter shows both to the agent
+   * while it works, so it can pace itself. Absent: the turn has no limit.
+   */
+  readonly timeLimit?: { readonly limitMs: number; readonly elapsedMs: () => number };
 }
 
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */

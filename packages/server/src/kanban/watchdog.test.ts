@@ -6,9 +6,14 @@ import {
   limitsMs,
   parseWatchdogLimits,
   stuckMessage,
+  totalMs,
   watchdogDue,
   watchdogInvalid,
   watchdogMessage,
+  TEST_RUN_GRACE_MS,
+  TEST_RUN_STOP_GRACE_MS,
+  testRunOverdue,
+  testRunStoppedMessage,
 } from "./watchdog.js";
 
 const MIN = 60_000;
@@ -115,12 +120,20 @@ describe("settings", () => {
     expect(parseWatchdogLimits(Option.some("garbage"))).toEqual(WATCHDOG_DEFAULTS);
     expect(
       parseWatchdogLimits(Option.some(JSON.stringify({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20 }))),
-    ).toEqual({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20 });
+    ).toEqual({ idleMin: 5, implementMin: 60, reviewMin: 10, testMin: 20, suiteIdleMin: 10 });
     // A field out of range falls back to its default; the others are kept.
     expect(parseWatchdogLimits(Option.some(JSON.stringify({ idleMin: 0, implementMin: 60 })))).toEqual({
       ...WATCHDOG_DEFAULTS,
       implementMin: 60,
     });
+  });
+
+  it("harness 2026-12-13: the suite runner's silence limit defaults to 10 min and can be set", () => {
+    expect(WATCHDOG_DEFAULTS.suiteIdleMin).toBe(10);
+    expect(limitsMs(WATCHDOG_DEFAULTS).suiteIdleMs).toBe(10 * 60_000);
+    expect(parseWatchdogLimits(Option.some(JSON.stringify({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 3 }))).suiteIdleMin).toBe(3);
+    expect(parseWatchdogLimits(Option.some(JSON.stringify({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 0 }))).suiteIdleMin).toBe(10);
+    expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, suiteIdleMin: 0 })).toBe(true);
   });
 
   it("refuses limits out of range", () => {
@@ -129,5 +142,53 @@ describe("settings", () => {
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, idleMin: 0 })).toBe(true);
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, testMin: 1441 })).toBe(true);
     expect(watchdogInvalid({ ...WATCHDOG_DEFAULTS, reviewMin: 2.5 })).toBe(true);
+  });
+});
+
+describe("totalMs (the limit a board run's turn sees as it works)", () => {
+  it("is the kind's limit; an owner's reply on the card has none", () => {
+    expect(totalMs("first", limits)).toBe(limits.implementMs);
+    expect(totalMs("fix", limits)).toBe(limits.implementMs);
+    expect(totalMs("review", limits)).toBe(limits.reviewMs);
+    expect(totalMs("test", limits)).toBe(limits.testMs);
+    expect(totalMs("reply", limits)).toBeNull();
+  });
+});
+
+describe("testRunOverdue (harness 2026-12-13: a test run never holds its test slot past its time)", () => {
+  const limits = limitsMs(WATCHDOG_DEFAULTS); // test 45 min
+  const budget = limits.testMs + TEST_RUN_GRACE_MS;
+  const base = {
+    kind: "test" as const,
+    phase: "running",
+    claimedAtMs: 0,
+    turnLive: true,
+    interruptedAtMs: null,
+    nowMs: 0,
+    limits,
+  };
+  it("is not due within the test limit plus the grace, from its claim", () => {
+    expect(testRunOverdue({ ...base, nowMs: budget - 1 })).toBeNull();
+  });
+  it("past it: a live turn is interrupted (its end fails the run as a watchdog stop)", () => {
+    expect(testRunOverdue({ ...base, nowMs: budget })).toBe("interrupt");
+  });
+  it("past it with no live turn (stuck before its turn, or its turn no longer tracked): stopped outright", () => {
+    expect(testRunOverdue({ ...base, phase: "starting", turnLive: false, nowMs: budget })).toBe("stop");
+    expect(testRunOverdue({ ...base, turnLive: false, nowMs: 106 * MIN })).toBe("stop");
+  });
+  it("an interrupted turn that never ends is stopped after the stop grace", () => {
+    const at = budget;
+    expect(testRunOverdue({ ...base, interruptedAtMs: at, nowMs: at + TEST_RUN_STOP_GRACE_MS - 1 })).toBeNull();
+    expect(testRunOverdue({ ...base, interruptedAtMs: at, nowMs: at + TEST_RUN_STOP_GRACE_MS })).toBe("stop");
+  });
+  it("never the suite phase, a waiting run, or another kind", () => {
+    expect(testRunOverdue({ ...base, phase: "suite", nowMs: 10 * budget })).toBeNull();
+    expect(testRunOverdue({ ...base, phase: "queued", nowMs: 10 * budget })).toBeNull();
+    expect(testRunOverdue({ ...base, kind: "review", nowMs: 10 * budget })).toBeNull();
+    expect(testRunOverdue({ ...base, kind: "setup", nowMs: 10 * budget })).toBeNull();
+  });
+  it("its stop message names the limit and keeps the watchdog prefix", () => {
+    expect(testRunStoppedMessage(limits)).toMatch(/^Watchdog: the test run ran past its 55 min limit/);
   });
 });

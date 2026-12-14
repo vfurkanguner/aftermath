@@ -28,8 +28,12 @@ const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["sandbox", "Sandbox"],
   ["device", "Device"],
   ["browser", "Browser"],
+  ["computer", "Computer use"],
   ["mcp", "MCP servers"],
+  ["org", "Organization"],
   ["accounts", "Accounts"],
+  ["agent", "Agent account"],
+  ["machines", "Machines"],
   ["remote", "Remote access"],
 ];
 
@@ -59,6 +63,11 @@ test("ui4-settings-keyboard", async () => {
   // One tab stop: the chosen tab.
   await expect(panel.locator('[role="tab"][tabindex="0"]')).toHaveCount(1);
   const tab = (id: SettingsTab) => panel.locator(`[data-testid="settings-tab"][data-tab="${id}"]`);
+  // Every tab, in order: Computer use (after Browser) and Machines (after Accounts) both present.
+  const tabIds = await panel.locator('[data-testid="settings-tab"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-tab")));
+  expect(tabIds).toEqual(TABS.map(([id]) => id));
+  await expect(tab("computer")).toBeVisible();
+  await expect(tab("machines")).toBeVisible();
   await tab("general").focus();
   for (const [id, label] of TABS) {
     await expect(panel).toHaveAttribute("data-tab", id);
@@ -135,7 +144,7 @@ test("ui4-settings-primitives", async () => {
     await page.screenshot({ path: join(SHOTS, `${id}.png`) });
   }
   // The tabs this run can fill have rows (the others need a host or a project).
-  for (const id of ["general", "voice", "sandbox", "device", "browser"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
+  for (const id of ["general", "voice", "sandbox", "device", "browser", "computer"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
   await closeSettings(page);
 });
 
@@ -174,7 +183,7 @@ test("ui4-settings-every-theme", async () => {
   const page = await launch();
   const panel = await openSettings(page);
   // `has` is matched inside each row, so the inner locator starts from the page, not the panel.
-  const row = panel.locator('[data-slot="setting-row"]').filter({ has: page.getByTestId("notify-toggle-approval") });
+  const row = panel.locator('[data-slot="setting-row"]').filter({ has: page.getByTestId("notify-toggle-enabled") });
   const label = row.locator("label").first();
   const hint = row.locator("span[id$='-hint']").first();
   const worst: Record<string, number> = {};

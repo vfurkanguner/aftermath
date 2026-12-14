@@ -20,6 +20,8 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden. Evidence holds
 // ids, columns, states, depths, counts and fixed copy only.
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -56,6 +58,15 @@ const BOARD_SERVER = "aftermath-board";
 const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
+/** 2026-12-11: every card turn's pre-review e2e run, listed after the progress note (it refuses where it cannot run). */
+const PRECHECK_TOOL_NAME = "board_run_e2e";
+/** 2026-12-12: every card turn records finding outcomes (after the progress note) and reports problems (last). */
+const FINDING_OUTCOME_TOOL_NAME = "board_finding_outcome";
+const PROBLEM_TOOL_NAME = "board_report_problem";
+/** 2026-12-13: every card turn comments on its card (after the problem report). */
+const COMMENT_TOOL_NAME = "board_comment";
+/** Card fields (2026-12-12): every card turn sets its card's type and records a bug's regression test (after the problem report). */
+const TYPE_TOOL_NAMES = ["board_set_type", "board_record_bug_test"];
 /** Metrics 1: the owner's own chats only, listed right after the read tools. */
 const METRICS_TOOL_NAME = "board_metrics";
 /**
@@ -95,6 +106,19 @@ const DB_FILE = "aftermath.db";
 
 const launchEnv = (extra: Record<string, string> = {}) =>
   e2eLaunchEnv({ AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR, ...extra });
+/**
+ * Risk policy (651d4a76): a repo whose `.aftermath-risk.json` (committed before any card starts,
+ * so it is the cards' base policy) makes every path normal. The fixtures change only `card.txt`,
+ * which the built-in default reads as docs only (light: an approve goes to Merge, not Test).
+ */
+const makeNormalRiskRepo = (): string => {
+  const repo = makeBoardRepo();
+  writeFileSync(join(repo, ".aftermath-risk.json"), `${JSON.stringify({ default: "normal" })}\n`);
+  execFileSync("git", ["add", ".aftermath-risk.json"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "risk policy"], { cwd: repo });
+  return repo;
+};
+
 const setupTools = (opts: { e2e?: boolean } = {}): Promise<P13Env> =>
   opts.e2e === true ? setupP13(tr, launchEnv(), makeE2eRepo) : setupP13(tr, launchEnv());
 
@@ -767,7 +791,7 @@ test("agent-depth-limit", async () => {
 // an agent chain at the limit restarted through Review and never ended.
 test("agent-depth-pipeline-carries", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
-  const e = await setupP13(tr, launchEnv({ AFTERMATH_TEST_PIPELINE_DEFAULT: "on" }));
+  const e = await setupP13(tr, launchEnv({ AFTERMATH_TEST_PIPELINE_DEFAULT: "on" }), makeNormalRiskRepo);
   await setWindowSize(e, WINDOW_WIDE);
   // The owner's card (depth 0) creates "depthchild one" in In progress: its run is depth 1.
   const parent = await rpcCard(e.page, e.projectId, "depthparent card");
@@ -780,14 +804,15 @@ test("agent-depth-pipeline-carries", async () => {
     .poll(() => runRows(e, child.id).map((r) => `${r.kind}:${r.state}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
     .toEqual(["first:completed:1", "review:completed:1", "test:failed:1"]);
   // The owner's card: its own review stays at depth 0 (its reviewer has no board tools, so it
-  // cannot make cards: no verdict either).
+  // cannot make cards: no verdict either), and so does the board steward's one automatic retry of
+  // that verdict-less review.
   await expect
     .poll(() => runRows(e, parent.id).map((r) => `${r.kind}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
-    .toEqual(["first:0", "review:0"]);
+    .toEqual(["first:0", "review:0", "review:0"]);
   expect(readDb<{ n: number }>(e, `SELECT COUNT(*) AS n FROM cards WHERE project_id = ? AND title = 'depthchild one'`, e.projectId)[0]!.n).toBe(1);
   evidence("agent-depth-pipeline-carries", {
     child: ["first:completed:1", "review:completed:1", "test:failed:1"],
-    parent: ["first:0", "review:0"],
+    parent: ["first:0", "review:0", "review:0"],
   });
 });
 
@@ -883,7 +908,7 @@ test("agent-tools-off", async () => {
   // C1 §7: a card's turn also gets its progress note tool.
   // 2026-12-07: the owner-chat tools (`board_plan_goal`, `board_stop_card`, `board_resume_card`)
   // are listed too; they refuse in a card's turn.
-  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME] });
+  expect(on.sdkMcp).toEqual({ [BOARD_SERVER]: [...BOARD_TOOLS, ...OWNER_CHAT_TOOLS, PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, COMMENT_TOOL_NAME, ...TYPE_TOOL_NAMES] });
   // A chat turn in the project gets it too. Metrics 1: an owner chat also gets `board_metrics`
   // (after the read tools; a card's turn never sees it).
   const chat = await createThread(e.page, e.projectId, "board chat");
@@ -917,7 +942,7 @@ test("agent-tools-off", async () => {
 
   const off = await echoOf("echo-options tools off");
   // C1 §7: the card tools are gone; the progress note tool does not hang on the setting.
-  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME] });
+  expect(off.sdkMcp).toEqual({ [BOARD_SERVER]: [PROGRESS_TOOL_NAME, FINDING_OUTCOME_TOOL_NAME, PRECHECK_TOOL_NAME, PROBLEM_TOOL_NAME, COMMENT_TOOL_NAME, ...TYPE_TOOL_NAMES] });
   const offTurn = await sendRpc(e.page, chat.id, "tools-list again");
   await waitTurnEnd(e.dataDir, chat.id, offTurn);
   const offEvents = storedEvents(e.dataDir, chat.id).filter((ev) => ev.turnId === offTurn && ev.type === "tool-result");
@@ -957,7 +982,8 @@ test("agent-tools-activity", async () => {
   // The drawer lists them.
   await card(e.page, "activity child renamed").getByTestId("board-card-handle").click();
   const drawer = e.page.getByTestId("card-drawer");
-  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(childLines, { timeout: UI_MS });
+  // The drawer reads newest first (UI v2 Activity).
+  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText([...childLines].reverse(), { timeout: UI_MS });
   await screenshot(e.page, "agent-tools-activity", "drawer");
   evidence("agent-tools-activity", { child: childLines, parent: parentLines });
 });
@@ -1128,13 +1154,14 @@ test("agent-review-move-depth-limit", async () => {
   await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
   await expect(card(e.page, "depthrev-other card")).toHaveAttribute("data-column", "todo");
   expect(runRows(e, other.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:completed"]);
-  // The own-card move still requested B's review.
-  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review"]);
+  // The own-card move still requested B's review. Its reviewer submits no verdict, so the board
+  // steward (2026-12-11) retries that review once on its own: two review runs, then it stops.
+  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review", "review"]);
   await screenshot(e.page, "agent-review-move-depth-limit", "other-refused-own-allowed");
   evidence("agent-review-move-depth-limit", {
     agentRunDepth: 1,
     otherCard: { refusal: COPY_ASK_OWNER, column: "todo", runs: ["first:completed"] },
-    ownCard: { runEnded: COPY_RUN_ENDED, column: "review", runs: ["first", "review"] },
+    ownCard: { runEnded: COPY_RUN_ENDED, column: "review", runs: ["first", "review", "review"] },
   });
 });
 
@@ -1173,12 +1200,13 @@ test("agent-review-move-own-chat-past-depth", async () => {
   await waitColumn(e.page, "ownrev-b child", "review", TURN_MS);
   await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
   expect(runRows(e, fresh.id)).toEqual([]);
-  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review"]);
+  // No verdict from its reviewer: the board steward's one automatic retry is the second review.
+  await expect.poll(() => runRows(e, b.id).map((r) => r.kind), { timeout: TURN_MS, ...POLL }).toEqual(["first", "review", "review"]);
   await screenshot(e.page, "agent-review-move-own-chat-past-depth", "fresh-and-own-in-review");
   evidence("agent-review-move-own-chat-past-depth", {
     agentRunDepth: 1,
     freshCard: { column: "review", start: null, runs: [] },
-    ownCard: { parked: COPY_RUN_ENDED, column: "review", runs: ["first", "review"] },
+    ownCard: { parked: COPY_RUN_ENDED, column: "review", runs: ["first", "review", "review"] },
   });
 });
 
@@ -1356,4 +1384,166 @@ test("agent-start-toast-no-replay-after-reconnect", async () => {
   expect(c.column).toBe("todo");
   expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
   evidence("agent-start-toast-no-replay-after-reconnect", { replayFramesSeen: true, toastsAfterReplay: 1, toastAfterUndoAndDrop: 0 });
+});
+
+test("agent-problem-done-harness-not-reopened", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Harness card 2026-12-12 ("MCP did not connect", opened six times): reports a Done "Harness:
+  // agents report …" card already held never count again. One new report after it reached Done
+  // opens nothing; a second one opens a fresh card with only the new reports.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string; description: string }>(
+      e,
+      `SELECT id, column_id AS "column", description FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportFrom = async (word: string) => {
+    const c = await rpcCard(e.page, e.projectId, `problem-mcp ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual([false]);
+    return c;
+  };
+
+  // Two cards report it: the harness card opens in Todo with both.
+  const a = await reportFrom("a");
+  await reportFrom("b");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  const first = harnessRows()[0]!;
+  expect(first.description).toContain(`(${a.id})`);
+  // The owner fixes it: the card reaches Done.
+  await rpcMove(e.page, first.id, "done", 0);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: UI_MS, ...POLL }).toEqual(["done"]);
+
+  // One new report: the old two no longer count, so nothing opens.
+  const c = await reportFrom("c");
+  expect(harnessRows().map((r) => r.column)).toEqual(["done"]);
+
+  // A second new report: the problem is back, and a fresh card holds only the new reports.
+  const d = await reportFrom("d");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["done", "todo"]);
+  const reopened = harnessRows()[1]!;
+  expect(reopened.description).toContain(`(${c.id})`);
+  expect(reopened.description).toContain(`(${d.id})`);
+  expect(reopened.description).not.toContain(`(${a.id})`);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "agent-problem-done-harness-not-reopened", "reopened");
+  evidence("agent-problem-done-harness-not-reopened", {
+    afterDoneOneReport: ["done"],
+    afterDoneTwoReports: ["done", "todo"],
+    reopenedHolds: ["c", "d"],
+  });
+});
+
+test("agent-problem-stale-build-not-reopened", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Harness card -7 (2026-12-12): the installed app, built hours before six merged "MCP did not
+  // connect" fixes, kept reporting the failure they fixed and reopened the card each round. An app
+  // built before the last Done "Harness: agents report …" card of a kind cannot hold its fix: its
+  // reports are still stored (card activity, Metrics) but open no new harness card.
+  const STALE_BUILT_AT = new Date(Date.now() - 60 * 60_000).toISOString();
+  const e = await setupP13(tr, launchEnv({ AFTERMATH_BUILT_AT: STALE_BUILT_AT }));
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string }>(
+      e,
+      `SELECT id, column_id AS "column" FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportCount = () =>
+    readDb<{ n: number }>(e, "SELECT COUNT(*) AS n FROM problem_reports WHERE project_id = ? AND kind = 'mcp'", e.projectId)[0]!.n;
+  const reportFrom = async (word: string) => {
+    const c = await rpcCard(e.page, e.projectId, `problem-mcp ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual([false]);
+    return c;
+  };
+
+  // No harness card has reached Done yet: two reports open it as before.
+  await reportFrom("a");
+  await reportFrom("b");
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  // Its fix merges: the card reaches Done, after this app was built.
+  await rpcMove(e.page, harnessRows()[0]!.id, "done", 0);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: UI_MS, ...POLL }).toEqual(["done"]);
+
+  // The same stale build reports it twice more: both are on record, and no card reopens.
+  const c = await reportFrom("c");
+  await reportFrom("d");
+  expect(reportCount()).toBe(4);
+  expect(harnessRows().map((r) => r.column)).toEqual(["done"]);
+  const activity = (await detailOf(e, c.id)).activity.map((a) => a.text);
+  expect(activity.some((t) => t.startsWith("Agent reported a problem (mcp:"))).toBe(true);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toHaveCount(0);
+  await screenshot(e.page, "agent-problem-stale-build-not-reopened", "no-reopen");
+  evidence("agent-problem-stale-build-not-reopened", {
+    builtAt: STALE_BUILT_AT,
+    afterDoneTwoStaleReports: ["done"],
+    reportsStored: 4,
+  });
+});
+
+test("agent-problem-one-card-twice-not-harness", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Review of the report-a-problem card (2026-12-14): one agent reporting one flaky MCP connection
+  // twice opened "Harness: agents report …", which says card agents keep reporting it. Repeats now
+  // count distinct cards: one card's two reports open nothing; a second card's report does.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const HARNESS_TITLE = "Harness: agents report an MCP server did not connect or failed";
+  const harnessRows = () =>
+    readDb<{ id: string; column: string; description: string }>(
+      e,
+      `SELECT id, column_id AS "column", description FROM cards WHERE project_id = ? AND title = ? ORDER BY created_at`,
+      e.projectId,
+      HARNESS_TITLE,
+    );
+  const reportCount = () =>
+    readDb<{ n: number }>(e, "SELECT COUNT(*) AS n FROM problem_reports WHERE project_id = ? AND kind = 'mcp'", e.projectId)[0]!.n;
+  const reportFrom = async (fixture: string, word: string, reports: number) => {
+    const c = await rpcCard(e.page, e.projectId, `${fixture} ${word}`);
+    await rpcMove(e.page, c.id, "in_progress", 0);
+    const threadId = await threadOf(e, c.id);
+    expect((await lastTurnEnded(e, threadId)).type).toBe("turn-completed");
+    const calls = boardCalls(e, threadId).filter((x) => x.name === toolName(PROBLEM_TOOL_NAME));
+    expect(calls.map((x) => x.isError)).toEqual(Array.from({ length: reports }, () => false));
+    return c;
+  };
+
+  // One card, one turn, two reports: both are on record, no harness card opens.
+  const a = await reportFrom("problem-mcp-twice", "a", 2);
+  expect(reportCount()).toBe(2);
+  const activity = (await detailOf(e, a.id)).activity.map((x) => x.text);
+  expect(activity.filter((t) => t.startsWith("Agent reported a problem (mcp:"))).toHaveLength(2);
+  expect(harnessRows()).toEqual([]);
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toHaveCount(0);
+  await screenshot(e.page, "agent-problem-one-card-twice-not-harness", "one-card");
+
+  // A second card reports it: now it repeats across cards, and the harness card opens with both.
+  const b = await reportFrom("problem-mcp", "b", 1);
+  await expect.poll(() => harnessRows().map((r) => r.column), { timeout: TURN_MS, ...POLL }).toEqual(["todo"]);
+  const opened = harnessRows()[0]!;
+  expect(opened.description).toContain(`(${a.id})`);
+  expect(opened.description).toContain(`(${b.id})`);
+  expect(opened.description).toContain("Reported by 2 or more cards");
+  const openedActivity = (await detailOf(e, opened.id)).activity.map((x) => x.text);
+  expect(openedActivity).toContain("Opened by the harness: card agents reported “mcp” problems from 2 cards");
+  await expect(column(e.page, "todo").getByTestId("card-title").getByText(HARNESS_TITLE, { exact: true })).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "agent-problem-one-card-twice-not-harness", "second-card");
+  evidence("agent-problem-one-card-twice-not-harness", {
+    oneCardTwoReports: [],
+    afterSecondCard: ["todo"],
+    reportsStored: 3,
+  });
 });

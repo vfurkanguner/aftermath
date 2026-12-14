@@ -45,6 +45,7 @@ import {
   UI_MS,
 } from "./helpers/phase13";
 import { setBoardSettings } from "./helpers/pipeline";
+import { openBoardIn } from "./helpers/project";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -295,7 +296,7 @@ const expandParent = async (e: P13Env, parentId: string): Promise<void> => {
 
 /** The child's chat, opened from its card's drawer on the project's board. */
 const openFromCard = async (e: P13Env, childThread: string): Promise<Locator> => {
-  await e.page.locator(`[data-testid="project-board"][data-project-id="${e.projectId}"]`).click();
+  await openBoardIn(e.page, e.projectId);
   await card(e.page, CHILD_TITLE).getByTestId("board-card-handle").click();
   const drawer = e.page.getByTestId("card-drawer");
   await expect(drawer).toBeVisible({ timeout: UI_MS });
@@ -500,6 +501,8 @@ test("subchat-pinned-parent", async () => {
   await expect(tree.locator(rowSel(other.id))).toHaveCount(1, { timeout: UI_MS });
   await openRowMenu(e, chat.id);
   await e.page.getByTestId("thread-menu-pin").click();
+  // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
+  await e.page.mouse.move(2, 2);
   await expect.poll(() => treeOrder(tree), { timeout: UI_MS }).toEqual([chat.id, childThread, other.id]);
   await expect(tree.locator('[data-testid="thread-row"][data-pinned="true"]').first()).toHaveAttribute(
     "data-thread-id",

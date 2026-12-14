@@ -27,6 +27,7 @@ export const HARNESS_REASONS = [
   "deps-install",
   "gate-on-generated-output",
   "time-budget",
+  "hung",
 ] as const;
 export type HarnessReason = (typeof HARNESS_REASONS)[number];
 
@@ -42,6 +43,7 @@ export const HARNESS_REASON_COPY: Readonly<Record<HarnessReason, string>> = {
   "deps-install": "the harness could not install the dependencies",
   "gate-on-generated-output": "the secret gate tripped on generated output",
   "time-budget": "the run ran out of its time budget",
+  hung: "the test runner hung (no output, no CPU use)",
 };
 
 export type Classified =
@@ -63,7 +65,8 @@ const clip = (text: string, max: number) => (text.length <= max ? text : `${text
 // (a card's test reading a missing file is the card's failure).
 const MISSING_TOOL = [/\bcommand not found\b/, /^(?:\S*sh|env): (?:\d+: )?\S+: not found$/m];
 const SPAWN_ERROR = [/\bspawn \S+ (?:ENOENT|EACCES|EPERM)\b/];
-const SANDBOX_DENIED = [/^sandbox-exec: /m, /\bdeny\(\d+\)/, /\bOperation not permitted\b/, /\bEPERM\b/];
+// Linux (Cloud 1): bubblewrap's own refusals (`bwrap: …`) and a write under its read-only bind (`EROFS`).
+const SANDBOX_DENIED = [/^sandbox-exec: /m, /^bwrap: /m, /\bdeny\(\d+\)/, /\bOperation not permitted\b/, /\bEPERM\b/, /\bEROFS\b/, /\bRead-only file system\b/];
 const PERMISSION_DENIED = [/\bEACCES\b/, /\bPermission denied\b/];
 // Not `ECONNREFUSED`: a card's own server that does not start refuses connections.
 const NETWORK = [/\b(?:ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b/, /\bsocket hang up\b/, /\b429 Too Many Requests\b/];

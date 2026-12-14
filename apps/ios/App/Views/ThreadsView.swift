@@ -15,7 +15,7 @@ struct ThreadsView: View {
             if let workspace = host.workspace {
                 let sections = workspace.sections
                 if sections.isEmpty {
-                    EmptyState(icon: .chat, title: "No threads", message: "Threads you start on \(host.name) show up here.") {
+                    EmptyState(illustration: .emptyChats, title: "No chats yet", message: "Start one and tell an agent on \(host.name) what to work on.") {
                         if host.offersNewChat {
                             PrimaryButton("New chat", icon: .compose) {
                                 newChat = NewChatTarget(projectId: host.projects.count == 1 ? host.projects.first?.id : nil)

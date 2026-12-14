@@ -1,18 +1,32 @@
 import {
   BOARD_COLUMN_LABELS,
+  BOARD_COLUMNS,
   type BoardColumn as BoardColumnId,
   flakyBadgeCopy,
   flakyBadgeTitle,
 } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
-import { Fragment, memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { useBoardFlakyTests, useBoardSelect, useColumnIds, useDropIndicator } from "@/data/board";
+import {
+  useArchivedIds,
+  useBoard,
+  useBoardFlakyTests,
+  useBoardSelect,
+  useColumnIds,
+  useDropIndicator,
+  useFollowUpIds,
+  useGoalIds,
+} from "@/data/board";
+import { goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
+import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
-import { columnCountText, shownCount, useBoardFilter, useGoalFilter } from "./board-ui-store";
+import { columnCountText, requestNewCard, shownCount, useBoardFilter, useCardFacets, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 
 /** UI 7: each column's icon in its header. */
@@ -29,6 +43,10 @@ const COLUMN_ICON: Readonly<Record<BoardColumnId, IconName>> = {
 const EMPTY_TEXT = "No cards";
 const EMPTY_FILTERED = "No matching cards";
 export const BOARD_HINT = "Drag a card here to start an agent";
+/** UI 9: the whole board is empty (Backlog says it, with the way to start). */
+const BOARD_EMPTY_TITLE = "No cards yet";
+const BOARD_EMPTY_LINE = "Add a card for the first task.";
+const BOARD_EMPTY_ACTION = "New card";
 
 /** Below a card's own priority, so a card under the pointer wins over its column. */
 const COLUMN_COLLISION_PRIORITY = 1;
@@ -108,10 +126,32 @@ export const BoardColumn = memo(function BoardColumn({
   // a card renamed into or out of the filter counts at once.
   const query = useBoardFilter(projectId);
   const goal = useGoalFilter(projectId);
+  const facets = useCardFacets(projectId);
   const shown = useBoardSelect(projectId, (lists, card) =>
-    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId),
+    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId, facets, card),
   );
-  const anyShown = shown > 0;
+  // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
+  // (left out of its count: a goal is no card of its own column). One string, so the column
+  // re-renders only when that set changes.
+  const goals = useGoalIds(projectId);
+  const parentKey = useBoardSelect(projectId, (_lists, card) => goalsInColumn(goals, column, card).join("\n"));
+  const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
+  const parentShown = useBoardSelect(projectId, (lists, card) =>
+    parents.some((id) => {
+      const g = card(id);
+      if (g === undefined) return false;
+      // The subtasks' titles count only while a text filter is typed, and only the subtasks the
+      // parent card lists (no archived card), so the column and the card agree.
+      const childTitles = query.trim() === "" ? [] : subtaskTitles(id, lists, card);
+      return parentMatches(id, g.title, childTitles, query, goal);
+    }),
+  );
+  const anyShown = shown > 0 || parentShown;
+  // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
+  const loaded = useBoard(projectId, false).state === "ready";
+  const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
+  const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
+  const boardEmpty = column === "backlog" && loaded && noCards && parked === 0 && goals.length === 0;
   // The indicator's index counts the cards with the dragged one left out.
   let others = 0;
   let lineShown = false;
@@ -150,7 +190,23 @@ export const BoardColumn = memo(function BoardColumn({
         data-testid="board-column-body"
         className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2"
       >
-        {!anyShown && indicator === null ? (
+        {boardEmpty && indicator === null ? (
+          // UI 9: a board with no card at all says so once, in its first column, with the way to start.
+          <EmptyState
+            data-testid="board-empty"
+            illustration="emptyBoard"
+            illustrationSize="sm"
+            className="px-2 py-6"
+            title={BOARD_EMPTY_TITLE}
+            description={BOARD_EMPTY_LINE}
+            action={
+              <Button data-testid="board-empty-new-card" variant="secondary" size="sm" onClick={() => requestNewCard(projectId, "backlog")}>
+                <Icon name="add" size="sm" />
+                {BOARD_EMPTY_ACTION}
+              </Button>
+            }
+          />
+        ) : !anyShown && indicator === null ? (
           <div
             data-testid="board-column-empty"
             className="flex min-h-16 items-center justify-center rounded-lg px-3 text-center text-ui-xs text-text-muted"
@@ -164,6 +220,9 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           </div>
         ) : null}
+        {parents.map((id) => (
+          <ParentCard key={id} projectId={projectId} goalId={id} />
+        ))}
         {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {
           const isSource = indicator !== null && id === indicator.cardId;
           const line = indicator !== null && !lineShown && !isSource && others === indicator.index;

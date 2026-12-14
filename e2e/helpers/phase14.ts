@@ -24,7 +24,7 @@ export const UI_MS = 10_000;
 /** `apps/desktop/src/keychain.ts`: the ciphertext folder in the data dir and its files. */
 export const KEYCHAIN_DIR = "keychain";
 export const DATA_KEY_FILE = "data-key.bin";
-export const GOOGLE_CLIENT_FILE = "google-client.bin";
+export const ACCOUNT_TOKEN_FILE = "account-token.bin";
 /** The SQLite database in a data dir (contracts `DB_FILE`). */
 export const DB_FILE = "aftermath.db";
 /** contracts `DATA_KEY_BYTES`: the data key is an AES-256 key. */
@@ -127,9 +127,9 @@ export async function relaunchInstance(
   // switches for the next launch only (a fresh LAN tap file).
   await opts.beforeLaunch?.();
   const next = await launchOn(inst.name, paths, { ...paths.env, ...(opts.env ?? {}) }, paths.preload);
-  // The app is up (workspace loaded, shortcuts live) once its project row shows again. `ready:
+  // The app is up (workspace loaded, shortcuts live) once its project's rail tile shows again. `ready:
   // false` is for a launch expected to stop at the boot-failure page.
-  if (opts.ready !== false) await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  if (opts.ready !== false) await expect(next.page.getByTestId("rail-project").first()).toBeVisible({ timeout: UI_MS });
   return next;
 }
 

@@ -23,6 +23,8 @@ export interface WatchdogLimitsMs {
   readonly implementMs: number;
   readonly reviewMs: number;
   readonly testMs: number;
+  /** Harness 2026-12-13: a suite runner with no output and no CPU use this long is hung. */
+  readonly suiteIdleMs: number;
 }
 
 const MIN_MS = 60_000;
@@ -31,13 +33,14 @@ export const limitsMs = (l: WatchdogLimits): WatchdogLimitsMs => ({
   implementMs: l.implementMin * MIN_MS,
   reviewMs: l.reviewMin * MIN_MS,
   testMs: l.testMin * MIN_MS,
+  suiteIdleMs: l.suiteIdleMin * MIN_MS,
 });
 
 /**
  * The total limit of a run kind's turn, or null for a turn never watched: an owner's reply on the
  * card (the chat's own turn: owner chats keep today's behaviour).
  */
-const totalMs = (kind: CardRunKind, l: WatchdogLimitsMs): number | null => {
+export const totalMs = (kind: CardRunKind, l: WatchdogLimitsMs): number | null => {
   switch (kind) {
     case "first":
     case "continue":
@@ -77,6 +80,39 @@ export const watchdogDue = (p: {
   return null;
 };
 
+/** Harness 2026-12-13: a test run's set-up and turn get the test limit plus this, from its claim. */
+export const TEST_RUN_GRACE_MS = 10 * 60_000;
+/** After the backstop interrupted a test run's turn, how long its end may take before the run is stopped. */
+export const TEST_RUN_STOP_GRACE_MS = 2 * 60_000;
+
+/**
+ * Harness 2026-12-13 (a test run held its test slot 106 min "writing e2e tests"): the backstop
+ * on a test run past its claim and before its suite, which holds a test slot
+ * whatever its turn does. `watchdogDue` only sees a turn the chat still tracks; a run stuck before
+ * its turn started, or whose turn the chat no longer reports (ending, never ended), escaped it.
+ * From its claim it gets the test limit plus `TEST_RUN_GRACE_MS`; then a live turn is interrupted
+ * (its end fails the run as any watchdog stop does), and a run with no live turn, or whose
+ * interrupted turn has not ended within `TEST_RUN_STOP_GRACE_MS`, is stopped outright. Null: not
+ * due. The suite phase is never looked at: its own time limit bounds it. Pure.
+ */
+export const testRunOverdue = (p: {
+  readonly kind: CardRunKind;
+  readonly phase: string;
+  readonly claimedAtMs: number;
+  /** The chat reports the run's own turn as live (`turnActivity`, not ending). */
+  readonly turnLive: boolean;
+  /** When the backstop interrupted its turn; null: not yet. */
+  readonly interruptedAtMs: number | null;
+  readonly nowMs: number;
+  readonly limits: WatchdogLimitsMs;
+}): "interrupt" | "stop" | null => {
+  if (p.kind !== "test") return null;
+  if (p.phase !== "starting" && p.phase !== "running") return null;
+  if (p.interruptedAtMs !== null) return p.nowMs - p.interruptedAtMs >= TEST_RUN_STOP_GRACE_MS ? "stop" : null;
+  if (p.nowMs - p.claimedAtMs < p.limits.testMs + TEST_RUN_GRACE_MS) return null;
+  return p.turnLive ? "interrupt" : "stop";
+};
+
 const minutes = (ms: number) => Math.max(1, Math.round(ms / MIN_MS));
 const limitOf = (reason: WatchdogReason, l: WatchdogLimitsMs, kind: CardRunKind) =>
   minutes(reason === "watchdog-idle" ? l.idleMs : (totalMs(kind, l) ?? l.implementMs));
@@ -89,6 +125,10 @@ export const watchdogMessage = (reason: WatchdogReason, l: WatchdogLimitsMs, kin
   reason === "watchdog-idle"
     ? `${WATCHDOG_ERROR_PREFIX}no progress for ${limitOf(reason, l, kind)} min; the turn was stopped.`
     : `${WATCHDOG_ERROR_PREFIX}the turn ran past its ${limitOf(reason, l, kind)} min limit and was stopped.`;
+
+/** Harness 2026-12-13: the error of a test run `testRunOverdue` stopped outright. */
+export const testRunStoppedMessage = (l: WatchdogLimitsMs): string =>
+  `${WATCHDOG_ERROR_PREFIX}the test run ran past its ${minutes(l.testMs + TEST_RUN_GRACE_MS)} min limit (set-up and test-writing turn) and was stopped; its test slot is free.`;
 
 /** The card's error when a second watchdog hit in the chain gives up (spec copy). */
 export const stuckMessage = (reason: WatchdogReason, l: WatchdogLimitsMs, kind: CardRunKind): string =>
@@ -132,9 +172,16 @@ export const parseWatchdogLimits = (raw: Option.Option<string>): WatchdogLimits 
   if (typeof parsed !== "object" || parsed === null) return WATCHDOG_DEFAULTS;
   const o = parsed as Record<string, unknown>;
   const pick = (key: keyof WatchdogLimits) => (validMin(o[key]) ? o[key] : WATCHDOG_DEFAULTS[key]);
-  return { idleMin: pick("idleMin"), implementMin: pick("implementMin"), reviewMin: pick("reviewMin"), testMin: pick("testMin") };
+  return {
+    idleMin: pick("idleMin"),
+    implementMin: pick("implementMin"),
+    reviewMin: pick("reviewMin"),
+    testMin: pick("testMin"),
+    suiteIdleMin: pick("suiteIdleMin"),
+  };
 };
 
 /** `SetBoardSettings`' `watchdog`: true when any limit is out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX`. */
 export const watchdogInvalid = (l: WatchdogLimits | undefined): boolean =>
-  l !== undefined && !(validMin(l.idleMin) && validMin(l.implementMin) && validMin(l.reviewMin) && validMin(l.testMin));
+  l !== undefined &&
+  !(validMin(l.idleMin) && validMin(l.implementMin) && validMin(l.reviewMin) && validMin(l.testMin) && validMin(l.suiteIdleMin));

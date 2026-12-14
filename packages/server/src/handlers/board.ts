@@ -2,6 +2,7 @@ import {
   type Actor,
   actorActivityLine,
   BoardRpcs,
+  type CardCommentAuthor,
   CardInvalid,
   CardNotFound,
   MERGE_AUTO_KEY_PREFIX,
@@ -36,9 +37,12 @@ import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
+import { importTickets } from "../kanban/ticket-import.js";
 import { GoalPlanner } from "../kanban/goal-planner.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
+import { riskRaisedLine } from "../kanban/risk-policy.js";
+import { addComment } from "../kanban/card-comments.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
 import { attributed } from "../remote/attribution.js";
@@ -174,6 +178,47 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(board.cardView(cardId)),
           dbBoundary("SetCardArchived"),
         ),
+      // Comments on cards: the owner's comment, or a remote person's under the name the host stored.
+      AddCardComment: ({ cardId, body, parentId }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const [actor, nonOwner] = yield* Effect.all([currentActor, isRemoteNonOwner]);
+          const author: CardCommentAuthor =
+            actor !== undefined && nonOwner ? { kind: "person", name: actor.name } : { kind: "owner" };
+          const written = yield* engine.withProject(
+            row.value.projectId,
+            addComment({ cardId, agent: row.value.agent, author, body, parentId: parentId ?? null, commitSha: null, commitSubject: null }),
+          );
+          if ("refused" in written) return yield* Effect.fail(new CardInvalid({ reason: "comment" }));
+          yield* engine.changed(row.value.projectId);
+          return yield* board.detail(cardId);
+        }).pipe(Effect.provideContext(db), dbBoundary("AddCardComment")),
+      // Risk policy (owner only): the owner's raise of the card's level, read at its next step.
+      SetCardRisk: ({ cardId, raised }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const projectId = row.value.projectId;
+          yield* engine.withProject(
+            projectId,
+            Effect.gen(function* () {
+              const now = yield* Cards.get(cardId);
+              if (Option.isNone(now) || now.value.riskRaised === raised) return;
+              yield* Cards.setRiskRaised(cardId, raised);
+              yield* CardActivity.add(cardId, riskRaisedLine(raised));
+            }),
+          );
+          yield* engine.changed(projectId);
+          return yield* board.cardView(cardId);
+        }).pipe(Effect.provideContext(db), dbBoundary("SetCardRisk")),
+      // Card fields (owner only): the card's priority (Urgent included) and type.
+      ImportTickets: ({ projectId, tickets, column }) =>
+        importTickets(board, { projectId, tickets, column }).pipe(Effect.provideContext(db), dbBoundary("ImportTickets")),
+      SetCardFields: ({ cardId, priority, type }) =>
+        board
+          .setFields({ cardId, priority, type, by: "by the owner" })
+          .pipe(Effect.provideContext(db), dbBoundary("SetCardFields")),
       UndoStart: ({ cardId, runId }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => engine.undo(cardId, runId, actor)),
@@ -412,6 +457,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
         ),
+      // Codex as a second agent: the project's card agent and reviewer (setting it: the owner's).
+      GetBoardAgents: ({ projectId }) => board.boardAgents(projectId).pipe(dbBoundary("GetBoardAgents")),
+      SetBoardAgents: (p) => board.setBoardAgents(p).pipe(dbBoundary("SetBoardAgents")),
       // Goals 3 (owner-only by access class): the planning run and its plan.
       PlanGoal: ({ goalId }) =>
         starter.pipe(

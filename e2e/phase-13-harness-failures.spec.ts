@@ -153,8 +153,10 @@ test("harness-real-test-failure-is-still-the-cards-and-goes-back-to-work", async
   const failing = await rpcCard(e.page, e.projectId, "harness real failure card", { column: "backlog" });
   await closeP13(tr, e);
   // The runner reports a failure (next to a permission line): the card's, sent back with a round.
+  // Board steward (2026-12-11): a check that also fails on main alone holds the card while main is
+  // red, so this one fails only on the card's tree (main has no src/feature.ts) and passes on main.
   seedQueuedCard(e, failing.id, "harness-real-failure", { "src/feature.ts": "export const feature = 1;\n" }, [
-    "echo \"Error: EACCES: permission denied, open 'out/x'\"; echo ' Tests  1 failed | 3 passed (4)'; exit 1",
+    "if [ -f src/feature.ts ]; then echo \"Error: EACCES: permission denied, open 'out/x'\"; echo ' Tests  1 failed | 3 passed (4)'; exit 1; fi; echo ' Tests  4 passed (4)'",
   ]);
   e = await relaunchP13(tr, e);
 
@@ -195,6 +197,8 @@ test("harness-sandbox-skips-show-on-the-card", async () => {
   await expect(skips).toBeVisible({ timeout: UI_MS });
   await expect(skips).toContainText("1 test skipped in the sandbox");
   await expect(skips.getByTestId("drawer-test-skip")).toHaveText(["needs setuid ps — the sandbox refuses setuid ps"]);
+  // A sandbox skip keeps `drawer-test-skip`; the report's own skipped rows have their own id.
+  await expect(e.page.getByTestId("card-drawer").getByTestId("drawer-tests").getByTestId("drawer-test-skipped-row")).toHaveCount(0);
   await screenshot(e.page, "harness-sandbox-skips-show-on-the-card", "drawer");
   evidence("harness-sandbox-skips-show-on-the-card", { count: 1 });
 });

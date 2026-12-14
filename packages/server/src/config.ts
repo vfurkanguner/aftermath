@@ -23,6 +23,8 @@ import {
   PROFILE_MARKER,
   PROFILES,
   type Profile,
+  parsePolicyFields,
+  type TeamPolicy,
 } from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 
@@ -35,6 +37,27 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
+
+/**
+ * Cloud 1: the headless server's secrets folder in its data dir (`headless/secrets-dir.ts`),
+ * written before the first boot like the desktop's `KEYCHAIN_DIR`, so it is not data either.
+ */
+
+/** `AFTERMATH_TEST_TEAM_POLICY` as a policy, or undefined when absent or unreadable. */
+const testTeamPolicyOf = (raw: string | undefined): TeamPolicy | undefined => {
+  if (raw === undefined || raw === "") return undefined;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof v.teamId !== "string") return undefined;
+    const fields = parsePolicyFields(v);
+    if (typeof fields === "string") return undefined;
+    return { teamId: v.teamId, version: typeof v.version === "number" ? v.version : 1, ...fields };
+  } catch {
+    return undefined;
+  }
+};
+
+export const HEADLESS_SECRETS_DIR = "secrets";
 
 const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
@@ -50,7 +73,7 @@ export const DATA_DIR_MODE = 0o700;
  * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots), Finder's metadata and the
  * desktop's Keychain ciphertexts (`KEYCHAIN_DIR`, made before the server's first boot).
  */
-const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store", KEYCHAIN_DIR]);
+const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store", KEYCHAIN_DIR, HEADLESS_SECRETS_DIR]);
 const ERRNO_NOT_FOUND = "ENOENT";
 const ERRNO_EXISTS = "EEXIST";
 
@@ -128,6 +151,11 @@ export interface ServerConfig {
    */
   readonly testAccountCli: string | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_ANTHROPIC_URL`): a loopback stand-in the agent-account key Test asks
+   * instead of `https://api.anthropic.com`. Always `undefined` when packaged.
+   */
+  readonly testAnthropicUrl: string | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_SEARCH_DELAY_MS`, an integer 0..5000; anything else is ignored):
    * every `Search` reply waits this long, so a test can prove stale responses are dropped.
    * Always `undefined` when packaged.
@@ -150,6 +178,12 @@ export interface ServerConfig {
    * stopped in seconds. Always `undefined` when packaged.
    */
   readonly testWatchdogIdleMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SUITE_IDLE_MS`, honoured only with the scripted agent): how long a
+   * test run's suite runner may stay silent with no CPU use before it is hung (harness
+   * 2026-12-13; `board.watchdog`'s `suiteIdleMin` otherwise). Always `undefined` when packaged.
+   */
+  readonly testSuiteIdleMs: number | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_GIT_FILE_REMOTE=on`, honoured only with the scripted agent): the git
    * sync (C2) may fetch a `file://` (local bare repo) remote. Always `undefined` when packaged.
@@ -186,6 +220,18 @@ export interface ServerConfig {
    */
   readonly testNewChatSandbox: "on" | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_ONBOARDING=off`, what every e2e launch sets): onboarding counts as
+   * done while none is stored, so specs written before it never see it; an onboarding spec passes
+   * `""`. Always `undefined` when packaged.
+   */
+  readonly testOnboarding: "off" | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_TEAM_POLICY`, JSON `{ teamId, version?, locked?, allowedModels?,
+   * minAppVersion? }`): a team policy in force from boot, as if the control plane had sent it
+   * signed. Always `undefined` when packaged.
+   */
+  readonly testTeamPolicy: TeamPolicy | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -197,6 +243,11 @@ export interface ServerConfig {
    * packaged.
    */
   readonly testDeviceHelper: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_COMPUTER_HELPER`, an absolute path): a stand-in for the helper's
+   * `--computer` mode (a fake app target). Always `undefined` when packaged.
+   */
+  readonly testComputerHelper: string | undefined;
   /** E2E only (`AFTERMATH_TEST_XCRUN`): a pass-through xcrun wrapper that can hold a simulator's reported state. */
   readonly testXcrun: string | undefined;
   /**
@@ -213,15 +264,12 @@ export interface ServerConfig {
   /** E2E only (`AFTERMATH_TEST_ADB_EMU_SCAN=1`): Aftermath's adb server scans for emulators, to prove its scope gate. */
   readonly testAdbEmuScan: boolean | undefined;
   /**
-   * E2E only (`AFTERMATH_TEST_OIDC_DISCOVERY`, a loopback `http://127.0.0.1:<port>/…` or
-   * `http://localhost:<port>/…` URL): the fake issuer's discovery document Google sign-in uses.
+   * Account sign-in (spec 2026-12-11): the auth Worker's URL, from the desktop main (the build's
+   * `AFTERMATH_AUTH_URL`, the runtime env winning) or, for the standalone server, this process's
+   * `AFTERMATH_AUTH_URL`. An `https://` origin, or a loopback `http://` one (development, the E2E
+   * fake Worker). Undefined: no account sign-in anywhere.
    */
-  readonly testOidcDiscovery: string | undefined;
-  /**
-   * E2E only (`AFTERMATH_TEST_EMAIL_API`, a loopback URL like the discovery one): the fake
-   * Cloudflare API base magic links and test mails go to instead of Cloudflare's.
-   */
-  readonly testEmailApi: string | undefined;
+  readonly authUrl: string | undefined;
   /** E2E only (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`, 1..`AUTH_ATTEMPT_TTL_MS`): a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE`): while this file exists, storing a passkey fails. */
@@ -300,6 +348,8 @@ export interface Launch {
   readonly dataDir?: string;
   /** Unset (a parent that said nothing) is treated as `packaged`: every test switch inert. */
   readonly profile?: Profile;
+  /** The auth Worker's URL the desktop main resolved (build-time, runtime env winning). */
+  readonly authUrl?: string;
 }
 
 /**
@@ -309,7 +359,7 @@ export interface Launch {
  */
 export const readConfig = (
   env: NodeJS.ProcessEnv,
-  launch: Pick<Launch, "dataDir" | "profile"> = {},
+  launch: Pick<Launch, "dataDir" | "profile" | "authUrl"> = {},
 ): ServerConfig => {
   const profile: Profile = launch.profile ?? "packaged";
   const version = env.AFTERMATH_VERSION || "0.0.0";
@@ -327,26 +377,30 @@ export const readConfig = (
       removeHoldMs: undefined,
       testClaudeApi: undefined,
       testAccountCli: undefined,
+      testAnthropicUrl: undefined,
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
       testRetryDelayMs: undefined,
       testWatchdogIdleMs: undefined,
+      testSuiteIdleMs: undefined,
       testGitFileRemote: undefined,
       testGitSyncIntervalMs: undefined,
       testGitSyncGapMs: undefined,
       testPipelineDefault: undefined,
       testMergeQueue: undefined,
       testNewChatSandbox: undefined,
+      testOnboarding: undefined,
+      testTeamPolicy: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
+      testComputerHelper: undefined,
       testXcrun: undefined,
       testSimReapMs: undefined,
       testPsFailFile: undefined,
       testNoAdbFile: undefined,
       testAdbSourceProperties: undefined,
       testAdbEmuScan: undefined,
-      testOidcDiscovery: undefined,
-      testEmailApi: undefined,
+      authUrl: authUrlOf(launch.authUrl ?? env.AFTERMATH_AUTH_URL),
       testAuthAttemptTtlMs: undefined,
       testFailPasskeyInsertFile: undefined,
       testRemoteBind: undefined,
@@ -382,26 +436,30 @@ export const readConfig = (
     removeHoldMs: testPositiveMs(env, env.AFTERMATH_TEST_REMOVE_HOLD_MS),
     testClaudeApi: testLoopbackUrl(env.AFTERMATH_TEST_CLAUDE_API),
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
+    testAnthropicUrl: testLoopbackUrl(env.AFTERMATH_TEST_ANTHROPIC_URL),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testRetryDelayMs: testPositiveMs(env, env.AFTERMATH_TEST_RETRY_DELAY_MS),
     testWatchdogIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_WATCHDOG_IDLE_MS),
+    testSuiteIdleMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_IDLE_MS),
     testGitFileRemote: env.AFTERMATH_TEST_SCRIPTED_AGENT && env.AFTERMATH_TEST_GIT_FILE_REMOTE === "on" ? true : undefined,
     testGitSyncIntervalMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_INTERVAL_MS),
     testGitSyncGapMs: testPositiveMs(env, env.AFTERMATH_TEST_GIT_SYNC_GAP_MS),
     testPipelineDefault: env.AFTERMATH_TEST_PIPELINE_DEFAULT === "off" ? false : undefined,
     testMergeQueue: testMergeQueueOf(env.AFTERMATH_TEST_MERGE_QUEUE, env.AFTERMATH_TEST_PIPELINE_DEFAULT),
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
+    testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
+    testTeamPolicy: testTeamPolicyOf(env.AFTERMATH_TEST_TEAM_POLICY),
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
+    testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testSimReapMs: testPositiveMs(env, env.AFTERMATH_TEST_SIM_REAP_MS),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
     testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),
     testAdbEmuScan: env.AFTERMATH_TEST_ADB_EMU_SCAN === "1" ? true : undefined,
-    testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
-    testEmailApi: testDiscoveryUrl(env.AFTERMATH_TEST_EMAIL_API)?.replace(/\/+$/, ""),
+    authUrl: authUrlOf(launch.authUrl ?? env.AFTERMATH_AUTH_URL),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
     testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,
@@ -485,11 +543,20 @@ const testDeviceName = (raw: string | undefined): string | undefined =>
 const TEST_BONJOUR_TYPE = /^_aftermath-e2e-[a-z0-9-]{1,40}\._tcp$/;
 
 /** A loopback http URL with a port and a path (the fake issuer's discovery document); else `undefined`. */
-const DISCOVERY_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\/[A-Za-z0-9._~\/-]*$/;
-const testDiscoveryUrl = (raw: string | undefined): string | undefined => {
-  const match = DISCOVERY_URL.exec(raw ?? "");
-  if (match === null || Number(match[1]) > PORT_MAX) return undefined;
-  return raw;
+const LOOPBACK_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})$/;
+const HTTPS_HOST = /^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?$/;
+
+/**
+ * The auth Worker's URL as an origin with no trailing slash: `https://host[:port]`, or a loopback
+ * `http://127.0.0.1:<port>` / `http://localhost:<port>` (development and the E2E fake Worker).
+ * Anything else (a path, credentials, plain http elsewhere) is ignored: no account sign-in.
+ */
+export const authUrlOf = (raw: string | undefined): string | undefined => {
+  const value = (raw ?? "").trim().replace(/\/+$/, "");
+  if (value === "") return undefined;
+  const loopback = LOOPBACK_ORIGIN.exec(value);
+  if (loopback !== null) return Number(loopback[1]) > PORT_MAX ? undefined : value;
+  return HTTPS_HOST.test(value) ? value.toLowerCase() : undefined;
 };
 
 /** An integer 1..`AUTH_ATTEMPT_TTL_MS`; anything else is ignored. */

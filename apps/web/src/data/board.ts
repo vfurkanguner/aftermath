@@ -14,6 +14,13 @@ import {
   type BoardSettings,
   type WatchdogLimits,
   type MoveResult,
+  type RiskLevel,
+  type CardPriority,
+  type ImportColumn,
+  type ImportedTicket,
+  type ImportSummary,
+  type CardType,
+  type CardDetail,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
@@ -1389,6 +1396,12 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
+/** `GetBoardSettings` (across every project), or null when it could not be read. */
+export const getBoardSettings = async (): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings({}));
+  return r.ok ? r.value : null;
+};
+
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
 export const setPipelineSettings = async (patch: {
   readonly autoPipeline?: boolean;
@@ -1433,6 +1446,53 @@ const mergeErrorCopy = (verb: string, error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "MergeRefused" && "reason" in error
     ? `Couldn't ${verb}: ${String(error.reason)}.`
     : actionErrorCopy(error);
+
+/**
+ * Risk policy `SetCardRisk` (owner only): raises the card's risk level (null: back to the policy's).
+ * False on failure (shown as a toast); the card comes with the next snapshot.
+ */
+export const setCardRisk = async (cardId: string, raised: RiskLevel | null): Promise<boolean> => {
+  const r = await call((c) => c.SetCardRisk({ cardId, raised }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Card fields `SetCardFields` (owner only): the card's priority and/or type (a null type clears it).
+ * False on failure (shown as a toast); the card comes with the next snapshot.
+ */
+export const setCardFields = async (
+  cardId: string,
+  fields: { readonly priority?: CardPriority; readonly type?: CardType | null },
+): Promise<boolean> => {
+  const r = await call((c) => c.SetCardFields({ cardId, ...fields }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Ticket import `ImportTickets` (owner only): Jira or Linear tickets read from a CSV become cards
+ * (one way, one shot). The summary, or null on failure (shown as a toast); the cards come with the
+ * next snapshot.
+ */
+export const importTickets = async (
+  projectId: string,
+  tickets: ReadonlyArray<ImportedTicket>,
+  column: ImportColumn,
+): Promise<ImportSummary | null> => {
+  const r = await call((c) => c.ImportTickets({ projectId, tickets, column }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return null;
+  }
+  return r.value;
+};
 
 /**
  * C3 `MergeCard` (owner only): the card joins the merge queue. False on failure (the reason is
@@ -1485,4 +1545,21 @@ export const setMergeSettings = async (
 ): Promise<{ readonly ok: true; readonly settings: MergeSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetMergeSettings({ projectId, ...patch }));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
+};
+
+/** Comments on cards: why `AddCardComment` refused, as the composer shows it. */
+export const COMMENT_INVALID_COPY = "Couldn't post the comment: it is empty, too long, or answers a comment that is gone.";
+
+/**
+ * Comments on cards `AddCardComment`: posts the comment (`parentId`: the comment it answers). The
+ * card's fresh detail, or the copy to show under the composer.
+ */
+export const addCardComment = async (
+  cardId: string,
+  body: string,
+  parentId: string | null,
+): Promise<{ readonly detail: CardDetail } | { readonly error: string }> => {
+  const r = await call((c) => c.AddCardComment({ cardId, body, ...(parentId === null ? {} : { parentId }) }));
+  if (r.ok) return { detail: r.value };
+  return { error: tagOf(r.error) === "CardInvalid" ? COMMENT_INVALID_COPY : actionErrorCopy(r.error) };
 };

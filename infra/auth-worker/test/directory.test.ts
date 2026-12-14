@@ -46,6 +46,20 @@ describe("/directory/macs", () => {
     expect((await list(w, ada.access_token)).map((m) => m.name)).toEqual(["Ada's MacBook"]);
   });
 
+  it("a phone's token reads the directory but cannot write or delete a Mac's row", async () => {
+    const w = await setup();
+    const desktop = await w.tokensFor();
+    await put(w, desktop.access_token, "host-0001");
+    const flow = await w.webSignIn("google", { clientId: "aftermath-ios", redirectUri: "aftermath://auth/callback" });
+    const phone = (await (
+      await w.form("/token", { grant_type: "authorization_code", code: flow.code!, code_verifier: flow.verifier, client_id: "aftermath-ios", redirect_uri: "aftermath://auth/callback" })
+    ).json()) as { access_token: string };
+    expect((await list(w, phone.access_token)).map((m) => m.name)).toEqual(["Ada's MacBook"]);
+    expect((await put(w, phone.access_token, "host-0001", { ...mac, name: "Hijacked" })).status).toBe(403);
+    expect((await del(w, phone.access_token, "host-0001")).status).toBe(403);
+    expect((await list(w, desktop.access_token)).map((m) => m.name)).toEqual(["Ada's MacBook"]);
+  });
+
   it("DELETE removes the account's own row", async () => {
     const w = await setup();
     const t = await w.tokensFor();

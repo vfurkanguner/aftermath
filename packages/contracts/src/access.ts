@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 import { AccessRemoved, DbError, NotFound } from "./errors.js";
 import type { AftermathRpcs } from "./rpc.js";
+import { PROJECT_PERMISSIONS } from "./team-permissions.js";
 
 export { AccessRemoved } from "./errors.js";
 
@@ -67,7 +68,7 @@ export const FILTER_IDS = [
   "agent-starts",
   /** `ListTerminals`: none for a person (every terminal is the owner's shell, remote final wave I3). */
   "terminals",
-  /** `ReportPresence`: threads of granted projects only. */
+  /** `ReportPresence`: threads, cards and boards of granted projects only. */
   "presence",
   /**
    * Task 12, `ListDevices`: devices held (or being booted) by chats of granted projects, and free
@@ -134,6 +135,57 @@ export const HostDirectory = Schema.Struct({
 });
 export type HostDirectory = typeof HostDirectory.Type;
 
+/** The most repositories `FindRepos` answers with (the most recently changed first). */
+export const FOUND_REPOS_MAX = 60;
+
+/** A git repository found on the host's disk (onboarding's Projects step). */
+export const FoundRepo = Schema.Struct({
+  name: Schema.String,
+  /** Absolute and real: what `AddProject` takes. */
+  path: Schema.String,
+  /** `origin`'s URL as `host/owner/repo` (see `normalizeGitRemote`); null without one. */
+  remote: Schema.NullOr(Schema.String),
+  /** When its `.git` last changed (epoch ms): the list's order. */
+  changedAt: Schema.Number,
+});
+export type FoundRepo = typeof FoundRepo.Type;
+
+/**
+ * Why `CloneRepo` cloned nothing: `invalid` (not a GitHub repository: `owner/repo` or its URL),
+ * `exists` (a folder of that name is already in the code folder), `failed` (git could not clone it:
+ * no such repository, no access, no network).
+ */
+export const CLONE_FAILURES = ["invalid", "exists", "failed"] as const;
+export class CloneFailed extends Schema.TaggedError<CloneFailed>()("CloneFailed", {
+  reason: Schema.Literals(CLONE_FAILURES),
+}) {}
+
+/**
+ * A git remote URL as `host/owner/repo` (lower case, no scheme, user, port or `.git`), so the
+ * SSH and HTTPS forms of one repository read the same: `git@github.com:Acme/api.git` and
+ * `https://github.com/acme/api` are both `github.com/acme/api`. Null when it is not one.
+ */
+export const normalizeGitRemote = (url: string): string | null => {
+  const t = url.trim();
+  if (t === "") return null;
+  // scp-like `user@host:path` (no scheme)
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(t);
+  let host: string;
+  let path: string;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(t) && scp !== null) {
+    host = scp[1]!;
+    path = scp[2]!;
+  } else {
+    const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(t);
+    if (m === null) return null;
+    host = m[1]!;
+    path = m[2]!;
+  }
+  const clean = path.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+  if (clean === "" || !clean.includes("/")) return null;
+  return `${host}/${clean}`.toLowerCase();
+};
+
 export const GrantChange = Schema.Struct({
   granted: Schema.Array(Schema.String),
   removed: Schema.Array(Schema.String),
@@ -157,12 +209,40 @@ export const AccessRpcs = RpcGroup.make(
     error: NotFound,
   }),
   /**
+   * Onboarding's Projects step: git repositories on the host's disk, the most recently changed
+   * first (at most `FOUND_REPOS_MAX`). Looks in the home's usual code folders and in `near`
+   * (absolute folders whose children are looked at too: the added projects' parents). Never
+   * descends into a repository, a hidden folder or `node_modules`; bounded in depth and time.
+   */
+  Rpc.make("FindRepos", {
+    payload: { near: Schema.optionalKey(Schema.Array(Schema.String)) },
+    success: Schema.Array(FoundRepo),
+  }),
+  /**
+   * Onboarding's Projects step, "Clone from GitHub": clones `repo` (`owner/repo`, or its https or
+   * ssh URL on github.com) into the home's code folder (`~/Developer`, or the first usual one that
+   * exists) and answers the new repository, ready for `AddProject`. Runs git without a prompt.
+   */
+  Rpc.make("CloneRepo", {
+    payload: { repo: Schema.String },
+    success: FoundRepo,
+    error: CloneFailed,
+  }),
+  /**
    * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
    * end that account's streams in them within `REMOTE_REVOKE_REACH_MS`; every change reaches the
    * account's filtered streams and `WatchRemoteSelf` without a reconnect.
    */
   Rpc.make("SetGrants", {
-    payload: { accountId: Schema.String, projectIds: Schema.Array(Schema.String) },
+    payload: {
+      accountId: Schema.String,
+      projectIds: Schema.Array(Schema.String),
+      /**
+       * Cloud 4: what these grants allow (`team-permissions.ts`; its project part). Omitted: kept
+       * grants keep theirs, new ones allow reading, writing and managing the board.
+       */
+      permissions: Schema.optionalKey(Schema.Array(Schema.Literals(PROJECT_PERMISSIONS))),
+    },
     success: GrantChange,
     error: Schema.Union([NotFound, DbError]),
   }),
@@ -245,6 +325,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveMcpServer: HOST_ONLY,
   PreviewMcpShare: HOST_ONLY,
   ShareMcpServer: HOST_ONLY,
+  // Skills and Plugins (UI v2): the owner's ~/.claude and its settings.json; the owner's own window only.
+  ListSkills: HOST_ONLY,
+  SetSkillEnabled: HOST_ONLY,
+  CreateSkill: HOST_ONLY,
+  ListPlugins: HOST_ONLY,
+  SetPluginEnabled: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -281,6 +367,13 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   UndoStart: project("card"),
   // 2026-12-07: archiving and restoring a card is the owner's.
   SetCardArchived: OWNER_REMOTE,
+  SetCardRisk: OWNER_REMOTE,
+  // Comments on cards: anyone the card's project is shared with comments, under their own name.
+  AddCardComment: project("card"),
+  // Card fields: priority (Urgent included) and type are the owner's to set.
+  SetCardFields: OWNER_REMOTE,
+  // Ticket import: bringing tickets onto the board is the owner's.
+  ImportTickets: OWNER_REMOTE,
   ResumeCard: project("card"),
   StopCard: project("card"),
   ResumeCardNow: project("card"),
@@ -317,6 +410,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  // Codex as a second agent: which agent runs and reviews the owner's cards is the owner's.
+  GetBoardAgents: project("project"),
+  SetBoardAgents: OWNER_REMOTE,
   // Goals 3: planning a goal starts an agent run and approving it makes cards: the owner's.
   PlanGoal: OWNER_REMOTE,
   GetGoalPlan: OWNER_REMOTE,
@@ -337,17 +433,32 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveAccount: HOST_ONLY,
   RelinkAccountSetup: HOST_ONLY,
   CheckAccountLogin: HOST_ONLY,
+  SetAccountApiKey: HOST_ONLY,
+  GetAccountApiKey: HOST_ONLY,
+  SetAntigravitySignIn: HOST_ONLY,
+  GetAntigravitySignIn: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
+  // Onboarding: which agents this Mac has (file paths: the host's)
+  DetectAgents: HOST_ONLY,
   // settings and the shell
   WatchSettings: OWNER_REMOTE,
   UpdateSettings: OWNER_REMOTE,
+  // Computer use (card 2026-12-11): the owner's grants of their own Mac's apps.
+  WatchComputerUse: OWNER_REMOTE,
+  RevokeComputerApp: OWNER_REMOTE,
+  ComputerPermissions: OWNER_REMOTE,
   ReportPresence: filtered("presence"),
+  WatchViewers: project("project"),
   WatchShellEvents: HOST_ONLY,
   SendTestNotification: HOST_ONLY,
   // search and bookmarks
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),
   SetBookmark: project("thread"),
+  // Shared boards: the owner's own cloud account decides which organization board a project joins.
+  GetBoardSharing: OWNER_REMOTE,
+  JoinSharedBoard: OWNER_REMOTE,
+  KeepBoardLocal: OWNER_REMOTE,
   // Notes (side panel): per project and Global, so not one project's; the owner's own Macs only.
   ListNotes: OWNER_REMOTE,
   CreateNote: OWNER_REMOTE,
@@ -375,8 +486,6 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SignOut: HOST_ONLY,
   ListPasskeys: HOST_ONLY,
   DeletePasskey: HOST_ONLY,
-  SetAllowSignUp: HOST_ONLY,
-  SendTestEmail: HOST_ONLY,
   // remote access management
   SetRemoteAccess: HOST_ONLY,
   WatchRemoteHost: HOST_ONLY,
@@ -387,6 +496,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ClosePairingWindow: HOST_ONLY,
   DecidePairing: HOST_ONLY,
   WatchDiscoveredHosts: HOST_ONLY,
+  WatchLocalNetwork: HOST_ONLY,
   StartPairing: HOST_ONLY,
   RejectCode: HOST_ONLY,
   ConfirmCode: HOST_ONLY,
@@ -404,9 +514,43 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetHostRoutes: OPEN,
   // iPhone spec §3: the contract version and host name, re-checked over the signed channel.
   GetHostInfo: OPEN,
+  // Machines (Cloud 2): the owner's own list and connections (this Mac only); any signed device may read its health.
+  WatchMachines: HOST_ONLY,
+  DiagnoseMachine: HOST_ONLY,
+  ConnectMachine: HOST_ONLY,
+  WakeMachine: HOST_ONLY,
+  CreateCloudHost: HOST_ONLY,
+  RemoveCloudHost: HOST_ONLY,
+  GetCloudUsage: HOST_ONLY,
+  SetCloudLimit: HOST_ONLY,
+  AddServer: HOST_ONLY,
+  GetHostHealth: OPEN,
+  // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
+  GetTeams: HOST_ONLY,
+  ListTeamProjects: HOST_ONLY,
+  InviteToTeam: HOST_ONLY,
+  ResendTeamInvite: HOST_ONLY,
+  WithdrawTeamInvite: HOST_ONLY,
+  AnswerTeamInvite: HOST_ONLY,
+  SetTeamMemberRole: HOST_ONLY,
+  RemoveTeamMember: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
+  FindRepos: OWNER_REMOTE,
+  CloneRepo: HOST_ONLY,
+  // Project environments (cloud spec UX 2): the owner's setup script, vars and secrets; never a grantee's.
+  GetEnvironment: OWNER_REMOTE,
+  SetEnvironment: OWNER_REMOTE,
+  RunSetup: OWNER_REMOTE,
+  // Agent account (Settings): the host owner's own key and CLI sign-in; never a grantee's.
+  GetAgentCredential: OWNER_REMOTE,
+  SetAgentApiKey: OWNER_REMOTE,
+  ClearAgentApiKey: OWNER_REMOTE,
+  SetAgentAuthMethod: OWNER_REMOTE,
+  TestAgentApiKey: OWNER_REMOTE,
+  CheckAgentSignIn: OWNER_REMOTE,
+  OpenAgentSignInTerminal: OWNER_REMOTE,
   // Agent import: the owner's own terminal transcripts (every account's), never a grantee's.
   ListOutsideSessions: OWNER_REMOTE,
   PreviewOutsideSession: OWNER_REMOTE,
@@ -424,6 +568,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmApplySelection: OWNER_REMOTE,
   ScmDraftMessage: OWNER_REMOTE,
   ScmPrStatus: OWNER_REMOTE,
+  ScmPrList: OWNER_REMOTE,
   ScmPrDraft: OWNER_REMOTE,
   ScmPrCreate: OWNER_REMOTE,
   ScmLog: OWNER_REMOTE,
@@ -450,6 +595,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorOpenExternal: OWNER_REMOTE,
   EditorSearch: OWNER_REMOTE,
   EditorWatch: OWNER_REMOTE,
+  EditorInspectPaths: OWNER_REMOTE,
+  EditorOpenPath: OWNER_REMOTE,
+  EditorKnownCommands: OWNER_REMOTE,
   // Scheduled tasks: only the owner authors or runs them (decisions 2026-12-06), never a grantee.
   ListScheduledTasks: OWNER_REMOTE,
   WatchScheduledTasks: OWNER_REMOTE,
@@ -471,6 +619,16 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetApnsKey: HOST_ONLY,
   ClearApnsKey: HOST_ONLY,
   GetApnsStatus: HOST_ONLY,
+  // Cloud 4c, guest links: the chat owner's (their own Macs); the guest pair is never a paired
+  // device's: only a `Guest` caller (`guestMayCall`) reaches it, and the handler answers no other.
+  CreateGuestLink: OWNER_REMOTE,
+  ListGuestLinks: OWNER_REMOTE,
+  RevokeGuestLink: OWNER_REMOTE,
+  ListHeldGuestMessages: OWNER_REMOTE,
+  SendGuestMessage: OWNER_REMOTE,
+  DismissGuestMessage: OWNER_REMOTE,
+  GuestReadChat: HOST_ONLY,
+  GuestProposeMessage: HOST_ONLY,
 };
 
 /**

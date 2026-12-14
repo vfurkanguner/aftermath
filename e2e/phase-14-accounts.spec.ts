@@ -26,7 +26,7 @@
 // (its window works, the host still lists it); the end is never retried at boot or sign-in; or a
 // retry ends a pairing made AFTER the failed sign-out.
 //
-// The rig (per test: most tests end pairings): host A signed in as the owner (fake issuer), remote
+// The rig (per test: most tests end pairings): host A signed in as the owner (fake auth Worker), remote
 // access on (loopback bind, a per-test service type); B (the owner's own Mac) and C ("Ayşe's
 // MacBook Air", granted alpha only) really paired through `helpers/phase14-pairing`. Raw signed
 // sockets from this process use the device keys B's and C's servers sealed.
@@ -54,7 +54,7 @@ import {
   pair,
   proxySession,
   remoteSection,
-  signInGoogle,
+  signInAccount,
   turnOn,
 } from "./helpers/phase14-pairing";
 import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
@@ -75,10 +75,10 @@ const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaire
 /** Copy (spec, exact). */
 const COPY = {
   accounts: "Accounts",
-  revokeDevice: "Revoke device",
+  revokeDevice: "Remove",
   revokeAccount: "Revoke account",
   resetIdentity: "Reset identity",
-  verifiedByGoogle: "verified by Google",
+  verifiedByAccount: "verified by Aftermath account",
   anotherPerson: "Another person",
   chip: (n: number, names: string[]) => `${n} connected: ${names.join(", ")}`,
   connected: (deviceName: string) => `${deviceName} connected`,
@@ -110,7 +110,7 @@ const REFUSAL_HEADER = "aftermath-refusal";
 const RPC_PATH = "/rpc";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
-/** Three apps, three sign-ins, two Google rounds, two approvals. */
+/** Three apps, three sign-ins, two account rounds, two approvals. */
 const RIG_MS = 300_000;
 const ADVERT_GONE_MS = 2_000;
 /** A live socket's close is awaited at most this long (far past the 1 s budget, so a miss fails fast). */
@@ -120,7 +120,6 @@ const HOST_END_PENDING_KEY = "remote.pairingsEndPending";
 /** `ENDED_HOST_SIGNED_OUT`: a pairing the host's sign-out ended. */
 const HOST_SIGNED_OUT_REASON = "host-signed-out";
 const CLIENT_UNPAIR_PENDING_KEY = "remote.unpairAllPending";
-const HTTP_UNAUTHORIZED = 401;
 const COPY_PAIRINGS_NOT_ENDED = "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.";
 
 // ---------------------------------------------------------------- the rig
@@ -170,7 +169,7 @@ const launch = (name: InstanceName, type: string, extra: Record<string, string> 
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: type,
-      AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: auth!.issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...extra,
     },
@@ -184,9 +183,9 @@ const rig = async (env: { a?: Record<string, string>; b?: Record<string, string>
   const b = await launch("B", type, { AFTERMATH_TEST_DEVICE_NAME: OWNER_DEVICE, ...env.b });
   const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE, ...env.c });
   current = { a, b, c } as Rig;
-  await signInGoogle(auth, a, "owner");
-  await signInGoogle(auth, b, "owner");
-  await signInGoogle(auth, c, "ayse");
+  await signInAccount(auth, a, "owner");
+  await signInAccount(auth, b, "owner");
+  await signInAccount(auth, c, "ayse");
   const host = await turnOn(a);
   const projects = query(a, `SELECT id FROM projects ORDER BY rowid`).map((r) => String(r.id));
   const alpha = projects[0]!;
@@ -272,7 +271,7 @@ test("accounts-view", async () => {
   await expect(ayse).toHaveAttribute("data-kind", "person");
   await expect(ayse.getByTestId("remote-account-name")).toHaveText(FAKE_ACCOUNTS.ayse.name);
   await expect(ayse.getByTestId("remote-account-email")).toHaveText(FAKE_ACCOUNTS.ayse.email);
-  await expect(ayse.getByTestId("remote-account-verified")).toHaveText(COPY.verifiedByGoogle);
+  await expect(ayse.getByTestId("remote-account-verified")).toHaveText(COPY.verifiedByAccount);
   await expect(ayse.getByTestId("remote-account-kind")).toHaveText(COPY.anotherPerson);
   // Grants: alpha ticked, beta not; the owner has no grant boxes (sees everything).
   await expect(ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.alpha}"]`)).toBeChecked();
@@ -433,7 +432,7 @@ test("signout-client-ends-pairing", async () => {
   await expect.poll(() => pairedHostRows(r.c).length, { timeout: UI_MS }).toBe(0);
   expect((await signedGet(r, r.cDevice)).status).toBe(401);
   // Signing back in brings nothing back: no paired host, so reconnecting needs a new pairing.
-  await signInGoogle(auth!, r.c, "ayse");
+  await signInAccount(auth!, r.c, "ayse");
   const panel = await openSettings(r.c.page, "remote");
   await expect(panel.getByTestId("settings-paired-hosts").getByTestId("paired-host-row")).toHaveCount(0);
   await screenshot(r.c.page, "signout-client-no-hosts");
@@ -461,7 +460,7 @@ test("signout-host-ends-all", async () => {
   await screenshot(remote, "signout-host-client");
   expect(auditRows(r.a).filter((e) => e.event === "signed-out")).toHaveLength(1);
   // A signs back in and turns remote access on: B and C must pair again.
-  await signInGoogle(auth!, r.a, "owner");
+  await signInAccount(auth!, r.a, "owner");
   const back = await turnOn(r.a);
   expect(back.port).toBe(r.host.port);
   expect((await signedGet(r, r.bDevice)).status).toBe(401);
@@ -597,7 +596,7 @@ test("audit-retention", async () => {
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
   const a = await launch("A", type);
   current = { a } as Rig;
-  await signInGoogle(auth, a, "owner");
+  await signInAccount(auth, a, "owner");
   const host = await turnOn(a);
   const dbFile = join(a.dataDir, DB_FILE);
   const seeded = makeDevice();
@@ -666,6 +665,9 @@ test("forget-ends-host-device", async () => {
   const c1 = await live(r, r.cDevice);
   const panel = await openSettings(r.c.page, "remote");
   const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`);
+  // UI 14: the paired host's Forget reads "Remove", like device rows; its icon is the Mac tile.
+  await expect(row.getByTestId("paired-host-forget")).toHaveText(COPY.revokeDevice);
+  await expect(row.locator('[data-slot="tinted-icon"]').first()).toBeVisible();
   const t0 = Date.now();
   await row.getByTestId("paired-host-forget").click();
   const x = await c1.closedAt;
@@ -730,13 +732,16 @@ test("client-notifies-host-threads", async () => {
 
 const settingValue = (inst: Instance, key: string): string => String(query(inst, `SELECT value FROM settings WHERE key = ?`, key)[0]?.value ?? "");
 /**
- * `d`'s signed request gets past the device check: anything but the 401 a refused device gets (a
- * plain signed GET of `/rpc` is not an upgrade, so an accepted device reads 400). A refused
- * connection (nothing listening) counts as not served.
+ * `d` can open its signed `/rpc` again, the way its Mac would: `remoteSession` goes in over Noise
+ * (a Mac's plaintext signed request is always a bare 401 since Noise, so a plain signed GET can no
+ * longer tell a live pairing from an ended one). A refusal or a refused connection (nothing
+ * listening) counts as not served.
  */
 const reconnects = async (r: Rig, d: PairedDevice): Promise<boolean> => {
   try {
-    return (await signedGet(r, d)).status !== HTTP_UNAUTHORIZED;
+    const session = await remoteSession({ port: r.host.port, hostId: r.host.hostId, device: d });
+    session.close();
+    return true;
   } catch {
     return false;
   }
@@ -761,7 +766,7 @@ test("signout-host-end-fails", async () => {
     const mark = settingValue(r.a, HOST_END_PENDING_KEY);
     expect.soft(mark, "the pending end is recorded").not.toBe("");
     // Signed back in while the end still fails: On is refused (RPC and the switch), nothing listens.
-    await signInGoogle(auth!, r.a, "owner");
+    await signInAccount(auth!, r.a, "owner");
     const session = await rpcSession(r.a.page);
     const refused = await session.call("SetRemoteAccess", { on: true });
     session.close();
@@ -795,7 +800,7 @@ test("signout-host-end-fails", async () => {
     await signOut(a2);
     expect(liveDeviceIds(a2), "the second forced failure left B's new pairing live").toEqual([b2.deviceId]);
     rmSync(failFile, { force: true });
-    await signInGoogle(auth!, a2, "owner");
+    await signInAccount(auth!, a2, "owner");
     await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
     const again = await turnOn(a2);
     expect((await signedGet(r, b2)).status, "B's second pairing ended at the sign-in").toBe(401);
@@ -837,7 +842,7 @@ test("signout-client-unpair-fails", async () => {
     const linkExit = await rawRpc(r.c.page, "WatchRemoteLink", { hostId: r.host.hostId });
     expect.soft(linkExit.ok ? "linked" : linkExit.tag, "C links to no host").toBe("NotFound");
     // Signed back in while the unpairing still fails: still nothing.
-    await signInGoogle(auth!, r.c, "ayse");
+    await signInAccount(auth!, r.c, "ayse");
     expect(pairedHostRows(r.c)).toHaveLength(1);
     expect.soft(await listed(r.c), "C lists no host after the sign-in").toBe(0);
     // 2. The boot retry: relaunched with the failure gone, C unpairs (the host hears it) and its pin goes.
@@ -857,7 +862,7 @@ test("signout-client-unpair-fails", async () => {
     await signOut(c2);
     expect(pairedHostRows(c2), "the second forced failure left C's new pin").toHaveLength(1);
     rmSync(failFile, { force: true });
-    await signInGoogle(auth!, c2, "ayse");
+    await signInAccount(auth!, c2, "ayse");
     await expect.poll(() => pairedHostRows(c2).length, { timeout: UI_MS }).toBe(0);
     await expect.poll(async () => (await signedGet(r, c3)).status, { timeout: UI_MS }).toBe(401);
     await pair(auth!, r.a, c2, r.host, "ayse", [r.alpha]);
@@ -902,7 +907,7 @@ test("signout-host-boot-invariant", async () => {
     current = { ...current!, a: a2 };
     // The boot: every pairing made by the last sign-out ends, the pending mark gone or not.
     await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
-    await signInGoogle(auth!, a2, "owner");
+    await signInAccount(auth!, a2, "owner");
     const back = await turnOn(a2);
     expect(await reconnects({ ...r, host: back }, r.bDevice), "B must pair again").toBe(false);
     expect(await reconnects({ ...r, host: back }, r.cDevice), "C must pair again").toBe(false);
@@ -949,7 +954,7 @@ test("session-expiry-keeps-pairings", async () => {
   });
   current = { ...current!, a: a2 };
   expect(await signedIn(a2.page), "the expired session left A signed out").toBe(false);
-  await signInGoogle(auth!, a2, "owner");
+  await signInAccount(auth!, a2, "owner");
   // Give a sign-in check time to act, then judge.
   await new Promise((res) => setTimeout(res, REVOKE_REACH_MS * 2));
   expect.soft(liveDeviceIds(a2), "no pairing ended without a sign-out").toEqual(paired);

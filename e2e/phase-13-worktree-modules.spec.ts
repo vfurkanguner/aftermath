@@ -12,13 +12,22 @@
 // Unit coverage (adds / fixes / drops, the stamp, the card's own install, the classification of a
 // missing import) is in packages/server/src/kanban/worktree-modules.test.ts and merge-one.test.ts;
 // this spec drives the real app: a card run's start, and the merge queue's post-merge install.
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, column, git, rpcCard, rpcMove } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
-import { PIPELINE_FIXTURES_DIR, PIPELINE_TURN_MS, runsOf } from "./helpers/pipeline";
+import {
+  PIPELINE_ENV,
+  PIPELINE_FIXTURES_DIR,
+  PIPELINE_TURN_MS,
+  pipelineDetail,
+  runsOf,
+  setBoardSettings,
+  waitRuns,
+} from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -122,6 +131,164 @@ test("worktree-modules-a-card-run-mirrors-main-and-repairs-a-broken-link", async
     repaired: "@lezer/highlight",
     added: "@codemirror/view",
     dropped: "dep",
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Harness 2026-12-14: the harness's installs run no lifecycle scripts, so node-pty's prebuilt
+// `spawn-helper` (shipped 0644) stayed unexecutable and every terminal of a card that changed its
+// dependencies was refused. The harness now gives it the exec bit itself, also on a run whose
+// install stamp is already current (a worktree installed before the fix is never re-installed).
+//
+// How this can fail (written before the test):
+// - a current 'install' stamp returns before the helper is looked at: it stays 0644;
+// - the fix widens read access (only the exec bits may be added);
+// - a helper reached through a link out of the worktree is changed.
+// ---------------------------------------------------------------------------------------------
+
+/** The install stamp's key: the dependency inputs' hash, as worktree-modules.ts computes it (root-only project). */
+function installKey(wt: string): string {
+  const read = (rel: string) => (existsSync(join(wt, rel)) ? readFileSync(join(wt, rel)) : null);
+  const keys = ["name", "dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "peerDependenciesMeta",
+    "dependenciesMeta", "bundledDependencies", "bundleDependencies", "overrides", "resolutions", "pnpm", "packageManager", "workspaces"];
+  const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as Record<string, unknown>;
+  const pkgBytes = Buffer.from(JSON.stringify(keys.map((k) => [k, pkg[k] ?? null])));
+  const parts: Array<string | Buffer | null> = [];
+  for (const rel of ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs"]) parts.push(rel, read(rel));
+  parts.push("package.json", pkgBytes);
+  const hash = createHash("sha256");
+  for (const part of parts) {
+    hash.update(part === null ? "\u0001none" : part);
+    hash.update("\u0000");
+  }
+  return hash.digest("hex");
+}
+
+test("worktree-modules-a-current-install-stamp-still-makes-spawn-helper-executable", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 6);
+  let e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR });
+  await closeP13(tr, e);
+  const repo = makePnpmCheckout(e);
+  addMainPackage(repo, "dep");
+  e = await relaunchP13(tr, e);
+
+  const c = await rpcCard(e.page, e.projectId, "echo-options modules helper");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect.poll(async () => (await runsOf(e, c.id))[0] ?? null, { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toBe("first:completed");
+  const wt = realpathSync(worktreeOf(e.dataDir, c.id)!);
+
+  // Between runs: the card has its own dependencies (its lockfile moved), installed by the harness
+  // before the helper fix: a current 'install' stamp, node-pty's helpers left without exec bits.
+  writeFileSync(join(wt, "pnpm-lock.yaml"), `${LOCKFILE}# card pty\n`);
+  git(wt, "add", "pnpm-lock.yaml");
+  git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "card lockfile");
+  const nm = join(wt, "node_modules");
+  rmSync(nm, { recursive: true, force: true });
+  const pkg = join(nm, ".pnpm", "node-pty@1.1.0", "node_modules", "node-pty");
+  const helper = join(pkg, "prebuilds", "darwin-arm64", "spawn-helper");
+  const ownerOnly = join(pkg, "prebuilds", "darwin-x64", "spawn-helper");
+  const notAHelper = join(pkg, "prebuilds", "linux-x64", "pty.node");
+  const outside = join(e.dataDir, "outside-spawn-helper");
+  for (const [path, mode] of [[helper, 0o644], [ownerOnly, 0o600], [notAHelper, 0o644], [outside, 0o644]] as const) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "#!/bin/sh\n");
+    chmodSync(path, mode);
+  }
+  const linked = join(nm, ".pnpm", "node-pty@9.9.9", "node_modules", "node-pty", "prebuilds", "darwin-arm64", "spawn-helper");
+  mkdirSync(dirname(linked), { recursive: true });
+  symlinkSync(outside, linked);
+  writeFileSync(join(nm, STAMP), `${JSON.stringify({ mode: "install", key: installKey(wt) })}\n`);
+
+  // The next run syncs before its turn: the stamp is current (no install), the helper is fixed.
+  await rpcMove(e.page, c.id, "todo", 0, true);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect
+    .poll(async () => {
+      const runs = await runsOf(e, c.id);
+      return runs.length >= 2 && (runs[0] ?? "").endsWith(":completed");
+    }, { timeout: PIPELINE_TURN_MS * 3, ...POLL })
+    .toBe(true);
+  expect(statSync(helper).mode & 0o777).toBe(0o755);
+  // Only exec bits added: an owner-only helper never becomes readable by others.
+  expect(statSync(ownerOnly).mode & 0o777).toBe(0o711);
+  expect(statSync(notAHelper).mode & 0o777).toBe(0o644);
+  expect(statSync(outside).mode & 0o777).toBe(0o644);
+  // Not re-installed: the stamp is the one written above, and the mirror never came back.
+  expect(JSON.parse(readFileSync(join(nm, STAMP), "utf8")).mode).toBe("install");
+  expect(existsSync(join(nm, "dep"))).toBe(false);
+  await screenshot(e.page, "worktree-modules-a-current-install-stamp-still-makes-spawn-helper-executable", "helper-fixed");
+  evidence("worktree-modules-a-current-install-stamp-still-makes-spawn-helper-executable", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    helper: "0644 -> 0755",
+    ownerOnly: "0600 -> 0711",
+    outsideLink: "untouched (0644)",
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Harness 2026-12-14: a mirror had no `.pnpm-workspace-state-v1.json`, so pnpm's
+// verify-deps-before-run made every `pnpm exec` in a card worktree reinstall into main's
+// read-only store; and a review run never synced at all. Now every sync (a review's included)
+// writes the worktree its own state file (main's projects moved to the worktree), never through
+// a link the sandboxed agent planted there.
+//
+// How this can fail (written before the test):
+// - the worktree has no state file, or a link to main's (whose projects are main's paths);
+// - the projects still name main's checkout;
+// - a review run leaves a removed or planted state file as it was (it did not sync);
+// - the sync writes through a planted link and overwrites main's own state file.
+// ---------------------------------------------------------------------------------------------
+
+const PNPM_STATE = ".pnpm-workspace-state-v1.json";
+
+test("worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 8);
+  let e = await setupP13(tr, PIPELINE_ENV);
+  await closeP13(tr, e);
+  // node_modules ignored, as in a real project: the review's diff gates see only the card's change.
+  const repo = makePnpmCheckout(e, { ".gitignore": "node_modules/\n" });
+  addMainPackage(repo, "dep");
+  const mainStatePath = join(repo, "node_modules", PNPM_STATE);
+  const mainState = `${JSON.stringify({ lastValidatedTimestamp: 1, projects: { [repo]: { name: "p13-modules" } }, settings: { dev: true } }, null, 2)}\n`;
+  writeFileSync(mainStatePath, mainState);
+  e = await relaunchP13(tr, e);
+  await setBoardSettings(e.page, { autoPipeline: false });
+
+  // An implement run (the pipeline off: the card parks in Review, no review starts).
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve modules state");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  const wt = realpathSync(worktreeOf(e.dataDir, c.id)!);
+  const statePath = join(wt, "node_modules", PNPM_STATE);
+  expect(lstatSync(statePath).isFile()).toBe(true);
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as { lastValidatedTimestamp: number; projects: Record<string, unknown>; settings: unknown };
+  expect(state.projects).toEqual({ [wt]: { name: "p13-modules" } });
+  expect(state.settings).toEqual({ dev: true });
+  expect(state.lastValidatedTimestamp).toBeGreaterThan(1);
+
+  // Between runs: the worktree's state file replaced by a link to main's (the stamp stays current).
+  rmSync(statePath);
+  symlinkSync(mainStatePath, statePath);
+
+  // A review run (the pipeline on, the card moved back into Review) syncs before its turn.
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "backlog", 0, true);
+  await rpcMove(e.page, c.id, "review", 0, true);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).some((r) => r.startsWith("review:")), { timeout: PIPELINE_TURN_MS * 3, ...POLL })
+    .toBe(true);
+  await expect.poll(() => lstatSync(statePath, { throwIfNoEntry: false })?.isFile() ?? false, { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toBe(true);
+  // Written in the worktree, not through the link: main's own state file is untouched.
+  expect(readFileSync(mainStatePath, "utf8")).toBe(mainState);
+  expect((JSON.parse(readFileSync(statePath, "utf8")) as { projects: Record<string, unknown> }).projects).toEqual({ [wt]: { name: "p13-modules" } });
+  await screenshot(e.page, "worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", "review-synced");
+  evidence("worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    worktreeState: "own file, projects moved to the worktree",
+    plantedLink: "replaced by a file; main's state untouched",
   });
 });
 

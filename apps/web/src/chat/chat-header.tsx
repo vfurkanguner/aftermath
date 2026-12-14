@@ -1,19 +1,22 @@
-import { accountLabel, type AgentInfo, type PermissionMode, type ProjectHead, type UsageTotals } from "@aftermath/contracts";
-import { memo, useEffect, useState } from "react";
-import { useAccounts } from "@/data/accounts";
+import type { PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
+import { type ComponentProps, memo, useEffect, useState } from "react";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { useThreadMeta } from "@/data/store";
+import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
-import { MoveMenu } from "./thread-move";
+import { MoveStatus } from "./thread-move";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask", plan: "Plan" };
 
 const FOLDER_MISSING = "Folder missing";
+const DRAFT_TITLE = "New chat";
+/** A header badge (UI v2): one shape for every kind, sentence case, the theme's smallest size. */
+const BADGE = "shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-ui-xs text-text-muted";
 const DIRTY_BASE = "Started from the last commit";
 const DIRTY_BASE_HINT =
   "The project had uncommitted changes; this worktree started from the last commit without them.";
@@ -31,17 +34,20 @@ export function DiffCounts({
   deletions,
   approximate = false,
   muted = false,
+  quiet = false,
 }: {
   additions: number;
   deletions: number;
   approximate?: boolean;
   muted?: boolean;
+  /** UI v2's header stat: "+N" in the text colour, "−N" muted, no green or red. */
+  quiet?: boolean;
 }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
       {approximate ? <span title="Some line counts are unknown">~</span> : null}
-      <span className={muted ? undefined : "text-ok"}>{`+${additions}`}</span>{" "}
-      <span className={muted ? undefined : "text-danger-text"}>{`\u2212${deletions}`}</span>
+      <span className={muted ? undefined : quiet ? "text-text" : "text-ok"}>{`+${additions}`}</span>{" "}
+      <span className={muted ? undefined : quiet ? "text-text-muted" : "text-danger-text"}>{`\u2212${deletions}`}</span>
     </span>
   );
 }
@@ -88,8 +94,8 @@ const DiffStat = memo(function DiffStat({
       onClick={review.onToggle}
       onPointerEnter={() => prefetchReviewPane(true)}
       className={cn(
-        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-[12px] transition-opacity hover:bg-surface-2",
-        review.open && "bg-surface-2",
+        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-ui-xs transition-opacity hover:bg-sidebar-hover",
+        review.open && "bg-sidebar-hover",
         stale ? "opacity-50" : refreshing && "opacity-70",
       )}
     >
@@ -98,6 +104,7 @@ const DiffStat = memo(function DiffStat({
         deletions={totals.deletions}
         approximate={totals.approximate}
         muted={totals.files === 0}
+        quiet
       />
     </button>
   );
@@ -118,58 +125,92 @@ const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals })
       data-testid="chat-usage"
       title={exact}
       aria-label={exact}
-      className="shrink-0 tabular-nums @max-[420px]/panel:hidden"
+      className="shrink-0 font-mono text-ui-xs tabular-nums @max-[420px]/panel:hidden"
     >
       {`${formatTokens(tokens)} tokens · ${formatCost(usage.costUsd, partial)}`}
     </span>
   );
 });
 
-/** The thread's account by name, as muted text, with a warning dot when its init reported another credential source. */
-const AccountChip = memo(function AccountChip({ accountId }: { accountId: string }) {
-  const accounts = useAccounts();
-  const account = accounts?.find((a) => a.id === accountId);
-  if (accounts === null) return null;
-  return (
-    <span
-      data-testid="account-chip"
-      data-account-id={accountId}
-      title={
-        account?.credentialWarning === true
-          ? `${accountLabel(account)}: not this account's login`
-          : (account === undefined ? "Removed account" : accountLabel(account))
-      }
-      className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 @max-[420px]/panel:max-w-[5rem]"
-    >
-      <span className="truncate">{account === undefined ? "Removed account" : accountLabel(account)}</span>
-      {account?.credentialWarning === true ? (
-        <span data-testid="account-chip-warning" aria-label="Not this account's login" className="size-1.5 shrink-0 rounded-full bg-warn" />
-      ) : null}
-    </span>
-  );
-});
+const BRANCH_CLASS =
+  "inline-flex h-6 min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-ui-sm text-text-muted shadow-hairline";
 
 /**
- * The thin per-chat top bar, one line of muted meta: project, branch, diff counts, agent · model,
- * account. Memoised: its props are the
- * thread's and project's stable records, so a workspace emit that changes neither skips it.
+ * The branch as one outlined control (UI v2, Chat.dc.html): a git-branch glyph, the branch in mono,
+ * then "worktree" when the chat works in its own worktree. A chat's own worktree makes it the
+ * worktree menu's trigger (Remove, Recreate); otherwise it only reads.
+ */
+function BranchControl({
+  branch,
+  worktree,
+  menu = false,
+  ...rest
+}: {
+  branch: string;
+  worktree: boolean;
+  /** It opens the worktree menu (Radix's trigger passes its handlers and ref through `rest`). */
+  menu?: boolean;
+} & Omit<ComponentProps<"button">, "children">) {
+  const name = worktree ? `Branch ${branch}, in a worktree` : `Branch ${branch}`;
+  const label = menu ? `${name}. Worktree options` : name;
+  const inner = (
+    <>
+      <Icon name="branch" size="auto" className="size-3" aria-hidden="true" />
+      <span data-testid="chat-branch" title={branch} className="min-w-0 truncate font-mono text-ui-xs text-text">
+        {branch}
+      </span>
+      {worktree ? (
+        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className="shrink-0 text-ui-xs">
+          worktree
+        </span>
+      ) : null}
+    </>
+  );
+  if (!menu) {
+    return (
+      <span data-testid="chat-branch-control" aria-label={name} role="group" className={BRANCH_CLASS}>
+        {inner}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="chat-branch-control"
+      aria-label={label}
+      {...rest}
+      className={cn(BRANCH_CLASS, "cursor-default hover:bg-sidebar-hover hover:text-text")}
+    >
+      {inner}
+    </button>
+  );
+}
+
+/**
+ * The chat's header (UI v2, Chat.dc.html <header>): the thread's title as the heading, the branch
+ * control, the diff stat, then the usage at the end; 48 px with the sidebar-line hairline below.
+ *
+ * What the design does not draw in the header, and where it went (UI v2 card c90b89fd):
+ * - the agent's logo and model, and the account: the composer already shows and switches both
+ *   (agent, model and account pickers), so the header no longer repeats them;
+ * - the worktree menu: the branch control opens it (a chat's own worktree);
+ * - kept, because nothing else says them: the scheduled / from-terminal badges, "Folder missing",
+ *   the dirty-base note, the unsandboxed chip, the thread move menu and the "⋯" chat menu.
+ * Memoised: its props are the thread's and project's stable records.
  */
 export const ChatHeader = memo(function ChatHeader({
   projectId,
   threadId,
   running,
   projectName,
-  agent,
-  modelId,
   review,
   usage,
 }: {
   projectId: string;
   threadId: string | null;
   running: boolean;
+  /** Not drawn (UI v2 leads with the thread's title): named to assistive tech beside the title. */
   projectName: string;
-  agent: AgentInfo | undefined;
-  modelId: string;
   /** The review pane's state and toggle; null on a draft, which has no diff. */
   review: ReviewToggle | null;
   /** The thread's usage totals; absent on a draft or a thread without usage. */
@@ -191,38 +232,35 @@ export const ChatHeader = memo(function ChatHeader({
   );
   const branch = branchLabel(head);
   const showUsage = usage !== undefined && usage.turns > 0;
-  const modelLabel = agent?.models.find((m) => m.id === modelId)?.label ?? modelId;
-  // Each ellipsized name keeps its whole text as a tooltip (a crowded header truncates them).
-  const agentText = `${agent?.label ?? "Agent"} · ${modelLabel}`;
+  const title = threadId === null ? DRAFT_TITLE : (meta?.title ?? DRAFT_TITLE);
   return (
     <header
       data-testid="chat-header"
-      className="flex h-9 shrink-0 items-center gap-2 px-4 text-[13px] text-text-muted"
+      data-project-name={projectName}
+      className="flex h-12 shrink-0 items-center gap-3 overflow-hidden border-b border-sidebar-line pr-4 pl-5 whitespace-nowrap text-ui-sm text-text-muted"
     >
-      <span data-testid="chat-project" title={projectName} className="truncate text-text">
+      <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-md font-semibold text-text">
+        {title}
+      </h2>
+      <span data-testid="chat-project" className="sr-only">
         {projectName}
       </span>
-      {isWorktree ? (
-        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          worktree
-        </span>
-      ) : null}
       {meta?.unattended === true ? (
         <span
           data-testid="chat-unattended-badge"
           title={`Opened by scheduled task “${meta.scheduledTask?.title ?? ""}”. It runs unattended, like a card, until you write in it.`}
-          className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+          className={BADGE}
         >
-          scheduled · unattended
+          Scheduled · unattended
         </span>
       ) : meta?.scheduledTask !== undefined ? (
-        <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          scheduled
+        <span data-testid="chat-scheduled-badge" title={`Opened by scheduled task “${meta.scheduledTask.title}”`} className={BADGE}>
+          Scheduled
         </span>
       ) : null}
       {meta?.origin === "terminal" ? (
-        <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
-          from terminal
+        <span data-testid="chat-terminal-badge" title="Continued from a Claude Code session started in the terminal" className={BADGE}>
+          From terminal
         </span>
       ) : null}
       {loadingThread ? (
@@ -230,9 +268,27 @@ export const ChatHeader = memo(function ChatHeader({
           …
         </span>
       ) : branch !== null ? (
-        <span data-testid="chat-branch" title={branch} className="min-w-0 truncate">
-          {branch}
-        </span>
+        chatWorktree !== null && threadId !== null ? (
+          <WorktreeMenu
+            threadId={threadId}
+            projectId={projectId}
+            branch={chatWorktree.branch}
+            running={running}
+            onChanged={() => setWorktreeRev((n) => n + 1)}
+            trigger={<BranchControl branch={branch} worktree menu data-testid="chat-worktree-menu" />}
+          />
+        ) : (
+          <BranchControl branch={branch} worktree={isWorktree} />
+        )
+      ) : chatWorktree !== null && threadId !== null ? (
+        // The worktree's folder is gone (no head): its menu still offers Recreate.
+        <WorktreeMenu
+          threadId={threadId}
+          projectId={projectId}
+          branch={chatWorktree.branch}
+          running={running}
+          onChanged={() => setWorktreeRev((n) => n + 1)}
+        />
       ) : null}
       {threadId !== null && review !== null ? (
         <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
@@ -246,45 +302,17 @@ export const ChatHeader = memo(function ChatHeader({
         <span
           data-testid="chat-worktree-dirty-base"
           title={DIRTY_BASE_HINT}
-          className="shrink-0 text-[12px] @max-[520px]/panel:hidden"
+          className="shrink-0 text-ui-xs @max-[520px]/panel:hidden"
         >
           {DIRTY_BASE}
         </span>
       ) : null}
-      {chatWorktree !== null && threadId !== null ? (
-        <WorktreeMenu
-          threadId={threadId}
-          projectId={projectId}
-          branch={chatWorktree.branch}
-          running={running}
-          onChanged={() => setWorktreeRev((n) => n + 1)}
-        />
-      ) : null}
-      {/* Thread move: hand the chat to another machine, or take a host's chat here. */}
-      {meta !== undefined && meta.parentThreadId === null ? <MoveMenu thread={meta} running={running} /> : null}
-      {/* The composer names the agent and model too; a narrow panel shows them only there. */}
-      <span aria-hidden className="@max-[420px]/panel:hidden">
-        ·
-      </span>
-      <span data-testid="chat-agent" title={agentText} className="truncate @max-[420px]/panel:hidden">
-        {agentText}
-      </span>
-      {threadId !== null && meta !== undefined ? (
-        <>
-          <span aria-hidden className="@max-[420px]/panel:hidden">
-            ·
-          </span>
-          <AccountChip accountId={meta.accountId} />
-        </>
-      ) : null}
       {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />
-      {showUsage ? (
-        <span className="flex shrink-0 items-center">
-          <ThreadUsage usage={usage} />
-        </span>
-      ) : null}
+      {showUsage ? <ThreadUsage usage={usage} /> : null}
+      {/* Thread move: its progress (the composer's machine picker starts it). */}
+      {meta !== undefined && meta.parentThreadId === null ? <MoveStatus thread={meta} /> : null}
       {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
     </header>
   );

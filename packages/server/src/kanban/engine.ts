@@ -6,6 +6,12 @@ import {
   type Actor,
   type AgentId,
   type PermissionMode,
+  type QuarantinedTest,
+  type CardRisk,
+  type CardPriority,
+  DEFAULT_CARD_PRIORITY,
+  priorityIndex,
+  testQueuedLong,
   actorActivityLine,
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
@@ -26,8 +32,10 @@ import {
   BOARD_WATCHDOG_KEY,
   ROUNDS_EXHAUSTED_COPY,
   isE2eSpecPath,
+  type TestFailure,
   type TestReport,
   type TestTurnMode,
+  REVIEW_NO_VERDICT_COPY,
   REVIEW_THREAD_TITLE_PREFIX,
   type ReviewReport,
   type TestInstruction,
@@ -57,7 +65,9 @@ import {
   type TurnFailureReason,
   type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
+  E2E_BASE_ENV,
   E2E_NIGHTLY_ENV,
+  E2E_QUARANTINE_AUTO_ENV,
   E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
@@ -69,7 +79,9 @@ import {
   type TurnMcpServer,
   UndoExpired,
   WorktreeError,
+  DEFAULT_MODEL_ID,
 } from "@aftermath/contracts";
+import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
   Cause,
   Context,
@@ -94,11 +106,36 @@ import { ChatService, type TurnCaller, type TurnOrigin, WORKTREE_MISSING_MESSAGE
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
+import { mentionTargetFor, withComments } from "./card-comments.js";
+import * as CardPrechecks from "../db/card-prechecks.js";
 import * as Cards from "../db/cards.js";
 import * as GoalPlans from "../db/goal-plans.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
-import { cardSyncStep, cardSyncTurnFor, updateCardFromMain, withMainNote } from "../git/card-sync.js";
+import {
+  branchVsMain,
+  cardSyncStep,
+  cardSyncTurnFor,
+  mainAheadOf,
+  savedUncommittedLine,
+  updateCardFromMain,
+  withMainNote,
+} from "../git/card-sync.js";
+import * as MainTestResults from "../db/main-test-results.js";
+import {
+  BASELINE_LINES_MAX,
+  E2E_RERUN_ENV,
+  type FailedSuiteStep,
+  failedSuiteStep,
+  type FailureVerdict,
+  failureVerdict,
+  redOnMainFailures,
+  NO_BRANCH_INFO,
+  outcomeWithBaseline,
+  redOnMainLine,
+  type RerunSpec,
+} from "./main-baseline.js";
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
@@ -106,6 +143,18 @@ import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
+import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
+import { runCheck } from "./merge-checks.js";
+import {
+  ALREADY_ON_MAIN_OWNER_COPY,
+  ALREADY_ON_MAIN_RECHECK_COPY,
+  ALREADY_ON_MAIN_RECORDED_COPY,
+  type AlreadyOnMainOutcome,
+  alreadyOnMainOutcome,
+  type BugTestOnMain,
+  namedShas,
+  needsBugTestCheck,
+} from "./already-on-main.js";
 import {
   branchPoint,
   createWorktree,
@@ -113,6 +162,8 @@ import {
   pickSlug,
   reattach,
   repoFacts,
+  type RiskInputs,
+  riskInputs,
   type ChangedFile,
   changedFiles,
   commitWorktreeChanges,
@@ -153,7 +204,10 @@ import {
   type WatchdogReason,
 } from "./failure-class.js";
 import {
+  noVerdictRetryDecision,
   type RetryDecision,
+  STEWARD_REVIEW_RETRY_LINE,
+  STEWARD_REVIEW_RETRY_NOTE,
   rateLimitDecision,
   rateLimitNotBefore,
   retryAllowed,
@@ -168,10 +222,13 @@ import {
   limitsMs,
   parseWatchdogLimits,
   stuckMessage,
+  totalMs,
   WATCHDOG_TICK_MS,
   watchdogDue,
   watchdogInvalid,
   watchdogMessage,
+  testRunOverdue,
+  testRunStoppedMessage,
 } from "./watchdog.js";
 import * as Usage from "../db/usage.js";
 import {
@@ -180,6 +237,7 @@ import {
   type DispatchProject,
   dispatchCaller,
   pickNext,
+  pickPriority,
   reachabilityKey,
   type RefreshStamp,
   refreshDue,
@@ -204,12 +262,27 @@ import {
   reviewFixLine,
   type GateOutcome,
   gateOutcome,
+  MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE,
+  mainConflictReport,
+  mainConflictStep,
+  mainConflictStewardLine,
+  mergeConflictResolveLine,
+  ROUNDS_CATCH_UP_RETRY_LINE,
+  roundsWentOnMain,
+  stewardTries,
+  testCatchUpLine,
+  testCatchUpStep,
+  testCatchUpTries,
   mergeReport,
   mergeSentBackLine,
   nextRound,
   parseAutoRounds,
   pipelineStart,
   PRODUCT_CHANGED_LINE,
+  productChangedReviewStarts,
+  productChangeBounces,
+  PRODUCT_CHANGE_BOUNCES_LINE,
+  PRODUCT_CHANGE_BOUNCES_MAX,
   PRODUCT_CHANGES_UNREAD_COPY,
   REVIEW_APPROVED_LINE,
   retryReviewAllowed,
@@ -246,11 +319,28 @@ import {
   movesResetRounds,
 } from "./pipeline.js";
 import {
+  PRECHECK_BUSY,
+  PRECHECK_NO_WORKTREE,
+  PRECHECK_NOT_A_CARD_RUN,
+  precheckActivityLine,
+  precheckCapOf,
+  precheckDeadlineMs,
+  precheckGateRefusal,
+  precheckRefusal,
+  type PrecheckResult,
+  precheckResultOf,
+  precheckRowOf,
+  precheckRunsLeft,
+  precheckTimedOutResult,
+  precheckTurnLeftMs,
+} from "./precheck.js";
+import {
   continuePrompt,
   firstPrompt,
   reviewFixPrompt,
   reviewFixRunPrompt,
   reviewPrompt,
+  fenced,
   type ReviewAnchor,
   setupPrompt,
   withCarriedFindings,
@@ -262,11 +352,17 @@ import { NOT_LIVE_COPY, REVIEW_NOT_RECORDED_COPY, REVIEW_RECORDED_COPY, reviewTo
 import {
   deleteKeptReports,
   E2E_PARALLEL_RUNS_ENV,
+  KEEP_ALL_SCREENSHOTS,
+  E2E_TEST_INSTRUCTIONS_ENV,
   runSuite,
   SUITE_HARNESS_WHERE,
   type SuiteGrant,
+  type SuiteMainCheck,
   type SuiteOutcome,
   type SuitePlan,
+  type SuiteSpec,
+  suiteStopOf,
+  wholeSuitePlanLine,
 } from "./test-run.js";
 import {
   appKeyOf,
@@ -289,6 +385,8 @@ import {
   testClaimable,
   testWaitingFor,
   turnTakesSlotNow,
+  dispatchFreeSlots,
+  waitsForTestTurn,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
@@ -303,8 +401,23 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
+import { autoQuarantineJson, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
+import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
-import { type MainRedInput, mainRedWrite } from "./main-red.js";
+import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
+import {
+  cardRiskOf,
+  cardRiskOfRow,
+  changeRiskFrom,
+  effectiveRisk,
+  isRiskPolicyFile,
+  LIGHT_DONE_LINE,
+  LIGHT_DONE_FALLBACK_LINE,
+  RISK_POLICY_MAX_BYTES,
+  riskLine,
+  STRICT_OWNER_HOLD_LINE,
+} from "./risk-policy.js";
+import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, reviewChoreSection, runTypeSection } from "./card-fields.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -355,6 +468,12 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 const logRun = (runId: string, state: string) => log(`card run ${runId} ${state}`);
 /** C1: the dispatcher's fallback tick (rate limits resetting, merges made outside Aftermath). */
 const DISPATCH_TICK_MS = 60_000;
+/**
+ * Follow-up 2026-12-14: the newest activity lines and runs read to count a card's product-change
+ * bounces in a row (`productChangeBounces`); a chain longer than these windows is long past the limit.
+ */
+const PRODUCT_CHANGE_ACTIVITY_SCAN = 200;
+const PRODUCT_CHANGE_RUN_SCAN = 50;
 /** C1 §4: a watchdog tick this much later than due means the Mac slept. */
 const WATCHDOG_SLEEP_GAP_MS = 60_000;
 const logWorktree = (what: string) => log(`worktree ${what}`);
@@ -424,16 +543,28 @@ const SETTLE_RETRY_MS = 1_000;
 const TIMER_MARGIN_MS = 250;
 /** A reply on a thread no run ever started on: every card field counts as unsent. */
 const NEVER_SENT_REV = -1;
+/** Card fields: the runs of the implementer's thread that get the card's type section. */
+const IMPLEMENT_KINDS: ReadonlySet<string> = new Set(["first", "continue", "resume", "fix"]);
 /**
  * Where a suite run writes e2e's output, relative to the worktree (e2e refuses an output outside
  * the project root). Under `.aftermath/`, which the app's own exclude line keeps out of git.
  */
 const SUITE_OUTPUT_DIR = ".aftermath/e2e";
+/** 2026-12-11: a pre-review e2e run's id prefix, and where its newest report is kept in the card's worktree (out of git). */
+const PRECHECK_ID_PREFIX = "precheck-";
+export const PRECHECK_REPORT_DIR = ".aftermath/e2e-precheck";
 /** Without a data dir (never in the app): kept reports stay under the output dir. */
 const KEPT_FALLBACK_DIR = "kept";
 /** 2026-12-10: the nightly's kept reports (`<dataDir>/test-reports/main-nightly-<runId>`), newest few kept. */
 export const MAIN_REPORT_PREFIX = "main-nightly-";
 const MAIN_REPORTS_KEPT = 7;
+/**
+ * Review 2026-12-14: a main batch's bisection probes keep their reports apart
+ * (`main-probe-<runId>-bisect-<n>`), pruned on their own: a long bisection never evicts the whole-suite
+ * reports the "main is red" cards link to.
+ */
+export const MAIN_PROBE_REPORT_PREFIX = "main-probe-";
+const MAIN_PROBE_REPORTS_KEPT = 12;
 export const MAIN_SUITE_SANDBOXED_COPY =
   "The nightly runs the suite only outside the sandbox: turn on “Run the test suite outside the sandbox” (Board → Tests).";
 const MS_PER_MINUTE = 60_000;
@@ -444,7 +575,8 @@ const SUITE_SANDBOX_UNKNOWN_COPY = "The test run's sandbox could not be set up."
 export interface TestSetup {
   /** The e2e project folder in the worktree (the worktree itself unless the settings name one). */
   readonly worktree: string;
-  readonly mcp: TurnMcpServer;
+  /** The turn's `e2e mcp`; null when the project has no e2e config (only an E2E command). */
+  readonly mcp: TurnMcpServer | null;
   readonly command: string;
   readonly app: { readonly command: string; readonly url: string } | null;
   readonly timeoutMs: number;
@@ -485,6 +617,13 @@ export interface KanbanEngineOptions {
    * watchdog then ticks at a quarter of it.
    */
   readonly watchdogIdleMs?: number | undefined;
+  /** E2E only (`ServerConfig.testSuiteIdleMs`): replaces the suite runner's silence limit (harness 2026-12-13). */
+  readonly suiteIdleMs?: number | undefined;
+  /**
+   * Tests only: replace `PRECHECK_TURN_MARGIN_MS` and `PRECHECK_MIN_RUN_MS` (a pre-review run's
+   * margin before its turn's limit, and the least time it needs) (harness 2026-12-14).
+   */
+  readonly precheckTimes?: { readonly marginMs: number; readonly minRunMs: number } | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -510,6 +649,19 @@ export interface LiveReview {
   readonly anchor: ReviewAnchor | null;
   /** The worktree its verdict was given on (the guard read at the turn's end, unchanged); saved with the run's end. */
   reviewed: WorktreeFingerprint | null;
+  /** Risk policy: the card's level as this review started (its prompt says it); null: not read. */
+  readonly risk: CardRisk | null;
+  /**
+   * Risk policy: set at the turn's end of a light card's approve (git, outside the lock): its work
+   * is committed and `approval` re-taken on the committed tree, so the approve may skip Test (e2e)
+   * and go to Merge (`lightDoneStep`). False: the normal path (a commit or re-approval failed).
+   */
+  lightDone: boolean;
+  /**
+   * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
+   * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
+   */
+  alreadyOnMain: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> | { readonly kind: "recheck" } | null;
 }
 
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
@@ -523,6 +675,21 @@ export type FixSource =
  */
 type PipelineStep =
   | { readonly kind: "test" }
+  /**
+   * Harness 2026-12-13: a suite settle sent the card (with unreviewed product code) back to Code
+   * Review: its review run is requested, as after an implement run (no round by itself).
+   */
+  | { readonly kind: "review" }
+  /**
+   * 2026-12-12: a suite that failed on an old main: the card, still in Test, is tested again (no
+   * round). Harness 2026-12-13: `rerun`: only the failed tests (and the specs main's new commits
+   * affect) run again.
+   */
+  | { readonly kind: "retest"; readonly rerun?: RerunSpec }
+  /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
+  | { readonly kind: "light-done" }
+  /** Harness 2026-12-14: the card's work is already on main: to Done (not merged), or the owner is told. */
+  | { readonly kind: "already-on-main"; readonly outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> }
   | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
   /**
    * C0 §3: the diff gates found a secret; the card is already in In progress (placed in the
@@ -573,9 +740,13 @@ export interface SuiteHolder {
   wholeWait?: () => void;
 }
 
-/** 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`). */
+/**
+ * 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`);
+ * 2026-12-11: also a card's pre-review e2e run (`runPrecheck`, kind `precheck`): the same slots,
+ * the same line for a test slot.
+ */
 interface MainSuiteHolder extends SuiteHolder {
-  readonly kind: "main";
+  readonly kind: "main" | "precheck";
   readonly appKey: string | null;
   /** Set while it waits for a test slot: called once one is taken for it (`grantMainWaiting`). */
   slotGo?: () => void;
@@ -600,6 +771,14 @@ export interface LiveRun {
    * slot from then on (a requeue keeps it, so the next claim waits for both).
    */
   wantsTurn?: boolean;
+  /**
+   * Harness 2026-12-13: a `test` run's last claim (epoch ms; `testRunOverdue` times it from here),
+   * and when that backstop interrupted its turn. Cleared while it waits again.
+   */
+  claimedAtMs?: number;
+  overdueInterruptedAtMs?: number;
+  /** Harness 2026-12-13: a queued `test` run past `TEST_QUEUED_LONG_MS` was signalled to the boards. */
+  queuedLongSignalled?: boolean;
   /**
    * A `test` run's exclusive key (`app:<App URL>`, `test-slots.ts`), known once its set-up was
    * read; null: none (the project's settings start no app). Only runs of the same key wait.
@@ -850,6 +1029,11 @@ export interface KanbanEngineShape {
   /** True while self-update holds the dispatcher (`setDispatchHold`). */
   readonly dispatchHeld: () => boolean;
   /**
+   * 2026-12-13 (main batch): test runs waiting now: card test runs queued for a slot, suites on
+   * main waiting for one, and runs waiting for the whole-suite slot. 0: the board's tests are idle.
+   */
+  readonly testRunsQueued: () => number;
+  /**
    * Scheduled tasks §3: why the account cannot start work now (the board's rule: it needs login,
    * or it is rate limited until `untilMs`), or null.
    */
@@ -968,16 +1152,68 @@ export interface KanbanEngineShape {
    */
   readonly reportMainRed: (p: MainRedInput) => Effect.Effect<{ readonly id: string; readonly opened: boolean } | null>;
   /**
+   * Automatic quarantine (owner 2026-12-13): a nightly's flaky tests are quarantined, each with
+   * its fix card, and its quarantined tests' passes on main counted (released at the project's
+   * `quarantineReleaseAfter`), under the project lock (`mainQuarantineWrite`).
+   */
+  readonly reportMainQuarantine: (p: {
+    readonly projectId: string;
+    readonly runId: string;
+    readonly signal: { readonly flaky: ReadonlyArray<{ readonly name: string }>; readonly quarantine: ReadonlyArray<QuarantinedTest> };
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly accountId: string;
+    readonly createdByTask: { readonly label: string; readonly runId: string };
+  }) => Effect.Effect<{ readonly quarantined: ReadonlyArray<string>; readonly opened: ReadonlyArray<string>; readonly released: ReadonlyArray<string> }>;
+  /**
    * 2026-12-10: the nightly's whole suite on main, in `dir` (a clean detached worktree the caller
    * made and removes): the project's e2e settings, the suite told `E2E_NIGHTLY_ENV`, on the same
    * test slots, App URL key and whole-suite slot as a card's run. `onWaiting(true)` while it waits
    * for a test slot, `(false)` once it has one. Interrupting it kills the suite's process tree.
    */
+  /**
+   * 2026-12-11 (`board_run_e2e`): the card run whose turn `threadId`/`turnId` is running asks for
+   * the e2e tests its change affects, before review. The project's E2E command runs in the card's
+   * worktree outside the sandbox (only with "Run the test suite outside the sandbox" on, and a
+   * change the diff gates pass), on the shared test slots, App URL key and whole-suite slot, at
+   * most `PRECHECK_RUNS_PER_ROUND` per run (a bug card's: `PRECHECK_BUG_RUNS_PER_ROUND`), one at
+   * a time per card. Ends with the suite: its tree is dead. Stopped (every process closed) when the
+   * card's run ends first, or (harness 2026-12-14) when the turn's watchdog limit, less
+   * `PRECHECK_TURN_MARGIN_MS`, comes first: the tool then answers `timed-out` instead of hanging
+   * until the watchdog cuts the turn. Never moves the card; the Test stage still runs after review.
+   */
+  readonly runPrecheck: (p: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly agentLabel: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
+  /**
+   * `runPrecheck` for a card run the caller already knows (the engine tests' entry; the tool always
+   * resolves the run from its own turn). A run of that id live in this engine must be `cardId`'s,
+   * and ending it stops the suite; the kind decides as for `runPrecheck` (the phase is `running`).
+   */
+  readonly runPrecheckFor: (p: {
+    readonly runId: string;
+    readonly cardId: string;
+    readonly projectId: string;
+    readonly kind: CardRunKind;
+    readonly agentLabel: string;
+    /** The turn's time left before its watchdog limit (absent or null: no limit, no deadline). */
+    readonly turnLeftMs?: number | null;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
     readonly dir: string;
     readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+    /**
+     * 2026-12-13 (main batch bisection): not the whole suite but the affected tests of the merge
+     * checked out in `dir` against its first parent `base`, plus `specs` (the batch's failing specs).
+     */
+    readonly probe?: { readonly base: string; readonly specs: ReadonlyArray<string> };
+    /** Harness 2026-12-13: main's commit it runs at: its results become main's baseline. */
+    readonly sha?: string;
   }) => Effect.Effect<SuiteOutcome>;
   /**
    * 2026-12-07: a stop made for the owner from their own chat (`board_stop_card` with no column).
@@ -1019,6 +1255,8 @@ export interface KanbanEngineShape {
    * an owner chat there later gets none either).
    */
   readonly isReviewThread: (threadId: string) => boolean;
+  /** 2026-12-12: the card of the live review run on this thread (its `board_report_problem`), or null. */
+  readonly reviewCardOf: (threadId: string) => string | null;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => {
     readonly agentsManageCards: boolean;
@@ -1059,6 +1297,8 @@ export interface KanbanEngineShape {
   readonly requestDispatch: () => Effect.Effect<void>;
   /** Why a Todo card of an auto-pull project is not being started (the last dispatch's answer), or null. */
   readonly todoWaitingOf: (cardId: string) => TodoWaiting | null;
+  /** Card fields: the priority aging raised a To do card to at the last dispatch (null: not raised). */
+  readonly agedPriorityOf: (cardId: string) => CardPriority | null;
   /** The project's "Auto-pull from Todo" (`board.autoPull.<projectId>`, default off). */
   readonly autoPullOf: (projectId: string) => Effect.Effect<boolean>;
   /** Writes the switch; turning it on dispatches at once. */
@@ -1227,9 +1467,24 @@ export const landingStillHolds = (
  * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
  * queue (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`:
  * `owner` for the owner's own move (skips the approval check later), else `pipeline`.
+ * Risk policy: a strict change the policy holds for the owner is never queued by anyone else (an
+ * agent's move, an Undo back into Merge): it waits in Merge for the owner's Merge, as
+ * `placeHeadedDone`'s hold does.
  */
 export const enqueueOnMerge = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
-  Cards.enqueueMerge(card.id, by).pipe(Effect.asVoid);
+  Effect.gen(function* () {
+    if (by !== "owner") {
+      const row = yield* Cards.get(card.id);
+      if (Option.isSome(row) && strictHeldForOwner(row.value)) return;
+    }
+    yield* Cards.enqueueMerge(card.id, by);
+  });
+
+/** A strict change the risk policy holds for the owner's Approve & merge. */
+export const strictHeldForOwner = (row: Pick<CardRow, "risk" | "riskRaised">): boolean => {
+  const risk = cardRiskOfRow(row);
+  return risk !== null && risk.level === "strict" && risk.ownerApproval;
+};
 
 /**
  * The pipeline's own route into Done (a passed suite): the card goes to Merge and joins the queue
@@ -1239,11 +1494,17 @@ export const placeHeadedDone = (
   card: Pick<CardRow, "id" | "projectId" | "column" | "rank">,
   by: MergeQueuedBy,
   queueRuns: boolean,
+  /**
+   * Risk policy: a strict change the policy holds for the owner: in Merge it does not join the
+   * queue; it waits there for the owner's Merge (`canMerge`). Without the queue (Done means not
+   * merged yet) there is nothing to hold.
+   */
+  hold = false,
 ) =>
   Effect.gen(function* () {
     const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
     yield* placeCard(card, into, 0);
-    if (into === "merge") yield* enqueueOnMerge(card, by);
+    if (into === "merge" && !hold) yield* enqueueOnMerge(card, by);
     return into;
   });
 
@@ -1266,6 +1527,36 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
     }
     return true;
+  });
+
+/**
+ * Harness 2026-12-14: a card in Code Review or Test whose work is already on main. `close`: to
+ * Done, its merge state cleared (this card merged nothing), its attention cleared. `owner`: it
+ * stays where it is with the column's error attention and the message. Either way the activity
+ * says so. A card that left Review and Test meanwhile is left alone. Returns what it did.
+ */
+export const alreadyOnMainWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(alreadyOnMainCardWrite(cardId, outcome)).pipe(Effect.orDie);
+  });
+
+const alreadyOnMainCardWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+  Effect.gen(function* () {
+    const found = yield* Cards.get(cardId);
+    if (Option.isNone(found)) return "skipped" as const;
+    const card = found.value;
+    if (card.column !== "review" && card.column !== "test") return "skipped" as const;
+    if (outcome.kind === "owner") {
+      yield* Cards.setAttention(card.id, card.column === "test" ? "test-error" : "review-error", outcome.message);
+      yield* CardActivity.add(card.id, outcome.line);
+      return "owner" as const;
+    }
+    yield* placeCard(card, "done", 0);
+    yield* Cards.clearMerge(card.id);
+    if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+    yield* CardActivity.add(card.id, outcome.line);
+    return "closed" as const;
   });
 
 /** `MergeCard` on a card the owner cancelled: it stays out of the queue until they move it. */
@@ -1421,6 +1712,36 @@ export const mainConflictWrite = (runId: string, cardId: string, message: string
       .pipe(Effect.orDie);
   });
 
+/**
+ * 2026-12-11 (board steward): the writes before the steward's resolve run of a main conflict: the
+ * card to In progress (its `main-conflict` stays until the run is made) and the activity line that
+ * marks a try for this main commit. 2026-12-12: no round is counted (a conflict with main is not
+ * the card's bug).
+ */
+export const mainConflictStewardWrite = (card: CardRow, line: string) =>
+  Effect.gen(function* () {
+    yield* placeCard(card, "in_progress", 0);
+    yield* CardActivity.add(card.id, line);
+  });
+
+/** How many activity lines the steward reads back to count its tries since the owner acted. */
+const STEWARD_LINES_READ = 300;
+
+/**
+ * The next fix round of a card (`nextRound`), inside the caller's transaction. 2026-12-12: a card
+ * whose rounds are spent and whose spent rounds all went on catching up with main
+ * (`roundsWentOnMain`) gets them back once: round 1, with `ROUNDS_CATCH_UP_RETRY_LINE`.
+ */
+export const nextRoundFor = (card: CardRow, limit: number) =>
+  Effect.gen(function* () {
+    const next = nextRound(card.autoRounds, limit);
+    if (next.kind === "fix") return next;
+    const lines = yield* CardActivity.list(card.id, STEWARD_LINES_READ);
+    if (!roundsWentOnMain(lines, limit)) return next;
+    yield* CardActivity.add(card.id, ROUNDS_CATCH_UP_RETRY_LINE);
+    return nextRound(0, limit);
+  });
+
 /** A gate stop's log tag: a secret's reason (`secret`, `secret-in-test`), else its kind. */
 const gateLogKind = (outcome: GateStopOutcome): string => (outcome.kind === "secret" ? outcome.reason : outcome.kind);
 
@@ -1439,7 +1760,22 @@ export const mergeSendBackWrite = (
       state: back.kind === "conflict" ? "conflict" : "failed",
       reason: back.kind === "conflict" ? back.note : back.check,
     });
-    const next = p.autoPipeline ? nextRound(card.autoRounds, p.autoRounds) : null;
+    // 2026-12-12: a conflict with main is not the card's bug: the resolve run spends no round.
+    // Bounded like the steward's other resolve runs: `MAIN_CONFLICT_RESOLVE_TRIES` since the owner
+    // last acted, per main commit (the line names it); past them the card waits for the owner (a
+    // resolve run that did not resolve it).
+    if (back.kind === "conflict" && p.autoPipeline) {
+      const lines = yield* CardActivity.list(card.id, STEWARD_LINES_READ);
+      const line = mergeConflictResolveLine(back.baseSha);
+      if (mainConflictStep({ autoPipeline: true, tries: stewardTries(lines, line) }).kind === "resolve") {
+        yield* CardActivity.add(card.id, line);
+        return { round: null, report: mergeReport(back.kind, back.note) };
+      }
+      yield* Cards.setAttention(card.id, "failed", back.note);
+      yield* CardActivity.add(card.id, mergeSentBackLine(back.kind, null, p.autoRounds));
+      return null;
+    }
+    const next = p.autoPipeline ? yield* nextRoundFor(card, p.autoRounds) : null;
     if (next === null || next.kind === "exhausted") {
       yield* Cards.setAttention(card.id, next === null ? "failed" : "rounds-exhausted", back.note);
       yield* CardActivity.add(card.id, next === null ? mergeSentBackLine(back.kind, null, p.autoRounds) : roundsExhaustedLine());
@@ -1507,9 +1843,9 @@ const staysInside = async (root: string, dir: string): Promise<boolean> => {
  * 2026-12-10: the nightly's kept reports beyond the newest `keep` are deleted (no card run stores
  * them, so the reports' own pruning never sees them). Best effort.
  */
-const pruneMainReports = async (reportsRoot: string, keep: number): Promise<void> => {
+export const pruneMainReports = async (reportsRoot: string, keep: number, prefix: string = MAIN_REPORT_PREFIX): Promise<void> => {
   try {
-    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(MAIN_REPORT_PREFIX));
+    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(prefix));
     const dated = await Promise.all(
       names.map(async (name) => ({ name, at: await lstat(join(reportsRoot, name)).then((s) => s.mtimeMs, () => 0) })),
     );
@@ -1559,14 +1895,32 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     let lastWatchdogTickMs = Date.now();
     let sleepShiftedAtMs = 0;
+    /** Harness 2026-12-13: a sleep is never a claimed test run's time (`testRunOverdue`), as for turns. */
+    const shiftTestClaims = (sleptMs: number) => {
+      if (!(sleptMs > 0)) return;
+      for (const run of runs.values()) {
+        if (run.claimedAtMs !== undefined) run.claimedAtMs += sleptMs;
+        if (run.overdueInterruptedAtMs !== undefined) run.overdueInterruptedAtMs += sleptMs;
+      }
+    };
     let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
     /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
     const watchdogLimits = () => {
       const l = limitsMs(watchdog);
-      return opts.watchdogIdleMs === undefined ? l : { ...l, idleMs: opts.watchdogIdleMs };
+      return {
+        ...l,
+        ...(opts.watchdogIdleMs === undefined ? {} : { idleMs: opts.watchdogIdleMs }),
+        ...(opts.suiteIdleMs === undefined ? {} : { suiteIdleMs: opts.suiteIdleMs }),
+      };
     };
 
     const runs = new Map<string, LiveRun>();
+    /**
+     * Harness 2026-12-13: by test run id, the failed tests that run re-runs only (`E2E_RERUN_ENV`),
+     * set when the old-main retest requests it. Taken at its suite's start; a run that never gets
+     * there leaves an entry no other run can match (cleared with the engine).
+     */
+    const pendingRerun = new Map<string, RerunSpec>();
     /** A live review run's own thread → that run (set once its start made the thread). */
     const reviewThreads = new Map<string, string>();
     /**
@@ -1615,6 +1969,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * slot, first come first served, granted before any queued card run is claimed.
      */
     const mainSuites = new Map<string, MainSuiteHolder>();
+    /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
+    const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
     const mainWaiting: MainSuiteHolder[] = [];
     const takeMainSlot = (h: MainSuiteHolder): boolean => {
       if (h.appKey !== null && testKeys.heldByOther(h.appKey, h)) return false;
@@ -1660,6 +2016,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const dataDir = opts.dataDir;
       yield* Effect.promise(() => openSuitePids(dataDir));
     }
+    // 2026-12-11: pre-review e2e runs a stopped server left open never ended (their trees are the
+    // boot sweep's): closed as stopped.
+    yield* CardPrechecks.closeLeftovers(new Date().toISOString()).pipe(withDb, Effect.catchCause(() => Effect.void));
     // Hotfix 2026-12-09: the server's orphan sweep (`orphan-suites.ts`) kills an orphaned process
     // in an existing card worktree only when it is one of THIS server's card worktrees (review
     // round 3: another Aftermath, an e2e instance or a second dev server, knows nothing of the
@@ -1776,6 +2135,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       }
       return n;
     };
+    /**
+     * Harness 2026-12-13: the agent slots a new To do card may take (`dispatchFreeSlots`): what
+     * queued agent runs and waiting test-writing turns leave.
+     */
+    const dispatchSlotsFree = () => {
+      const nowMs = Date.now();
+      let waitingTestTurns = 0;
+      for (const run of runs.values()) {
+        const held = retryWaiting(run.notBeforeMs, nowMs) || runLimited(run);
+        if (waitsForTestTurn({ kind: run.kind, phase: run.phase, wantsTurn: run.wantsTurn, slotless: run.slotless, held })) {
+          waitingTestTurns += 1;
+        }
+      }
+      return dispatchFreeSlots({
+        maxRunning,
+        used: usedSlots(),
+        queuedAgentRuns: queuedIdle(),
+        waitingTestTurns,
+        testSlotLimit: activeTests.limit,
+      });
+    };
     /** Self-update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
     const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
@@ -1873,6 +2253,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.threadId !== null && reviewThreads.get(run.threadId) === run.id) reviewThreads.delete(run.threadId);
         if (run.phase !== "suite") releaseTest(run);
+        // 2026-12-11: a pre-review e2e run its turn asked for ends with the run (its tree killed).
+        const pre = prechecks.get(run.cardId);
+        if (pre !== undefined && pre.runId === run.id && pre.fiber !== undefined) Effect.runFork(Fiber.interrupt(pre.fiber));
         // Hotfix 2026-12-09: a test run that ended closes what it opened (its chat's simulators).
         if (run.kind === "test" && run.threadId !== null) testRunEnded(run.threadId);
         return window === undefined
@@ -2021,7 +2404,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const resetsAt = known !== null && known > nowMs ? known : null;
         return rateLimitDecision({ streak: run.rateLimitStreak, resetsAt, nowMs, error });
       }
-      const decision = retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
+      // 2026-12-11 (board steward): a review with no verdict is retried once, whatever its class.
+      const decision =
+        run.kind === "review" && error === REVIEW_NO_VERDICT_COPY
+          ? noVerdictRetryDecision({ retryCount: run.retryCount, nowMs, error })
+          : retryDecision({ cls, retryCount: run.retryCount, nowMs, error });
       return decision.kind === "retry" && opts.retryDelayMs !== undefined
         ? { kind: "retry", notBefore: nowMs + opts.retryDelayMs }
         : decision;
@@ -2032,7 +2419,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
      */
-    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | null = null) =>
+    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | WatchdogReason | null = null) =>
       withProject(
         run.projectId,
         settle(
@@ -2402,13 +2789,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // pipeline fix the review's findings or the failed suite's report.
           const bodyText =
             run.kind === "review" && run.review !== null
-              ? reviewPrompt(card.value, run.review.baseSha, run.review.anchor, isFollowUpCard(card.value))
+              ? reviewPrompt(
+                  card.value,
+                  run.review.baseSha,
+                  run.review.anchor,
+                  isFollowUpCard(card.value),
+                  run.review.risk,
+                  // Card fields: a bug's review checks its recorded regression test; a chore's, that
+                  // its light path (no e2e) is earned (its agent may have set the type itself).
+                  card.value.cardType === "bug"
+                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced)
+                    : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
+                )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixRunPrompt(run.fix.report)
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
-              ? testPrompt(card.value, run.test?.testInstructions ?? [])
+              ? testPrompt(card.value, run.test?.testInstructions ?? [], (run.test?.mcp ?? null) !== null)
               : run.kind === "setup"
                 ? setupPrompt(card.value)
                 : run.kind === "resume" && run.clearedAttention?.attention === "secret-found"
@@ -2422,9 +2820,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Review convergence: an implement-thread run after a `changes` verdict that is not the
           // automatic fix (a Resume, the owner's restart or move, a move from the owner's chat)
           // still gets that verdict's findings, so it never goes back to review having fixed nothing.
-          const body = carriesLastVerdict(run.kind)
+          const carried = carriesLastVerdict(run.kind)
             ? withCarriedFindings(bodyText, (yield* CardRuns.lastVerdict(run.cardId).pipe(withDb))?.report ?? null)
             : bodyText;
+          // Card fields: an implement-thread run is asked to set the card's type when it has none,
+          // and told what a bug's done needs (its regression test) or what a chore is.
+          const typeSection = IMPLEMENT_KINDS.has(run.kind)
+            ? runTypeSection({
+                type: card.value.cardType,
+                kind: card.value.kind,
+                bugProof: parseStoredBugProof(card.value.bugProof),
+              })
+            : null;
+          // Its own last paragraph, after the task (`CARD_TYPE_HEADING` marks it).
+          const body = typeSection === null ? carried : `${carried}\n\n${typeSection}`;
           // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
           // the implementer's claims stay out of the independent review) and, when the
           // previous run failed, its failure class and error; not when the prompt itself is that
@@ -2445,9 +2854,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Option.getOrNull(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb)),
                 );
           // 2026-12-07: a conflict with main the update left to this In progress run comes first.
-          const sentText = withMainNote(text, run.mainNote);
+          // 2026-12-13: the comments that mention this run's agent (the reviewer's, for a review)
+          // and were not sent to it yet come first; marked sent once the turn started.
+          const mentionTarget = mentionTargetFor(run.kind);
+          const mentioned =
+            mentionTarget === null ? [] : yield* CardComments.unsent(run.cardId, mentionTarget).pipe(withDb);
+          const sentText = withComments(withMainNote(text, run.mainNote), mentioned);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
-          const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
+          const mcp =
+            run.kind === "test" && run.test !== null && run.test.mcp !== null
+              ? { [E2E_MCP_SERVER_NAME]: run.test.mcp }
+              : undefined;
           // A review's thread is not the implementer's: the card's unsent images stay unsent.
           const images =
             run.kind === "review" ? [] : (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
@@ -2474,6 +2891,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return "requeue" as const;
             }
             return yield* Effect.fail(error._tag === "AttachmentRejected" ? ATTACHMENT_FAILURE : GENERIC_START_FAILURE);
+          }
+          if (mentionTarget !== null && mentioned.length > 0) {
+            yield* CardComments.markSent(mentioned.map((c) => c.id), mentionTarget, now()).pipe(
+              withDb,
+              Effect.catchCause(() => Effect.void),
+            );
           }
           // Registered at once, still under the lock: a fast turn's end (handled under the same
           // lock) always finds its run. From here the turn is live, so a DB failure below only
@@ -2516,7 +2939,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* Effect.promise(loginPathReady);
         return {
           worktree: dir,
-          mcp: yield* e2eMcpServer(dir, configFile),
+          mcp: yield* e2eMcpServer(dir, configFile, worktree),
           command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir),
           app:
             settings.appStartCommand !== "" && settings.appUrl !== ""
@@ -2567,6 +2990,76 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
 
     /**
+     * Risk policy: the level the project's policy (its files at the card's base) gives the card's
+     * change, stored on the card (`cards.risk`, with an activity line when it changed), and the
+     * card's risk with the owner's raise on top. Git, so outside the project lock. Never fails the
+     * run: a read that fails makes the change strict (`changeRiskFrom`), a write that fails is
+     * logged and the run goes on at the level read.
+     */
+    const readCardRisk = (cardId: string, worktree: { readonly path: string; readonly baseSha: string }) =>
+      Effect.gen(function* () {
+        const paths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
+          Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        const inputs = yield* riskInputs(worktree.path, worktree.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
+          Effect.map((i): RiskInputs | null => i),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (row === null) return null;
+        // Card fields: a chore takes the light path unless its change touches strict paths.
+        const computed = choreRisk(changeRiskFrom(inputs, paths), row.cardType);
+        const json = JSON.stringify(computed);
+        const risk = cardRiskOf(computed, row.riskRaised);
+        if (row.risk !== json && risk !== null) {
+          yield* Cards.setRisk(cardId, json).pipe(withDb);
+          yield* CardActivity.add(cardId, riskLine(risk)).pipe(withDb);
+        }
+        return risk;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card ${cardId} risk level not read`).pipe(Effect.as(null as CardRisk | null)),
+        ),
+      );
+
+    /**
+     * Risk policy: at a light card's approve (its turn's end, git, outside the lock), the commit
+     * before Done (`commitBeforeDone`) and the approval re-taken on the committed tree
+     * (`approvalAfterCommit`). Sets `review.lightDone` when both worked; otherwise the card takes
+     * the normal path (Test (e2e)), said on its activity. Only for a card in Review whose level
+     * (with the owner's raise) is light.
+     */
+    const lightCommit = (cardId: string, review: LiveReview) =>
+      Effect.gen(function* () {
+        const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (row === null || row.column !== "review" || effectiveRisk(cardRiskOfRow(row)) !== "light") return;
+        const orNull = <A, E>(e: Effect.Effect<A, E>) =>
+          e.pipe(
+            Effect.map((a): A | null => a),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+        const refusal = yield* commitBeforeDone(cardId, row.title, review.worktreePath, review.baseSha);
+        const after = refusal === null ? yield* orNull(worktreeFingerprint(review.worktreePath)) : null;
+        const files = after === null ? null : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
+        const next = approvalAfterCommit({ approval: review.approval, after, files });
+        if (next === null || after === null) {
+          yield* log(`card ${cardId} light change not committed after review`);
+          yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
+          return;
+        }
+        review.approval = next;
+        review.reviewed = after;
+        review.lightDone = true;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
+        ),
+      );
+
+    /**
      * C0 §4 (Done means committed): run right before a card enters Done. Uncommitted work in its
      * worktree (`uncommittedPaths`) is committed on the card's branch by the harness
      * (`doneCommitDecision`, `commitWorktreeChanges`); the work was already reviewed by content, so
@@ -2575,6 +3068,208 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * a transaction. Null: clean or committed, Done may go ahead. Else why Done is refused (fail
      * closed: a status that cannot be read, a commit that fails).
      */
+    /**
+     * 2026-12-12: main's commit a test run's card branch lacks when its suite failed (main moved
+     * during the run, or its update before the run was skipped), or null (it has main, the update
+     * from main is off, or it cannot be told). Git, outside the project lock.
+     */
+    const suiteBehindMain = (run: LiveRun): Effect.Effect<{ readonly main: string; readonly mainSha: string } | null> =>
+      Effect.gen(function* () {
+        if (!updateFromMain || !autoPipeline) return null;
+        const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
+        const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+        if (project === null || worktree === null) return null;
+        return yield* mainAheadOf({ root: project.path, worktreePath: worktree.path, baseRef: worktree.baseRef });
+      }).pipe(
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+      );
+
+    /**
+     * Harness 2026-12-14: whether the card's work is already on main (`alreadyOnMainOutcome`). The
+     * main commits are looked up among the shas named in `texts` (the reviewer's summary), the
+     * card's comments and its progress note. A bug card's recorded test is run on main's code
+     * first, sandboxed (`runCheck` under `harnessSandbox`, the merge queue's checks' runner: the
+     * command is the agent's, so never in the harness's own process or env). `runTest` false (the
+     * reviewer's tool call, which must answer fast): a card that needs that test answers `recheck`
+     * instead. DB and git, outside the project lock; anything unreadable answers `no`.
+     */
+    const readCardAlreadyOnMain = (
+      cardId: string,
+      worktree: { readonly path: string; readonly baseRef: string | null },
+      texts: ReadonlyArray<string> = [],
+      runTest = true,
+    ): Effect.Effect<AlreadyOnMainOutcome | { readonly kind: "recheck" }> =>
+      Effect.gen(function* () {
+        const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        const project = card === null ? null : Option.getOrNull(yield* Projects.get(card.projectId).pipe(withDb));
+        if (card === null || project === null) return { kind: "no" } as const;
+        const comments = yield* CardComments.list(cardId).pipe(withDb);
+        const progress = yield* Cards.progress(cardId).pipe(withDb);
+        const named = namedShas([...texts, ...comments.map((c) => c.body), ...(progress === null ? [] : [progress])]);
+        const facts = yield* readAlreadyOnMain({ root: project.path, worktreePath: worktree.path, baseRef: worktree.baseRef, named });
+        const proof = parseStoredBugProof(card.bugProof);
+        const checked = needsBugTestCheck(card.cardType, proof) ? proof : null;
+        // Only a card that would close runs its test (it takes time).
+        const needsTest = checked !== null && facts !== null && alreadyOnMainOutcome(facts, null, { kind: "none" }).kind !== "no";
+        if (needsTest && !runTest) return { kind: "recheck" } as const;
+        const run: BugTestRunner = (cwd, command, timeoutMs) =>
+          Effect.gen(function* () {
+            const policy = yield* chat.harnessSandbox(card.projectId, cwd);
+            if (policy === undefined) return null;
+            return yield* runCheck({ cwd, command, sandbox: policy, timeoutMs });
+          });
+        const test: BugTestOnMain =
+          !needsTest || checked === null || facts === null
+            ? { kind: "none" }
+            : yield* checkBugTestOnMain({ root: project.path, worktreePath: worktree.path, facts, proof: checked, run });
+        return alreadyOnMainOutcome(facts, checked, test);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed({ kind: "no" } as const),
+        ),
+      );
+
+    /**
+     * Harness 2026-12-14: a Review or Test run whose card's work is already on main ends before any
+     * turn (`cancelled`, the line as its reason), and the card closes (or the owner is told).
+     */
+    const stopAlreadyOnMain = (run: LiveRun, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+      withProject(
+        run.projectId,
+        Effect.gen(function* () {
+          if (!stillStarting(run)) return;
+          let step: PipelineStep | null = null;
+          yield* settle(
+            run,
+            Effect.gen(function* () {
+              const ok = yield* CardRuns.setState(run.id, ["pending", "queued"], "cancelled", {
+                error: outcome.line,
+                endedAt: now(),
+                ...(run.turnId === null ? { startedAt: null } : {}),
+              });
+              if (!ok) return;
+              yield* logRun(run.id, `already-on-main:${outcome.kind}`);
+              step = { kind: "already-on-main", outcome };
+            }).pipe(withDb),
+          );
+          yield* startStep(run, step as PipelineStep | null);
+        }),
+      ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
+
+    /**
+     * Harness 2026-12-13 (main's baseline): a failed suite's failures against the latest result of
+     * each test on main (`failureVerdict`), and the branch's merge base with main (the re-run's
+     * `sinceSha`). First keeps what the adapter's main check saw (`mainCheck`: passes and same-way
+     * failures, at the sha it ran at), so a fix on main clears an older failure. DB and git, outside
+     * the project lock. Nothing readable: every failure unknown.
+     */
+    /**
+     * Harness 2026-12-14: what the adapter's main check saw (`mainCheck`: passes and same-way
+     * failures, at main's sha) becomes main's baseline, whether the run failed or passed (every
+     * failure main's). Best effort: a failed write keeps the older baseline.
+     */
+    const recordMainCheck = (projectId: string, checked: SuiteMainCheck | undefined): Effect.Effect<void> =>
+      checked === undefined || checked.passed.length + checked.failed.length === 0
+        ? Effect.void
+        : MainTestResults.record(
+            projectId,
+            [...checked.passed.map((name) => ({ name, failed: false })), ...checked.failed.map((name) => ({ name, failed: true }))],
+            { sha: checked.sha, source: "main-check", at: new Date(now()).toISOString() },
+          ).pipe(withDb, Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
+
+    /**
+     * Harness 2026-12-14 (step 3): a failure red on main (main's check failed it too) that another
+     * card's test run hit the same way within `SAME_FAILURE_WINDOW_HOURS`: the project's one "main
+     * is red" card is opened or updated, naming the tests and the cards. The cards themselves pass
+     * (red on main is not theirs). Best effort, forked in the engine's scope once the run's own
+     * report is stored (review 2026-12-14: forked before it, two cards' runs ending together could
+     * each read before the other's report was written, and neither would open the card).
+     */
+    const reportRedOnCards = (
+      run: LiveRun,
+      red: ReadonlyArray<{ readonly failure: TestFailure; readonly mainSha: string }>,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (red.length === 0) return;
+        const self = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+        if (self === null) return;
+        const sinceIso = new Date(Date.parse(now()) - SAME_FAILURE_WINDOW_HOURS * 3_600_000).toISOString();
+        const failures: Array<TestFailure> = [];
+        const cards = new Map<string, { readonly id: string; readonly title: string }>([[self.id, { id: self.id, title: self.title }]]);
+        let sha = red[0]!.mainSha;
+        for (const { failure, mainSha } of red.slice(0, 10)) {
+          const others = yield* CardRuns.cardsWithSameFailure({
+            projectId: run.projectId,
+            exceptCardId: run.cardId,
+            name: failure.name,
+            message: failure.message,
+            sinceIso,
+          }).pipe(withDb);
+          if (others.length === 0) continue;
+          failures.push(failure);
+          sha = mainSha;
+          for (const c of others) cards.set(c.cardId, { id: c.cardId, title: c.title });
+        }
+        if (failures.length === 0) return;
+        const made = yield* withProject(
+          run.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(
+                mainRedFromCardsWrite({
+                  projectId: run.projectId,
+                  sha,
+                  failures,
+                  cards: [...cards.values()],
+                  at: now(),
+                  agent: self.agent,
+                  model: self.model,
+                  permissionMode: self.permissionMode,
+                  accountId: self.accountId,
+                  label: `the board (red on main on ${cards.size} cards)`,
+                }),
+              )
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        yield* log(`run ${run.id}: ${failures.length} test(s) red on main on ${cards.size} cards → main is red card ${made?.id ?? "(board full)"}`);
+        if (made !== null) {
+          yield* changed(run.projectId);
+          if (made.opened) yield* requestDispatch();
+        }
+      }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
+
+    const suiteBaseline = (
+      run: LiveRun,
+      outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
+    ): Effect.Effect<{ readonly verdicts: ReadonlyArray<FailureVerdict>; readonly mergeBase: string | null }> => {
+      const unknown = () => ({
+        verdicts: outcome.report.failures.map((f) => failureVerdict(f.name, undefined, NO_BRANCH_INFO)),
+        mergeBase: null,
+      });
+      return Effect.gen(function* () {
+        const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
+        const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+        if (project === null || worktree === null) return unknown();
+        yield* recordMainCheck(run.projectId, outcome.mainCheck);
+        const names = outcome.report.failures.map((f) => f.name);
+        const onMain = yield* MainTestResults.latest(run.projectId, names).pipe(withDb);
+        const results = [...onMain.values()];
+        const git = yield* branchVsMain({
+          root: project.path,
+          worktreePath: worktree.path,
+          baseRef: worktree.baseRef,
+          holds: results.filter((r) => !r.failed).map((r) => r.sha),
+          afterBase: results.filter((r) => r.failed).map((r) => r.sha),
+        });
+        const branch = { holds: (sha: string) => git.holds.has(sha), atOrAfterBase: (sha: string) => git.afterBase.has(sha) };
+        return { verdicts: names.map((name) => failureVerdict(name, onMain.get(name), branch)), mergeBase: git.mergeBase };
+      }).pipe(
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(unknown()))),
+      );
+    };
+
     const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
@@ -2638,8 +3333,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * the order the plans asked; the history is read at its go (review of 2026-12-10: read first,
      * two runs joined in the order their reads finished).
      */
-    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number): Promise<SuiteGrant> =>
-      grantSuiteSlot(run, plan, baseMs, () =>
+    const requestSuiteSlot = (run: SuiteHolder, plan: SuitePlan, baseMs: number, queued: () => void = () => undefined): Promise<SuiteGrant> =>
+      grantSuiteSlot(run, plan, baseMs, queued, () =>
         Effect.runPromise(
           CardRuns.wholeSuiteReports(run.projectId, SUITE_HISTORY_RUNS * 2).pipe(
             withDb,
@@ -2654,6 +3349,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       run: SuiteHolder,
       plan: SuitePlan,
       baseMs: number,
+      /** Harness 2026-12-13: told when the run waits for the whole-suite slot (its limit stops until the go). */
+      queued: () => void,
       readHistory: () => Promise<ReadonlyArray<SuiteRunSample>>,
     ): Promise<SuiteGrant> =>
       new Promise<SuiteGrant>((resolve, reject) => {
@@ -2699,6 +3396,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;
         if (!alive || !plan.wholeSuite || wholeSuite.request(run)) return go();
         run.wholeWait = go;
+        queued();
         activeTests.release(run);
         Effect.runFork(log(`suite run ${run.id} waits for the whole-suite slot`).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote)));
       });
@@ -2738,6 +3436,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             /** The suites running as this one starts, itself included (see `extraEnv` below). */
             const parallelSuites = Math.max(1, suitesRunning(run));
+            // Harness 2026-12-13: the catch-up's re-run of the failed tests, taken by this run only.
+            const rerun = pendingRerun.get(run.id);
+            pendingRerun.delete(run.id);
             // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             const suiteOutcome: SuiteOutcome =
@@ -2759,14 +3460,45 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // not count) (`E2E_PARALLEL_RUNS_ENV`). Read once: a suite already running keeps its
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
-              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites) },
+              extraEnv: {
+                [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites),
+                // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
+                ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
+                // Automatic quarantine (2026-12-13): the board's quarantine list.
+                ...(yield* quarantineEnv(run.projectId, run.cardId)),
+              },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
-              ...(policy === null ? { workers: run.workers, plan: (plan: SuitePlan) => requestSuiteSlot(run, plan, setup.timeoutMs) } : {}),
+              // Harness 2026-12-13: a runner silent (no output, no CPU use) this long is hung.
+              idleMs: watchdogLimits().suiteIdleMs,
+              ...(policy === null
+                ? {
+                    workers: run.workers,
+                    plan: (plan: SuitePlan, queued: () => void) => {
+                      // 2026-12-13: the card says why its run takes the whole-suite slot (which
+                      // changed file), so a long wait for it is never a mystery.
+                      const line = wholeSuitePlanLine(plan);
+                      if (line !== null)
+                        Effect.runFork(
+                          CardActivity.add(run.cardId, line).pipe(
+                            withDb,
+                            Effect.andThen(changed(run.projectId)),
+                            Effect.catchCause(() => Effect.void),
+                          ),
+                        );
+                      return requestSuiteSlot(run, plan, setup.timeoutMs, queued);
+                    },
+                  }
+                : {}),
             });
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
-            const checked = suiteOutcome.kind === "passed" ? yield* suiteGate(run) : null;
+            // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
+            // main is a pass (listed, not counted); the verdicts decide catch-up or fix below.
+            if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
+            const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
+            const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
+            const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
             // is the worktree's missing install: the harness's, never a round.
             const missingDeps =
@@ -2776,7 +3508,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const outcome: SuiteOutcome =
               checked !== null && "unread" in checked
                 ? { kind: "error", message: checked.unread }
-                : markMissingDeps(suiteOutcome, missingDeps);
+                : markMissingDeps(judged, missingDeps);
             const gate = checked !== null && "gate" in checked ? checked.gate : null;
             // C0 §4: a pass headed for Done commits the card's uncommitted work first (git, here,
             // outside the project lock); a commit that cannot be made refuses Done.
@@ -2788,6 +3520,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               placed !== null && placed.column === "test"
                 ? { refusal: yield* commitBeforeDone(run.cardId, placed.title, setup.root, setup.baseSha) }
                 : null;
+            // 2026-12-12: a failed suite on a branch that lacks main's newest commit catches up
+            // with main and tests again (no round): main's commit it lacks (git, outside the lock).
+            const behind = outcome.kind === "failed" ? yield* suiteBehindMain(run) : null;
             yield* withProject(
               run.projectId,
               Effect.suspend(() => {
@@ -2796,14 +3531,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 let step: PipelineStep | null = null;
                 const write = testEndWrite(run, outcome, gate, productFinding, false, (s) => {
                   step = s;
-                }, doneCommit);
+                }, doneCommit, behind, baseline);
                 // Pipeline: the fix the failure asked for starts once the run is forgotten, under
                 // this same lock, so no owner move can slip in between.
-                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true, undefined, doneCommit)).pipe(
+                return settle(run, write, testEndWrite(run, outcome, gate, productFinding, true, undefined, doneCommit, behind, baseline)).pipe(
                   Effect.andThen(Effect.suspend(() => startStep(run, step as PipelineStep | null))),
                 );
               }),
             );
+            // Harness 2026-12-14: red on main on two or more cards → one "main is red" card. Only
+            // now (review 2026-12-14), after this run's own report is stored: a card whose run
+            // ends at the same time then finds this one, whichever reads second. In the engine's
+            // scope: a shutdown interrupts it with the rest.
+            if (suiteOutcome.kind === "failed" || suiteOutcome.kind === "passed")
+              yield* Effect.forkIn(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])), scope);
             yield* changed(run.projectId);
             yield* promote;
           }).pipe(
@@ -2991,6 +3732,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
        * never places the card in Done (fail closed).
        */
       doneCommit: { readonly refusal: string | null } | null = null,
+      /** 2026-12-12: main's commit the card's branch lacked when the suite failed (`suiteBehindMain`), or null. */
+      behind: { readonly main: string; readonly mainSha: string } | null = null,
+      /** Harness 2026-12-13: the failures against main's baseline (`suiteBaseline`), or null (none read). */
+      baseline: { readonly verdicts: ReadonlyArray<FailureVerdict>; readonly mergeBase: string | null } | null = null,
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -3026,8 +3771,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   : null;
               const gateStop = gate !== null && gate.kind !== "clean" ? gate : null;
               const depsFailure = suiteHarnessFailure(outcome);
+              // Harness 2026-12-13: the board stopped the runner (time limit, or hung).
+              const stop = suiteStopOf(outcome);
+              const stopMessage = outcome.kind === "incomplete" || outcome.kind === "error" ? outcome.message : "";
               const to =
                 card === null ? null : suiteSettleColumn({ outcome: outcome.kind, gateStop: gateStop !== null, productFinding });
+              // Harness 2026-12-13: each failure red on main is named, with main's sha, whatever
+              // the card's outcome (it never blocks: the report lists it as pre-existing on main).
+              let failedStep: FailedSuiteStep | null = null;
+              const verdictsOf = (report: TestReport): ReadonlyArray<FailureVerdict> =>
+                baseline?.verdicts ??
+                report.failures.map((f) => failureVerdict(f.name, undefined, NO_BRANCH_INFO));
+              if (card !== null && !retry) {
+                const red = (baseline?.verdicts ?? []).filter((v) => v.kind === "red-on-main");
+                for (const v of red.slice(0, BASELINE_LINES_MAX)) {
+                  if (v.kind === "red-on-main") yield* CardActivity.add(card.id, redOnMainLine(v.name, v.mainSha));
+                }
+                if (red.length > 0) yield* logRun(run.id, `baseline:red-on-main:${red.length}`);
+              }
               if (card !== null && to === "gate" && gateStop !== null) {
                 // C0 §3: passed, but a rule file or a secret: never Done (a background retry
                 // never starts the secret's fix).
@@ -3036,11 +3797,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* logRun(run.id, `gate:${gateLogKind(gateStop)}`);
               } else if (card !== null && to === "review") {
                 // C0 §3/§4: unreviewed product code (changed after the approval, or no approval at
-                // all): to Code Review with the finding (Retry review starts the review), whatever
-                // the suite said. No fix run starts.
+                // all): to Code Review with the finding, whatever the suite said. No fix run starts.
+                // Harness 2026-12-13: with the pipeline on, its review run is requested now (the
+                // step, once the run is forgotten), so the card goes on by itself; the review's
+                // start clears the attention, so the finding is kept in the activity too. Else the
+                // card waits with `review-error` (Retry review starts the review).
+                // Follow-up 2026-12-14: only a few such bounces in a row start the review by
+                // themselves (counted before this one's line); then the card stops on review-error.
+                const bounces = productChangeBounces(
+                  yield* CardActivity.list(card.id, PRODUCT_CHANGE_ACTIVITY_SCAN),
+                  yield* CardRuns.listForCard(card.id, PRODUCT_CHANGE_RUN_SCAN),
+                );
                 yield* placeCard(card, "review", 0);
                 yield* Cards.setAttention(card.id, "review-error", productFinding);
                 yield* CardActivity.add(card.id, PRODUCT_CHANGED_LINE);
+                if (productChangedReviewStarts({ autoPipeline, cardThreadId: card.threadId, retry, bounces })) {
+                  yield* CardActivity.add(card.id, productFinding!);
+                  decided.step = { kind: "review" };
+                } else if (!retry && bounces >= PRODUCT_CHANGE_BOUNCES_MAX && reviewWouldStart({ autoPipeline, cardThreadId: card.threadId })) {
+                  yield* CardActivity.add(card.id, PRODUCT_CHANGE_BOUNCES_LINE);
+                }
                 yield* logRun(run.id, "needs-review");
               } else if (card !== null) {
                 const commitRefusal = doneCommit === null ? COMMIT_BEFORE_DONE_COPY : doneCommit.refusal;
@@ -3053,14 +3829,49 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
-                  yield* placeHeadedDone(card, "pipeline", mergeHooks !== null);
+                  // Risk policy: a strict change the policy holds waits in Merge for the owner.
+                  const hold = strictHeldForOwner(card);
+                  const into = yield* placeHeadedDone(card, "pipeline", mergeHooks !== null, hold);
+                  if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_LINE);
                   decided.done = true;
                   if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                } else if (
+                  outcome.kind === "failed" &&
+                  (failedStep = failedSuiteStep({
+                    verdicts: verdictsOf(outcome.report),
+                    omitted: outcome.report.failuresOmitted ?? 0,
+                    catchUp:
+                      !retry &&
+                      testCatchUpStep({
+                        autoPipeline,
+                        updateFromMain,
+                        behind,
+                        tried: behind !== null && (yield* CardActivity.hasLine(card.id, testCatchUpLine(behind.main, behind.mainSha))),
+                        tries: behind !== null ? testCatchUpTries(yield* CardActivity.list(card.id, STEWARD_LINES_READ)) : 0,
+                      }),
+                    main: behind?.main ?? "main",
+                    mergeBase: baseline?.mergeBase ?? null,
+                  })).kind === "retest"
+                ) {
+                  // 2026-12-12: failed on an old main: the card stays in Test and is tested again
+                  // on main as it is now (the next run's update merges it). No round.
+                  // Harness 2026-12-13: only when no failure is the card's own (it passes on main),
+                  // and only the failed tests (and the specs main's new commits affect) run again.
+                  if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                  yield* CardActivity.add(card.id, testCatchUpLine(behind!.main, behind!.mainSha));
+                  for (const line of failedStep.lines) yield* CardActivity.add(card.id, line);
+                  yield* logRun(run.id, "catch-up:retest");
+                  decided.step =
+                    failedStep.kind === "retest" && failedStep.rerun !== null ? { kind: "retest", rerun: failedStep.rerun } : { kind: "retest" };
                 } else if (outcome.kind === "failed") {
+                  // Harness 2026-12-13: a failure that passes on main is the card's own: a fix round
+                  // now, never an "old main" retest (the lines name the test and main's sha).
+                  if (!retry && failedStep !== null) for (const line of failedStep.lines) yield* CardActivity.add(card.id, line);
+                  if (failedStep !== null && failedStep.lines.length > 0) yield* logRun(run.id, "baseline:own-failure");
                   yield* placeCard(card, "in_progress", 0);
                   // Pipeline (not a background retry, which never starts a run): a fix run starts
                   // with the report while a round is left; else `rounds-exhausted` and no run.
-                  const next = autoPipeline && !retry ? nextRound(card.autoRounds, autoRounds) : null;
+                  const next = autoPipeline && !retry ? yield* nextRoundFor(card, autoRounds) : null;
                   if (next === null) {
                     yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
                   } else if (next.kind === "exhausted") {
@@ -3077,14 +3888,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       limit: autoRounds,
                     };
                   }
-                } else if (outcome.kind === "incomplete") {
-                  // Stopped near its time limit: the harness's (its attention and streak, a
-                  // "Harness: …" card after repeats), never a round. The card stays in Test.
+                } else if (stop === "hung") {
+                  // Harness 2026-12-13: the runner hung and was stopped with every process it
+                  // started (a partial report kept): the harness's, never a round. The card stays
+                  // in Test and is tested once more by itself; a second hang in a row stops it with
+                  // its "Harness: …" card (`HARNESS_REPEAT_LIMIT`), for the owner.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "hung",
+                    detail: stopMessage,
+                    retried: !retry,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+                  if (!out.stopped && !retry) {
+                    yield* logRun(run.id, "hung:retest");
+                    decided.step = { kind: "retest" };
+                  }
+                } else if (outcome.kind === "incomplete" || stop === "time-budget") {
+                  // Stopped near (or at) its time limit: the harness's (its attention and streak,
+                  // a "Harness: …" card after repeats), never a round. The card stays in Test.
                   const out = yield* harnessFailureWrite(card, {
                     origin: "harness",
                     where: SUITE_HARNESS_WHERE,
                     reason: "time-budget",
-                    detail: outcome.message,
+                    detail: stopMessage,
                     retried: false,
                   });
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
@@ -3252,6 +4080,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           moves: refMoves,
           withGit: (effect) => withGit(run.projectId, effect),
           onMoved: recordBase,
+          // 2026-12-12: the agent's leftovers saved as a commit before the update: said on the card.
+          onSaved: (saved, files) =>
+            CardActivity.add(run.cardId, savedUncommittedLine(saved, files)).pipe(
+              withDb,
+              Effect.andThen(logRun(run.id, "main-update:saved-uncommitted")),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} saved-uncommitted line not recorded`),
+              ),
+            ),
         }).pipe(
           Effect.timeoutOption(Duration.millis(DISPATCH_WAIT_MS)),
           Effect.map((r) => Option.getOrElse(r, () => ({ kind: "skipped", reason: "timed out" }) as const)),
@@ -3271,7 +4108,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (step.base !== null) return { ...w, baseSha: step.base };
         if (step.note !== null) run.mainNote = step.note;
         if (step.wait !== null) {
-          yield* stopAtMainConflict(run, step.wait);
+          yield* stopAtMainConflict(run, step.wait, step.conflict);
           return null;
         }
         return w;
@@ -3286,8 +4123,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /**
      * A Review or Test run whose card cannot take main cleanly: the run ends `failed` (never
      * retried) and the card stays in its column with `main-conflict`, waiting for its owner.
+     * 2026-12-11 (board steward): unless `mainConflictStep` gives it one automatic run: then the
+     * card goes to In progress with a fix run that merges main and resolves the conflicts (the
+     * attention clears when that run is made, so Metrics counts the stall with no owner action).
      */
-    const stopAtMainConflict = (run: LiveRun, message: string) =>
+    const stopAtMainConflict = (
+      run: LiveRun,
+      message: string,
+      conflict: { readonly main: string; readonly mainSha: string } | null,
+    ) =>
       withProject(
         run.projectId,
         Effect.gen(function* () {
@@ -3297,7 +4141,38 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             mainConflictWrite(run.id, run.cardId, message, now(), run.turnId === null).pipe(Effect.asVoid, withDb),
           );
           yield* logRun(run.id, "main-conflict");
-        }),
+          if (conflict === null) return;
+          const current = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+          if (current === null || current.attention !== "main-conflict" || liveRunOf(run.cardId) !== undefined) return;
+          const line = mainConflictStewardLine(conflict.main, conflict.mainSha);
+          const lines = yield* CardActivity.list(run.cardId, STEWARD_LINES_READ).pipe(withDb);
+          const next = mainConflictStep({ autoPipeline, tries: stewardTries(lines, line) });
+          if (next.kind === "owner") return;
+          yield* mainConflictStewardWrite(current, line).pipe(withDb);
+          // Undo of this run leaves the card waiting in In progress with the conflict's message.
+          yield* requestFix(
+            { ...current, column: "in_progress", attention: "main-conflict", lastError: message },
+            { cause: "review", report: mainConflictReport(conflict.main, conflict.mainSha, message) },
+            "local",
+            undefined,
+            { depth: 0 },
+          ).pipe(
+            Effect.tap(() => logRun(run.id, "main-conflict:steward")),
+            // The run could not be made: the card waits for its owner in In progress, and says so.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.gen(function* () {
+                    yield* Cards.setAttention(run.cardId, "main-conflict", message);
+                    yield* CardActivity.add(run.cardId, MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE);
+                  }).pipe(withDb, Effect.andThen(log(`card run ${run.id} main-conflict steward run not started`))),
+            ),
+          );
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-conflict steward run not started`),
+          ),
+        ),
       ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
 
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
@@ -3352,9 +4227,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A branch that exists takes what landed on main first (outside every lock, bounded).
         const worktree = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
         if (worktree === null || !stillStarting(run)) return;
+        // Harness 2026-12-14: a Review or Test run of a card whose work is already on main (it
+        // landed through another card): no turn, the card closes as already on main.
+        if (run.kind === "review" || run.kind === "test") {
+          const onMain = yield* readCardAlreadyOnMain(run.cardId, worktree);
+          if (onMain.kind === "close" || onMain.kind === "owner") {
+            yield* stopAlreadyOnMain(run, onMain);
+            return;
+          }
+          if (!stillStarting(run)) return;
+        }
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
-        // test run (a stamp makes an unchanged one cheap). A review builds nothing.
-        if (run.kind !== "review") {
+        // test run (a stamp makes an unchanged one cheap). Harness 2026-12-14: a review too (its
+        // reviewer runs the unit tests and the typecheck), but a sync that fails does not stop a
+        // review: it reviews with what the worktree has.
+        {
           // Main's checkout is read under the git lock: main's post-merge install
           // (`afterMergeInstall`) takes it, so a mirror is never read from a half-installed
           // checkout. A card's own install runs after the lock is released (it reads nothing of main's).
@@ -3365,7 +4252,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
           });
           yield* logRun(run.id, `modules:${modules.kind}`);
-          const modulesFailure = modulesHarnessFailure(modules);
+          const modulesFailure = run.kind === "review" ? null : modulesHarnessFailure(modules);
           if (modulesFailure !== null) {
             yield* failRunOnModules(run, modulesFailure.detail, modulesFailure);
             yield* promote;
@@ -3375,6 +4262,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
+        /** Risk policy: the card's level as this review starts (set below). */
+        let reviewRisk: CardRisk | null = null;
         if (run.kind === "review") {
           // C0 §3: the diff gates on the way into Review, before any review thread or turn (git,
           // so outside the project lock). Unread: the start fails closed (`review-error`).
@@ -3390,6 +4279,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           // The gate passed: a harness failure it had before is no longer "in a row".
           yield* Cards.clearHarnessAt(run.cardId, SECRET_GATE_LABEL).pipe(withDb);
+          if (!stillStarting(run)) return;
+          // Risk policy: the level the project's policy gives this change (git, outside the lock).
+          reviewRisk = yield* readCardRisk(run.cardId, worktree);
           if (!stillStarting(run)) return;
           // Review convergence: the card's last verdict. A `changes` one given on exactly this
           // worktree is not reviewed again (git read outside the lock; unreadable: the review
@@ -3438,13 +4330,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // The test-writing turn, or straight to the suite (the project's "Test-writing turn";
           // `auto`: skipped when the change already touches an e2e spec). A git failure here
           // only means the turn runs.
+          // Risk policy: a strict change keeps the full path, its test-writing turn included.
+          const turnMode = effectiveRisk(cardRiskOfRow(card.value)) === "strict" ? "always" : setup.testTurn;
           const touchesSpecs =
-            setup.testTurn === "auto" && setup.unsandboxed
+            turnMode === "auto" && setup.unsandboxed
               ? yield* worktreeChangeTouches(worktree.path, worktree.baseSha, isE2eSpecPath).pipe(
                   Effect.catch(() => Effect.succeed(null)),
                 )
               : null;
-          const path = testTurnDecision(setup.testTurn, setup.unsandboxed, touchesSpecs);
+          const path = testTurnDecision(turnMode, setup.unsandboxed, touchesSpecs);
           // The card's activity says which path this run took (once: a run requeued for an agent
           // slot decides again, and says nothing new).
           if (run.wantsTurn !== true) {
@@ -3505,15 +4399,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const cardThread =
             card.value.threadId === null ? Option.none() : yield* Threads.get(card.value.threadId).pipe(withDb);
           const reviewParent = Option.isSome(cardThread) ? cardThread.value.parentThreadId : null;
-          // A fresh thread (never a self-review), on the card's agent, model, mode and account.
+          // A fresh thread (never a self-review), on the card's agent, model, mode and account; or,
+          // when the project reviews with the other agent (cross-model review), on that agent's
+          // default model and default account.
+          const reviewMode = (yield* readBoardAgents(card.value.projectId, []).pipe(withDb)).reviewAgent;
+          const reviewAgent =
+            reviewMode === "same" ? card.value.agent : reviewAgentFor(card.value.agent, reviewMode, chat.getAgents().map((a) => a.id));
+          const ownAgent = reviewAgent === card.value.agent;
+          const reviewAccountId = ownAgent
+            ? card.value.accountId
+            : yield* accounts.defaultFor(reviewAgent).pipe(
+                Effect.map((a) => a.id),
+                Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
+              );
           const thread = yield* chat
             .createThreadInternal({
               projectId: card.value.projectId,
-              agent: card.value.agent,
-              model: card.value.model,
+              agent: reviewAgent,
+              model: ownAgent ? card.value.model : DEFAULT_MODEL_ID,
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
-              accountId: card.value.accountId,
+              accountId: reviewAccountId,
               parentThreadId: reviewParent,
               hidden: true,
             })
@@ -3540,6 +4446,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 approval: null,
                 anchor,
                 reviewed: null,
+                risk: reviewRisk,
+                lightDone: false,
+                alreadyOnMain: null,
               };
               reviewThreads.set(thread.id, run.id);
               pastReviewThreads.add(thread.id);
@@ -3684,7 +4593,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           list.push(run);
           queues.set(row.projectId, list);
         }
-        for (const list of tests.values()) list.sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0));
+        // Card fields: the test queue serves higher priority first, then the oldest request.
+        const priorityOfRun = new Map<string, number>();
+        for (const row of order) priorityOfRun.set(row.id, priorityIndex(row.priority ?? DEFAULT_CARD_PRIORITY));
+        const testBefore = (a: LiveRun, b: LiveRun): number =>
+          (priorityOfRun.get(a.id) ?? 2) - (priorityOfRun.get(b.id) ?? 2) ||
+          (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0);
+        for (const list of tests.values()) list.sort(testBefore);
         const claimed: LiveRun[] = [];
         // C1 §2: a retry waiting for its `not_before` is passed over (its timer promotes again).
         const nowMs = Date.now();
@@ -3720,11 +4635,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // C1 §3: a test run's agent writes tests on the card's account (login stays exempt).
                 !runLimited(r),
             );
-            if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
+            if (head !== undefined && (best === undefined || testBefore(head, best) < 0)) best = head;
           }
           if (best === undefined) break;
           best.phase = "starting";
           if (best.kind === "test") {
+            best.claimedAtMs = nowMs;
+            best.overdueInterruptedAtMs = undefined;
             activeTests.take(best);
             // Its set-up takes no agent slot; a run already known to need its turn takes one now.
             best.slotless = best.wantsTurn !== true;
@@ -3764,6 +4681,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           ),
         );
       });
+    /** Card fields: the To do cards aging raised at the last dispatch (card id → the raised priority). */
+    const agedPriorities = new Map<string, CardPriority>();
     /** The last dispatch's waiting reasons, per auto-pull project (card id → why). */
     const todoWaiting = new Map<string, ReadonlyMap<string, TodoWaiting>>();
     /** Epoch ms of each project's last dispatched start (across projects, the longest idle goes first). */
@@ -3854,7 +4773,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             pickedDependsOn,
             held: heldFromDispatch.has(cardId),
             hasLiveRun: liveRunOf(cardId) !== undefined,
-            slotFree: slotFree(),
+            // Harness 2026-12-13: re-checked as the pick counted it (a test turn that started
+            // waiting meanwhile keeps its slot).
+            slotFree: !dispatchHeld && dispatchSlotsFree() > 0,
             autoPull: yield* autoPullOf(projectId),
             satisfied: reachability.satisfied,
           });
@@ -3946,6 +4867,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
         }
         const entries = [];
+        // Card fields (aging): when each Todo card last entered To do.
+        const since = yield* Cards.todoSince(todo.map((c) => c.id)).pipe(withDb);
         for (const c of todo) {
           const depth = yield* startDepthOf(c);
           depths.set(c.id, depth);
@@ -3958,14 +4881,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             accountId: c.accountId,
             dependsOn: c.dependsOn,
             overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false, reviewStarts: false }),
+            priority: c.priority,
+            waitingSinceMs: since.get(c.id) ?? null,
           });
         }
         inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
+      // Card fields: what aging raised, for the board (only a change is signalled).
+      const aged = new Map<string, CardPriority>();
+      for (const project of inputs) {
+        for (const t of project.todo) {
+          const p = pickPriority(t, nowMs);
+          if (p !== (t.priority ?? DEFAULT_CARD_PRIORITY)) aged.set(t.id, p);
+        }
+      }
+      const agedChanged =
+        aged.size !== agedPriorities.size || [...aged].some(([id, p]) => agedPriorities.get(id) !== p);
+      agedPriorities.clear();
+      for (const [id, p] of aged) agedPriorities.set(id, p);
+      if (agedChanged) for (const project of inputs) yield* changed(project.id);
       if (inputs.length === 0) return [];
       const accountBlock = yield* accountBlocks(nowMs);
       const pick = pickNext({
-        freeSlots: maxRunning - usedSlots() - queuedIdle(),
+        freeSlots: dispatchSlotsFree(),
         nowMs,
         projects: inputs,
         satisfied: reachability.satisfied,
@@ -4468,6 +5406,48 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const card = current.value;
             // The step's run keeps the ended run's depth (an agent's chain never restarts at 0).
             const inherited = pipelineStart(ended);
+            if (step.kind === "already-on-main") {
+              const did = yield* alreadyOnMainWrite(card.id, step.outcome).pipe(withDb);
+              yield* logRun(ended.id, `already-on-main:${did}`);
+              if (did !== "closed") return;
+              // As after a passed suite: its sub-chats end, and dependents may start.
+              yield* cardThreads.doneCard(card.id);
+              yield* Effect.suspend(() => requestDispatch());
+              return;
+            }
+            if (step.kind === "light-done") {
+              if (card.column !== "review") return;
+              yield* placeHeadedDone(card, "pipeline", mergeHooks !== null).pipe(withDb);
+              if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
+              yield* logRun(ended.id, "pipeline:light-done");
+              yield* CardActivity.addAfter(card.id, LIGHT_DONE_LINE).pipe(withDb);
+              // Card sub-chats: its agents end with the work, as after a passed suite.
+              yield* cardThreads.doneCard(card.id);
+              return;
+            }
+            if (step.kind === "retest") {
+              if (card.column !== "test") return;
+              const requested = yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
+              // Review 2026-12-13: the re-run belongs to this one run only (an undone or replaced
+              // run never hands it to a later test run of the card, which runs its full selection).
+              if (step.rerun !== undefined) pendingRerun.set(requested.runId, step.rerun);
+              yield* logRun(ended.id, "pipeline:retest");
+              return;
+            }
+            if (step.kind === "review") {
+              // Harness 2026-12-13: the review of the product code a suite settle found
+              // unreviewed, behind the same undo window as any pipeline review. None starts
+              // (the pipeline turned off meanwhile): the card keeps `review-error` and the finding.
+              if (card.column !== "review") return;
+              const review = yield* requestReview(card, {
+                window: true,
+                caller: ended.caller,
+                starterAccountId: ended.starterAccountId,
+                inherited,
+              });
+              yield* logRun(ended.id, review === null ? "pipeline:review:none" : "pipeline:review");
+              return;
+            }
             if (step.kind === "test") {
               if (card.column !== "review") return;
               yield* requestTest(card, 0, ended.caller, ended.starterAccountId, undefined, inherited);
@@ -5377,6 +6357,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // tick already saw the gap and shifted it).
         if (power.suspendAtMs !== null && sleepShiftedAtMs < power.suspendAtMs) {
           chat.shiftTurnClocks(nowMs - power.suspendAtMs);
+          shiftTestClaims(nowMs - power.suspendAtMs);
         }
         sleepShiftedAtMs = nowMs;
         lastWatchdogTickMs = nowMs;
@@ -5582,6 +6563,44 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return made;
       });
 
+    const reportMainQuarantine: KanbanEngineShape["reportMainQuarantine"] = (p) =>
+      Effect.gen(function* () {
+        const settings = yield* readTestSettings(p.projectId).pipe(withDb);
+        const written = yield* withProject(
+          p.projectId,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            return yield* sql
+              .withTransaction(
+                mainQuarantineWrite({
+                  projectId: p.projectId,
+                  runId: p.runId,
+                  flaky: p.signal.flaky,
+                  quarantine: p.signal.quarantine,
+                  releaseAfter: settings.quarantineReleaseAfter,
+                  template: {
+                    agent: p.agent,
+                    model: p.model,
+                    permissionMode: p.permissionMode,
+                    accountId: p.accountId,
+                    createdByTask: p.createdByTask,
+                  },
+                }),
+              )
+              .pipe(Effect.orDie);
+          }).pipe(withDb),
+        );
+        if (written.quarantined.length > 0 || written.released.length > 0)
+          yield* log(
+            `nightly ${p.runId}: quarantined ${written.quarantined.join("; ") || "none"}; released ${written.released.join("; ") || "none"}`,
+          );
+        if (written.opened.length > 0) {
+          yield* changed(p.projectId);
+          yield* requestDispatch();
+        }
+        return written;
+      });
+
     /** The nightly's suite gives back every slot and key it holds (its tree is dead, or it never ran). */
     const releaseMain = (h: MainSuiteHolder) => {
       const at = mainWaiting.indexOf(h);
@@ -5594,6 +6613,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       h.wholeWait = undefined;
       grantWholeSuite();
     };
+
+    /**
+     * Automatic quarantine (owner 2026-12-13): the project's quarantined tests, told to its suite
+     * (`E2E_QUARANTINE_AUTO_ENV`): they run, reported apart, and never block. None: nothing.
+     */
+    const quarantineEnv = (projectId: string, cardId?: string): Effect.Effect<Readonly<Record<string, string>>> =>
+      Effect.gen(function* () {
+        const rows = yield* TestQuarantine.list(projectId);
+        // A "Flaky: …" fix card's own runs leave its test out (review 2026-12-13): there the test
+        // counts, so a test still failing blocks the card meant to fix it.
+        const card = cardId === undefined ? null : Option.getOrNull(yield* Cards.get(cardId));
+        const list = card === null ? rows : withoutFixedBy(rows, card.followUpKeys);
+        const env: Readonly<Record<string, string>> = list.length === 0 ? {} : { [E2E_QUARANTINE_AUTO_ENV]: autoQuarantineJson(list) };
+        return env;
+      }).pipe(
+        withDb,
+        Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
+      );
 
     const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>
       Effect.gen(function* () {
@@ -5614,57 +6651,272 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
         const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
         const holder: MainSuiteHolder = { kind: "main", id: p.id, projectId: p.projectId, appKey: appKeyOf(app) };
-        mainSuites.set(p.id, holder);
-        return yield* Effect.gen(function* () {
-          // A test slot like any card's run (and its App URL's key), or wait in line for one.
-          if (dispatchHeld || !takeMainSlot(holder)) {
-            yield* p.onWaiting(true);
-            yield* changed(ALL_PROJECTS);
-            yield* Effect.callback<void>((resume) => {
-              holder.slotGo = () => {
-                holder.slotGo = undefined;
-                resume(Effect.void);
-              };
-              mainWaiting.push(holder);
-              return Effect.sync(() => {
-                const at = mainWaiting.indexOf(holder);
-                if (at !== -1) mainWaiting.splice(at, 1);
-              });
-            });
-            yield* p.onWaiting(false);
-          }
-          yield* changed(ALL_PROJECTS);
-          yield* log(`nightly suite ${p.id} runs on main (project ${p.projectId})`);
-          if (reportsRoot !== null) {
-            const root = reportsRoot;
-            yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
-          }
-          let parallelSuites = 1;
-          parallelSuites += suitesSharing(
-            [...runs.values()].filter((r) => r.kind === "test" && r.phase === "suite"),
-            (r) => wholeSuite.waiting(r),
+        const reportPrefix = p.probe === undefined ? MAIN_REPORT_PREFIX : MAIN_PROBE_REPORT_PREFIX;
+        if (reportsRoot !== null) {
+          const root = reportsRoot;
+          yield* Effect.promise(() =>
+            p.probe === undefined
+              ? pruneMainReports(root, MAIN_REPORTS_KEPT - 1, MAIN_REPORT_PREFIX)
+              : pruneMainReports(root, MAIN_PROBE_REPORTS_KEPT - 1, MAIN_PROBE_REPORT_PREFIX),
           );
-          for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
-          holder.workers = suiteWorkersFor(parallelSuites);
-          return yield* runSuite({
-            cwd: dir,
-            command,
-            outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
-            reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
-            timeoutMs: suiteTimeoutOf(baseMs, parallelSuites, true),
-            app,
-            sandbox: null,
-            extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), [E2E_NIGHTLY_ENV]: "1" },
-            workers: holder.workers,
-            // The whole suite: its plan takes the one whole-suite slot (or waits for it).
-            plan: (plan: SuitePlan) => requestSuiteSlot(holder, plan, baseMs),
-          });
+        }
+        return yield* runHeldSuite(holder, {
+          dir,
+          command,
+          app,
+          baseMs,
+          outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
+          reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${reportPrefix}${p.id}`),
+          extraEnv: {
+            ...(p.probe === undefined
+              ? { [E2E_NIGHTLY_ENV]: "1" }
+              : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
+            // Automatic quarantine (2026-12-13): the board's quarantine list.
+            ...(yield* quarantineEnv(p.projectId)),
+          },
+          // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
+          // runs affected tests only: a test slot, like a card's run.
+          onWaiting: p.onWaiting,
         }).pipe(
+          Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)),
+          // Harness 2026-12-13: the whole suite's results at main's sha are main's baseline
+          // (kanban/main-baseline.ts). Best effort: a write that fails keeps the older baseline.
+          Effect.tap((outcome) =>
+            p.sha === undefined || outcome.kind === "error"
+              ? Effect.void
+              : MainTestResults.record(
+                  p.projectId,
+                  [
+                    ...(outcome.kind === "incomplete" ? [] : (outcome.passedAll ?? [])).map((name) => ({ name, failed: false })),
+                    ...outcome.report.failures.map((f) => ({ name: f.name, failed: true })),
+                  ],
+                  { sha: p.sha, source: "nightly", at: new Date(now()).toISOString() },
+                ).pipe(withDb, Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void))),
+          ),
+        );
+      });
+
+    /**
+     * A suite outside the card's Test stage (the nightly on main, a card's pre-review run): a test
+     * slot like any card's run (and its App URL's key), or wait in line for one; then the suite,
+     * its plan asking for the whole-suite slot when it needs it. Every slot and key it held is given
+     * back once its tree is dead.
+     */
+    const runHeldSuite = (
+      holder: MainSuiteHolder,
+      p: {
+        readonly dir: string;
+        readonly command: string;
+        readonly app: SuiteSpec["app"];
+        readonly baseMs: number;
+        readonly outputRel: string;
+        readonly reportDir: string;
+        readonly extraEnv: Readonly<Record<string, string>>;
+        readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
+        /** A card's pre-review run keeps every screenshot its tests saved (`SuiteSpec.keepScreenshots`). */
+        readonly keepScreenshots?: SuiteSpec["keepScreenshots"];
+      },
+    ): Effect.Effect<SuiteOutcome> =>
+      Effect.gen(function* () {
+        mainSuites.set(holder.id, holder);
+        if (dispatchHeld || !takeMainSlot(holder)) {
+          yield* p.onWaiting(true);
+          yield* changed(ALL_PROJECTS);
+          yield* Effect.callback<void>((resume) => {
+            holder.slotGo = () => {
+              holder.slotGo = undefined;
+              resume(Effect.void);
+            };
+            mainWaiting.push(holder);
+            return Effect.sync(() => {
+              const at = mainWaiting.indexOf(holder);
+              if (at !== -1) mainWaiting.splice(at, 1);
+            });
+          });
+          yield* p.onWaiting(false);
+        }
+        yield* changed(ALL_PROJECTS);
+        let parallelSuites = 1;
+        parallelSuites += suitesSharing(
+          [...runs.values()].filter((r) => r.kind === "test" && r.phase === "suite"),
+          (r) => wholeSuite.waiting(r),
+        );
+        for (const h of mainSuites.values()) if (h !== holder && activeTests.has(h)) parallelSuites += 1;
+        holder.workers = suiteWorkersFor(parallelSuites);
+        return yield* runSuite({
+          cwd: p.dir,
+          command: p.command,
+          outputRel: p.outputRel,
+          reportDir: p.reportDir,
+          timeoutMs: suiteTimeoutOf(p.baseMs, parallelSuites, true),
+          app: p.app,
+          sandbox: null,
+          extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
+          workers: holder.workers,
+          idleMs: watchdogLimits().suiteIdleMs,
+          plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
+          ...(p.keepScreenshots === undefined ? {} : { keepScreenshots: p.keepScreenshots }),
+        });
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => releaseMain(holder)).pipe(
+            Effect.andThen(changed(ALL_PROJECTS)),
+            Effect.andThen(Effect.forkIn(promote, scope)),
+          ),
+        ),
+      );
+
+    /** The live card run whose running turn is `turnId` on `threadId`. */
+    const runOfTurn = (threadId: string, turnId: string): LiveRun | null => {
+      for (const r of runs.values()) if (r.threadId === threadId && r.turnId === turnId) return r;
+      return null;
+    };
+
+    const runPrecheck: KanbanEngineShape["runPrecheck"] = (p) =>
+      Effect.suspend(() => {
+        const live = runOfTurn(p.threadId, p.turnId);
+        if (live === null) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
+        // The turn's time left before the watchdog cuts it, as the watchdog counts it.
+        const turnLeftMs = precheckTurnLeftMs({
+          limitMs: totalMs(live.kind, watchdogLimits()),
+          turn: chat.turnActivity(p.threadId),
+          turnId: p.turnId,
+          nowMs: Date.now(),
+        });
+        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel, turnLeftMs);
+      });
+
+    const runPrecheckFor: KanbanEngineShape["runPrecheckFor"] = (p) =>
+      Effect.suspend(() => {
+        const live = runs.get(p.runId);
+        if (live !== undefined && live.cardId !== p.cardId) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
+        return precheckFor(
+          { id: p.runId, cardId: p.cardId, projectId: p.projectId, kind: p.kind, phase: "running" },
+          () => live === undefined || runs.get(p.runId) === live,
+          p.agentLabel,
+          p.turnLeftMs ?? null,
+        );
+      });
+
+    /**
+     * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
+     * project's settings, the worktree and the diff gates, then the suite on the shared slots.
+     * `alive`: the card run is still live (else the suite is stopped before it runs). `turnLeftMs`:
+     * the calling turn's time left before its watchdog limit (null: none); the run, its wait for a
+     * slot included, is stopped `PRECHECK_TURN_MARGIN_MS` before it (harness 2026-12-14).
+     */
+    const precheckFor = (
+      run: Pick<LiveRun, "id" | "cardId" | "projectId" | "kind" | "phase">,
+      alive: () => boolean,
+      agentLabel: string,
+      turnLeftMs: number | null,
+    ): Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }> =>
+      Effect.gen(function* () {
+        const calledAtMs = Date.now();
+        const deadlineMs = precheckDeadlineMs(turnLeftMs, opts.precheckTimes?.marginMs);
+        const used = yield* CardPrechecks.countForRun(run.id).pipe(withDb);
+        const errored = yield* CardPrechecks.erroredForRun(run.id).pipe(withDb);
+        const settings = yield* readTestSettings(run.projectId).pipe(withDb);
+        const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+        const cap = precheckCapOf(card?.cardType ?? null);
+        const refusal = precheckRefusal({
+          run,
+          busy: prechecks.has(run.cardId),
+          used,
+          cap,
+          errored,
+          deadlineMs,
+          ...(opts.precheckTimes === undefined ? {} : { minRunMs: opts.precheckTimes.minRunMs }),
+          unsandboxed: settings.suiteUnsandboxed,
+        });
+        if (refusal !== null) return { refused: refusal };
+        // Taken with no yield since the check above: a second call of the same card is refused.
+        if (prechecks.has(run.cardId)) return { refused: PRECHECK_BUSY };
+        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome>; id?: string; finished?: boolean } = { runId: run.id };
+        prechecks.set(run.cardId, entry);
+        return yield* Effect.gen(function* () {
+          const w = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+          if (w === null) return { refused: PRECHECK_NO_WORKTREE };
+          // The Test stage's own folder, config and command: the suite selects the same tests.
+          const folder = safeProjectFolder(settings.projectFolder);
+          if (folder === null) return { refused: E2E_FOLDER_OUTSIDE_COPY };
+          const dir = folder === "" ? w.path : join(w.path, folder);
+          if (!(yield* Effect.promise(() => staysInside(w.path, dir)))) return { refused: E2E_FOLDER_OUTSIDE_COPY };
+          const configFile = yield* detectConfig(dir);
+          if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
+          // The card's code runs outside the sandbox only when its change passes the diff gates.
+          const gates = yield* cardGates(run.cardId, { path: w.path, baseSha: w.baseSha });
+          const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
+          if (gateRefusal !== null) return { refused: gateRefusal };
+          yield* Effect.promise(loginPathReady);
+          const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+          const app =
+            settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
+          const id = `${PRECHECK_ID_PREFIX}${randomUUID()}`;
+          // The newest report only, in the card's own worktree (under `.aftermath/`, out of git):
+          // the agent reads it and its screenshots there.
+          const reportDir = join(w.path, PRECHECK_REPORT_DIR);
+          yield* Effect.promise(() => rm(reportDir, { recursive: true, force: true }).catch(() => undefined));
+          yield* CardPrechecks.start({ id, cardId: run.cardId, projectId: run.projectId, runId: run.id, at: now() }).pipe(withDb);
+          yield* log(`card run ${run.id} pre-review e2e run ${id} starts`);
+          const holder: MainSuiteHolder = { kind: "precheck", id, projectId: run.projectId, appKey: appKeyOf(app) };
+          const fiber = yield* FiberSet.run(
+            starts,
+            runHeldSuite(holder, {
+              dir,
+              command,
+              app,
+              baseMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
+              outputRel: `${SUITE_OUTPUT_DIR}/${id}`,
+              reportDir,
+              extraEnv: yield* quarantineEnv(run.projectId, run.cardId),
+              onWaiting: () => Effect.void,
+              // The agent reads its tests' screenshots, passing ones included (not the Test stage's).
+              keepScreenshots: KEEP_ALL_SCREENSHOTS,
+            }),
+          );
+          entry.fiber = fiber;
+          entry.id = id;
+          // The card's run ended while the suite was being set up: it never runs.
+          if (!alive()) yield* Fiber.interrupt(fiber);
+          // Harness 2026-12-14: never past the turn's deadline (its wait for a slot included):
+          // stopped there, its tree closed, so the agent gets an answer before the watchdog.
+          const waited =
+            deadlineMs === null
+              ? Option.some(yield* Fiber.await(fiber))
+              : yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, deadlineMs - (Date.now() - calledAtMs)))));
+          if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
+          const exit = Option.getOrNull(waited);
+          const outcome = exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          entry.finished = true;
+          yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
+          const runsLeft = precheckRunsLeft({
+            used: yield* CardPrechecks.countForRun(run.id).pipe(withDb),
+            errored: yield* CardPrechecks.erroredForRun(run.id).pipe(withDb),
+            cap,
+          });
+          const result =
+            exit === null && deadlineMs !== null ? precheckTimedOutResult(deadlineMs, runsLeft) : precheckResultOf(outcome, runsLeft);
+          yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
+          yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
+            withDb,
+            Effect.catchCause(() => Effect.void),
+          );
+          yield* changed(run.projectId);
+          return { result };
+        }).pipe(
+          // The card may ask again once this run (and its suite's tree) is over. This call cut off
+          // (the tool call aborted, the card run still live): its suite is stopped and its row closed
+          // first, so a second call never runs beside it in the same report folder.
           Effect.ensuring(
-            Effect.sync(() => releaseMain(holder)).pipe(
-              Effect.andThen(changed(ALL_PROJECTS)),
-              Effect.andThen(Effect.forkIn(promote, scope)),
-            ),
+            Effect.gen(function* () {
+              if (entry.fiber !== undefined && entry.finished !== true) {
+                entry.finished = true;
+                yield* Fiber.interrupt(entry.fiber);
+                if (entry.id !== undefined) yield* CardPrechecks.finish(entry.id, { at: now(), ...precheckRowOf(null) }).pipe(withDb, Effect.ignore);
+              }
+              if (prechecks.get(run.cardId) === entry) prechecks.delete(run.cardId);
+            }),
           ),
         );
       });
@@ -6039,6 +7291,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Option.isSome(current) &&
           current.value.column === "review" &&
           (!retry || liveRunOf(run.cardId) === undefined);
+        // Harness 2026-12-14: the reviewer reported the work already on main (its approve on an
+        // empty diff): the run completes and the card closes (or the owner is told), whatever the
+        // pipeline setting. A stopped turn is a stop.
+        const onMain = run.review?.alreadyOnMain ?? null;
+        if (onMain !== null && activity.outcome !== "interrupted") {
+          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
+          if (!ok) return null;
+          yield* logRun(run.id, `completed:already-on-main:${onMain.kind}`);
+          if (!mayTouchCard || retry) return null;
+          // A bug card's regression test still has to run on main: a fresh review's start does it
+          // (`readCardAlreadyOnMain` before any turn, forked), never the reviewer's tool call.
+          const step: PipelineStep = onMain.kind === "recheck" ? { kind: "review" } : { kind: "already-on-main", outcome: onMain };
+          return step;
+        }
         const decision = reviewDecision({
           outcome: activity.outcome,
           failedMessage:
@@ -6066,10 +7332,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // 2026-12-08: never for a follow-up card. Its findings about older code are recorded and
           // dropped; the ones its change introduced go back to its own fix run while a round is
           // left, else they are recorded too and the card approves.
+          // Risk policy: a light card's approve opens no follow-up card and, once its work was
+          // committed at the turn's end (`lightCommit`), skips Test (e2e).
+          const light = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "light";
           if (decision.kind === "approve" && Option.isSome(current)) {
             const outcome = yield* approveFindingsWrite(current.value, decision.report, {
               blockedBy: notFixedCauseOf({ mayTouchCard, retry, autoPipeline }),
               autoRounds,
+              light,
             });
             if (outcome.kind === "own-fix") {
               yield* logRun(run.id, "follow-ups:own-fix");
@@ -6089,7 +7359,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Pipeline off (or a background retry, which never starts a run): the verdict is
           // recorded and the card stays in Review.
           if (!mayTouchCard || retry || !autoPipeline) return null;
-          if (decision.kind === "approve") return approveStep;
+          if (decision.kind === "approve") return light && run.review?.lightDone === true ? lightDoneStep : approveStep;
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
             const step: PipelineStep = {
@@ -6123,6 +7393,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const plan = retryPlan(run, failureClass, decision.message, current, retry, activity.stuck);
           if (plan.kind === "retry") {
             yield* logRun(run.id, "failed:retry");
+            if (decision.message === REVIEW_NO_VERDICT_COPY && mayTouchCard) {
+              // Board steward: shown as a stall (cleared by the retry's start, no owner action).
+              yield* Cards.setAttention(run.cardId, "review-error", STEWARD_REVIEW_RETRY_NOTE);
+              yield* CardActivity.add(run.cardId, STEWARD_REVIEW_RETRY_LINE);
+            }
             const step: PipelineStep = {
               kind: "retry",
               notBefore: plan.notBefore,
@@ -6147,6 +7422,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return null;
       });
     const approveStep: PipelineStep = { kind: "test" };
+    const lightDoneStep: PipelineStep = { kind: "light-done" };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
@@ -6269,6 +7545,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             );
             review.approval = approvalSnapshot(after, files);
             if (review.approval === null) yield* log(`card run ${tracked.id} review approval not taken`);
+            // Risk policy: a light card's approve skips Test (e2e). Done means committed (C0 §4),
+            // so its work is committed here (git, before the lock) and the approval re-taken on the
+            // committed tree; when either fails the card takes the normal path.
+            if (review.approval !== null && autoPipeline) yield* lightCommit(tracked.cardId, review);
           }
         }
         // C0 §3: with the pipeline off, a completed implement-thread run parks its card in Review
@@ -6418,14 +7698,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = found?.kind === "review" && reviewThreads.get(threadId) !== found.id ? undefined : found;
         // A review turn's restrictions come before any read that can fail (fail closed): a
         // failed preset read still hands it its disallowed tools.
-        if (run?.kind === "review") return yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb));
+        // A board run's turn sees the watchdog's limit for its kind (an owner's reply has none).
+        const limitMs = run === undefined ? null : totalMs(run.kind, watchdogLimits());
+        const timed = limitMs === null ? {} : { timeLimitMs: limitMs };
+        if (run?.kind === "review") {
+          return { ...(yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb))), ...timed };
+        }
         const threadCard = run !== undefined ? Option.none() : yield* Cards.byThread(threadId).pipe(withDb);
         // Goals 3: a goal's chat is its planning run's: the planner's own prompt, never a column preset.
         if (Option.isSome(threadCard) && isGoal(threadCard.value)) return {};
         const cardThread = run !== undefined || Option.isSome(threadCard);
         const kind = presetKindFor(run?.kind ?? null, cardThread);
-        if (kind === null) return {};
-        return yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb));
+        if (kind === null) return timed;
+        return { ...(yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb))), ...timed };
       }),
     );
 
@@ -6434,7 +7719,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       submitRefusal({
         live: runs.get(run.id) === run && run.phase === "running",
         sameTurn: run.turnId === turnId,
-        submitted: (run.review?.report ?? null) !== null,
+        submitted: (run.review?.report ?? null) !== null || (run.review?.alreadyOnMain ?? null) !== null,
       });
 
     /** Stores a checked verdict on the review run's row, under the project lock. */
@@ -6492,9 +7777,45 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               Effect.catch(() => Effect.succeed(null)),
             );
             const refusal = approveRefusal(report.verdict, files);
+            if (refusal !== null && files !== null && files.length === 0) {
+              // Harness 2026-12-14: nothing to approve because the work is already on main: the
+              // reviewer's report closes the card at the turn's end (or tells the owner).
+              const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
+              const onMain =
+                worktree === null
+                  ? ({ kind: "no" } as const)
+                  : yield* readCardAlreadyOnMain(run.cardId, { path: review.worktreePath, baseRef: worktree.baseRef }, [report.summary], false);
+              if (onMain.kind !== "no" && reviewRefusal(run, turnId) === null) {
+                review.alreadyOnMain = onMain;
+                yield* logRun(run.id, `review:already-on-main:${onMain.kind}`);
+                return {
+                  text:
+                    onMain.kind === "close"
+                      ? ALREADY_ON_MAIN_RECORDED_COPY
+                      : onMain.kind === "recheck"
+                        ? ALREADY_ON_MAIN_RECHECK_COPY
+                        : ALREADY_ON_MAIN_OWNER_COPY,
+                  isError: false,
+                };
+              }
+            }
             if (refusal !== null) {
               yield* logRun(run.id, files === null ? "review refused:diff-unreadable" : "review refused:empty-diff");
               return { text: refusal, isError: true };
+            }
+            // Card fields: a bug is approved only with its regression test recorded, in the change.
+            const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+            const bugRefusal =
+              card === null
+                ? null
+                : bugApproveRefusal({
+                    type: card.cardType,
+                    proof: parseStoredBugProof(card.bugProof),
+                    changedPaths: files === null ? null : files.map((f) => f.path),
+                  });
+            if (bugRefusal !== null) {
+              yield* logRun(run.id, "review refused:bug-proof");
+              return { text: bugRefusal, isError: true };
             }
           }
           return yield* recordReview(run, turnId, report);
@@ -6559,6 +7880,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       lastWatchdogTickMs = nowMs;
       if (gap > watchdogTickMs * 2 + WATCHDOG_SLEEP_GAP_MS) {
         chat.shiftTurnClocks(gap - watchdogTickMs);
+        shiftTestClaims(gap - watchdogTickMs);
         sleepShiftedAtMs = nowMs;
         yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
         return;
@@ -6581,7 +7903,57 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const reason: WatchdogReason = due === "idle" ? "watchdog-idle" : "watchdog-total";
         if (yield* chat.interruptTurn(run.threadId, undefined, reason, run.turnId)) yield* logRun(run.id, reason);
       }
+      // Harness 2026-12-13: a test run past its claim is bounded whatever its turn does
+      // (`testRunOverdue`), and a test run queued too long is shown on the boards' Needs you.
+      for (const run of [...runs.values()]) {
+        if (run.kind !== "test") continue;
+        if (run.phase === "queued" || run.phase === "window") {
+          run.claimedAtMs = undefined;
+          run.overdueInterruptedAtMs = undefined;
+          if (run.phase === "queued" && run.queuedLongSignalled !== true && testQueuedLong(run.requestedAt, nowMs)) {
+            run.queuedLongSignalled = true;
+            yield* changed(run.projectId);
+          }
+          continue;
+        }
+        if (run.phase !== "starting" && run.phase !== "running") continue;
+        if (run.claimedAtMs === undefined) {
+          run.claimedAtMs = nowMs;
+          continue;
+        }
+        const turn = run.threadId === null ? null : chat.turnActivity(run.threadId);
+        const turnLive = run.phase === "running" && run.turnId !== null && turn !== null && turn.turnId === run.turnId;
+        const due = testRunOverdue({
+          kind: run.kind,
+          phase: run.phase,
+          claimedAtMs: run.claimedAtMs,
+          turnLive,
+          interruptedAtMs: run.overdueInterruptedAtMs ?? null,
+          nowMs,
+          limits,
+        });
+        if (due === "interrupt" && run.threadId !== null && run.turnId !== null) {
+          run.overdueInterruptedAtMs = nowMs;
+          if (yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId)) yield* logRun(run.id, "watchdog-total");
+        } else if (due !== null) {
+          yield* stopOverdueTest(run, limits);
+        }
+      }
     });
+    /**
+     * Harness 2026-12-13: a test run `testRunOverdue` stopped outright: its turn (if any) is
+     * interrupted, the run fails as a watchdog stop (`test-error` on the card, "Run tests again"),
+     * and its test slot goes to the next waiting run.
+     */
+    const stopOverdueTest = (run: LiveRun, limits: ReturnType<typeof watchdogLimits>) =>
+      Effect.gen(function* () {
+        if (run.threadId !== null && run.turnId !== null) {
+          yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId);
+        }
+        yield* logRun(run.id, "watchdog-total:stopped");
+        yield* failRun(run, testRunStoppedMessage(limits), "watchdog-total");
+        yield* promote;
+      });
     const watchdogTickMs =
       opts.watchdogIdleMs === undefined ? WATCHDOG_TICK_MS : Math.max(50, Math.min(WATCHDOG_TICK_MS, Math.floor(opts.watchdogIdleMs / 4)));
     yield* Effect.forkScoped(
@@ -6686,6 +8058,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           return Effect.andThen(changed(ALL_PROJECTS), promote);
         }),
       dispatchHeld: () => dispatchHeld,
+      testRunsQueued: () =>
+        [...runs.values()].filter((run) => run.kind === "test" && run.phase === "queued").length + mainWaiting.length + wholeSuite.queued,
       accountBlockOf: (accountId) => {
         if (accountNeedsLogin(accountId)) return { kind: "login" };
         const until = accountLimitedUntil(accountId);
@@ -6710,7 +8084,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       archive,
       batchFollowUps,
       reportMainRed,
+      reportMainQuarantine,
       runMainSuite,
+      runPrecheck,
+      runPrecheckFor,
       stopForOwner,
       resumeNow,
       resumeAllPaused,
@@ -6741,6 +8118,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ),
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
+      reviewCardOf: (threadId) => runs.get(reviewThreads.get(threadId) ?? "")?.cardId ?? null,
       setAgentSettings,
       setPipelineSettings,
       dispatch,
@@ -6752,6 +8130,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         return null;
       },
+      agedPriorityOf: (cardId) => agedPriorities.get(cardId) ?? null,
       autoPullOf,
       setAutoPull,
       resumeAfterRestart,

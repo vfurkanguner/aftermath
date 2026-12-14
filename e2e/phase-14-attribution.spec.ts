@@ -44,7 +44,7 @@ import {
   type PairingAuth,
   pair,
   proxySession,
-  signInGoogle,
+  signInAccount,
   turnOn,
 } from "./helpers/phase14-pairing";
 import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
@@ -99,7 +99,7 @@ const AYSE_DEVICE = "Ayşe's MacBook Air";
 const RENAMED = "Ayşe Yılmaz";
 /** A forged actor a payload names (attribution-chat-and-approvals): the host must ignore it. */
 const FORGED_NAME = "Mallory";
-/** The rig can take a while: three apps, three sign-ins, two Google rounds, two approvals. */
+/** The rig can take a while: three apps, three sign-ins, two account rounds, two approvals. */
 const RIG_MS = 240_000;
 const TEST_MS = 120_000;
 /** A card titled `hang …` runs the scripted `hang` fixture: its turn stays running until stopped. */
@@ -147,7 +147,7 @@ const launch = (name: InstanceName, type: string, extra: Record<string, string> 
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: type,
-      AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: auth!.issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       ...extra,
     },
@@ -167,9 +167,9 @@ const rig = async (): Promise<Rig> => {
   const b = await launch("B", type);
   const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
   try {
-    await signInGoogle(auth, a, "owner");
-    await signInGoogle(auth, b, "owner");
-    await signInGoogle(auth, c, "ayse");
+    await signInAccount(auth, a, "owner");
+    await signInAccount(auth, b, "owner");
+    await signInAccount(auth, c, "ayse");
     const host = await turnOn(a);
     // alpha: A's fixture repo, its first project.
     const alpha = String(query(a, `SELECT id FROM projects ORDER BY rowid LIMIT 1`)[0]!.id);
@@ -403,7 +403,8 @@ test("attribution-board", async () => {
   await openBoardViaKey(r.a.page, r.alpha);
   await card(r.a.page, `${HANG} attribution (edited)`).getByTestId("board-card-handle").click();
   const drawer = r.a.page.getByTestId("card-drawer");
-  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText(expectedMade, { timeout: UI_MS });
+  // The drawer reads newest first (UI v2 Activity).
+  await expect(drawer.getByTestId("drawer-activity-line")).toHaveText([...expectedMade].reverse(), { timeout: UI_MS });
   await expect(drawer.locator(`[data-testid="drawer-activity-line"][data-actor-account="${ayse.accountId}"]`)).toHaveCount(expectedMade.length);
   await screenshot(r.a.page, t, "a-drawer");
   await r.a.page.keyboard.press("Escape");
@@ -415,6 +416,65 @@ test("attribution-board", async () => {
     stopTurnActors: { stop: stopRow(stoppedRun).actor, moveOut: stopRow(movedRun).actor },
     localCardLines: 0,
   });
+});
+
+// Cloud 4b: two accounts on one host. C (Ayşe, granted alpha only) makes a card and looks at it;
+// A (the host owner's own window) sees "by Ayşe" and her presence on that card, and C's own
+// `WatchViewers` sees the owner looking at alpha's board. How this can fail: the card stores no
+// account (or the name from the request), presence is the owner's whoever reports it, a person's
+// presence outlives her connection, or the viewers stream is not scoped to the project.
+test("cloud4b-presence-and-by-label", async () => {
+  test.setTimeout(RIG_MS + TEST_MS);
+  const t = "cloud4b-presence-and-by-label";
+  const r = await rig();
+  const ayse = actorOf(r, r.cDevice);
+  const c = await connect(r, r.cDevice);
+  const title = "cloud4b presence card";
+  const made = ok<{ id: string; createdByAccount?: Actor }>(
+    await c.call("CreateCard", { projectId: r.alpha, column: "todo", title }),
+    "CreateCard",
+  );
+  // The row records C's account and the name A stored for it (never one a request could name).
+  expect(query(r.a, `SELECT created_by_account_id AS id, created_by_account_name AS name FROM cards WHERE id = ?`, made.id)).toEqual([
+    { id: ayse.accountId, name: ayse.name },
+  ]);
+  expect(made.createdByAccount).toEqual(ayse);
+  // A local card names no account.
+  const local = ok<{ id: string; createdByAccount?: Actor }>(
+    await rawRpc(r.a.page, "CreateCard", { projectId: r.alpha, column: "todo", title: "cloud4b local card" }),
+    "CreateCard local",
+  );
+  expect(local.createdByAccount).toBeUndefined();
+
+  // A shows the board: its window reports the board as viewed by the owner.
+  await openBoardViaKey(r.a.page, r.alpha);
+  const remoteCard = card(r.a.page, title);
+  await expect(remoteCard.getByTestId("card-created-by-account")).toHaveAttribute("title", `by ${ayse.name}`, { timeout: UI_MS });
+  await expect(card(r.a.page, "cloud4b local card").getByTestId("card-created-by-account")).toHaveCount(0);
+
+  // C looks at the card (its drawer) and at alpha's board.
+  ok(await c.call("ReportPresence", { visibleThreadIds: [], visibleCardIds: [made.id], visibleBoardProjectIds: [r.alpha] }), "ReportPresence");
+  await expect(remoteCard.getByTestId("card-viewers")).toHaveAttribute("data-viewers", new RegExp(`account:${ayse.accountId}`), { timeout: UI_MS });
+  await expect(remoteCard.getByTestId("card-viewers")).toHaveAttribute("aria-label", new RegExp(ayse.name), { timeout: UI_MS });
+  await screenshot(r.a.page, t, "a-board-ayse-viewing");
+
+  // C's own stream: the owner on alpha's board, C on the card.
+  type PV = { projectId: string; people: { accountId: string | null; isOwner: boolean }[]; cards: { cardId: string }[] };
+  const watch = c.stream("WatchViewers", { projectId: r.alpha });
+  const seen = (await watch.waitFor(
+    (vs) => vs.some((v) => (v as PV).people.some((p) => p.isOwner) && (v as PV).cards.some((x) => x.cardId === made.id)),
+    UI_MS,
+  )) as PV[];
+  const last = seen[seen.length - 1]!;
+  expect(last.projectId).toBe(r.alpha);
+  expect(last.people.map((p) => (p.isOwner ? "owner" : p.accountId))).toEqual(["owner", ayse.accountId]);
+  watch.interrupt();
+
+  // C's connection ends: her presence goes with it.
+  c.close();
+  await expect(remoteCard.getByTestId("card-viewers")).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(r.a.page, t, "a-board-ayse-gone");
+  evidence(t, { card: made.id, actor: ayse, viewers: last });
 });
 
 test("attribution-terminal", async () => {

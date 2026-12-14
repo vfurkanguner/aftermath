@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { PathScopeContext } from "@/markdown/local-lookups";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Meter } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
-import { StatusBadge } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
-import { mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
-import { useAgents } from "@/data/store";
-import { AgentRows } from "./card-drawer/agent-section";
+import { addCardComment, mergeCard, useBoardAutoRounds, useBoardMergeAuto } from "@/data/board";
+import { useAgents, useProject } from "@/data/store";
+import { AgentOwner, AgentRows, agentForOwner } from "./card-drawer/agent-section";
 import { DependenciesSection } from "./card-drawer/dependencies-section";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { DetailList, DetailRow } from "./card-drawer/detail-row";
 import { DrawerMoreMenu, DrawerNotices, DrawerPrimaryAction, type DrawerActionHandlers } from "./card-drawer/drawer-actions";
 import { DrawerHeader, DrawerLastError } from "./card-drawer/drawer-header";
+import { TicketLink } from "./card-drawer/ticket-link";
 import { DrawerSection } from "./card-drawer/drawer-section";
 import {
   DRAWER_TAB_LABEL,
@@ -29,15 +30,21 @@ import {
 import { cn } from "@/lib/utils";
 import { ActivitySection, ProgressSection, RunsSection } from "./card-drawer/history-sections";
 import { ImagesSection } from "./card-drawer/images-section";
+import { RiskRow } from "./card-drawer/risk-section";
+import { BugTestRow, PriorityRow, TypeRow } from "./card-drawer/fields-section";
 import { DRAWER_COPY, useCardDrawer } from "./card-drawer/use-card-drawer";
 import { BranchValue, WorktreeSection } from "./card-drawer/worktree-section";
 import { CardReview } from "./card-review";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GoalDrawer } from "./goal-drawer";
+import { GoalLink } from "./parent-card";
 import { activityShown, runsError } from "./drawer-errors";
 import type { StatusTone } from "@/components/ui/status";
-import type { CardMerge } from "@aftermath/contracts";
+import type { CardComment, CardMerge } from "@aftermath/contracts";
+import { useSignIn } from "@/settings/sign-in-section";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { CommentsSection } from "./card-drawer/comments-section";
 import { canMerge, MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 
 export interface CardDrawerProps {
@@ -58,7 +65,13 @@ const COPY = {
   noActivity: "Nothing yet",
   noActivityHint: "Runs and what agents do to the card show here.",
   tabs: "Card sections",
+  you: "You",
+  owner: "Owner",
+  /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
+  board: "Local board",
 } as const;
+
+const NO_COMMENTS: ReadonlyArray<CardComment> = [];
 
 /** A merge state's tone: merged is a success, a refusal or conflict says so, else its lamp's. */
 const mergeStatusTone = (merge: CardMerge): StatusTone => {
@@ -66,6 +79,16 @@ const mergeStatusTone = (merge: CardMerge): StatusTone => {
   if (tone === "danger") return "danger";
   if (tone === "warn") return "warning";
   return merge.state === "merged" ? "success" : LAMP_TONE[MERGE_LAMP[merge.state]];
+};
+
+/** Up to this many automatic rounds, the meter is one short bar per round (UI v2); more, one bar. */
+const ROUND_SEGMENTS_MAX = 10;
+
+/** The merge state as words, coloured only when it says something went right or wrong. */
+const MERGE_TEXT: Readonly<Partial<Record<StatusTone, string>>> = {
+  success: "text-status-success",
+  danger: "text-status-danger",
+  warning: "text-status-warning",
 };
 
 /** A tab's count chip by tone: failed tests are danger; a review's findings warn only with changes. */
@@ -91,7 +114,7 @@ const useNow = (ticking: boolean): number => {
 /**
  * The card drawer (`card-drawer`): a sheet at the right of the board panel (UI 5). The header
  * holds the title, one status line with the one action for the card's state, and what went
- * wrong; under it four tabs (Overview · Review · Tests · Activity) scroll. It opens on the tab
+ * wrong; under it five tabs (Overview · Comments · Review · Tests · Activity) scroll; 620 px wide (UI v2). It opens on the tab
  * that explains the card's state, picked once as it opens (`openingTab`): a later state change
  * never switches tabs under the owner. Its state lives in `useCardDrawer`;
  * the parts under `card-drawer/` only draw it. Escape closes it; focus stays inside it while it is
@@ -100,7 +123,9 @@ const useNow = (ticking: boolean): number => {
 export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const d = useCardDrawer({ projectId, cardId, onClose });
   const agents = useAgents();
+  const project = useProject(projectId);
   const accounts = useAccounts();
+  const signIn = useSignIn();
   const { detail, live, shown, worktree, actions } = d;
   const maxRounds = useBoardAutoRounds(projectId);
   const mergeAuto = useBoardMergeAuto(projectId);
@@ -109,9 +134,11 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const [merging, setMerging] = useState(false);
 
   const rounds = { used: detail?.autoRounds ?? 0, max: maxRounds };
+  // Segments only when there are some (rounds off: max 0 draws the plain bar, kept narrow).
+  const segmentedRounds = rounds.max > 0 && rounds.max <= ROUND_SEGMENTS_MAX;
   const running = live?.badge === "running" || live?.badge === "reviewing";
   const now = useNow(running);
-  const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now) : null;
+  const status = live !== undefined ? drawerStatus(live, detail?.runs ?? [], rounds, now, detail?.testReport ?? null) : null;
   // The opening tab is picked once, when the card and its detail are read; until then, the live guess.
   const opening = openingTab(live, detail, detail !== null || d.loadError !== null);
   useEffect(() => {
@@ -142,6 +169,16 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
   const failed = testsCount(live?.badge, detail?.testReport);
   const activity = detail !== null ? activityShown(detail, live?.badge) : [];
   const cardMerge = live?.merge ?? null;
+  const comments = detail?.comments ?? NO_COMMENTS;
+  const postComment = useCallback((body: string, parentId: string | null) => addCardComment(cardId, body, parentId), [cardId]);
+  // The owner's name is this Mac's sign-in (host only): a remote window never learns the host
+  // owner's, so it labels the owner's comments "Owner" and its own composer "You".
+  const remote = isRemoteWindow();
+  const ownerName = remote ? COPY.owner : (signIn.state.name ?? signIn.state.email ?? COPY.you);
+  const viewerName = remote ? COPY.you : ownerName;
+  // Paths in the description: read from the card's checkout (its chat's worktree), else the project root.
+  const cardThreadId = live?.threadId ?? null;
+  const pathScope = useMemo(() => ({ projectId, threadId: cardThreadId }), [projectId, cardThreadId]);
 
   // Goals 2: a goal has no runs, review or tests: its own drawer (progress, cards, plan).
   if (live?.kind === "goal") return <GoalDrawer projectId={projectId} goal={live} d={d} />;
@@ -156,7 +193,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
       aria-modal="false"
       aria-label="Card details"
       onKeyDown={d.onKeyDown}
-      className="absolute inset-y-0 right-0 z-20 flex w-120 max-w-full flex-col border-l border-border bg-surface shadow-lg"
+      className="absolute inset-y-0 right-0 z-20 flex w-155 max-w-full flex-col border-l border-border bg-surface shadow-lg"
     >
       <DrawerHeader
         title={d.title}
@@ -169,12 +206,16 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         column={live?.column ?? null}
         status={status}
         primary={primary !== null ? <DrawerPrimaryAction action={primary} busy={d.busy} words={words} handlers={handlers} /> : null}
+        goal={live?.parentId !== undefined ? <GoalLink projectId={projectId} goalId={live.parentId} /> : null}
+        place={project !== undefined ? `${project.name} · ${COPY.board}` : null}
+        agent={live !== undefined ? <AgentOwner card={live} agents={agents} accounts={accounts} /> : null}
       >
         {d.loadError !== null && detail === null ? (
           <p role="alert" className="text-ui-base text-status-danger">
             {d.loadError}
           </p>
         ) : null}
+        {live?.issueKey !== undefined ? <TicketLink card={live} /> : null}
         {lastError !== null ? <DrawerLastError error={lastError} /> : null}
         <DrawerNotices
           removeNote={d.removeNote}
@@ -190,18 +231,19 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         onValueChange={(v) => setPicked(v as DrawerTab)}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="shrink-0 border-b border-border px-4 pb-3">
-          <TabsList aria-label={COPY.tabs} className="w-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <div className="shrink-0 px-6">
+          <TabsList variant="underline" aria-label={COPY.tabs} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
-              const count = t === "review" ? findings : t === "tests" ? failed : 0;
+              const count = t === "review" ? findings : t === "tests" ? failed : t === "comments" ? comments.length : 0;
+              const tone = t === "tests" ? "danger" : t === "comments" ? "neutral" : reviewTone;
               return (
-                <TabsTrigger key={t} value={t} data-testid="drawer-tab" data-tab={t} className="px-2">
+                <TabsTrigger key={t} variant="underline" value={t} data-testid="drawer-tab" data-tab={t}>
                   {DRAWER_TAB_LABEL[t]}
                   {count > 0 ? (
                     <span
                       data-testid="drawer-tab-count"
-                      data-tone={t === "tests" ? "danger" : reviewTone}
-                      className={cn("rounded-full px-1.5 text-ui-xs tabular-nums", COUNT_TONE_CLASS[t === "tests" ? "danger" : reviewTone])}
+                      data-tone={tone}
+                      className={cn("inline-flex h-4.5 items-center rounded-full px-1.5 font-mono text-ui-xs tabular-nums", COUNT_TONE_CLASS[tone])}
                     >
                       {count}
                     </span>
@@ -215,7 +257,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Every tab stays mounted (the description's editor keeps its value; a test error's
               set-up lookup runs once); the inactive ones are hidden. */}
-          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="overview" forceMount data-testid="drawer-tab-overview" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
+            <PathScopeContext.Provider value={pathScope}>
             <DescriptionSection
               cardId={cardId}
               description={d.description}
@@ -226,7 +269,9 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
               textareaRef={d.refs.descriptionRef}
               fieldError={d.fieldError}
               editedNote={detail?.editedSinceLastRun === true ? DRAWER_COPY.edited : null}
+              plainText={live?.source !== undefined && live.source !== "aftermath"}
             />
+            </PathScopeContext.Provider>
 
             <ImagesSection
               images={d.images}
@@ -240,10 +285,10 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             />
 
             {shown !== undefined ? (
-              <DrawerSection icon="card" title={COPY.details} data-testid="drawer-details">
+              <DrawerSection title={COPY.details} data-testid="drawer-details">
                 <DetailList data-testid="drawer-meta">
                   <AgentRows card={live ?? shown} agents={agents} accounts={accounts} onChange={(p) => void d.update(p)} />
-                  <DetailRow icon="branch" label={COPY.branch}>
+                  <DetailRow label={COPY.branch}>
                     <BranchValue card={live ?? shown} worktree={worktree} projectId={projectId} />
                   </DetailRow>
                   {live !== undefined ? (
@@ -254,29 +299,32 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                       onChange={(dependsOn) => d.update({ dependsOn })}
                     />
                   ) : null}
-                  <DetailRow icon="refresh" label={COPY.rounds}>
-                    <span data-testid="drawer-meta-rounds" className="shrink-0 tabular-nums">{`${rounds.used}/${rounds.max}`}</span>
+                  <DetailRow label={COPY.rounds}>
                     <Meter
                       value={Math.min(rounds.used, rounds.max)}
                       max={Math.max(rounds.max, 1)}
+                      segments={segmentedRounds ? rounds.max : undefined}
                       tone={rounds.max > 0 && rounds.used >= rounds.max ? "warning" : "info"}
                       aria-label="Automatic rounds used"
                       valueText={`${rounds.used} of ${rounds.max}`}
-                      className="max-w-32 flex-1"
+                      className={segmentedRounds ? undefined : "max-w-32 flex-1"}
                     />
+                    <span data-testid="drawer-meta-rounds" className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">{`${rounds.used}/${rounds.max}`}</span>
                   </DetailRow>
+                  {live !== undefined ? <PriorityRow card={live} /> : null}
+                  {live !== undefined ? <TypeRow card={live} /> : null}
+                  {live !== undefined ? <BugTestRow card={live} /> : null}
+                  {live !== undefined ? <RiskRow cardId={cardId} risk={live.risk ?? null} /> : null}
                   {cardMerge !== null && live !== undefined ? (
-                    <DetailRow icon="merge" label={COPY.merge}>
-                      <StatusBadge
-                        dot
-                        tone={mergeStatusTone(cardMerge)}
+                    <DetailRow label={COPY.merge}>
+                      <span
+                        data-testid="drawer-meta-merge"
+                        data-tone={mergeStatusTone(cardMerge)}
                         title={cardMerge.reason ?? mergeBadgeText(cardMerge, live.column)}
-                        className="h-6 max-w-full px-2.5 text-ui-sm"
+                        className={cn("min-w-0 truncate", MERGE_TEXT[mergeStatusTone(cardMerge)] ?? "text-text-muted")}
                       >
-                        <span data-testid="drawer-meta-merge" className="min-w-0 truncate">
-                          {mergeBadgeText(cardMerge, live.column)}
-                        </span>
-                      </StatusBadge>
+                        {mergeBadgeText(cardMerge, live.column)}
+                      </span>
                     </DetailRow>
                   ) : null}
                 </DetailList>
@@ -290,16 +338,22 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             {detail !== null ? <ProgressSection progress={detail.progress} /> : null}
           </TabsContent>
 
-          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="comments" forceMount data-testid="drawer-tab-comments" className="min-h-full data-[state=inactive]:hidden">
+            {live !== undefined ? (
+              <CommentsSection post={postComment} agent={live.agent} comments={comments} ownerName={ownerName} viewerName={viewerName} onDetail={d.takeDetail} />
+            ) : null}
+          </TabsContent>
+
+          <TabsContent value="review" forceMount data-testid="drawer-tab-review" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
             {/* Nothing until the detail is read: a reviewed card never flashes "No review yet". */}
             {detail === null ? null : detail.review !== null && live !== undefined ? (
-              <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} />
+              <CardReview card={live} review={detail.review} projectId={projectId} rounds={rounds} reviewer={agentForOwner(live, agents, accounts)} />
             ) : (
               <EmptyState icon="review" title={COPY.noReview} description={COPY.noReviewHint} />
             )}
           </TabsContent>
 
-          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
             {detail !== null && live !== undefined ? (
               <CardTests
                 card={live}
@@ -314,7 +368,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             ) : null}
           </TabsContent>
 
-          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-4 py-4 data-[state=inactive]:hidden">
+          <TabsContent value="activity" forceMount data-testid="drawer-tab-activity" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
             {detail !== null ? <RunsSection runs={detail.runs} /> : null}
             {detail !== null ? <ActivitySection activity={activity} /> : null}
             {detail !== null && detail.runs.length === 0 && activity.length === 0 ? (

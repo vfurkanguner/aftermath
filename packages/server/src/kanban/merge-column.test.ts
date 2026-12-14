@@ -152,6 +152,40 @@ describe("the pipeline's route into Done (a passed suite)", () => {
       }),
     );
   });
+  test("risk policy: a strict change held for the owner waits in Merge, not queued (its Merge offered)", async () => {
+    await boot(
+      "test",
+      Effect.gen(function* () {
+        expect(yield* placeHeadedDone(yield* card(), "pipeline", true, true)).toBe("merge");
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: null });
+        // The owner's Merge takes it into the queue.
+        expect(yield* ownerMergeWrite("card-1")).toBeNull();
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: "queued", mergeQueuedBy: "owner" });
+      }),
+    );
+  });
+  test("risk policy: a held strict change is never queued by an agent's move or an Undo, only by the owner", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* Cards.setRisk("card-1", JSON.stringify({ level: "strict", reasons: ["auth"], ownerApproval: true }));
+        yield* enqueueOnMerge(yield* card(), "pipeline");
+        expect(yield* card()).toMatchObject({ column: "merge", mergeState: null });
+        yield* enqueueOnMerge(yield* card(), "owner");
+        expect(yield* card()).toMatchObject({ mergeState: "queued", mergeQueuedBy: "owner" });
+      }),
+    );
+  });
+  test("risk policy: a strict change without the owner's approval rule is queued as before", async () => {
+    await boot(
+      "merge",
+      Effect.gen(function* () {
+        yield* Cards.setRisk("card-1", JSON.stringify({ level: "strict", reasons: ["auth"], ownerApproval: false }));
+        yield* enqueueOnMerge(yield* card(), "pipeline");
+        expect(yield* card()).toMatchObject({ mergeState: "queued", mergeQueuedBy: "pipeline" });
+      }),
+    );
+  });
   test("no merge queue: straight to Done, never queued", async () => {
     await boot(
       "test",

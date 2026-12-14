@@ -3,11 +3,13 @@ import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 /* Goals 2 follow-up: in Group by goal a drag never reaches another lane's cells or cards. */
 
 let lanes: typeof import("./goal-lanes");
+/** The first import transforms the board's whole module graph: over 10 s on a cold, loaded run. */
+const IMPORT_TIMEOUT_MS = 60_000;
 beforeAll(async () => {
   // The board data store reads `window` at load: a bare one will do.
   vi.stubGlobal("window", {});
   lanes = await import("./goal-lanes");
-});
+}, IMPORT_TIMEOUT_MS);
 afterAll(() => {
   vi.unstubAllGlobals();
 });

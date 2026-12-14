@@ -3,6 +3,7 @@ import {
   type AgentId,
   BOARD_CARDS_MAX,
   CARD_DESCRIPTION_MAX_BYTES,
+  CARD_PROGRESS_MAX,
   CARD_TITLE_MAX,
   FOLLOW_UPS_TASK_PROMPT,
   FOLLOW_UPS_TASK_SCHEDULE,
@@ -17,6 +18,7 @@ import { SqlClient } from "effect/sql";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
+import * as Outcomes from "../db/outcomes.js";
 import { firstSlotAfter } from "../scheduled/due.js";
 import * as ScheduledStore from "../scheduled/store.js";
 import {
@@ -26,6 +28,9 @@ import {
   followUpsLine,
   followUpsTitle,
   nextRound,
+  nitsNotedLine,
+  noteFindings,
+  noteWithNits,
   type NotFixedCause,
   notFixedLine,
   outOfScopeLine,
@@ -33,7 +38,7 @@ import {
 } from "./pipeline.js";
 import { findCycle, sameIds } from "./dependencies.js";
 import { isResolved } from "./goals.js";
-import { followUpsSection } from "./prompt.js";
+import { FINDING_OUTCOME_ASK, followUpsSection } from "./prompt.js";
 import { rankAt } from "./ranks.js";
 
 /*
@@ -43,6 +48,9 @@ import { rankAt } from "./ranks.js";
  * week the project's "Collect follow-ups" scheduled task gathers every open follow-up card into one
  * "Follow-ups week <date>" card in To do and archives them. A follow-up card's own review never
  * opens a follow-up card (`isFollowUpCard`): its in-scope findings go back to its own fix run.
+ * 2026-12-12 (review precision): only minor findings go to a follow-up card; nits stay in the
+ * reviewed card's progress note (`nitsWrite`). Each finding is counted in `review_findings`, and a
+ * follow-up card's turn records its outcome by the id its description quotes (docs/notes/review-outcomes.md).
  */
 
 /** Between two approves' sections of one follow-up card. */
@@ -81,11 +89,22 @@ export type ApproveFindingsOutcome =
 export const approveFindingsWrite = (
   card: CardRow,
   report: ReviewReport,
-  p: { readonly blockedBy: NotFixedCause | null; readonly autoRounds: number },
+  p: {
+    readonly blockedBy: NotFixedCause | null;
+    readonly autoRounds: number;
+    /** Risk policy: a light card's findings are recorded on it, never a follow-up card. */
+    readonly light?: boolean;
+  },
 ) =>
   Effect.gen(function* () {
+    // 2026-12-12 (review precision): nits stay in the card's own progress note, whatever its kind.
+    yield* nitsWrite(card, noteFindings(report));
     const open = followUpFindings(report);
     if (open.length === 0) return { kind: "none" } as ApproveFindingsOutcome;
+    if (!isFollowUpCard(card) && p.light === true) {
+      for (const f of open) yield* CardActivity.add(card.id, lightRecordedLine(f));
+      return { kind: "recorded" } as ApproveFindingsOutcome;
+    }
     if (!isFollowUpCard(card)) return { kind: "follow-up", id: yield* followUpsWrite(card, open) } as ApproveFindingsOutcome;
     const { introduced, older } = polishSplit(open);
     const recorded = new Set((yield* CardActivity.list(card.id, RECORDED_LINES_SCAN)).map((r) => r.text));
@@ -103,6 +122,41 @@ export const approveFindingsWrite = (
     for (const f of introduced) yield* CardActivity.add(card.id, notFixedLine(f, p.blockedBy));
     return { kind: "recorded" } as ApproveFindingsOutcome;
   });
+
+/**
+ * 2026-12-12 (review precision): an approve's nits go into the reviewed card's progress note (as
+ * many as fit) with one activity line, and are counted (`review_findings`, route `note`).
+ */
+export const nitsWrite = (card: CardRow, nits: ReadonlyArray<ReviewFinding>) =>
+  Effect.gen(function* () {
+    if (nits.length === 0) return;
+    const note = noteWithNits(yield* Cards.progress(card.id), nits, CARD_PROGRESS_MAX);
+    if (note !== null) yield* Cards.setProgress(card.id, note);
+    yield* CardActivity.add(card.id, nitsNotedLine(nits.length));
+    // A nit this card's note already holds (an earlier approve) is counted once.
+    const seen = yield* Outcomes.noteKeysOf(card.id);
+    const fresh = nits.flatMap((f) => {
+      const key = followUpKey(f);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ f, key }];
+    });
+    yield* Outcomes.insertFindings(
+      fresh.map(({ f, key }) => ({
+        id: Outcomes.newFindingId(),
+        projectId: card.projectId,
+        sourceCardId: card.id,
+        severity: f.severity,
+        key,
+        route: "note" as const,
+        holderCardId: null,
+      })),
+    );
+  });
+
+/** Risk policy: a light card's minor or nit finding, recorded on it (no follow-up card). */
+export const LIGHT_RECORDED_PREFIX = "Recorded, light change (no follow-up card):";
+export const lightRecordedLine = (f: ReviewFinding): string => `${LIGHT_RECORDED_PREFIX} ${findingLabel(f)}`;
 
 /** How many of a follow-up card's latest activity lines are checked for an already-recorded finding. */
 const RECORDED_LINES_SCAN = 500;
@@ -176,14 +230,31 @@ export const followUpsWrite = (
     }
     // Follow-ups G: a partial dedupe says so on the reviewed card too, beside its follow-up line.
     if (deduped > 0) yield* CardActivity.add(card.id, followUpsDedupedLine(deduped));
-    const section = followUpsSection(card, fresh);
+    // 2026-12-12: each fresh finding gets an id the follow-up card's turn records its outcome by.
+    const ids = fresh.map(() => Outcomes.newFindingId());
+    const section = followUpsSection(card, fresh, ids);
+    const recordFindings = (holderCardId: string) =>
+      Outcomes.insertFindings(
+        fresh.map((f, i) => ({
+          id: ids[i]!,
+          projectId: card.projectId,
+          sourceCardId: card.id,
+          severity: f.severity,
+          key: freshKeys[i]!,
+          route: "follow-up" as const,
+          holderCardId,
+        })),
+      );
     // Re-read when a holder's description just changed: it may be this card's own follow-up card.
     const now = deduped > 0 ? yield* Cards.listByProject(card.projectId) : cards;
     // Goals 4: a goal's card puts its findings on the goal's one follow-up child, never a loose card.
     const goal = openGoalOf(card, now);
     if (goal !== null) {
       const id = yield* goalFollowUpAdd(goal, section, freshKeys, now, card);
-      if (id !== null) yield* CardActivity.add(card.id, followUpsLine(fresh.length));
+      if (id !== null) {
+        yield* CardActivity.add(card.id, followUpsLine(fresh.length));
+        yield* recordFindings(id);
+      }
       return id;
     }
     const title = followUpsTitle(card.title);
@@ -227,7 +298,10 @@ export const followUpsWrite = (
         yield* seedFollowUpsTask(card, seed.nowMs, seed.timezone);
       }
     }
-    if (id !== null) yield* CardActivity.add(card.id, followUpsLine(fresh.length));
+    if (id !== null) {
+      yield* CardActivity.add(card.id, followUpsLine(fresh.length));
+      yield* recordFindings(id);
+    }
     return id;
   });
 
@@ -496,8 +570,7 @@ export const followUpsBatchOpenedLine = (count: number): string =>
 /** An archived original's activity line and archive message (exact copy). */
 export const collectedIntoLine = (title: string): string => `Collected into “${title}” and archived`;
 
-const BATCH_INTRO =
-  "The open follow-up cards of this project, collected by the weekly batch: the minor and nit findings of approved reviews. Address the ones still worth doing; say in your reply which ones you leave and why.";
+const BATCH_INTRO = `The open follow-up cards of this project, collected by the weekly batch: the minor and nit findings of approved reviews. Address the ones still worth doing; say in your reply which ones you leave and why. ${FINDING_OUTCOME_ASK}`;
 
 /**
  * One collected card under its own heading: its title, then its description as it was. A card

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeState, SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
@@ -21,6 +21,10 @@ import {
   PACKAGING_EXTERNALS_SCRIPT,
   CARD_MERGE_FAILED_REASON,
   conflictNote,
+  heldAtSha,
+  heldByNightly,
+  mainRedHoldReason,
+  transientMergeWait,
   LOCAL_CHANGES_REASON,
   type MergeCard,
   type MergeDeps,
@@ -119,7 +123,15 @@ const approve = async (f: Fixture) => {
 
 const depsOf = (
   f: Fixture,
-  over: Omit<Partial<MergeDeps>, "checks"> & { checks?: ReadonlyArray<string>; check?: (command: string, cwd: string) => CheckOutcome } = {},
+  over: Omit<Partial<MergeDeps>, "checks"> & {
+    checks?: ReadonlyArray<string>;
+    check?: (command: string, cwd: string) => CheckOutcome;
+    /**
+     * 2026-12-11 (board steward): a check run on main alone (the merge worktree at main's commit,
+     * after a failure). Default: main passes. Recorded in `checkRuns` as `main: <command>`.
+     */
+    mainCheck?: (command: string) => CheckOutcome;
+  } = {},
 ): MergeDeps => {
   let nextId = 1;
   const moves: RefMoveLog = {
@@ -137,7 +149,7 @@ const depsOf = (
     last: () => Effect.succeed(null),
     lastOnRef: () => Effect.succeed(null),
   };
-  const { checks, check, ...rest } = over;
+  const { checks, check, mainCheck, ...rest } = over;
   return {
     withProject: (_p, e) => e,
     withGit: (_p, e) => e,
@@ -168,6 +180,10 @@ const depsOf = (
     sandbox: () => Effect.succeed(null),
     runCheck: ({ command, cwd }) =>
       Effect.sync(() => {
+        if (git(cwd, "rev-parse", "HEAD") === headOf(f.root)) {
+          f.checkRuns.push(`main: ${command}`);
+          return mainCheck === undefined ? ({ kind: "passed" } as const) : mainCheck(command);
+        }
         f.checkRuns.push(command);
         return check === undefined ? ({ kind: "passed" } as const) : check(command, cwd);
       }),
@@ -207,6 +223,53 @@ test("a clean merge verifies the merge commit, moves main with --ff-only, and lo
   expect(headOf(mergeDir)).toBe(merged);
   // The checkout stays clean (the merge folder is under the excluded `.aftermath/`).
   expect(git(f.root, "status", "--porcelain")).toBe("");
+});
+
+// Harness 2026-12-14 (card "main's test baseline is empty"): the merge check's affected e2e run is
+// main's result at the merged commit once it lands: every test it passed or failed is recorded.
+test("the merge check's affected e2e results are main's baseline at the merged commit, once merged", async () => {
+  const f = fixture();
+  await approve(f);
+  const e2e = "node scripts/board-e2e.mjs --base main --output .aftermath/merge-e2e";
+  const recorded: Array<{ projectId: string; sha: string; results: ReadonlyArray<{ name: string; failed: boolean }> }> = [];
+  const result = await run(
+    depsOf(f, {
+      checks: [e2e],
+      check: (command, cwd) => {
+        if (command === e2e) {
+          const out = join(cwd, ".aftermath", "merge-e2e");
+          mkdirSync(out, { recursive: true });
+          writeFileSync(
+            join(out, "report.json"),
+            JSON.stringify({
+              schemaVersion: "report-1",
+              run: {
+                results: [
+                  { file: "e2e/a.spec.ts", titlePath: ["passes"], status: "passed" },
+                  { file: "e2e/b.spec.ts", titlePath: ["red on main"], status: "failed", preExistingOnMain: true },
+                ],
+                summary: { selected: 2, passed: 1, failed: 0 },
+              },
+            }),
+          );
+        }
+        return { kind: "passed" } as const;
+      },
+      mergedTestResults: (projectId, sha, results) => Effect.sync(() => void recorded.push({ projectId, sha, results })),
+    }),
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(recorded).toEqual([
+    {
+      projectId: f.card.projectId,
+      sha: headOf(f.root),
+      results: [
+        { name: "e2e/a.spec.ts › passes", failed: false },
+        { name: "e2e/b.spec.ts › red on main", failed: true },
+      ],
+    },
+  ]);
 });
 
 test("the merge worktree is reused: a second merge resets it to the new merge commit", async () => {
@@ -438,8 +501,9 @@ test("a failing check: no move, the card goes back with the command and the outp
   expect(result).toEqual({ kind: "check-failed", check: "npx vp run -r typecheck" });
   expect(headOf(f.root)).toBe(f.base);
   expect(f.moves).toEqual([]);
-  // A leftover install entry is the harness's step, never run as a check.
-  expect(f.checkRuns).toEqual(["npx vp run -r typecheck"]);
+  // A leftover install entry is the harness's step, never run as a check. The failure is checked
+  // on main alone too (board steward): it passes there, so the card's change is at fault.
+  expect(f.checkRuns).toEqual(["npx vp run -r typecheck", "main: npx vp run -r typecheck"]);
   const back = f.sentBack[0];
   expect(back?.kind).toBe("check-failed");
   expect(back?.note.startsWith("Merge check failed: npx vp run -r typecheck (exit 2)\n\nline 21\n")).toBe(true);
@@ -659,10 +723,145 @@ test("the checks get npm's cache pointed inside the merge worktree", async () =>
 test("the checks run for real in the merge worktree (sandbox off in the test): a failing command fails", async () => {
   const f = fixture();
   await approve(f);
-  const { runCheck: _drop, ...deps } = depsOf(f, { checks: ["test -f src/feature.ts", "echo boom; exit 3"] });
+  // Fails only with the card's change (main alone passes it: board steward's check on main).
+  const failing = "sh -c 'if test -f src/feature.ts; then echo boom; exit 3; fi'";
+  const { runCheck: _drop, ...deps } = depsOf(f, { checks: ["test -f src/feature.ts", failing] });
   const result = await run(deps, f.card.id);
-  expect(result).toEqual({ kind: "check-failed", check: "echo boom; exit 3" });
-  expect(f.sentBack[0]?.note).toBe("Merge check failed: echo boom; exit 3 (exit 3)\n\nboom");
+  expect(result).toEqual({ kind: "check-failed", check: failing });
+  expect(f.sentBack[0]?.note).toBe(`Merge check failed: ${failing} (exit 3)\n\nboom`);
+});
+
+test("board steward: a check that fails on main alone too (for real): main is red, the card holds", async () => {
+  const f = fixture();
+  await approve(f);
+  const { runCheck: _drop, ...deps } = depsOf(f, { checks: ["echo boom; exit 3"] });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("waiting");
+  expect(f.sentBack).toEqual([]);
+  expect(f.card.mergeState).toBe("waiting");
+});
+
+describe("board steward: while main is red, a card waiting to merge holds instead of failing", () => {
+  const failed = { kind: "failed", exitCode: 1, tail: "1 test failed", timedOut: false } as const;
+
+  test("the failing check fails on main too: held (waiting, main's commit named), never sent back, no round", async () => {
+    const f = fixture();
+    await approve(f);
+    const held: string[] = [];
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => failed,
+      mainCheck: () => failed,
+      held: (_id, why) => Effect.sync(() => void held.push(why)),
+    });
+    const result = await run(deps, f.card.id);
+    const reason = mainRedHoldReason(f.base, "npm test fails on main too");
+    expect(result).toEqual({ kind: "waiting", reason });
+    expect(f.sentBack).toEqual([]);
+    expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
+    expect(held).toEqual(["npm test fails on main too"]);
+    expect(heldAtSha(reason)).toBe(f.base.slice(0, 12));
+    // Not the queue failing (no "Merge queue is stuck" notice).
+    expect(transientMergeWait(reason)).toBe(true);
+  });
+
+  test("the nightly's open main-is-red card: held without checking main again", async () => {
+    const f = fixture();
+    await approve(f);
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => failed,
+      mainRed: () => Effect.succeed("main is red: login.e2e.ts"),
+    });
+    const result = await run(deps, f.card.id);
+    expect(result).toEqual({ kind: "waiting", reason: mainRedHoldReason(f.base, "the nightly: main is red: login.e2e.ts") });
+    expect(f.checkRuns).toEqual(["npm test"]);
+    expect(f.sentBack).toEqual([]);
+  });
+
+  test("held while main stays where it was: the next pass leaves it waiting (no checks); once main moves it merges", async () => {
+    const f = fixture();
+    await approve(f);
+    let red = true;
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => (red ? failed : { kind: "passed" }),
+      mainCheck: () => (red ? failed : { kind: "passed" }),
+    });
+    expect((await run(deps, f.card.id)).kind).toBe("waiting");
+    f.card.mergeReason = f.states.at(-1)?.reason ?? null;
+    const runs = f.checkRuns.length;
+    expect((await run(deps, f.card.id)).kind).toBe("waiting");
+    expect(f.checkRuns.length).toBe(runs);
+    // Main goes green: the fix lands on main, and the card merges on its next pass.
+    red = false;
+    commitFile(f.root, "src/fix.ts", "fix\n");
+    expect((await run(deps, f.card.id)).kind).toBe("merged");
+    expect(f.sentBack).toEqual([]);
+  });
+
+  test("main's tree gets its own dependency step before the check runs on it (the reset cleaned the merged tree's)", async () => {
+    const f = fixture();
+    await approve(f);
+    const events: string[] = [];
+    const atMain = (cwd: string) => (git(cwd, "rev-parse", "HEAD") === headOf(f.root) ? "main" : "merged");
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      installDeps: (spec) => Effect.sync(() => (events.push(`install:${atMain(spec.mergePath)}`), { kind: "installed" } as const)),
+      runCheck: ({ cwd }) => Effect.sync(() => (events.push(`check:${atMain(cwd)}`), failed)),
+    });
+    expect((await run(deps, f.card.id)).kind).toBe("waiting");
+    expect(events).toEqual(["install:merged", "check:merged", "install:main", "check:main"]);
+  });
+
+  test("main's dependency step fails: main's state is unknown, so the card's failure stands (sent back)", async () => {
+    const f = fixture();
+    await approve(f);
+    let installs = 0;
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => failed,
+      mainCheck: () => failed,
+      installDeps: () =>
+        Effect.sync(() =>
+          ++installs === 1
+            ? ({ kind: "installed" } as const)
+            : ({ kind: "failed", blame: "harness", reason: "registry down" } as const),
+        ),
+    });
+    expect(await run(deps, f.card.id)).toEqual({ kind: "check-failed", check: "npm test" });
+    expect(f.checkRuns).toEqual(["npm test"]);
+  });
+
+  test("a hold the nightly made lifts once its main-is-red card closes, even with main where it was", async () => {
+    const f = fixture();
+    await approve(f);
+    let nightly: string | null = "main is red: login.e2e.ts";
+    let cardFails = true;
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => (cardFails ? failed : { kind: "passed" }),
+      mainRed: () => Effect.sync(() => nightly),
+    });
+    expect((await run(deps, f.card.id)).kind).toBe("waiting");
+    f.card.mergeReason = f.states.at(-1)?.reason ?? null;
+    expect(heldByNightly(f.card.mergeReason)).toBe(true);
+    // Still red: held, no checks.
+    const runs = f.checkRuns.length;
+    expect((await run(deps, f.card.id)).kind).toBe("waiting");
+    expect(f.checkRuns.length).toBe(runs);
+    // The nightly's card closed (a flake): the card is checked again and merges.
+    nightly = null;
+    cardFails = false;
+    expect((await run(deps, f.card.id)).kind).toBe("merged");
+  });
+
+  test("main is green (the failure is the card's): sent back as before", async () => {
+    const f = fixture();
+    await approve(f);
+    const deps = depsOf(f, { checks: ["npm test"], check: () => failed, mainRed: () => Effect.succeed(null) });
+    expect(await run(deps, f.card.id)).toEqual({ kind: "check-failed", check: "npm test" });
+  });
 });
 
 test("the target moved during the checks: the merge is redone on the new target", async () => {

@@ -1,4 +1,4 @@
-import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, ADD_DEVICE_COPY, type LocalNetworkState, PAIRING_COPY, pairingCopy, REMOTE_COPY, REMOTE_REACHES, type RemoteHostState, type RemoteReach, TAILNET_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -7,11 +7,13 @@ import { Icon } from "@/components/ui/icon";
 import { Section } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status";
+import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
+import { AddDeviceDialog } from "@/remote/add-device-dialog";
+import { type DevicePath, hostStep, PATH_STEPS, timeLeft } from "@/remote/add-device-model";
 import { call, onConnected } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { reopenPairingPrompt } from "./pairing-prompt";
-import { PhonePairingQr } from "./phone-pairing-qr";
 import { IphoneNotifications } from "./iphone-notifications";
 import { RemoteAccounts } from "./remote-accounts";
 import { RowNote } from "./row-note";
@@ -54,18 +56,25 @@ function ResetIdentityRow() {
   );
 }
 
-const MS_PER_SECOND = 1000;
-const SECONDS_PER_MINUTE = 60;
 const COUNTDOWN_TICK_MS = 1000;
-/** `m:ss` left until `closesAt`. */
-const timeLeft = (closesAt: number, now: number): string => {
-  const s = Math.max(0, Math.ceil((closesAt - now) / MS_PER_SECOND));
-  return `${Math.floor(s / SECONDS_PER_MINUTE)}:${String(s % SECONDS_PER_MINUTE).padStart(2, "0")}`;
-};
 
-/** The pairing window (host): `Pair a device` while closed; the time left and Stop while open. */
-function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
+/**
+ * The pairing window (host): `Pair a device` and `Pair a phone` while closed. Open, it shows the
+ * same steps the other device walks through (UI 14: Open pairing → Connect → Confirm the code →
+ * Done), the time left, Review for a pending request and Stop. A phone window's QR code lives in
+ * the Add a device dialog ("Show the code" brings it back).
+ */
+function PairingWindowRow({ host, onPairPhone }: { readonly host: RemoteHostState; readonly onPairPhone: () => void }) {
   const [now, setNow] = useState(() => Date.now());
+  // The account hint only when this build signs in with an Aftermath account (spec 2026-12-11).
+  const [accountSignIn, setAccountSignIn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetSignInOptions({})).then((r) => live && r.ok && setAccountSignIn(r.value.account));
+    return () => {
+      live = false;
+    };
+  }, []);
   const open = host.pairing !== null;
   useEffect(() => {
     if (!open) return;
@@ -73,17 +82,17 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
     const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
     return () => clearInterval(timer);
   }, [open]);
-  // iPhone spec §5.1: a window opened by "Pair a phone" shows its QR code below the row.
   const phoneUrl = host.pairing?.phoneUrl;
+  const step = hostStep(host.pairing);
   return (
     <>
       <SettingRow
         label={PAIRING_COPY.pairADevice}
-        hint={PAIRING_COPY.googleSameClient}
+        hint={accountSignIn ? PAIRING_COPY.accountSameAccount : undefined}
         aside={
           host.pairing === null ? (
             <>
-              <Button data-testid="remote-pair-phone" variant="secondary" size="sm" onClick={() => void call((c) => c.OpenPairingWindow({ phone: true }))}>
+              <Button data-testid="remote-pair-phone" variant="secondary" size="sm" onClick={onPairPhone}>
                 <Icon name="phone" size="sm" />
                 {PAIRING_COPY.pairAPhone}
               </Button>
@@ -104,6 +113,11 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
                   {PAIRING_COPY.review}
                 </Button>
               ) : null}
+              {phoneUrl !== undefined && host.pairing.pending === null ? (
+                <Button data-testid="remote-pair-show-code" variant="secondary" size="sm" onClick={onPairPhone}>
+                  {ADD_DEVICE_COPY.phone.qrTitleOnly}
+                </Button>
+              ) : null}
               <span data-testid="remote-pairing-window" className="text-ui-sm text-text-muted tabular-nums">
                 {pairingCopy(phoneUrl === undefined ? PAIRING_COPY.windowOpen : PAIRING_COPY.phoneWaiting, { time: timeLeft(host.pairing.closesAt, now) })}
               </span>
@@ -114,9 +128,12 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
           )
         }
       />
-      {phoneUrl === undefined ? null : (
-        <div className="px-4 py-3">
-          <PhonePairingQr url={phoneUrl} />
+      {host.pairing === null ? null : (
+        <div data-testid="remote-pairing-steps" data-step={step.current} className="flex flex-col gap-3 px-4 py-3">
+          <Stepper steps={PATH_STEPS.host} current={step.current} done={step.done} />
+          {step.current === "connect" ? (
+            <span className="text-center text-ui-sm text-text-muted">{pairingCopy(ADD_DEVICE_COPY.hostWaitingBody, { hostName: host.hostName })}</span>
+          ) : null}
         </div>
       )}
     </>
@@ -177,6 +194,39 @@ function ReachableOnRow({ host }: { readonly host: RemoteHostState }) {
             </PathChip>
           ) : null}
         </span>
+      }
+    />
+  );
+}
+
+/**
+ * Local Network (2026-12-11): whether macOS lets Aftermath reach the Macs discovery sees on this
+ * network (`WatchLocalNetwork`: a probe that gets "No route to host" from a Mac answering mDNS). When
+ * denied, a button opens System Settings › Privacy & Security › Local Network.
+ */
+function LocalNetworkRow() {
+  const [state, setState] = useState<LocalNetworkState>("unknown");
+  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchLocalNetwork({}), (next) => Effect.sync(() => setState(next)))), []);
+  const canOpen = window.aftermathShell?.openLocalNetworkSettings !== undefined;
+  return (
+    <SettingRow
+      label={PAIRING_COPY.localNetworkTitle}
+      hint={
+        <span data-testid="remote-local-network" data-state={state} className={cn(state === "denied" && "text-status-danger")}>
+          {PAIRING_COPY.localNetwork[state]}
+        </span>
+      }
+      aside={
+        state === "denied" && canOpen ? (
+          <Button
+            data-testid="remote-open-local-network"
+            variant="secondary"
+            size="sm"
+            onClick={() => void window.aftermathShell?.openLocalNetworkSettings?.().catch(() => false)}
+          >
+            {PAIRING_COPY.openLocalNetwork}
+          </Button>
+        ) : undefined
       }
     />
   );
@@ -280,6 +330,8 @@ export function RemoteAccessSection() {
   const [signedIn, setSignedIn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  /** UI 14: the Add a device dialog, open on a path (null: closed). */
+  const [adding, setAdding] = useState<{ readonly initial: DevicePath | null } | null>(null);
   useEffect(
     () =>
       onConnected((client) =>
@@ -311,7 +363,16 @@ export function RemoteAccessSection() {
   const on = host?.on === true;
   return (
     <div data-testid="settings-remote" className="flex flex-col gap-6">
-      <Section title={REMOTE_COPY.sectionTitle} description={REMOTE_COPY.sectionNote}>
+      <Section
+        title={REMOTE_COPY.sectionTitle}
+        description={REMOTE_COPY.sectionNote}
+        actions={
+          <Button data-testid="remote-add-device" variant="default" size="sm" onClick={() => setAdding({ initial: null })}>
+            <Icon name="add" size="sm" />
+            {ADD_DEVICE_COPY.button}
+          </Button>
+        }
+      >
         <SettingRow label={REMOTE_COPY.switchLabel} hint={on ? "On: this Mac answers paired devices." : "Off: nothing can connect to this Mac."}>
           <Switch
             data-testid="remote-access-switch"
@@ -347,6 +408,7 @@ export function RemoteAccessSection() {
           />
         ) : null}
         {host !== null ? <ReachableOnRow host={host} /> : null}
+        <LocalNetworkRow />
         <SettingRow
           label={REMOTE_COPY.hostNameLabel}
           aside={
@@ -366,7 +428,7 @@ export function RemoteAccessSection() {
       </Section>
       {on && host !== null ? (
         <Section title="Pairing">
-          <PairingWindowRow host={host} />
+          <PairingWindowRow host={host} onPairPhone={() => setAdding({ initial: "phone" })} />
         </Section>
       ) : null}
       <RemoteAccounts />
@@ -376,6 +438,7 @@ export function RemoteAccessSection() {
           <AdvancedRows host={host} />
         </Section>
       ) : null}
+      <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
       {host?.hostId != null ? (
         <Section title="Danger zone">
           <ResetIdentityRow />

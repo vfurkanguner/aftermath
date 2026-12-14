@@ -34,6 +34,36 @@ export const visibleThreadIds = (api: DockviewApi): string[] => {
   return [...ids].sort().slice(0, PRESENCE_THREADS_MAX);
 };
 
+/** Cloud 4b: the ids of the projects whose board panel its group shows; none while hidden. */
+export const visibleBoardProjectIds = (api: DockviewApi): string[] => {
+  if (document.visibilityState !== "visible") return [];
+  const ids = new Set<string>();
+  for (const panel of api.panels) {
+    const p = panelParams(panel);
+    if (p?.kind === "board" && panel.api.isVisible) ids.add(p.projectId);
+  }
+  return [...ids].sort().slice(0, PRESENCE_THREADS_MAX);
+};
+
+/*
+ * Cloud 4b: the card drawers open now, per board (a board view holds at most one). Set by the
+ * board view; a change reports again.
+ */
+const openDrawers = new Map<string, string>();
+const drawerListeners = new Set<() => void>();
+
+/** The board of `projectId` shows `cardId`'s drawer (null: none). */
+export const setOpenCardDrawer = (projectId: string, cardId: string | null): void => {
+  if ((openDrawers.get(projectId) ?? null) === cardId) return;
+  if (cardId === null) openDrawers.delete(projectId);
+  else openDrawers.set(projectId, cardId);
+  for (const l of drawerListeners) l();
+};
+
+/** The ids of the cards whose drawer is open; none while the page is hidden. */
+export const visibleCardIds = (): string[] =>
+  document.visibilityState !== "visible" ? [] : [...new Set(openDrawers.values())].sort().slice(0, PRESENCE_THREADS_MAX);
+
 const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((id, i) => id === b[i]);
 
@@ -42,7 +72,7 @@ const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
  * subscription it holds.
  */
 export const startPresence = (api: DockviewApi): (() => void) => {
-  /** What the server holds for this connection; `null` before the first report of a connection. */
+  /** What the server holds for this connection (a report's ids, joined); `null` before the first report of a connection. */
   let sent: readonly string[] | null = null;
   let disposed = false;
   /** Sequence of the latest report; only its reply may record `sent`. */
@@ -53,11 +83,16 @@ export const startPresence = (api: DockviewApi): (() => void) => {
   const send = (): void => {
     timer = null;
     if (disposed) return;
-    const ids = visibleThreadIds(api);
+    const threadIds = visibleThreadIds(api);
+    const cardIds = visibleCardIds();
+    const boardIds = visibleBoardProjectIds(api);
+    const ids = [...threadIds.map((id) => `t:${id}`), ...cardIds.map((id) => `c:${id}`), ...boardIds.map((id) => `b:${id}`)];
     if (sent !== null && sameIds(sent, ids)) return;
     latest += 1;
     const seq = latest;
-    void call((c) => c.ReportPresence({ visibleThreadIds: ids })).then((r) => {
+    void call((c) =>
+      c.ReportPresence({ visibleThreadIds: threadIds, visibleCardIds: cardIds, visibleBoardProjectIds: boardIds }),
+    ).then((r) => {
       if (disposed || seq !== latest) return;
       if (r.ok) {
         sent = ids;
@@ -106,6 +141,7 @@ export const startPresence = (api: DockviewApi): (() => void) => {
     api.onDidLayoutChange(schedule),
   ];
   document.addEventListener("visibilitychange", schedule);
+  drawerListeners.add(schedule);
   trackPanels();
   // Once on (re)connect: the server forgets a dropped connection's presence.
   const stopConnected = onConnected(() =>
@@ -122,6 +158,7 @@ export const startPresence = (api: DockviewApi): (() => void) => {
     timer = null;
     stopConnected();
     document.removeEventListener("visibilitychange", schedule);
+    drawerListeners.delete(schedule);
     for (const s of subs) s.dispose();
     for (const s of panelSubs.values()) s.dispose();
     panelSubs.clear();

@@ -24,8 +24,8 @@
 // doesn't resolve the request; no push registration (the stand-in token never sent); the capture
 // carries the title, command or thread id in clear; the extension leaves "New activity".
 //
-// The host is the phase-14 rig (loopback, scratch HOME/data/Keychain, signed in through the fake
-// issuer, scripted agent); the phone is the Debug build with a software device key and a stand-in
+// The host is the phase-14 rig (loopback, scratch HOME/data/Keychain, signed in to an Aftermath
+// account through the fake auth Worker, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -35,7 +35,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "../helpers/auth-browser";
 import { streamValues, workspace } from "../helpers/board";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "../helpers/fake-oidc";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "../helpers/fake-oidc";
 import {
   assertSimulatorReachable,
   buildForTesting,
@@ -71,7 +71,7 @@ const B64 = "base64url";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`), restated so a drift fails. */
 const COPY_PAIR_A_PHONE = "Pair a phone";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_YOUR_PHONE = "Your iPhone (scanned the code)";
@@ -107,6 +107,8 @@ const PUSH_BODY = "Needs approval: Bash `pnpm test`";
 type PhoneHost = { on: boolean; hostId: string | null; port: number | null; hostName: string; pairing: { phoneUrl?: string } | null };
 type Captured = { env: string; path: string; headers: Record<string, string>; body: { aps: { category?: string; alert?: unknown }; e: string } };
 
+// Serial on purpose: beforeAll builds and boots the iPhone app on one simulator that every test
+// continues with (device lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
 test.skip(process.platform !== "darwin", "the iOS simulator needs macOS");
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and call Apple");
@@ -147,7 +149,7 @@ test.beforeAll(async ({}, info) => {
     env: {
       AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
-      AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
+      AFTERMATH_AUTH_URL: issuer.authUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       AFTERMATH_TEST_APNS: `capture:${capture}`,
       AFTERMATH_TEST_LAN_TAP: tap,
@@ -191,12 +193,9 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
-  await section.getByTestId("sign-in-google").click();
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -298,9 +297,14 @@ test("ios-sim-pair", async () => {
   const pairPhone = section.getByTestId("remote-pair-phone");
   await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
   await pairPhone.click();
+  // UI 14: "Pair a phone" opens the Add a device dialog on the phone path; the QR follows "Open the app".
+  const dialog = a.page.getByTestId("add-device-dialog");
+  await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
   const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   const phoneUrl = opened.pairing!.phoneUrl!;
-  await expect(section.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
+  await expect(dialog.getByTestId("remote-phone-qr")).toBeVisible({ timeout: UI_MS });
   await screenshot(a.page, t, "a-phone-qr");
 
   const { phone, simShot } = startFlow(t, "testPair", { AFTERMATH_E2E_THREAD_ID: listedId });
@@ -327,6 +331,10 @@ test("ios-sim-pair", async () => {
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await approve.click();
   await expect(prompt).toBeHidden({ timeout: UI_MS });
+  // The dialog ends on Done; closing it leaves the host page free for the next flows.
+  await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
+  await dialog.getByTestId("add-device-close").click();
+  await expect(dialog).toHaveCount(0);
   await phone.says("threads");
   simShot("threads");
   await phone.passed();

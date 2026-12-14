@@ -8,9 +8,11 @@ import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
+import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
+import { OnboardingHost } from "@/onboarding/onboarding";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { SettingsDialog } from "@/settings/settings-dialog";
 import { RemoteChrome } from "@/remote/link-overlay";
@@ -22,6 +24,7 @@ import { installBrowserEvents } from "@/side/browser/browser-store";
 import { installDeviceAutoOpen } from "@/side/device/device-auto-open";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
 import { DesignGalleryHost } from "@/design/gallery-host";
+import { dismissLaunchScreen } from "@/launch/launch-screen";
 
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
 const DOCK_INSET_STYLE = { paddingRight: `var(${DOCK_INSET_VAR}, 0px)` } as const;
@@ -30,6 +33,12 @@ export function App() {
   const app = useAppInfo();
   const { rightMaximised } = useSideLayout();
   useEffect(startStore, []);
+  // The desktop launch screen (in index.html) fades out once the server has answered, or failed to:
+  // the app behind it then shows its real state (its content, or the connection banner).
+  const settled = app.status !== "connecting";
+  useEffect(() => {
+    if (settled) dismissLaunchScreen();
+  }, [settled]);
   // Notification clicks (focus-thread) for the app's life.
   useEffect(startShellEvents, []);
   // A thread's first task list opens its Tasks tab in the background, whichever chat is shown.
@@ -53,8 +62,10 @@ export function App() {
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
         <div className="relative flex h-full w-full bg-bg text-text">
+          <Rail />
           <Sidebar app={app} />
-          <main className="relative flex min-w-0 flex-1 flex-col">
+          {/* The content surface: its top light (UI v2) comes from the theme's tokens, in every theme. */}
+          <main className="content-surface relative flex min-w-0 flex-1 flex-col">
             {/* The title bar; on a host, its "{n} connected: {names}" chip (remote access). */}
             <div className="drag-region flex h-7 shrink-0 items-center justify-end pr-3">
               <RemoteChip />
@@ -84,6 +95,8 @@ export function App() {
           <SpotlightHost />
           <PairingPrompt />
           <SettingsDialog />
+          {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
+          <OnboardingHost />
           {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}
           <DesignGalleryHost />
         </div>

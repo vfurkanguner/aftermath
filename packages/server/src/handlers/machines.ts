@@ -1,0 +1,33 @@
+import { type AgentAuthSummary, MachineRpcs } from "@aftermath/contracts";
+import { Context, Effect } from "effect";
+import { measureHealth } from "../machines/health.js";
+import type { MachinesService } from "../machines/machines-service.js";
+import { dbBoundary, dbBoundaryStream } from "./chat.js";
+
+/** The machines service, as the handlers find it. */
+export class Machines extends Context.Service<Machines, MachinesService>()("aftermath/Machines") {}
+
+/**
+ * Machines (Cloud 2): the owner's list, the staged check, connecting by account or pair link (all
+ * `host-only`: this Mac's own renderer); `GetHostHealth` is `open` to any signed device, so a client
+ * can show this machine's health notices.
+ */
+export const machineHandlersLayer = (dataDir: string, agentAuth?: () => Promise<AgentAuthSummary | undefined>) =>
+  MachineRpcs.toLayer(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      return {
+        WatchMachines: () => machines.watch.pipe(dbBoundaryStream("WatchMachines")),
+        DiagnoseMachine: ({ machineId }) => machines.diagnose(machineId).pipe(dbBoundary("DiagnoseMachine")),
+        ConnectMachine: ({ machineId }) => machines.connect(machineId).pipe(dbBoundary("ConnectMachine")),
+        CreateCloudHost: ({ name }) => machines.createCloud(name).pipe(dbBoundary("CreateCloudHost")),
+        RemoveCloudHost: ({ machineId }) => machines.removeCloud(machineId).pipe(dbBoundary("RemoveCloudHost")),
+        GetCloudUsage: () => machines.cloudUsage.pipe(dbBoundary("GetCloudUsage")),
+        SetCloudLimit: ({ period, usd }) => machines.setCloudLimit(period, usd).pipe(dbBoundary("SetCloudLimit")),
+        WakeMachine: ({ machineId }) => machines.wake(machineId).pipe(dbBoundary("WakeMachine")),
+        AddServer: ({ link }) => machines.addServer(link).pipe(dbBoundary("AddServer")),
+        // Settings › Agent account: the method and whether it works (never a key or an email).
+        GetHostHealth: () => Effect.promise(() => measureHealth(dataDir, agentAuth)).pipe(dbBoundary("GetHostHealth")),
+      };
+    }),
+  );

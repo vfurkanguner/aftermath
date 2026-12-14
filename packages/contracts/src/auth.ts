@@ -9,6 +9,8 @@ import { DbError } from "./errors.js";
  * `AuthState` (who is signed in: never a token) and `AuthAttempt` (whether an attempt is open or
  * did not finish). Nothing here ever carries a session token, an ID token or an attempt id, except
  * `AuthStart`'s URL, which only the renderer and the main see.
+ * Account sign-in goes through Aftermath's auth Worker (spec 2026-12-11); no provider credential is
+ * ever in the app.
  */
 
 /** A sign-in attempt lives this long; an attempt not finished by then binds nothing. */
@@ -23,34 +25,40 @@ export const SESSION_LIFETIME_S = 400 * 24 * 60 * 60;
 export const AUTH_CEREMONY_PREFIX = "/auth/";
 export const AUTH_BEGIN_PATH = "/auth/begin";
 export const AUTH_DONE_PATH = "/auth/done";
-/** Better Auth's own routes (its `basePath`); the Google redirect is `…/oauth2/callback/google`. */
+/** Better Auth's own routes (its `basePath`); the account redirect is `…/oauth2/callback/aftermath`. */
 export const BETTER_AUTH_BASE_PATH = "/api/auth";
 /** The begin URL's query parameter naming the attempt. */
 export const AUTH_ATTEMPT_PARAM = "attempt";
-/** The Google provider id (`genericOAuth`), and so the redirect URI's last segment. */
-export const GOOGLE_PROVIDER_ID = "google";
-/** Google's OIDC discovery document (PKCE and issuer validation come from it). */
-export const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration";
-/** Sign in with Apple (`genericOAuth`, amendment 2026-12-10): its provider id and discovery document. */
-export const APPLE_PROVIDER_ID = "apple";
-export const APPLE_DISCOVERY_URL = "https://appleid.apple.com/.well-known/openid-configuration";
-/** Apple's authorize endpoint: the only place the owner's relay may send the browser. */
-export const APPLE_AUTHORIZE_PREFIX = "https://appleid.apple.com/auth/authorize";
-/** The relay's two routes (`infra/apple-relay`). */
-export const APPLE_RELAY_START_PATH = "/apple/start";
-export const APPLE_RELAY_CALLBACK_PATH = "/apple/callback";
-/** Magic links (Better Auth's magic-link plugin): a link lives this long, and is single-use. */
-export const MAGIC_LINK_TTL_S = 10 * 60;
-/** The magic-link verify route (Better Auth's, under `BETTER_AUTH_BASE_PATH`). */
-export const MAGIC_LINK_VERIFY_PATH = "/api/auth/magic-link/verify";
-/** "Verify email": Aftermath's own single-use link for a signed-in owner (a ceremony route). */
-export const VERIFY_EMAIL_PATH = "/auth/verify-email";
-/** Sends (links and test mails together) per address, and per Mac, in `EMAIL_RATE_WINDOW_MS`. */
-export const EMAIL_RATE_PER_ADDRESS = 3;
-export const EMAIL_RATE_PER_MAC = 10;
-export const EMAIL_RATE_WINDOW_MS = 10 * 60 * 1000;
-/** Cloudflare Email Sending's REST API (amendment 2026-12-10). */
-export const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
+/**
+ * Account sign-in (spec 2026-12-11): Aftermath's own auth Worker, an OpenID Connect provider for
+ * public clients. Better Auth reaches it through one `genericOAuth` provider (`aftermath`, so the
+ * loopback redirect is `…/oauth2/callback/aftermath`), with the Worker's discovery and PKCE.
+ */
+export const ACCOUNT_PROVIDER_ID = "aftermath";
+/** The Worker's client ids: this app (loopback redirects) and the iPhone app. */
+export const ACCOUNT_DESKTOP_CLIENT = "aftermath-desktop";
+export const ACCOUNT_IOS_CLIENT = "aftermath-ios";
+/** The Worker's discovery document, under its URL. */
+export const ACCOUNT_DISCOVERY_PATH = "/.well-known/openid-configuration";
+/** What the desktop asks for: who the account is, and its Macs in the directory. */
+export const ACCOUNT_SCOPES = ["openid", "email", "directory"] as const;
+/** The directory's Mac rows (`GET` the list, `PUT`/`DELETE` one by host id). */
+export const ACCOUNT_DIRECTORY_PATH = "/directory/macs";
+/**
+ * Cloud 2: a host admission token (`POST /host-token` with an access token, `{ hostId, nonce }`):
+ * `aud` is `aftermath-host:<hostId>` alone, `nonce` the client's SHA-256 of its Noise static
+ * (base64url), `typ` `aftermath-host+jwt`, two minutes. What a cloud host or own server admits by.
+ */
+export const ACCOUNT_HOST_TOKEN_PATH = "/host-token";
+/** Cloud 3: the account's cloud hosts and their lifecycle (`GET`), and `/<id>/wake` (`POST`). */
+export const ACCOUNT_CLOUD_HOSTS_PATH = "/cloud/hosts";
+/** Cloud 3: usage (`GET`) and spend limits (`PUT`). */
+export const ACCOUNT_CLOUD_USAGE_PATH = "/cloud/usage";
+export const ACCOUNT_CLOUD_LIMITS_PATH = "/cloud/limits";
+export const HOST_TOKEN_AUDIENCE_PREFIX = "aftermath-host:";
+export const HOST_TOKEN_TYP = "aftermath-host+jwt";
+/** The Mac rewrites its directory row this often while signed in (the Worker drops rows unrefreshed for 30 days). */
+export const ACCOUNT_DIRECTORY_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Passkeys (Task 3): the relying party is `localhost` (an RP ID has no port, so the port changing
@@ -66,15 +74,13 @@ export const AUTH_CEREMONY_SCRIPT_PATH = "/auth/assets/ceremony.js";
 export const PASSKEY_NAME_MAX = 100;
 export const PASSKEY_EMAIL_MAX = 254;
 
-export const AUTH_METHODS = ["google", "passkey", "apple", "magic-link"] as const;
+/** `account`: the Worker account (or, for a Mac signed in before 2026-12-11, a provider it no longer offers). */
+export const AUTH_METHODS = ["account", "passkey"] as const;
 export const AuthMethod = Schema.Literals(AUTH_METHODS);
 export type AuthMethod = typeof AuthMethod.Type;
 
-/**
- * `link-google` / `link-apple`: the signed-in owner links that provider (the owner's confirmation);
- * `verify-email`: the signed-in owner proves their email (a magic-link round of Aftermath's own).
- */
-export const AUTH_PURPOSES = ["sign-in", "add-passkey", "link-google", "link-apple", "verify-email"] as const;
+/** `link-account`: the signed-in owner connects their Worker account to this Mac's account (the owner's confirmation). */
+export const AUTH_PURPOSES = ["sign-in", "add-passkey", "link-account"] as const;
 export const AuthPurpose = Schema.Literals(AUTH_PURPOSES);
 export type AuthPurpose = typeof AuthPurpose.Type;
 
@@ -96,45 +102,40 @@ export const AUTH_ATTEMPT_STATUSES = ["idle", "pending", "expired", "refused"] a
 export const AuthAttemptState = Schema.Struct({ status: Schema.Literals(AUTH_ATTEMPT_STATUSES) });
 export type AuthAttemptState = typeof AuthAttemptState.Type;
 
+/**
+ * The ways in the auth Worker offers (its discovery's `aftermath_providers`): the app's own sign-in
+ * screens show one button per way and hand the choice to the Worker as its `provider` hint, so the
+ * browser goes straight to Apple or Google, or sends the email link at once.
+ */
+export const ACCOUNT_PROVIDERS = ["apple", "google", "email"] as const;
+export const AccountProvider = Schema.Literals(ACCOUNT_PROVIDERS);
+export type AccountProvider = typeof AccountProvider.Type;
+/** The Worker's hint parameters on `/authorize`: which way in, and the address an email link goes to. */
+export const ACCOUNT_PROVIDER_PARAM = "provider";
+export const ACCOUNT_LOGIN_HINT_PARAM = "login_hint";
+/** An email address the sign-in screens send a link to, at most this long (as the Worker's form). */
+export const ACCOUNT_EMAIL_MAX = 254;
+
 export const SignInOptions = Schema.Struct({
-  /** A Google OAuth client is saved (Settings → Sign-in). */
-  google: Schema.Boolean,
+  /** Account sign-in is offered: this build (or this run) knows the auth Worker's URL. */
+  account: Schema.Boolean,
   /** This Mac has an owner account: only that account can sign in now. */
   ownerExists: Schema.Boolean,
-  /** The account signed in here has a Google account linked (false when signed out). */
-  accountHasGoogle: Schema.Boolean,
-  /** An Apple Services ID and key are saved. */
-  apple: Schema.Boolean,
-  /** A Cloudflare Email Sending account, token and sender are saved. */
-  magicLink: Schema.Boolean,
-  /** "Allow sign-up": Apple and magic link may make the first owner. */
-  allowSignUp: Schema.Boolean,
-  /** The account signed in here has an Apple ID linked (false when signed out). */
-  accountHasApple: Schema.Boolean,
-  /** The owner's email is verified (magic-link sign-in needs it); false with no owner. */
-  ownerEmailVerified: Schema.Boolean,
+  /** The account signed in here has its Worker account connected (false when signed out). */
+  accountLinked: Schema.Boolean,
+  /** This Mac holds a Worker refresh token: it is in the account's directory, and phones of the account are admitted. */
+  accountConnected: Schema.Boolean,
+  /** The ways in the Worker offers, once read from its discovery; absent until then (show them all). */
+  providers: Schema.optionalKey(Schema.Array(AccountProvider)),
 });
 export type SignInOptions = typeof SignInOptions.Type;
 
 /**
- * Why an attempt cannot start: no Google client saved, a method this build does not offer yet,
+ * Why an attempt cannot start: no auth Worker in this build, a method or purpose not open now,
  * another process holds `localhost` on the server's port (`::1`), where the browser could send it,
- * or a passkey is to be added while this Mac is not signed in.
+ * or a passkey or account link is asked for while this Mac is not signed in.
  */
-export const AUTH_UNAVAILABLE_REASONS = [
-  "google-not-set-up",
-  "method-unavailable",
-  "localhost-taken",
-  "not-signed-in",
-  "apple-not-set-up",
-  "email-not-set-up",
-  /** No owner yet and "Allow sign-up" is off (Apple, magic link). */
-  "sign-up-off",
-  /** Magic-link sign-in to an owner whose email is not verified yet. */
-  "email-not-verified",
-  /** No owner yet and the typed email is not an address. */
-  "email-invalid",
-] as const;
+export const AUTH_UNAVAILABLE_REASONS = ["account-not-set-up", "method-unavailable", "localhost-taken", "not-signed-in"] as const;
 export class AuthUnavailable extends Schema.TaggedError<AuthUnavailable>()("AuthUnavailable", {
   reason: Schema.Literals(AUTH_UNAVAILABLE_REASONS),
 }) {}
@@ -149,27 +150,24 @@ export type PasskeyInfo = typeof PasskeyInfo.Type;
 
 /**
  * Why a passkey was not deleted: nobody is signed in, it is not one of the signed-in account's, or
- * it is the account's last way to sign in (its only passkey, with no Google account linked).
+ * it is the account's last way to sign in (its only passkey, with no Worker account connected).
  */
 export const PASSKEY_DELETE_REFUSALS = ["not-signed-in", "not-found", "last-credential"] as const;
 export class PasskeyDeleteRefused extends Schema.TaggedError<PasskeyDeleteRefused>()("PasskeyDeleteRefused", {
   reason: Schema.Literals(PASSKEY_DELETE_REFUSALS),
 }) {}
 
-/** Why a test email was not sent (Settings → Sign-in → Email). `detail`: Cloudflare's code and message, never the token. */
-export const EMAIL_SEND_FAILURES = ["not-set-up", "invalid-address", "rate-limited", "rejected", "unreachable"] as const;
-export class EmailSendFailed extends Schema.TaggedError<EmailSendFailed>()("EmailSendFailed", {
-  reason: Schema.Literals(EMAIL_SEND_FAILURES),
-  detail: Schema.NullOr(Schema.String),
-}) {}
-
 export const AuthRpcs = RpcGroup.make(
-  /**
-   * Opens a single-use attempt (`AUTH_ATTEMPT_TTL_MS`) and returns `http://localhost:<port>/auth/begin?attempt=<id>`.
-   * `email`: magic-link sign-up's address (with an owner, the owner's is used and this is ignored).
-   */
+  /** Opens a single-use attempt (`AUTH_ATTEMPT_TTL_MS`) and returns `http://localhost:<port>/auth/begin?attempt=<id>`. */
   Rpc.make("AuthStart", {
-    payload: { method: AuthMethod, purpose: Schema.optionalKey(AuthPurpose), email: Schema.optionalKey(Schema.String) },
+    payload: {
+      method: AuthMethod,
+      purpose: Schema.optionalKey(AuthPurpose),
+      /** Account sign-in only: the way in the owner picked on the app's sign-in screen. */
+      provider: Schema.optionalKey(AccountProvider),
+      /** With `provider: "email"`: the address the Worker sends the link to. */
+      email: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(ACCOUNT_EMAIL_MAX))),
+    },
     success: Schema.Struct({ url: Schema.String }),
     error: Schema.Union([AuthUnavailable, DbError]),
   }),
@@ -180,14 +178,10 @@ export const AuthRpcs = RpcGroup.make(
   /** Emits at once, then on every attempt change. */
   Rpc.make("AuthAttempt", { payload: {}, success: AuthAttemptState, error: DbError, stream: true }),
   Rpc.make("GetSignInOptions", { payload: {}, success: SignInOptions, error: DbError }),
-  /** Ends this Mac's session (every Better Auth session row goes). */
+  /** Ends this Mac's session (every Better Auth session row goes), its directory row and its Worker token. */
   Rpc.make("SignOut", { payload: {}, error: DbError }),
   /** The signed-in account's passkeys (empty when signed out). */
   Rpc.make("ListPasskeys", { payload: {}, success: Schema.Array(PasskeyInfo), error: DbError }),
   /** Deletes one of the signed-in account's passkeys, never its last way to sign in. */
   Rpc.make("DeletePasskey", { payload: { id: Schema.String }, error: Schema.Union([PasskeyDeleteRefused, DbError]) }),
-  /** "Allow sign-up" (off by default): whether Apple and magic link may make the first owner. */
-  Rpc.make("SetAllowSignUp", { payload: { allow: Schema.Boolean }, error: DbError }),
-  /** Settings → Sign-in → Email: one test mail to `to`, rate-limited like links. */
-  Rpc.make("SendTestEmail", { payload: { to: Schema.String }, error: Schema.Union([EmailSendFailed, DbError]) }),
 );

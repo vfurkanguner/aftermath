@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,6 +159,34 @@ describe("prepareDependencies", () => {
     });
     expect(await prepare(p, calls, { mergedSymlinks: ["packages/inside.json"] })).toEqual({ kind: "installed" });
     expect(calls).toHaveLength(1);
+  });
+
+  test("after the install (no lifecycle scripts), node-pty's spawn-helper gets the exec bit", async () => {
+    const p = setup();
+    write(join(p.merge, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# pty\n");
+    const helper = join(p.merge, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
+    const install = (_cwd: string) =>
+      Effect.sync(() => {
+        write(helper, "#!/bin/sh\n");
+        chmodSync(helper, 0o644);
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await prepare(p, [], { install })).toEqual({ kind: "installed" });
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+  });
+
+  test("the helper fix only adds exec bits: an owner-only helper never becomes readable by others", async () => {
+    const p = setup();
+    write(join(p.merge, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# pty-600\n");
+    const helper = join(p.merge, "node_modules/.pnpm/node-pty@1.1.0/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper");
+    const install = (_cwd: string) =>
+      Effect.sync(() => {
+        write(helper, "#!/bin/sh\n");
+        chmodSync(helper, 0o600);
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await prepare(p, [], { install })).toEqual({ kind: "installed" });
+    expect(statSync(helper).mode & 0o777).toBe(0o711);
   });
 
   test("an out-of-date lockfile is the card's fault; any other install failure the harness's", async () => {

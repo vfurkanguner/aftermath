@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
 
 // The tab store's registry and the column layout draw UI; only the stores are under test here.
 vi.mock("../side-kinds", () => ({ kindOf: () => ({ enabled: () => true }) }));
@@ -88,6 +88,24 @@ const boot = async (b: ReturnType<typeof makeBridge>) => {
   const stop = store.installBrowserEvents();
   return { tabs, store, stop };
 };
+
+/**
+ * The stores' first import transforms their whole module graph (seconds on a cold run, as in the
+ * merge queue): done once here, under its own timeout, so the first test is not charged for it.
+ * `vi.resetModules()` re-evaluates the modules per test but keeps the transforms.
+ */
+const WARM_UP_TIMEOUT_MS = 60_000;
+beforeAll(async () => {
+  vi.stubGlobal("window", {
+    aftermathShell: { browser: makeBridge().bridge },
+    localStorage: memoryStorage(),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
+  await import("../side-tabs-store");
+  await import("./browser-store");
+  vi.unstubAllGlobals();
+}, WARM_UP_TIMEOUT_MS);
 
 beforeEach(() => {
   vi.resetModules();

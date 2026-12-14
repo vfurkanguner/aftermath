@@ -26,7 +26,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { card, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, setResumeAfterRestart, startToast, workspace } from "./helpers/board";
+import { card, diag, dragCard, git, makeBoardRepo, rpcCard, rpcMove, setResumeAfterRestart, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { addProject, serverPid } from "./helpers/project";
 import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -214,21 +214,23 @@ test("test-run-timeout-kills-tree", async () => {
   await expect(e.page.getByTestId("board-running")).toHaveText("Running 0 of 3", { timeout: UI_MS });
   await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "running");
   await screenshot(e.page, "test-run-timeout-kills-tree", "suite-running");
-  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "test-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
+  // Harness 2026-12-13: a run past its time limit is a time-budget stop (the harness's, no round).
+  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "harness-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
   const d = await detailOf(e, c.id);
   expect(d.card.column).toBe("test");
   expect(d.lastError ?? "").toMatch(/timed out/i);
+  expect(d.lastError ?? "").toContain("ran out of its time budget");
   expect(d.runs.map((r) => `${r.kind}:${r.state}`)).toEqual(["test:failed"]);
   // The whole tree is gone: the e2e CLI, its worker and the dev server; the port is free.
   const pids = [...running.e2e, ...running.server];
   await allGone(port, pids);
-  await screenshot(e.page, "test-run-timeout-kills-tree", "test-error");
+  await screenshot(e.page, "test-run-timeout-kills-tree", "harness-error");
   evidence("test-run-timeout-kills-tree", {
     timeoutMs: SUITE_TIMEOUT_MS,
     processesSeen: pids.length,
     processesAlive: pids.filter(alive).length,
     portFree: !(await listening(port)),
-    badge: "test-error",
+    badge: "harness-error",
   });
 });
 
@@ -456,6 +458,30 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   await waitColumn(e.page, "whole two", "done", TEST_RUN_MS);
   expect(await runsOf(e, w2.id)).toEqual(["test:completed"]);
 
+  // 2026-12-13: the card says why its run took the whole-suite slot, naming the changed file the
+  // suite's plan gave; an affected-tests run says nothing of the kind.
+  const slotLines = async (title: string) => {
+    await card(e.page, title).getByTestId("board-card-handle").click();
+    return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /takes the whole-suite slot/ });
+  };
+  const wholeLines = await slotLines("whole two");
+  await expect(wholeLines.first()).toHaveText(
+    "Test (e2e): takes the whole-suite slot: e2e/run.mjs changed: the e2e runner (whole-two), a global input of every test",
+    { timeout: UI_MS },
+  );
+  await screenshot(e.page, "test-run-whole-suite-one-at-a-time", "whole-suite-reason");
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
+  const affectedLines = await slotLines("affected one");
+  // The drawer holds the affected card's own activity (its "Tests: …" line; the timeline may fold
+  // older lines out of view, so attached, not visible), with no whole-suite line.
+  await expect(
+    e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / }).first(),
+  ).toBeAttached({ timeout: UI_MS });
+  await expect(affectedLines).toHaveCount(0);
+  await e.page.getByTestId("drawer-close").click();
+  await expect(e.page.getByTestId("card-drawer")).toHaveCount(0, { timeout: UI_MS });
+
   // The reports record the slot, the workers and the queue wait.
   const [r1, r2, ra] = [(await detailOf(e, w1.id)).testReport!, (await detailOf(e, w2.id)).testReport!, (await detailOf(e, a1.id)).testReport!];
   expect(r1).toMatchObject({ slot: "whole-suite", failed: 0 });
@@ -519,6 +545,56 @@ test("test-run-turn-waits-for-agent-slot", async () => {
   await waitColumn(e.page, "e2e-pass needs a turn", "done", TEST_RUN_MS);
   expect(await runsOf(e, tester.id)).toEqual(["test:completed"]);
   evidence("test-run-turn-waits-for-agent-slot", { waitingFor: "agent-slot", after: "test:completed" });
+});
+
+test("test-run-turn-before-new-todo-card", async () => {
+  // Harness 2026-12-13 (test runs starved): with max running 2 and both agent slots taken, a test
+  // run waits for its test-writing turn while auto-pull has a To do card ready. The slot that frees
+  // goes to the test turn; the To do card starts only after it (never the other way round).
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 2 })).ok).toBe(true);
+  const one = await rpcCard(e.page, e.projectId, "hang agent one");
+  const two = await rpcCard(e.page, e.projectId, "hang agent two");
+  const tester = await rpcCard(e.page, e.projectId, "e2e-pass turn first");
+  const fresh = await rpcCard(e.page, e.projectId, "new todo card");
+  await rpcMove(e.page, one.id, "in_progress", 0);
+  await rpcMove(e.page, two.id, "in_progress", 1);
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 2 of 2", { timeout: PAST_WINDOW_MS + UI_MS });
+  await rpcMove(e.page, tester.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  await expect(card(e.page, "e2e-pass turn first").locator('[data-testid="card-waiting-for"][data-kind="agent-slot"]')).toHaveText(
+    COPY_WAITING_AGENT_SLOT,
+    { timeout: TEST_RUN_MS },
+  );
+  // A To do card is ready and auto-pull is on: no slot is free, so it waits.
+  await rpcMove(e.page, fresh.id, "todo", 0);
+  const auto = await rawRpc(e.page, "SetBoardAutoPull", { projectId: e.projectId, autoPull: true });
+  expect(auto.ok).toBe(true);
+  await sleep(2_000);
+  expect(await runsOf(e, fresh.id)).toEqual([]);
+  await waitColumn(e.page, "new todo card", "todo");
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 2 of 2");
+  // A slot frees (the owner stops one agent): the test turn takes it, not the To do card.
+  await rpcMove(e.page, one.id, "backlog", 0, true);
+  const testStartedAt = async () =>
+    (await detailOf(e, tester.id)).runs.find((r) => r.kind === "test" && r.startedAt !== null)?.startedAt ?? null;
+  await expect.poll(testStartedAt, { timeout: TEST_RUN_MS, ...POLL }).not.toBeNull();
+  // The test turn holds the freed slot: the To do card has no run yet.
+  const freshAtTestStart = await detailOf(e, fresh.id);
+  if (freshAtTestStart.runs.length > 0) {
+    expect(Date.parse(freshAtTestStart.runs[0]!.requestedAt)).toBeGreaterThanOrEqual(Date.parse((await testStartedAt())!));
+  }
+  await screenshot(e.page, "test-run-turn-before-new-todo-card", "test-turn-first");
+  await waitColumn(e.page, "e2e-pass turn first", "done", TEST_RUN_MS);
+  expect(await runsOf(e, tester.id)).toEqual(["test:completed"]);
+  // Its turn over (its suite takes no agent slot), the To do card starts.
+  await expect.poll(async () => (await detailOf(e, fresh.id)).runs.length, { timeout: TEST_RUN_MS, ...POLL }).toBeGreaterThan(0);
+  const freshRequested = Date.parse((await detailOf(e, fresh.id)).runs[0]!.requestedAt);
+  const testStarted = Date.parse((await testStartedAt())!);
+  expect(freshRequested, "the To do card was started only after the test turn took the slot").toBeGreaterThanOrEqual(testStarted);
+  evidence("test-run-turn-before-new-todo-card", { maxRunning: 2, testTurnFirst: true, tester: "test:completed", todoStartedAfter: true });
 });
 
 test("test-run-app-url-one-at-a-time", async () => {
@@ -911,6 +987,217 @@ test("test-run-mcp-only-this-turn", async () => {
   });
 });
 
+/**
+ * Harness card 2026-12-12: a project with no e2e config runs its tests with the owner's E2E
+ * command only (Aftermath's own project). Its test-writing turn used to get `pnpm exec e2e mcp`,
+ * which exited at start ("Connection closed"). It now gets no e2e server, and its prompt neither
+ * says one is attached nor asks the agent to report one missing.
+ */
+const COMMAND_ONLY_REPORT = `// E2E command stand-in suite (written by the spec): one passing test.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+writeFileSync(join(output, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 10, results: [
+    { titlePath: ["the page opens"], file: "tests/app.e2e.ts", status: "passed", attempts: [{}] },
+  ], summary: { selected: 1, passed: 1, failed: 0, flaky: 0 } },
+}));
+process.exit(0);
+`;
+const makeCommandOnlyRepo = (): string => {
+  const repo = makeBoardRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "command-report.mjs"), COMMAND_ONLY_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "e2e command");
+  return repo;
+};
+
+test("test-run-no-config-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeCommandOnlyRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  // No e2e.config in the repo: the owner's E2E command is the whole setup. The turn always runs
+  // (the suite outside the sandbox, as Aftermath's own project has it).
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options no config");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options no config", "done", TEST_RUN_MS);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-no-config-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
+/**
+ * Harness card 2026-12-12 (second batch): a project with an e2e config but no `e2e` CLI installed
+ * in its worktree (card worktrees get no install) was still handed the package manager's exec of
+ * `e2e mcp`, which exited at start the same way. It now gets no e2e server either.
+ */
+test("test-run-config-without-cli-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    writeFileSync(join(repo, "e2e.config.ts"), "export default {};\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "e2e config, no CLI installed");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options config no cli");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options config no cli", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(true);
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-config-without-cli-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
+/**
+ * Harness card 2026-12-12 (third batch): Aftermath's own project has no e2e config, but its card
+ * worktrees can hold an `e2e` bin (they mirror main's node_modules). A bin alone used to get
+ * `e2e mcp` attached, which exits at start with no config to drive. It now gets no e2e server.
+ */
+test("test-run-cli-without-config-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    const bin = join(repo, "node_modules", ".bin", "e2e");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+    chmodSync(bin, 0o755);
+    git(repo, "add", "-f", "node_modules/.bin/e2e");
+    git(repo, "commit", "-q", "-m", "e2e CLI installed, no e2e config");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options cli no config");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options cli no config", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(true);
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-cli-without-config-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
+/**
+ * Harness card 2026-12-12 (fourth batch): the reported layout itself, Aftermath's own project. A
+ * pnpm project (package.json + pnpm-lock.yaml at the root) with no e2e config, whose tests run
+ * through the owner's E2E command. The lockfile is what made the old code hand its test turns
+ * `pnpm exec e2e mcp`, which exited at start ("CONNECTION_CLOSED"). It now gets no e2e server.
+ * Main has no installed node_modules here, so the worktree gets nothing mirrored or installed.
+ */
+test("test-run-pnpm-project-command-only-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeCommandOnlyRepo();
+    writeFileSync(join(repo, "package.json"), '{"name":"p13-pnpm-command-only","version":"1.0.0","private":true}\n');
+    writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    git(repo, "add", "package.json", "pnpm-lock.yaml");
+    git(repo, "commit", "-q", "-m", "pnpm project, E2E command only");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/command-report.mjs", suiteUnsandboxed: true, testTurn: "always" });
+  const c = await rpcCard(e.page, e.projectId, "echo-options pnpm command only");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options pnpm command only", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "pnpm-lock.yaml"))).toBe(true);
+  expect(existsSync(join(wt, "e2e.config.ts"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-pnpm-project-command-only-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
+/**
+ * Harness card 2026-12-12 (fifth batch): Aftermath's own layout with the project folder set to
+ * `e2e`. A pnpm root holding an installed `e2e` bin (card worktrees mirror main's node_modules) and
+ * an `e2e/` folder with a Playwright config but no e2e config. The CLI search walks up from the
+ * folder to the worktree root and finds the bin there. With no config to drive, the test turn
+ * must still get no e2e server: before the fix it was handed `e2e mcp`, which exited at start
+ * ("CONNECTION_CLOSED").
+ */
+test("test-run-pnpm-project-e2e-folder-no-e2e-mcp", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), () => {
+    const repo = makeBoardRepo();
+    writeFileSync(join(repo, "package.json"), '{"name":"p13-pnpm-e2e-folder","version":"1.0.0","private":true}\n');
+    writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    mkdirSync(join(repo, "e2e", "tools"), { recursive: true });
+    writeFileSync(join(repo, "e2e", "playwright.config.ts"), "export default {};\n");
+    writeFileSync(join(repo, "e2e", "tools", "command-report.mjs"), COMMAND_ONLY_REPORT);
+    const bin = join(repo, "node_modules", ".bin", "e2e");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+    chmodSync(bin, 0o755);
+    git(repo, "add", "-f", ".");
+    git(repo, "commit", "-q", "-m", "pnpm project, e2e folder, E2E command only");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, {
+    projectFolder: "e2e",
+    e2eCommand: "node tools/command-report.mjs",
+    suiteUnsandboxed: true,
+    testTurn: "always",
+  });
+  const settings = (await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })).value as { detected: string | null };
+  expect(settings.detected).toBeNull();
+  const c = await rpcCard(e.page, e.projectId, "echo-options pnpm e2e folder");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo-options pnpm e2e folder", "done", TEST_RUN_MS);
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  expect(existsSync(join(wt, "node_modules", ".bin", "e2e"))).toBe(true);
+  expect(existsSync(join(wt, "e2e", "e2e.config.ts"))).toBe(false);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
+  expect(during.mcp?.names ?? []).not.toContain("e2e");
+  const [prompt] = prompts(e, threadId);
+  expect(prompt).toContain("no e2e MCP server is attached to this turn");
+  expect(prompt).not.toContain("The e2e MCP server is attached");
+  expect(prompt).not.toContain("does not connect");
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-pnpm-project-e2e-folder-no-e2e-mcp", { testTurnMcp: during.mcp?.names ?? [], column: "done" });
+});
+
 test("test-run-settings-rows", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupP13E2e(tr);
@@ -979,7 +1266,7 @@ const LINE_TURN_NO_SPECS = "Tests: writing e2e tests first (the change has none)
 const LINE_SUITE_ONLY = "Tests: the suite only (no test-writing turn)";
 const LINE_HAS_SPECS = "Tests: the suite only (the change already has e2e tests)";
 
-/** The card's "Tests: …" activity lines in its drawer, oldest first. */
+/** The card's "Tests: …" activity lines in its drawer, newest first (UI v2 Activity). */
 const testPathLines = async (e: P13Env, title: string) => {
   await card(e.page, title).getByTestId("board-card-handle").click();
   return e.page.getByTestId("card-drawer").getByTestId("drawer-activity-line").filter({ hasText: /^Tests: / });
@@ -996,6 +1283,14 @@ test("test-run-suite-only-setting", async () => {
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
+  // 2026-12-13: the settings say where the whole suite runs. Review 2026-12-14: only with an enabled
+  // "Nightly e2e on main" task and the suite outside the sandbox; this project has neither, so they
+  // say it does not run on main (not that it runs per batch).
+  await expect(dialog.getByTestId("test-settings-main-batch")).toHaveText(
+    "The whole suite does not run on main: that needs the “Nightly e2e on main” scheduled task turned on and the suite allowed outside the sandbox. Cards run only their affected tests.",
+  );
+  // Harness 2026-12-14: "at least every N hours" while busy, 3 by default.
+  await expect(dialog.getByTestId("test-settings-main-batch-hours")).toHaveValue("3");
   await dialog.getByTestId("test-settings-unsandboxed").check();
   await dialog.getByTestId("test-settings-test-turn-never").check();
   await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();
@@ -1004,7 +1299,7 @@ test("test-run-suite-only-setting", async () => {
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   const stored = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
   expect(stored.ok).toBe(true);
-  expect((stored as { value?: unknown }).value).toMatchObject({ testTurn: "never", suiteUnsandboxed: true });
+  expect((stored as { value?: unknown }).value).toMatchObject({ testTurn: "never", suiteUnsandboxed: true, mainBatchOn: false });
 
   const c = await rpcCard(e.page, e.projectId, "e2e-pass suite only");
   await rpcMove(e.page, c.id, "test", 0);
@@ -1045,7 +1340,7 @@ test("test-run-auto-skips-turn-when-change-has-specs", async () => {
   await waitColumn(e.page, title, "done", TEST_RUN_MS);
   // No second prompt: the turn was skipped.
   expect(prompts(e, first.card.threadId!)).toHaveLength(1);
-  await expect(await testPathLines(e, title)).toHaveText([LINE_TURN_NO_SPECS, LINE_HAS_SPECS], { timeout: UI_MS });
+  await expect(await testPathLines(e, title)).toHaveText([LINE_HAS_SPECS, LINE_TURN_NO_SPECS], { timeout: UI_MS });
   await screenshot(e.page, "test-run-auto-skips-turn-when-change-has-specs", "drawer");
   evidence("test-run-auto-skips-turn-when-change-has-specs", {
     first: "turn then suite",

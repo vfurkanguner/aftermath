@@ -33,11 +33,24 @@ const SWIFT_PACKAGE_FILE = /^Package\.(swift|resolved)$/;
 /** Xcode project and workspace bundles, and the project file itself: always product. */
 const XCODE_PROJECT_DIR = /\.(xcodeproj|xcworkspace)$/;
 const XCODE_PROJECT_FILE = /\.pbxproj$/;
+/**
+ * 2026-12-11 (board steward): JS/TS-style test folders at any depth (`packages/x/test/helpers.ts`,
+ * `apps/web/tests/fixtures/a.json`). Lowercase, exact names: `__tests__` was already one.
+ */
+const TEST_DIR = /^(test|tests|__tests__|__mocks__|__fixtures__)$/;
+/**
+ * Files under such a folder that still count as product: scripts a CI or a hook may execute,
+ * package manifests, and tool configs (`vitest.config.ts`): they decide what runs, not what is
+ * tested.
+ */
+const TEST_DIR_PRODUCT_FILE = /\.(sh|bash|zsh|fish|ps1|cmd|bat)$|^package\.json$|\.config\.[^/]+$|^\.[^/]+rc(\.[^/]+)?$/i;
 
 /**
  * Whether a worktree-relative path (git's spelling, `/`-separated) is a test file: `*.test.*`,
- * `*.spec.*`, `*.e2e.*`, anything under the repo-root `e2e/` folder, or under a `__tests__/`
- * folder at any depth. An `e2e/` folder deeper in the tree is not a test folder by itself (it may
+ * `*.spec.*`, `*.e2e.*`, anything under the repo-root `e2e/` folder, or under a `test/`, `tests/`,
+ * `__tests__/`, `__mocks__/` or `__fixtures__/` folder at any depth (2026-12-11: a Test-stage edit
+ * to a test helper is not product code), except scripts, package manifests and tool configs there
+ * (`TEST_DIR_PRODUCT_FILE`). An `e2e/` folder deeper in the tree is not a test folder by itself (it may
  * be product code, `packages/x/src/e2e/runtime.ts`). `e2e.config.*` and `e2e.env` are never test
  * files, wherever they sit.
  *
@@ -61,7 +74,8 @@ export const isTestPath = (path: string): boolean => {
   const dirs = parts.slice(0, -1);
   if (XCODE_PROJECT_FILE.test(base) || SWIFT_PACKAGE_FILE.test(base) || parts.some((p) => XCODE_PROJECT_DIR.test(p))) return false;
   if (TEST_FILE.test(base) || SWIFT_TEST_FILE.test(base)) return true;
-  if (dirs[0] === "e2e" || dirs.includes("__tests__")) return true;
+  if (dirs[0] === "e2e") return true;
+  if (dirs.some((d) => TEST_DIR.test(d)) && !TEST_DIR_PRODUCT_FILE.test(base)) return true;
   return SWIFT_TEST_DIR_FILE.test(base) && dirs.some((d) => SWIFT_TEST_DIR.test(d));
 };
 

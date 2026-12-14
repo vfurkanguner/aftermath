@@ -15,6 +15,8 @@ import {
   cardSyncActivity,
   cardSyncTurnOf,
   countsAsDirty,
+  mainAheadOf,
+  savedUncommittedLine,
   mergeMainMessage,
   undoCardSync,
   updateCardFromMain,
@@ -140,7 +142,7 @@ describe("cardSyncAction (pure)", () => {
   });
 
   plainTest("the activity says when the worktree's changes kept the old base", () => {
-    expect(cardSyncActivity({ kind: "skipped", reason: "uncommitted changes in the card's worktree" })).toContain("old base");
+    expect(cardSyncActivity({ kind: "skipped", reason: "uncommitted changes in the card's worktree" })).toContain("could not be saved");
     expect(cardSyncActivity({ kind: "up-to-date" })).toBeNull();
   });
 });
@@ -184,8 +186,14 @@ describe("the engine's wiring (pure): what a run does with the update", () => {
       recordBase: false,
       note: null,
       wait: null,
+      conflict: null,
       activity: null,
     });
+  });
+
+  plainTest("board steward: a Review or Test stop carries the conflict (main and its sha), a work turn none", () => {
+    expect(cardSyncStep("review", conflict).conflict).toEqual({ main: "main", mainSha: "a".repeat(40) });
+    expect(cardSyncStep("work", conflict).conflict).toBeNull();
   });
 });
 
@@ -245,15 +253,66 @@ describe("updateCardFromMain", () => {
     expect(rows).toEqual([]);
   });
 
-  test("uncommitted product changes: skipped, the branch as it was", async () => {
+  test("uncommitted product changes: saved as a commit of their own, then main is merged (2026-12-12)", async () => {
     const p = await project();
     const cardHead = commit(p.path, "card.txt");
-    commit(p.root, "hotfix.txt");
+    const mainHead = commit(p.root, "hotfix.txt");
+    writeFileSync(join(p.path, "wip.ts"), "export {};\n");
+    writeFileSync(join(p.path, "card.txt"), "card, edited\n");
+    const { rows, log } = memoryLog();
+    const saved: Array<{ sha: string; files: number }> = [];
+    const result = await Effect.runPromise(
+      updateCardFromMain({
+        projectId: "p",
+        cardId: "c1",
+        root: p.root,
+        worktree: { path: p.path, branch: p.branch, baseRef: "main", baseSha: p.base },
+        moves: log,
+        withGit: (effect) => effect,
+        onSaved: (sha, files) => Effect.sync(() => void saved.push({ sha, files })),
+      }),
+    );
+    expect(result).toMatchObject({ kind: "merged", baseSha: mainHead });
+    // The save commit: the card's old head is its parent, it holds the leftovers, and it is recoverable.
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.files).toBe(2);
+    const savedSha = saved[0]?.sha ?? "";
+    expect(out(p.path, "rev-parse", `${savedSha}^`)).toBe(cardHead);
+    expect(out(p.path, "log", "-1", "--format=%s", savedSha)).toBe("Aftermath: save uncommitted changes before updating from main");
+    expect(out(p.path, "show", `${savedSha}:wip.ts`)).toBe("export {};");
+    // Then main merged on top of it: nothing left uncommitted, nothing lost.
+    expect(out(p.path, "rev-parse", "HEAD^1")).toBe(savedSha);
+    expect(out(p.path, "rev-parse", "HEAD^2")).toBe(mainHead);
+    expect(out(p.path, "status", "--porcelain")).toBe("");
+    expect(out(p.path, "show", "HEAD:card.txt")).toBe("card, edited");
+    expect(rows[0]).toMatchObject({ oldSha: savedSha, reason: "card-sync:c1" });
+    expect(savedUncommittedLine(savedSha, 2)).toBe(`Saved the worktree's uncommitted changes (2 files) as commit ${savedSha.slice(0, 7)} before updating from main`);
+  });
+
+  test("uncommitted changes and a conflict with main: the leftovers are saved, the conflict reported, nothing else moved", async () => {
+    const p = await project();
+    commit(p.path, "shared.txt", "card\n");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
     writeFileSync(join(p.path, "wip.ts"), "export {};\n");
     const { rows, log } = memoryLog();
-    expect(await run(p, log)).toEqual({ kind: "skipped", reason: "uncommitted changes in the card's worktree" });
-    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(await run(p, log)).toEqual({ kind: "conflict", main: "main", mainSha: mainHead });
+    expect(out(p.path, "log", "-1", "--format=%s")).toBe("Aftermath: save uncommitted changes before updating from main");
+    expect(out(p.path, "status", "--porcelain")).toBe("");
     expect(rows).toEqual([]);
+  });
+
+  test("mainAheadOf: main's commit the branch lacks, null once it has it", async () => {
+    const p = await project();
+    commit(p.path, "card.txt");
+    const ahead = (q: typeof p) => Effect.runPromise(mainAheadOf({ root: q.root, worktreePath: q.path, baseRef: "main" }));
+    expect(await ahead(p)).toBeNull();
+    const mainHead = commit(p.root, "hotfix.txt");
+    expect(await ahead(p)).toEqual({ main: "main", mainSha: mainHead });
+    const { log } = memoryLog();
+    expect((await run(p, log)).kind).toBe("merged");
+    expect(await ahead(p)).toBeNull();
+    // Another branch checked out in the project: not main, nothing to tell.
+    expect(await Effect.runPromise(mainAheadOf({ root: p.root, worktreePath: p.path, baseRef: "develop" }))).toBeNull();
   });
 
   test("only e2e/artifacts output in the tree: still merged", async () => {

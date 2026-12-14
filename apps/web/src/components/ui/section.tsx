@@ -4,12 +4,13 @@ import { Icon } from "./icon";
 
 /*
  * A section of a page (Settings, a panel): a header, then its rows in one grouped surface.
- * Sections stack with `gap-6` (24 px); a section's header sits `gap-3` (12 px) above its group.
+ * Sections stack with `gap-7` (28 px) in Settings; a section's header sits `gap-2.5` (10 px) above its group (UI v2).
  */
 
 /** A titled region. `title` names it for assistive tech too. */
 function Section({
   title,
+  icon,
   description,
   actions,
   grouped = true,
@@ -18,33 +19,38 @@ function Section({
   ...props
 }: Omit<React.ComponentProps<"section">, "title"> & {
   readonly title: string;
+  /** What kind of rows these are, before the title (a `TintedIcon`). */
+  readonly icon?: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
   /** Rows in one bordered surface with hairlines between them (default), or free content. */
   readonly grouped?: boolean;
 }) {
   return (
-    <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-3", className)} {...props}>
-      <SectionHeader title={title} description={description} actions={actions} />
+    <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-2.5", className)} {...props}>
+      <SectionHeader title={title} icon={icon} description={description} actions={actions} />
       {grouped ? <SectionGroup>{children}</SectionGroup> : children}
     </section>
   );
 }
 
-/** A section's title line: title, optional description, optional trailing actions. */
+/** A section's title line: optional icon, title, optional description, optional trailing actions. */
 function SectionHeader({
   title,
+  icon,
   description,
   actions,
   className,
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
   readonly title: React.ReactNode;
+  readonly icon?: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
 }) {
   return (
-    <div data-slot="section-header" className={cn("flex items-end gap-3", className)} {...props}>
+    <div data-slot="section-header" className={cn("flex gap-3", icon === undefined ? "items-end" : "items-center", className)} {...props}>
+      {icon === undefined ? null : <span className="flex shrink-0 items-center">{icon}</span>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <h3 className="text-ui-base font-semibold text-text">{title}</h3>
         {description === undefined ? null : <p className="text-ui-sm text-text-muted">{description}</p>}
@@ -71,6 +77,8 @@ function SectionGroup({ className, ...props }: React.ComponentProps<"div">) {
  */
 function CollapsibleSection({
   title,
+  leading,
+  count,
   description,
   actions,
   open,
@@ -81,6 +89,10 @@ function CollapsibleSection({
   ...props
 }: Omit<React.ComponentProps<"section">, "title"> & {
   readonly title: string;
+  /** Before the title, inside the toggle (a project's letter tile). */
+  readonly leading?: React.ReactNode;
+  /** After the title, inside the toggle: how many rows it holds. */
+  readonly count?: number;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
   readonly open: boolean;
@@ -104,14 +116,23 @@ function CollapsibleSection({
             aria-expanded={open}
             aria-controls={bodyId}
             onClick={() => onOpenChange(!open)}
-            className="flex max-w-full min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className={cn(
+              "flex max-w-full min-w-0 items-center rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+              leading === undefined && count === undefined ? "gap-1.5" : "gap-2",
+            )}
           >
             <Icon
               name="chevronRight"
               size="sm"
               className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")}
             />
+            {leading}
             <span className="truncate">{title}</span>
+            {count === undefined ? null : (
+              <span data-slot="section-count" className="font-mono text-ui-xs font-normal text-text-muted tabular-nums">
+                {count}
+              </span>
+            )}
           </button>
         }
         description={description}

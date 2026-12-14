@@ -29,6 +29,14 @@ export const REKEY_AFTER_MS = 60 * 60 * 1000;
 const EMPTY = Buffer.alloc(0);
 /** A Noise connection starts with message 1's length, 96 (`0x00 0x60`): its first byte is 0. */
 export const NOISE_FIRST_BYTE = 0;
+/**
+ * Whether a connection's first byte opens a Noise message 1: the high byte of its 2-byte length.
+ * Message 1 is at most `IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX` long, so that byte is 0 for a bare
+ * message 1 but up to 0x20 for one carrying an account admission (a phone's or a Mac's ID token is
+ * several hundred bytes: Cloud 2 found those were taken for plaintext). An HTTP request starts with a
+ * method letter (≥ 0x41), so the two never overlap.
+ */
+export const isNoiseFirstByte = (b: number): boolean => b <= (IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX) >>> 8;
 
 export class NoiseRefused extends Error {}
 
@@ -191,6 +199,21 @@ export class NoiseDuplex extends Duplex {
     if (typeof s.setKeepAlive === "function") s.setKeepAlive(enable, delay);
     return this;
   }
+  /**
+   * `net.Socket.ref`/`unref`: a keep-alive `http.Agent` unrefs a socket it pools after a response
+   * and refs it when it hands it out again (`keepSocketAlive`/`reuseSocket`). Without them the
+   * pooling threw an uncaught TypeError on the link's `VerifiedAgent` (a host report copy).
+   */
+  ref(): this {
+    const s = this.inner as Partial<Socket>;
+    if (typeof s.ref === "function") s.ref();
+    return this;
+  }
+  unref(): this {
+    const s = this.inner as Partial<Socket>;
+    if (typeof s.unref === "function") s.unref();
+    return this;
+  }
 }
 
 /**
@@ -242,25 +265,43 @@ export interface InitiateOptions {
  * the socket and rejects `NoiseRefused` (the host dropped it: an unknown or revoked static, or not this
  * host's static).
  */
-export const initiate = async (socket: Duplex, o: InitiateOptions): Promise<EncryptedDuplex> => {
+export const initiate = async (socket: Duplex, o: InitiateOptions): Promise<EncryptedDuplex> => (await initiateWith(socket, o)).duplex;
+
+/**
+ * `initiate` with message 1 carrying `payload` (an account admission's request, encrypted to the
+ * host's static) and message 2's payload returned (its answer). Cloud 2: a Mac admitted by a cloud host.
+ */
+export const initiateWith = async (
+  socket: Duplex,
+  o: InitiateOptions & { readonly payload?: Buffer | undefined },
+): Promise<{ readonly duplex: EncryptedDuplex; readonly reply: Buffer }> => {
   try {
     const hs = new IkInitiator({ prologue: o.prologue, s: o.s, rs: o.rs });
-    socket.write(frame(hs.writeMessage1()));
+    socket.write(frame(hs.writeMessage1(o.payload ?? EMPTY)));
     const { frame: m2, rest } = await readFrame(socket, EMPTY, o.timeoutMs);
-    const { session } = hs.readMessage2(m2);
-    return new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY) as EncryptedDuplex;
+    const { session, payload } = hs.readMessage2(m2);
+    return { duplex: new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY) as EncryptedDuplex, reply: payload };
   } catch (e) {
     socket.destroy();
     throw e instanceof NoiseRefused ? e : new NoiseRefused(e instanceof Error ? e.message : "handshake failed");
   }
 };
 
+/** What `authorize` admits: a device id, or a device id and message 2's payload (an account admission's answer). */
+export type Authorized = string | { readonly deviceId: string; readonly reply: Buffer };
+
+/** The most message 1's payload may carry (an account admission: a Worker ID token and the phone's keys). */
+export const MESSAGE1_PAYLOAD_MAX = 8 * 1024;
+
 export interface RespondOptions {
   readonly prologue: Buffer;
   readonly s: X25519KeyPair;
   readonly timeoutMs: number;
-  /** The paired, live device holding this static; undefined refuses (nothing is sent). */
-  readonly authorize: (remoteStatic: Buffer) => Promise<string | undefined>;
+  /**
+   * The paired, live device holding this static, given message 1's payload (empty for every paired
+   * device; an account admission's request otherwise); undefined refuses (nothing is sent).
+   */
+  readonly authorize: (remoteStatic: Buffer, payload: Buffer) => Promise<Authorized | undefined>;
   readonly rekey?: RekeyPolicy;
   /** E2E only: the decrypted bytes each way (set before any byte is delivered). */
   readonly observe?: ((dir: "in" | "out", chunk: Buffer) => void) | undefined;
@@ -270,12 +311,13 @@ export interface RespondOptions {
 export const respond = async (socket: Duplex, o: RespondOptions): Promise<NoiseDuplex> => {
   try {
     const { frame: m1, rest } = await readFrame(socket, EMPTY, o.timeoutMs);
-    if (m1.length !== IK_MESSAGE1_BYTES) throw new NoiseRefused("bad message 1");
+    if (m1.length < IK_MESSAGE1_BYTES || m1.length > IK_MESSAGE1_BYTES + MESSAGE1_PAYLOAD_MAX) throw new NoiseRefused("bad message 1");
     const hs = new IkResponder({ prologue: o.prologue, s: o.s });
-    const { remoteStatic } = hs.readMessage1(m1);
-    const deviceId = await o.authorize(remoteStatic);
-    if (deviceId === undefined || socket.destroyed) throw new NoiseRefused("unknown static");
-    const { message, session } = hs.writeMessage2();
+    const { remoteStatic, payload } = hs.readMessage1(m1);
+    const authorized = await o.authorize(remoteStatic, payload);
+    if (authorized === undefined || socket.destroyed) throw new NoiseRefused("unknown static");
+    const deviceId = typeof authorized === "string" ? authorized : authorized.deviceId;
+    const { message, session } = hs.writeMessage2(typeof authorized === "string" ? undefined : authorized.reply);
     socket.write(frame(message));
     const duplex = new NoiseDuplex(socket, session, rest, o.rekey ?? DEFAULT_REKEY);
     duplex.observe = o.observe;

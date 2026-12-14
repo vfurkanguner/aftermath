@@ -10,9 +10,10 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
-import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { initKeychain, installSecretsIpc, launchSecrets, writeMcpSecrets } from "./keychain.js";
+import { OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
+import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { resolveAuthUrl } from "./auth-url.js";
+import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installPowerEvents } from "./power-events.js";
 import { installBrowserIpc } from "./browser/install.js";
@@ -156,6 +157,31 @@ const installRemoteWindowIpc = (win: BrowserWindow): void => {
   });
 };
 
+/** "Open Local Network settings" in `win` (pairing could not reach a Mac; Settings › Remote access). */
+const installLocalNetworkSettingsIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, async (event): Promise<boolean> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    await shell.openExternal(LOCAL_NETWORK_SETTINGS_URL);
+    return true;
+  });
+};
+
+/** macOS Mail's URL scheme: opens the app (the default mail app is not asked for). */
+const MAIL_APP_URL = "message://";
+
+/** "Open Mail" in `win` (sign-in, "Check your email"). */
+const installMailAppIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(OPEN_MAIL_APP_CHANNEL, async (event): Promise<boolean> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    return shell.openExternal(MAIL_APP_URL).then(
+      () => true,
+      () => false,
+    );
+  });
+};
+
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
 
@@ -165,6 +191,11 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
   if (m.type === "mcp-secrets") {
     // Follow-ups batch 4: whether the Keychain saved them goes back, so a failed save shows.
     server?.post({ type: "mcp-secrets-kept", kept: writeMcpSecrets(m.values) });
+    return;
+  }
+  // Account sign-in (spec 2026-12-11): the Worker refresh token, kept in the Keychain (never logged).
+  if (m.type === "account-token") {
+    writeAccountToken(m.refreshToken);
     return;
   }
   if (m.type !== "browser-command") {
@@ -182,9 +213,10 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
 /** Everything this Mac's own window gets once it is open (the first one and every reopen). */
 const installWindow = (opened: BrowserWindow): void => {
   window = opened;
-  installSecretsIpc(opened, (m) => server?.post(m));
   installAuthUrlIpc(opened);
   installRemoteWindowIpc(opened);
+  installLocalNetworkSettingsIpc(opened);
+  installMailAppIpc(opened);
   installDictationIpc(opened);
   browserPanes = installBrowserIpc(opened);
   opened.on("closed", () => {
@@ -245,7 +277,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
-      server = await superviseServer(APP_VERSION, { ...profile, secrets: launchSecrets }, onServerStopped, {
+      server = await superviseServer(APP_VERSION, { ...profile, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
         onShellMessage,
         onReady: () => queueMicrotask(sendWindowState),
       });

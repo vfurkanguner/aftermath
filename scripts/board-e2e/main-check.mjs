@@ -7,11 +7,11 @@
 // Everything here is best effort: a main check that cannot run (no base, git, install or build
 // fails) leaves every failure the card's, and the report says why.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ensureElectron } from "./electron.mjs";
-import { failedKeys } from "./report.mjs";
+import { failedKeys, passedKeys } from "./report.mjs";
 import { grepOf, isSerialSpec } from "./select.mjs";
 import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
 
@@ -55,6 +55,7 @@ function removeWorktree(root, dir) {
  * and an installed, built copy of the repo behind).
  */
 export function abandonMainCheck() {
+  releasePrepLock();
   if (active === null) return;
   const { root, dir } = active;
   active = null;
@@ -79,6 +80,80 @@ const alive = (pid) => {
     return e?.code === "EPERM";
   }
 };
+
+/*
+ * Review 2026-12-14: every failed card run now checks main, each in its own main worktree with its
+ * own install and build. Three failing at once must not run three installs and builds at once (the
+ * load that stalled the machine before), so the install and build of a main check take one lock
+ * shared by every worktree of the repo (a dir in git's common dir, holding its owner's pid). The
+ * failed tests themselves run outside it, in the run's own slot. A dead owner's lock is taken over;
+ * a lock still held after `PREP_LOCK_WAIT_MS` is passed by (the check runs rather than miss its run).
+ */
+const PREP_LOCK = "ae2e-main-prep.lock";
+export const PREP_LOCK_WAIT_MS = 20 * 60_000;
+/** A lock dir with no pid yet this old: its owner died between the two writes. */
+const PREP_LOCK_UNOWNED_MS = 60_000;
+/** The lock dir this run holds, or null. */
+let heldLock = null;
+
+/** The prep lock's dir for `root`'s repo, or null when git cannot say. */
+export const prepLockPath = (root) => {
+  const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return common === null ? null : join(common, PREP_LOCK);
+};
+
+/**
+ * Takes the prep lock at `lockDir`, waiting while a live run holds it. Resolves true once held,
+ * false when it was passed by (could not be made, or waited `waitMs`).
+ */
+export async function takePrepLock(lockDir, { isAlive = alive, pollMs = 2_000, waitMs = PREP_LOCK_WAIT_MS, now = Date.now } = {}) {
+  const until = now() + waitMs;
+  let announced = false;
+  for (;;) {
+    try {
+      mkdirSync(lockDir);
+      writeFileSync(join(lockDir, "pid"), String(process.pid));
+      heldLock = lockDir;
+      return true;
+    } catch (e) {
+      if (e?.code !== "EEXIST") return false;
+    }
+    let owner = null;
+    try {
+      owner = Number(readFileSync(join(lockDir, "pid"), "utf8").trim());
+    } catch {
+      // No pid yet: just made, or its owner died before writing it.
+    }
+    const stale =
+      owner !== null && Number.isInteger(owner) && owner > 0
+        ? owner !== process.pid && !isAlive(owner)
+        : (() => {
+            try {
+              return now() - statSync(lockDir).mtimeMs > PREP_LOCK_UNOWNED_MS;
+            } catch {
+              return true;
+            }
+          })();
+    if (stale) {
+      rmSync(lockDir, { recursive: true, force: true });
+      continue;
+    }
+    if (now() >= until) return false;
+    if (!announced) {
+      console.log(`[main check] waiting for another main check's install and build (${owner ?? "starting"})`);
+      announced = true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+/** Releases the prep lock if this run holds it. */
+export function releasePrepLock() {
+  if (heldLock === null) return;
+  const dir = heldLock;
+  heldLock = null;
+  rmSync(dir, { recursive: true, force: true });
+}
 
 /** The paths (main-check dirs) whose owning run is gone: `isAlive(pid)` false. */
 export const staleMainChecks = (paths, isAlive = alive) =>
@@ -117,6 +192,16 @@ export function sweepMainChecks(root, { dir = tmpdir(), isAlive = alive } = {}) 
   if (stale.length === 0) git(root, ["worktree", "prune"]);
   return stale;
 }
+
+/**
+ * Whether a run checks its failures at main's head. Harness 2026-12-14 (card "main's test baseline
+ * is empty"): it was the whole suite's alone, but card runs are affected-only since 12-13, so it
+ * never ran, main's baseline (`main_test_results`, fed by `run.mainCheck`) stayed empty, and every
+ * test red on main cost the card a round. Now every card run's failures are asked of main: just
+ * the failed tests, at main's head, inside the run's own slot. Never the nightly or a bisection
+ * probe (both run at main already), nor with `--no-main-check`.
+ */
+export const mainCheckApplies = ({ enabled, nightly, probe }) => enabled && !nightly && !probe;
 
 /** Why the check must not start with `remainingMs` of the run left, or null. */
 export const tooLateFor = (remainingMs) =>
@@ -185,9 +270,10 @@ const readLanes = (dir) => {
 };
 
 /**
- * Runs `tests` at main's head. Resolves `{ sha, onMain }` (`onMain`: the tests that failed there
- * too, key → failure signature; report.mjs `failedKeys`) or `{ error }` (why no failure could be
- * attributed to main).
+ * Runs `tests` at main's head. Resolves `{ sha, onMain, passedOnMain }` (`onMain`: the tests that
+ * failed there too, key → failure signature; report.mjs `failedKeys`; `passedOnMain`: the keys of
+ * those that ran there and passed, `passedKeys`) or `{ error }` (why no failure could be
+ * attributed to main). A test in neither never ran at main.
  */
 export async function failuresOnMain({ root, base, tests, env = {} }) {
   const sha = headOf(root, base);
@@ -200,11 +286,18 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
       (file) => existsSync(join(dir, "e2e", file)),
       (file) => isSerialSpec(readFileSync(join(dir, "e2e", file), "utf8")),
     );
-    if (plan.specs.length === 0) return { sha, onMain: new Map() };
-    const installed = await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir });
-    if (installed !== 0) return { error: `pnpm install failed at main's head (exit ${installed ?? "none: pnpm did not start"})` };
-    const built = await step("npx", ["vp", "run", "-r", "build"], { cwd: dir });
-    if (built !== 0) return { error: `the build failed at main's head (exit ${built ?? "none"})` };
+    if (plan.specs.length === 0) return { sha, onMain: new Map(), passedOnMain: new Set() };
+    // One main check's install and build at a time across the repo's runs (review 2026-12-14).
+    const lock = prepLockPath(root);
+    if (lock !== null) await takePrepLock(lock);
+    try {
+      const installed = await step("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: dir });
+      if (installed !== 0) return { error: `pnpm install failed at main's head (exit ${installed ?? "none: pnpm did not start"})` };
+      const built = await step("npx", ["vp", "run", "-r", "build"], { cwd: dir });
+      if (built !== 0) return { error: `the build failed at main's head (exit ${built ?? "none"})` };
+    } finally {
+      releasePrepLock();
+    }
     const missing = ensureElectron({ root: dir });
     if (missing !== null) return { error: missing };
     const sources = plan.specs.map((s) => readFileSync(join(dir, "e2e", s), "utf8"));
@@ -229,7 +322,7 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
     );
     const lanes = readLanes(jsonDir);
     if (lanes.length === 0) return { error: "the run at main's head wrote no report" };
-    return { sha, onMain: failedKeys(lanes) };
+    return { sha, onMain: failedKeys(lanes), passedOnMain: passedKeys(lanes) };
   } finally {
     abandonMainCheck();
   }

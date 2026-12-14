@@ -1,55 +1,60 @@
-import {
-  PromptInput,
-  PromptInputBody,
-  PromptInputFooter,
-  PromptInputSubmit,
-  PromptInputTextarea,
-  PromptInputTools,
-} from "@/components/ai-elements/prompt-input";
-import { useHasProjects } from "@/data/store";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useState } from "react";
+import { DEFAULT_MODEL_ID, newChatMode } from "@aftermath/contracts";
+import type { DraftValues } from "@/chat/composer";
+import { useAppSettings } from "@/data/accounts";
+import { useAgents, useWorkspace } from "@/data/store";
+import { activeProjectId, openThread } from "@/dock/dock-store";
+import { HomeScreen } from "./home-screen";
 
-const COLUMN_WIDTH = "max-w-[768px]";
-const NO_PROJECT_HINT = "Add a project to start";
-const NO_CHAT_HINT = "Start a chat in a project";
-
+/**
+ * Home: what the dock shows with no chat open. The Home v2 screen every new chat shows
+ * (`HomeScreen`); outside any dock panel, it keeps the composer's project and Worktree choices
+ * itself and opens the chat its first message starts.
+ */
 export function EmptyThread() {
-  const hasProjects = useHasProjects();
+  const workspace = useWorkspace();
+  const projectIds = (workspace?.projects ?? []).map(({ project }) => project.id);
+  const agents = useAgents();
+  // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
+  const startMode = newChatMode(useAppSettings()?.sandbox);
+  const [chosenDraft, setDraft] = useState<DraftValues | null>(null);
+  const firstAgent = agents[0];
+  const draft: DraftValues = chosenDraft ?? {
+    agent: firstAgent?.id ?? "claude",
+    model: firstAgent?.models[0]?.id ?? DEFAULT_MODEL_ID,
+    mode: startMode,
+    accountId: null,
+  };
+  // The chat starts in the project picked on the composer's chip, else the active (else first) one.
+  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  const projectId =
+    (chosenProject !== null && projectIds.includes(chosenProject) ? chosenProject : null) ??
+    activeProjectId() ??
+    projectIds[0] ??
+    null;
+  const [worktree, setWorktree] = useState(false);
+
   return (
-    <div
-      data-testid="empty-thread"
-      className="flex h-full min-h-0 w-full flex-1 flex-col items-center"
-    >
-      <div className="flex flex-1 items-center justify-center">
-        <h2 className="text-[28px] font-medium tracking-tight text-text">What should we build?</h2>
-      </div>
-      <div className={`w-full ${COLUMN_WIDTH} px-6 pb-6`}>
-        <div data-testid="composer">
-          <PromptInput
-            onSubmit={() => {}}
-            className="rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
-          >
-            <PromptInputBody>
-              <PromptInputTextarea placeholder="Message Claude" />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <PromptInputTools />
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex">
-                    <PromptInputSubmit
-                      data-testid="composer-send"
-                      disabled
-                      className="rounded-full bg-accent text-accent-foreground"
-                    />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>{hasProjects ? NO_CHAT_HINT : NO_PROJECT_HINT}</TooltipContent>
-              </Tooltip>
-            </PromptInputFooter>
-          </PromptInput>
-        </div>
-      </div>
-    </div>
+    <HomeScreen
+      testId="empty-thread"
+      target={{
+        kind: "draft",
+        projectId,
+        draft,
+        onDraft: setDraft,
+        worktree,
+        onProject: (id) => {
+          setChosenProject(id);
+          // The toggle was for the project it was turned on in.
+          setWorktree(false);
+        },
+        onWorktree: setWorktree,
+        onThreadStarted: () => {},
+        // Opened once the first send settled: a send that failed comes back in the thread's composer.
+        onThreadCreated: (threadId) => {
+          if (projectId !== null) openThread(threadId, projectId);
+        },
+      }}
+    />
   );
 }

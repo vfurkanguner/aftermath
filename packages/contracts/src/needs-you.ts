@@ -24,7 +24,25 @@ export const NEEDS_YOU_KINDS = [
   "merge",
   "main-conflict",
 ] as const;
-export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
+/**
+ * Harness 2026-12-13: a Test card whose test run has waited in the queue `TEST_QUEUED_LONG_MS` or
+ * more (no badge of its own: it is the `queued` badge, flagged by its wait).
+ */
+export const TEST_QUEUED_KIND = "test-queued";
+export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number] | typeof TEST_QUEUED_KIND;
+
+/** Harness 2026-12-13: a queued test run this long (or longer) is in "Needs you". */
+export const TEST_QUEUED_LONG_MS = 20 * 60_000;
+
+/** Whether a test run requested at `requestedAt` (ISO) has waited `TEST_QUEUED_LONG_MS` by `nowMs`. */
+export const testQueuedLong = (requestedAt: string, nowMs: number): boolean => {
+  const at = Date.parse(requestedAt);
+  return Number.isFinite(at) && nowMs - at >= TEST_QUEUED_LONG_MS;
+};
+
+/** The row's reason: `Test run queued for 34 min`. */
+export const testQueuedReason = (queuedMs: number): string =>
+  `Test run queued for ${Math.max(1, Math.floor(queuedMs / 60_000))} min`;
 
 /**
  * The one action a row offers. `resume`: `ResumeCard` (In progress: Resume; Review: Retry review /
@@ -48,7 +66,7 @@ export interface NeedsYou {
 export const NEEDS_YOU_TITLE = "Needs you";
 export const needsYouHeading = (n: number): string => `${NEEDS_YOU_TITLE} (${n})`;
 
-const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge">, string>> = {
+const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge" | typeof TEST_QUEUED_KIND>, string>> = {
   "rule-file": "Changes rule files: needs your go-ahead",
   "review-error": "The review ended without a verdict",
   "harness-error": "Harness error (not the card's code)",
@@ -65,6 +83,9 @@ export const LET_THROUGH = "Let through & review";
 export const OPEN_HARNESS_CARD = "Open the harness card";
 export const MOVE_TO_IN_PROGRESS = "Move to In progress";
 export const MERGE_AGAIN = "Merge again";
+/** Risk policy: a strict change held in Merge for the owner. */
+export const STRICT_APPROVAL_REASON = "Strict change: needs your approval to merge";
+export const APPROVE_AND_MERGE = "Approve & merge";
 export const OPEN_CARD = "Open";
 
 /** `2/3`: the rounds a card used of the automatic rounds per card. */
@@ -113,7 +134,7 @@ const OPEN: Pick<NeedsYou, "action" | "actionLabel"> = { action: "open", actionL
 export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFAULT): NeedsYou | null => {
   const badge = card.badge;
   if (badge !== null && ATTENTION_BADGES.has(badge)) {
-    const kind = badge as Exclude<NeedsYouKind, "merge">;
+    const kind = badge as Exclude<NeedsYouKind, "merge" | typeof TEST_QUEUED_KIND>;
     if (kind === "main-conflict") {
       return { kind, reason: REASON["main-conflict"], action: "move-to-in-progress", actionLabel: MOVE_TO_IN_PROGRESS };
     }
@@ -136,6 +157,15 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
           ? "Not merged"
           : `Not merged: ${merge.reason}`;
     return { kind: "merge", reason, action: "merge", actionLabel: MERGE_AGAIN };
+  }
+  // Risk policy: a strict change the policy holds in Merge for the owner's approval.
+  if (card.column === "merge" && badge === null && merge === null && card.risk?.level === "strict" && card.risk.ownerApproval) {
+    return { kind: "merge", reason: STRICT_APPROVAL_REASON, action: "merge", actionLabel: APPROVE_AND_MERGE };
+  }
+  // Harness 2026-12-13: a test run waiting in the queue too long (the board says why it waits).
+  const queuedMs = card.testQueuedMs;
+  if (card.column === "test" && badge === "queued" && queuedMs !== undefined && queuedMs >= TEST_QUEUED_LONG_MS) {
+    return { kind: TEST_QUEUED_KIND, reason: testQueuedReason(queuedMs), ...OPEN };
   }
   return null;
 };
@@ -175,15 +205,24 @@ export const needsYouKey = (card: BoardCard, maxRounds?: number): string | null 
   return n === null ? null : `${n.kind}@${card.column}`;
 };
 
-/** The cards of a board that need the owner, in board order. */
+/** Card fields: Urgent cards sit at the top of "Needs you"; the rest keep their order. */
+export const urgentFirst = <T>(items: ReadonlyArray<T>, isUrgent: (item: T) => boolean): T[] => [
+  ...items.filter(isUrgent),
+  ...items.filter((i) => !isUrgent(i)),
+];
+
+/** The cards of a board that need the owner: Urgent ones first, then board order. */
 export const needsYouCards = (
   cards: ReadonlyArray<BoardCard>,
   maxRounds?: number,
 ): ReadonlyArray<{ readonly card: BoardCard; readonly needs: NeedsYou }> =>
-  cards.flatMap((card) => {
-    const needs = needsYouOf(card, maxRounds);
-    return needs === null ? [] : [{ card, needs }];
-  });
+  urgentFirst(
+    cards.flatMap((card) => {
+      const needs = needsYouOf(card, maxRounds);
+      return needs === null ? [] : [{ card, needs }];
+    }),
+    (row) => row.card.priority === "urgent",
+  );
 
 /** A review finding's state across rounds: new in the last review, or carried over as still not fixed. */
 export type FindingRound = "new" | "not-fixed";

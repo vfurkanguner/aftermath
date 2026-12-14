@@ -29,6 +29,11 @@ import {
   type RemoteLink,
   type RemoteLinkHint,
   type RemoteLinkState,
+  type HostHealth,
+  AGENT_AUTH_METHODS,
+  AGENT_SIGN_IN_STATES,
+  type AgentAuthSummary,
+  API_KEY_PROVIDERS,
   type RouteKind,
   RPC_PATH,
   UNPAIR_PATH,
@@ -44,6 +49,8 @@ import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
+import { makeFailover } from "../machines/failover.js";
+import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
 import { canonicalRequest } from "./signing.js";
 import * as settingsDb from "../db/settings.js";
 
@@ -91,11 +98,47 @@ export const UNPAIR_PENDING_KEY = "remote.unpairAllPending";
 const B64URL = "base64url";
 const NONCE_BYTES = REMOTE_NONCE_BITS / 8;
 const HTTP_UNAUTHORIZED = 401;
+/** The host said this device was ended (`401` + `Aftermath-Refusal: unpaired`) before any socket: `removed`. */
+class Unpaired extends Error {}
 const APP_INFO_REQUEST_ID = "1";
 /** The control socket's workspace subscription (fix round 1, I1): the host's threads, as this account may see them. */
 const WORKSPACE_REQUEST_ID = "2";
 /** Tailscale spec: the host's tailnet routes, asked once per online control socket. */
 const HOST_ROUTES_REQUEST_ID = "3";
+/** Cloud 2: the host's memory, disk and load (`GetHostHealth`), asked when online and every `LINK_HEALTH_MS`. */
+const HOST_HEALTH_REQUEST_ID = "4";
+export const LINK_HEALTH_MS = 30 * 1000;
+
+/** A `GetHostHealth` answer, checked (an older host answers an error: no health). */
+export const healthOf = (value: unknown): HostHealth | undefined => {
+  const v = value as Partial<Record<keyof HostHealth, unknown>> | null;
+  const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+  const numOrNull = (x: unknown): x is number | null => x === null || num(x);
+  if (v === null || typeof v !== "object") return undefined;
+  if (!num(v.memTotal) || !num(v.memFree) || !numOrNull(v.diskFree) || !numOrNull(v.diskTotal) || !num(v.load1) || !num(v.cores)) return undefined;
+  const agentAuth = agentAuthOf(v.agentAuth);
+  return {
+    memTotal: v.memTotal,
+    memFree: v.memFree,
+    diskFree: v.diskFree,
+    diskTotal: v.diskTotal,
+    load1: v.load1,
+    cores: v.cores,
+    ...(agentAuth === undefined ? {} : { agentAuth }),
+  };
+};
+
+/** A host's agent sign-in summary, checked (anything malformed or missing: none). */
+const agentAuthOf = (value: unknown): AgentAuthSummary | undefined => {
+  if (value === null || typeof value !== "object") return undefined;
+  const a = value as Record<string, unknown>;
+  const method = a.method === null || (AGENT_AUTH_METHODS as ReadonlyArray<unknown>).includes(a.method) ? (a.method as AgentAuthSummary["method"]) : undefined;
+  const provider = a.provider === null || (API_KEY_PROVIDERS as ReadonlyArray<unknown>).includes(a.provider) ? (a.provider as AgentAuthSummary["provider"]) : undefined;
+  const state = (AGENT_SIGN_IN_STATES as ReadonlyArray<unknown>).includes(a.state) ? (a.state as AgentAuthSummary["state"]) : undefined;
+  const fix = a.fix === null ? null : typeof a.fix === "string" ? a.fix.slice(0, 300) : undefined;
+  if (method === undefined || provider === undefined || state === undefined || fix === undefined) return undefined;
+  return { method, provider, state, fix };
+};
 const PORT_MAX = 65535;
 const ADDRESS_MAX = 255;
 
@@ -150,7 +193,7 @@ export const routesOf = (text: string): { routes: RemoteRoute[]; learned: Remote
     for (const x of parsed) {
       const r = x as { address?: unknown; port?: unknown; kind?: unknown; untrusted?: unknown; learned?: unknown };
       if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) continue;
-      const kind = r.kind === "tailnet" || r.kind === "lan" ? r.kind : routeKindOf(r.address);
+      const kind = r.kind === "tailnet" || r.kind === "lan" || r.kind === "direct" ? r.kind : routeKindOf(r.address);
       const route: RemoteRoute = { kind, address: r.address, port: r.port };
       if (r.learned === true) {
         learned.push(route);
@@ -213,6 +256,16 @@ export interface HostLink {
   readonly subscribe: (listener: (link: RemoteLink) => void, onEnd?: () => void) => () => void;
   /** Runs each time an online control socket goes down (closed, refused, or dead after `LINK_DEAD_AFTER_MS`). */
   readonly onDown: (listener: () => void) => () => void;
+  /**
+   * Cloud 2 (Machines): the route kind the online control socket runs over, the host's workspace as
+   * last seen on it (running and waiting threads; undefined until a view arrived on this connection),
+   * and the routes failing now (`kind|address|port`).
+   */
+  readonly via: () => RouteKind | undefined;
+  readonly activity: () => ObservedActivity | undefined;
+  /** The host's health as last answered on the online control socket; undefined otherwise. */
+  readonly health: () => HostHealth | undefined;
+  readonly failingRoutes: () => ReadonlySet<string>;
 }
 
 type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
@@ -260,6 +313,12 @@ export interface LinkManagerConfig {
    * is the baseline (a reconnect never repeats old news).
    */
   readonly onHostActivity?: ((activity: HostActivity) => void) | undefined;
+  /**
+   * Cloud 3: false for a host that must not be dialed now (a cloud host its control plane reports
+   * asleep). Every dial asks first, so no background connection reaches (or wakes) a sleeping host;
+   * the link stays `reconnecting` until it is woken.
+   */
+  readonly mayDial?: ((hostId: string) => Promise<boolean>) | undefined;
 }
 
 const HTTP_OK = 200;
@@ -297,6 +356,10 @@ const makeLink = (
   let learned: RemoteRoute[] = [...row.learned];
   const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)), learned);
   let discovered: RemoteRoute[] = [];
+  const failover = makeFailover(now);
+  /** The workspace as last seen on the online control socket (Machines' honest state). */
+  let observed: ObservedActivity | undefined;
+  let hostHealth: HostHealth | undefined;
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
   const discover = (): Promise<void> => {
@@ -369,7 +432,8 @@ const makeLink = (
       await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
       clearTimeout(timer);
     }
-    return control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned);
+    // Cloud 2: by kind (direct, LAN, Tailscale), a route that just failed behind the rest (failover).
+    return failover.order(control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned));
   };
   /**
    * An address that now answers for another host was reassigned: no longer trusted (a failing proof
@@ -384,16 +448,26 @@ const makeLink = (
 
   const connect = async (control: boolean, secure: boolean) => {
     const rs = hostNoise;
+    const tried = await candidates(control);
     const { socket, route, proven } = await provenConnection({
       dialer: config.dialer,
-      routes: await candidates(control),
+      routes: tried,
       hostId: row.hostId,
       pin,
       now,
       trusted: (r) => trusted.has(routeKey(r)),
       onForeign: forgetRoute,
       secure: secure && rs !== undefined ? (s) => initiate(s, { prologue, s: noiseStatic, rs, timeoutMs: REMOTE_DIAL_TIMEOUT_MS }) : undefined,
-    });
+    }).then(
+      (won) => {
+        failover.record(tried, won.route);
+        return won;
+      },
+      (e: unknown) => {
+        failover.record(tried, undefined);
+        throw e;
+      },
+    );
     const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));
@@ -414,7 +488,7 @@ const makeLink = (
   const register = async (): Promise<void> => {
     const { socket, route } = await connect(true, false);
     const body = JSON.stringify(signBinding(deviceKey, row.deviceId, noiseStatic.publicKey));
-    const answer = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const answer = await new Promise<{ status: number; refusal: unknown; text: string }>((resolve, reject) => {
       const req = httpRequest(
         {
           createConnection: (() => socket) as never,
@@ -432,7 +506,7 @@ const makeLink = (
             text += c;
             if (text.length > NOISE_ANSWER_MAX) req.destroy();
           });
-          res.once("end", () => resolve({ status: res.statusCode ?? 0, text }));
+          res.once("end", () => resolve({ status: res.statusCode ?? 0, refusal: res.headers[HEADER_REFUSAL.toLowerCase()], text }));
           res.once("error", reject);
         },
       );
@@ -440,6 +514,9 @@ const makeLink = (
       req.once("error", reject);
       req.end(body);
     }).finally(() => socket.destroy());
+    // The host's explicit answer that this device was ended (a revoked or unpaired device signing
+    // with its own key): final, like the upgrade's; a bare refusal stays transient.
+    if (answer.status === HTTP_UNAUTHORIZED && answer.refusal === REFUSAL_UNPAIRED) throw new Unpaired();
     if (answer.status !== HTTP_OK) throw new DialError({ reason: "refused" });
     let parsed: { pub?: unknown; sig?: unknown } = {};
     try {
@@ -457,6 +534,7 @@ const makeLink = (
    * static yet; a handshake every route refused re-registers once, then fails like an unreachable host.
    */
   const dial = async (control: boolean) => {
+    if (config.mayDial !== undefined && !(await config.mayDial(row.hostId))) throw new DialError({ reason: "refused" });
     if (hostNoise === undefined) await register();
     try {
       return await connect(control, true);
@@ -501,6 +579,7 @@ const makeLink = (
       verified = await dial(true);
     } catch (e) {
       if (e instanceof IdentityChanged) return { kind: "final", state: "identity-changed" };
+      if (e instanceof Unpaired) return { kind: "final", state: "removed" };
       if (e instanceof ClockSkew) return { kind: "down", wasOnline: false, skew: true };
       return { kind: "down", wasOnline: false };
     }
@@ -522,6 +601,8 @@ const makeLink = (
       /** Thread statuses as of the last workspace view on this connection (undefined: no baseline yet). */
       let statuses: Map<string, string> | undefined;
       const seeWorkspace = (value: unknown) => {
+        observed = activityOfWorkspace(value);
+        publish();
         const next = new Map<string, string>();
         for (const p of (value as WorkspaceView).projects ?? []) {
           for (const t of p.threads ?? []) {
@@ -551,6 +632,10 @@ const makeLink = (
       let settled = false;
       // Liveness: a ping every `LINK_PING_MS`; nothing back for `LINK_DEAD_AFTER_MS` ends the socket.
       let pinger: ReturnType<typeof setInterval> | undefined;
+      let healthPoll: ReturnType<typeof setInterval> | undefined;
+      const askHealth = () => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: [] }));
+      };
       let dead: ReturnType<typeof setTimeout> | undefined;
       const alive = () => {
         // A late pong after the socket finished re-arms nothing.
@@ -562,8 +647,11 @@ const makeLink = (
         if (settled) return;
         settled = true;
         if (pinger !== undefined) clearInterval(pinger);
+        if (healthPoll !== undefined) clearInterval(healthPoll);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        observed = undefined;
+        hostHealth = undefined;
         if (online) for (const l of [...downs]) l();
         resolve(o);
       };
@@ -600,6 +688,10 @@ const makeLink = (
             for (const v of m.values ?? []) seeWorkspace(v);
             continue;
           }
+          if (m._tag === "Exit" && m.requestId === HOST_HEALTH_REQUEST_ID) {
+            hostHealth = m.exit?._tag === "Success" ? healthOf(m.exit.value) : undefined;
+            continue;
+          }
           if (m._tag === "Exit" && m.requestId === HOST_ROUTES_REQUEST_ID) {
             if (m.exit?._tag === "Success") learn(learnedOf(m.exit.value));
             continue;
@@ -610,6 +702,9 @@ const makeLink = (
             via = route.kind;
             setState("online");
             ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
+            // Cloud 2: the Machines list's health notices for this host.
+            askHealth();
+            healthPoll = setInterval(askHealth, LINK_HEALTH_MS);
             if (config.onHostActivity !== undefined)
               ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
           } else {
@@ -737,6 +832,10 @@ const makeLink = (
       downs.add(listener);
       return () => downs.delete(listener);
     },
+    via: () => (state === "online" ? via : undefined),
+    activity: () => (state === "online" ? observed : undefined),
+    health: () => (state === "online" ? hostHealth : undefined),
+    failingRoutes: () => failover.failing(),
     stop,
   };
 };

@@ -42,6 +42,9 @@ test("shipped defaults carry the spec's content", () => {
   expect(DEFAULT_PRESETS.review).toContain("file:line");
   expect(DEFAULT_PRESETS.review).toContain("CLAUDE.md");
   expect(DEFAULT_PRESETS.implement).toContain("commit");
+  // The sandbox's by-design limits are named, so they are not reported as Harness problems.
+  expect(DEFAULT_PRESETS.implement).toContain("/bin/ps");
+  expect(DEFAULT_PRESETS.implement).toContain("board_run_e2e");
   expect(DEFAULT_PRESETS.test).toContain("acceptance");
   expect(DEFAULT_PRESETS.test.includes("\n")).toBe(false);
 });

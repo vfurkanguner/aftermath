@@ -26,6 +26,8 @@ import {
   TAILNET_POLL_MS,
   LAN_HEADER_TIMEOUT_MS,
   LAN_PREAUTH_CONNECTIONS_MAX,
+  DIRECT_PENDING_MAX,
+  directoryRouteText,
 } from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
@@ -65,9 +67,15 @@ import { makeNonceCache } from "./nonce-cache.js";
 import { secureAcceptor } from "./noise-acceptor.js";
 import { verifyDeviceBinding } from "./noise-keys.js";
 import { watchNonceSet } from "./remote-stats.js";
+import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
+import type { TeamMember } from "../cloud-host/team-roster.js";
+import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 import { makeTailscale, type Tailscale } from "./tailscale.js";
+
+/** WebSocket "service restart": the client reconnects (not a revocation). */
+const SESSION_RESTART = 1012;
 
 /*
  * Remote access on the host (remote-access spec, "Host identity and the LAN listener"). Off by
@@ -90,6 +98,24 @@ import { makeTailscale, type Tailscale } from "./tailscale.js";
  * arrived on a tailnet address. A tailnet connection must also pass the silent same-user check
  * (`whois`, on by default; fail closed while on). Neither grants anything: signatures still decide.
  */
+
+/**
+ * Cloud 2: the routes this host's directory row names. A host with a direct endpoint names that
+ * endpoint alone (`directoryRouteText`, with its kind): its LAN listener is on loopback, and a
+ * loopback address would send other devices to themselves. Anything else: its LAN/tailnet routes.
+ */
+export const directoryRoutes = (
+  direct: RemoteServiceConfig["direct"],
+  lanRoutes: () => readonly string[],
+): readonly string[] =>
+  direct === undefined
+    ? lanRoutes()
+    : direct.publicAddress === undefined
+      ? []
+      : [directoryRouteText({ address: direct.publicAddress, port: direct.publicPort ?? 443, kind: direct.machineKind })];
+
+/** Cloud 2: where a server with a direct endpoint binds its LAN listener (never a public interface). */
+const DIRECT_LAN_BIND = "127.0.0.1";
 
 export interface RemoteServiceConfig {
   /** The data key's sealer; undefined (standalone server): remote access is unavailable. */
@@ -123,6 +149,8 @@ export interface RemoteServiceConfig {
   readonly registry?: Pick<RemoteAccessRegistryShape, "revokeDevice" | "revokeAccount" | "allChanges"> | undefined;
   /** Task 10: the host tells its present owner `{deviceName} connected`. */
   readonly notifyConnected?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
+  /** Spec 2026-12-11: a phone admitted by its Aftermath account, `{deviceName} connected with your account`. */
+  readonly notifyAdmitted?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
   /** E2E (`AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE`): while this file exists, ending the pairings fails. */
   readonly testFailEndPairingsFile?: string | undefined;
   /** This Mac's Tailscale (the interfaces and the optional CLI); none found when absent. */
@@ -135,6 +163,22 @@ export interface RemoteServiceConfig {
   readonly rpcOnce?: ((caller: RemoteCaller, body: unknown) => Effect.Effect<{ readonly status: number; readonly body: unknown }>) | undefined;
   /** iPhone M4: a device's socket carried bytes (`ThreadWatchers.heard`). */
   readonly heard?: ((deviceId: string) => void) | undefined;
+  /**
+   * Cloud 2: a cloud host's or own server's public endpoint (`direct-endpoint.ts`), served beside the
+   * LAN listener while remote access is on. Only the Noise handshake answers there; Macs are admitted
+   * by their account token (and, on an own server nobody owns yet, the claim code).
+   */
+  readonly direct?: (DirectEndpointOptions & { readonly machineKind: "cloud" | "server"; readonly publicAddress?: string; readonly publicPort?: number }) | undefined;
+  /** Cloud 2: an own server's claim (the headless server without a signed-in owner). */
+  readonly serverClaim?: ServerClaim | undefined;
+  /** Cloud 4: a team's cloud host admits the team's members (the control plane's roster). */
+  readonly teamMember?: ((accountId: string) => TeamMember | undefined) | undefined;
+  /** Cloud 4: the host has a team roster (it then decides for every account, the host's own too). */
+  readonly rosterActive?: (() => boolean) | undefined;
+  /** Cloud 4d: the team policy's minimum app version (null: none). */
+  readonly minAppVersion?: (() => string | null) | undefined;
+  /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
+  readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -160,6 +204,12 @@ export interface RemoteServiceShape {
   readonly revokeDevice: (deviceId: string) => Effect.Effect<void, NotFound>;
   /** Ends an account and all its devices; their sockets close with `REMOTE_CLOSE.revoked`. */
   readonly revokeAccount: (accountId: string) => Effect.Effect<void, NotFound>;
+  /**
+   * Cloud 4: ends the account's live sessions without revoking anything (its access changed kind):
+   * streams end and sockets close with 1012 (a restart), so its apps reconnect and are admitted as
+   * what they are now.
+   */
+  readonly endAccountSessions: (accountId: string) => Effect.Effect<void>;
   /** Keeps the host id, replaces the key, ends every pairing (`REMOTE_CLOSE.identityReset`); stays on if it was. */
   readonly resetIdentity: Effect.Effect<void, RemoteUnavailable>;
   readonly listAudit: (limit: number) => Effect.Effect<readonly RemoteAuditEntry[]>;
@@ -167,6 +217,12 @@ export interface RemoteServiceShape {
   readonly setReach: (reach: RemoteReach, sameUserCheck: boolean) => Effect.Effect<void, RemoteUnavailable>;
   /** The routes a paired device may also use (`GetHostRoutes`): the tailnet ones, while listening on it. */
   readonly hostRoutes: Effect.Effect<readonly HostRoute[]>;
+  /**
+   * Cloud 4c: the `address:port` routes a browser on another device reaches this host's LAN
+   * listener on (its LAN, then tailnet addresses; none while remote access is off). Guest links
+   * are built from them (`guestLinkUrls`), never from a window's loopback address.
+   */
+  readonly guestRoutes: Effect.Effect<readonly string[]>;
   /** The name this host goes by (`GetHostInfo`, the pairing `hostName`, Bonjour). */
   readonly hostName: Effect.Effect<string>;
 }
@@ -323,7 +379,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
-      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
+      // Every change of the state may change this Mac's directory row (on/off, routes, name): the
+      // auth service writes it again only when it did.
+      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot())).pipe(Effect.tap(() => Effect.sync(() => auth.directoryChanged?.())));
 
       /**
        * A step that must not stop what follows it (fix round 1, I2): a failure or a defect is logged
@@ -410,6 +468,36 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         ...(config.sealer === undefined ? {} : { sealPushKey: (key: Uint8Array) => config.sealer!.seal(key) }),
       });
       pairingHost = pairing;
+      // Spec 2026-12-11: phones signed in to this Mac's account are admitted over Noise.
+      const admission = makeAccountAdmission({
+        auth,
+        sql,
+        hostId: () => (running === null ? undefined : identity?.hostId),
+        sealPushKey: config.sealer === undefined ? undefined : (key: Uint8Array) => config.sealer!.seal(key),
+        notify: config.notifyAdmitted,
+        log,
+        // Cloud 2: Macs over the direct endpoint, told this host's key, name and kind.
+        server: config.serverClaim,
+        team: config.teamMember,
+        rosterActive: config.rosterActive,
+        minAppVersion: config.minAppVersion,
+        hostFacts:
+          config.direct === undefined
+            ? undefined
+            : () =>
+                Effect.sync(() =>
+                  running === null || identity === undefined
+                    ? undefined
+                    : { hostPub: identity.publicKeyRaw, hostName, machineKind: config.direct!.machineKind },
+                ),
+      });
+      // This Mac's row in the account's directory: while remote access is on (its routes, its Noise static).
+      auth.setDirectoryRow?.(() => {
+        const id = identity;
+        if (running === null || id === undefined) return undefined;
+        // Cloud 2: a host with a direct endpoint is reached there (its LAN listener is on loopback).
+        return { hostId: id.hostId, name: hostName, noisePub: id.noise.publicKey.toString("base64url"), routes: directoryRoutes(config.direct, phoneRoutes) };
+      });
 
       // The advert carries the Computer Name: an On waits for it (≤ the `scutil` timeout).
       const nameReady = computerName().then((name) => {
@@ -475,7 +563,13 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       );
       /** Where to listen: the bind host, or (`tailscale-only`) the tailnet IPv4; null: no tailnet to bind. */
       const wantedHost = (): string | null =>
-        reach === "tailscale-only" ? (tailscale.addresses().find((a) => isIP(a) === 4) ?? null) : config.bindHost;
+        reach === "tailscale-only"
+          ? (tailscale.addresses().find((a) => isIP(a) === 4) ?? null)
+          : // Cloud 2: a public server's only public face is its direct endpoint (Noise only); the
+            // LAN listener (plaintext `/hello`, `/pair`) stays on loopback there.
+            config.direct !== undefined
+            ? DIRECT_LAN_BIND
+            : config.bindHost;
 
       const resetNow = (sealer: Sealer) =>
         Effect.gen(function* () {
@@ -572,14 +666,22 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         }
         const opened = yield* Effect.gen(function* () {
           // Noise spec: every connection is offered the IK responder first (after `admit` and the tap).
-          const acceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), {
+          const noiseOptions = {
             hostId: id.hostId,
             noise: id.noise,
-            findDevice: (pub) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            findDevice: (pub: string) => Effect.runPromise(withSql(findLiveDeviceByNoise(pub))),
+            admit: (pub: string, payload: Buffer) => Effect.runPromise(admission.admit(pub, payload)),
             timeoutMs: LAN_HEADER_TIMEOUT_MS,
             maxPending: LAN_PREAUTH_CONNECTIONS_MAX,
             plainTap: config.lanTap === undefined ? undefined : `${config.lanTap}.plain`,
-          });
+          };
+          const lanAcceptor = secureAcceptor(yield* bind(scope, host, port ?? 0), noiseOptions);
+          // Cloud 2: the public endpoint's connections join the same app, Noise only (no plaintext route).
+          const direct =
+            config.direct === undefined
+              ? undefined
+              : secureAcceptor(yield* DirectAcceptor(config.direct).pipe(Scope.provide(scope)), { ...noiseOptions, maxPending: DIRECT_PENDING_MAX, noiseOnly: true });
+          const acceptor = direct === undefined ? lanAcceptor : { port: lanAcceptor.port, accept: Stream.merge(lanAcceptor.accept, direct.accept) };
           if (acceptor.port !== port) {
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));
@@ -623,8 +725,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
               withSql(deviceTransportOf(deviceId)).pipe(Effect.map((t) => t !== undefined && t.kind === "phone" && t.noisePub === null)),
           }).pipe(Scope.provide(scope));
           control = lan;
+          if (direct !== undefined) config.announceDirect?.({ hostId: id.hostId, noisePub: id.noise.publicKey.toString("base64url") });
           // `tailscale-only` is not advertised: Bonjour does not cross a tailnet, and the LAN must not hear of it.
-          const advert = reach === "tailscale-only" ? undefined : yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
+          // Cloud 2: a server with a direct endpoint is not advertised either (no LAN to tell; no `dns-sd` on Linux).
+          const advert = reach === "tailscale-only" || config.direct !== undefined ? undefined : yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
           return { advert, listenPort: acceptor.port };
         }).pipe(
           Effect.exit,
@@ -686,7 +790,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       });
 
       const turnOn = Effect.gen(function* () {
-        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+        // Cloud 2: a server with a direct endpoint serves it without a signed-in owner (an own server is
+        // claimed by its pair link; admission still needs an account token).
+        if (!(yield* auth.signedIn) && config.direct === undefined) return yield* new NotSignedIn();
         // Remote final wave I1: a device paired before the last sign-out never reconnects.
         if (!(yield* finishPendingEnd)) return yield* new RemoteUnavailable({ reason: "pairings-not-ended" });
         if (running === null) yield* start;
@@ -772,7 +878,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       ).pipe(Effect.forkScoped);
 
       // A relaunch while signed in, with remote access left on: back on, on the same port.
-      if (stored?.enabled === true && (yield* auth.signedIn)) {
+      if ((stored?.enabled === true && (yield* auth.signedIn)) || config.direct !== undefined) {
         yield* setOn(true).pipe(Effect.catch(() => Effect.sync(() => log("remote access could not resume"))));
       }
 
@@ -913,6 +1019,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           yield* tick;
         });
 
+      const endAccountSessions: RemoteServiceShape["endAccountSessions"] = (accountId) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const devices = (yield* sql<{ id: string }>`SELECT id FROM paired_devices WHERE account_id = ${accountId} AND revoked_at IS NULL`).map((d) => d.id);
+          if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
+          for (const deviceId of devices) control?.closeDevice(deviceId, SESSION_RESTART);
+          yield* dropPresence(devices);
+        }).pipe((effect) => withSql(effect), Effect.orDie);
+
       /**
        * The owner's "Reset identity" (Task 10, through Task 4/8's reset path): the host id stays, the
        * key is replaced and every pairing ends. Every remote socket hears `identityReset` first; a host
@@ -956,6 +1071,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
                         name: d.name,
                         pairedAt: d.pairedAt,
                         lastSeenAt: d.lastSeenAt,
+                        kind: d.kind === "phone" ? ("phone" as const) : ("mac" as const),
                         address: online ? p!.address : null,
                         online,
                         via: online ? p!.via : null,
@@ -972,12 +1088,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       return {
         revokeDevice,
         revokeAccount,
+        endAccountSessions,
         resetIdentity: resetIdentityNow,
         watchAccounts,
         listAudit: (limit) => withSql(listAudit(limit)),
         setOn,
         setReach,
         hostRoutes,
+        // A direct (cloud/server) host binds its LAN listener on loopback: no route a guest reaches.
+        guestRoutes: Effect.sync(() => (config.direct === undefined ? phoneRoutes() : [])),
         hostName: Effect.sync(() => hostName),
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),

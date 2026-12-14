@@ -1,0 +1,12 @@
+// The app target's build settings that come from outside the project.
+//
+// AFTERMATH_AUTH_URL: the auth Worker's https URL (spec 2026-12-11, "Account sign-in"). It ends up
+// in Info.plist as `AftermathAuthURL`; unset, the app offers no account sign-in, only QR pairing.
+// The Worker URL is public: no secret ever goes in the app.
+//
+//   xcodebuild: export AFTERMATH_AUTH_URL=https://auth.example.com before building (Xcode reads
+//               environment variables as build settings).
+//   Xcode app:  put it in Config/Local.xcconfig (gitignored). In an xcconfig `//` starts a comment,
+//               so write the URL as `AFTERMATH_AUTH_URL = https:/$()/auth.example.com`.
+
+#include? "Local.xcconfig"

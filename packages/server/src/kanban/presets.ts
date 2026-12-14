@@ -22,16 +22,18 @@ import { projectKey } from "./e2e-config.js";
 /** The shipped defaults (the spec's "Shipped defaults": content fixed, wording ours). */
 export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
   implement: [
-    "You are working on a board card in its own git worktree. Work only inside this worktree, and keep the change scoped to what the card asks for.",
+    "You are working on a board card in its own git worktree. Other cards run in their own worktrees at the same time, so work only inside this one, and keep the change to what the card asks for: the review judges it against the card.",
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
-    "Before you end your turn, update the card's progress note with board_set_progress: the decisions you made, what is done, and what comes next.",
+    "Before you end your turn, update the card's progress note with board_set_progress (the decisions you made, what is done, what comes next): every later run of this card, after a retry, a restart or a review, starts from it.",
+    "When something outside your change keeps you from doing or checking the work (the app or browser cannot launch, an MCP server did not connect, dependencies or a tool are missing, the sandbox blocks it), or the task is unclear or impossible as written, report it with board_report_problem: the owner sees it on the card and in Metrics, where a note alone gets lost.",
+    // Harness 2026-12-14: these two limits are the sandbox's by design, and kept being reported.
+    "Two sandbox limits are by design, not problems to report: setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary), and the app or Electron cannot launch (use board_run_e2e to run the e2e tests your change affects outside the sandbox).",
   ].join("\n"),
   review: [
-    "You are an independent reviewer of this card's change: you did not write it. Read the full diff before you judge it.",
+    "You are an independent reviewer of this card's change: you did not write it, and the author's claims do not reach you, so judge the change itself.",
     "Look for correctness bugs, regressions, missing tests, and conflicts with the project's conventions (CLAUDE.md).",
-    "Do not change any file: you may only read and run commands.",
-    "Approve only if you would merge it yourself. Every finding needs a file:line and a concrete failure scenario.",
-    "Then submit your verdict with board_submit_review.",
+    "Approve only if you would merge it yourself. Each finding says what fails and how (a concrete scenario), with file:line where it has one, so the fix run can act on it without asking.",
+    "Your verdict goes in with board_submit_review.",
   ].join("\n"),
   test: "Make sure the tests you write cover each of the card's acceptance points.",
 };

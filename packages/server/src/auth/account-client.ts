@@ -1,0 +1,410 @@
+import {
+  ACCOUNT_CLOUD_BOARDS_PATH,
+  ACCOUNT_CLOUD_HOSTS_PATH,
+  ACCOUNT_CLOUD_LIMITS_PATH,
+  ACCOUNT_CLOUD_USAGE_PATH,
+  ACCOUNT_DESKTOP_CLIENT,
+  ACCOUNT_DIRECTORY_PATH,
+  ACCOUNT_DISCOVERY_PATH,
+  ACCOUNT_HOST_TOKEN_PATH,
+  CLOUD_HOST_STATES,
+  type CloudHostState,
+  type CloudLimitReached,
+  type SharedBoard,
+} from "@aftermath/contracts";
+import type { AccountTokenStore } from "./account-token.js";
+
+/*
+ * This Mac's side of the auth Worker (spec 2026-12-11, "Desktop"): the refresh grant, revocation
+ * and the account directory's row for this Mac. A public client (`aftermath-desktop`): no secret.
+ *
+ * The Worker rotates a refresh token on every use and revokes the whole family when one is used
+ * twice, so every refresh is serialized here and its new token is stored before the next one runs.
+ * An access token (1 h) is kept in memory and reused until a minute before it ends. Tokens, codes
+ * and emails never reach a log line: failures are logged by kind only.
+ */
+
+/** What the directory keeps of this Mac: its id, name, Noise static (base64url) and `address:port` routes. */
+export interface MacRow {
+  readonly hostId: string;
+  readonly name: string;
+  readonly noisePub: string;
+  readonly routes: readonly string[];
+}
+
+/** A directory row as the Worker lists it (`GET /directory/macs`). */
+export interface DirectoryRow {
+  readonly hostId: string;
+  readonly name: string;
+  readonly noisePub: string;
+  readonly routes: readonly string[];
+}
+
+/** Cloud 3: a cloud host as its control plane lists it (`GET /cloud/hosts`). */
+export interface CloudHostRow {
+  readonly hostId: string;
+  readonly name: string;
+  readonly state: CloudHostState;
+  readonly detail: string | null;
+  readonly limitsReached: readonly CloudLimitReached[];
+  /** Cloud 4d: the team that owns it (null: a personal host, or an older control plane). */
+  readonly teamId?: string | null;
+}
+
+/** One board of the Worker's `GET /cloud/boards` answer (its team is the organization), or none. */
+export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
+  const r = x as Record<string, unknown> | null;
+  if (r === null || typeof r !== "object") return [];
+  if (typeof r.boardId !== "string" || typeof r.teamId !== "string" || typeof r.teamName !== "string" || typeof r.name !== "string") return [];
+  const members = Array.isArray(r.members) ? r.members.filter((m): m is string => typeof m === "string" && m !== "") : [];
+  const people = typeof r.people === "number" && Number.isInteger(r.people) && r.people >= 0 ? r.people : members.length;
+  return [{ boardId: r.boardId, orgId: r.teamId, orgName: r.teamName, boardName: r.name, remote, people, members }];
+};
+
+const PERIODS = ["daily", "weekly", "monthly"] as const;
+
+/** The Worker routes `teamsRequest` may call: teams, their members and invites, the account's invites. */
+const TEAMS_PATH = /^\/cloud\/(teams(\/[A-Za-z0-9_-]+(\/(members|invites)(\/[A-Za-z0-9_-]+(\/resend)?)?)?)?|invites\/[A-Za-z0-9_-]+\/(accept|decline))$/;
+
+const teamOf = (owner: unknown): string | null => {
+  const o = owner as Record<string, unknown> | null;
+  return o !== null && typeof o === "object" && o.kind === "team" && typeof o.id === "string" ? o.id : null;
+};
+
+/** One host of the control plane's answer, or undefined when it is not one. */
+export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
+  const r = x as Record<string, unknown> | null;
+  if (r === null || typeof r !== "object" || typeof r.hostId !== "string") return undefined;
+  if (!(CLOUD_HOST_STATES as readonly unknown[]).includes(r.state)) return undefined;
+  const limits = Array.isArray(r.limitsReached) ? r.limitsReached : [];
+  return {
+    hostId: r.hostId,
+    name: typeof r.name === "string" ? r.name : r.hostId,
+    teamId: teamOf(r.owner),
+    state: r.state as CloudHostState,
+    detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
+    limitsReached: limits.flatMap((l): CloudLimitReached[] => {
+      const v = l as Record<string, unknown> | null;
+      if (v === null || typeof v !== "object" || !(PERIODS as readonly unknown[]).includes(v.period)) return [];
+      if (typeof v.limitUsd !== "number" || typeof v.spentUsd !== "number" || typeof v.resetsAt !== "number") return [];
+      return [{ accountId: typeof v.accountId === "string" ? v.accountId : null, period: v.period as CloudLimitReached["period"], limitUsd: v.limitUsd, spentUsd: v.spentUsd, resetsAt: v.resetsAt }];
+    }),
+  };
+};
+
+export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
+
+export interface AccountClient {
+  /** The Worker's URL (`AFTERMATH_AUTH_URL`). */
+  readonly authUrl: string;
+  readonly discoveryUrl: string;
+  /**
+   * A live access token for the stored refresh token: `undefined` when there is none, or when the
+   * Worker refused it (the token is then cleared: this Mac is no longer connected), or the Worker
+   * did not answer (the token is kept, tried again later).
+   */
+  readonly accessToken: () => Promise<string | undefined>;
+  /** Writes this Mac's row; false when it was not written (no token, refused, unreachable). */
+  readonly putMac: (row: MacRow) => Promise<boolean>;
+  /** Deletes this Mac's row (best effort). */
+  readonly deleteMac: (hostId: string) => Promise<boolean>;
+  /**
+   * Cloud 2: a host admission token (`/host-token`) for `hostId` and `nonce` (the SHA-256 of this
+   * Mac's Noise static for that host); undefined when this Mac is not connected or the Worker refused.
+   */
+  readonly hostToken: (hostId: string, nonce: string) => Promise<string | undefined>;
+  /** Cloud 2: the account's directory (Macs, cloud hosts and servers); undefined when it could not be read. */
+  readonly listMachines: () => Promise<readonly DirectoryRow[] | undefined>;
+  /**
+   * Cloud 3: the account's cloud hosts and their lifecycle; undefined when it could not be read.
+   * Reads the control plane only: it never reaches (or wakes) a host.
+   */
+  readonly listCloudHosts: () => Promise<readonly CloudHostRow[] | undefined>;
+  /**
+   * Shared boards (UI v2, Goal 5): the boards the account's organizations share for `remote` (a
+   * `remoteKey`); undefined when they could not be read (not signed in, refused, unreachable).
+   */
+  readonly sharedBoards: (remote: string) => Promise<readonly SharedBoard[] | undefined>;
+  /** Cloud 3: asks the control plane to wake a host (a person opened it); its new state, or undefined. */
+  readonly wakeCloudHost: (hostId: string) => Promise<CloudHostRow | undefined>;
+  /**
+   * Cloud 3: creates a cloud host on the control plane, or says why not (`status` 0: no answer or
+   * not signed in; `message`: the control plane's words).
+   */
+  readonly createCloudHost: (name: string) => Promise<{ readonly ok: true; readonly host: CloudHostRow } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Cloud 3: removes a cloud host (and its disk) on the control plane. */
+  readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
+  readonly cloudUsage: () => Promise<unknown>;
+  /**
+   * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
+   * (checked by the caller), null when the team set none, undefined when it could not be read.
+   */
+  readonly teamPolicyToken: (teamId: string) => Promise<string | null | undefined>;
+  /**
+   * Settings › Organization: one call to the Worker's teams routes (`/cloud/teams…`,
+   * `/cloud/invites…` only) as the signed-in account. Undefined when not signed in or unreachable;
+   * otherwise the status and the JSON body (null when none).
+   */
+  readonly teamsRequest: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: unknown } | undefined>;
+  /** Cloud 3: sets or removes one of this account's spend limits. */
+  readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
+  readonly revoke: () => Promise<void>;
+  /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
+  readonly reset: () => void;
+}
+
+const FETCH_TIMEOUT_MS = 10_000;
+
+/** An access token is renewed this long before it ends. */
+const ACCESS_MARGIN_MS = 60_000;
+const DEFAULT_ACCESS_TTL_S = 3600;
+const MS_PER_SECOND = 1000;
+const HTTP_UNAUTHORIZED = 401;
+
+const HTTP_BAD_REQUEST = 400;
+
+/**
+ * Only the token endpoint's OAuth refusal (RFC 6749 §5.2) ends the connection: anything else (a
+ * 429, a 408, a proxy's or captive portal's page) leaves the refresh token stored for a retry.
+ */
+export const refusedToken = (status: number, error: unknown): boolean =>
+  (status === HTTP_BAD_REQUEST || status === HTTP_UNAUTHORIZED) && (error === "invalid_grant" || error === "invalid_client");
+
+interface Discovered {
+  readonly token: string;
+  readonly revocation: string | undefined;
+}
+
+export const makeAccountClient = (opts: {
+  readonly authUrl: string;
+  readonly tokens: AccountTokenStore;
+  readonly log: (line: string) => void;
+  readonly fetch?: Fetch | undefined;
+  readonly now?: () => number;
+}): AccountClient => {
+  const doFetch: Fetch = opts.fetch ?? ((input, init) => fetch(input, init));
+  const now = opts.now ?? Date.now;
+  const discoveryUrl = `${opts.authUrl}${ACCOUNT_DISCOVERY_PATH}`;
+  let discovered: Discovered | undefined;
+  let access: { token: string; until: number; for: string } | undefined;
+  /** The one refresh in flight (the chain every refresh waits on). */
+  let chain: Promise<unknown> = Promise.resolve();
+
+  const call = (url: string, init: RequestInit): Promise<Response | undefined> =>
+    doFetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).catch(() => undefined);
+
+  const discover = async (): Promise<Discovered | undefined> => {
+    if (discovered !== undefined) return discovered;
+    const response = await call(discoveryUrl, { method: "GET", headers: { accept: "application/json" } });
+    if (response === undefined || !response.ok) return undefined;
+    const doc = (await response.json().catch(() => null)) as { token_endpoint?: unknown; revocation_endpoint?: unknown } | null;
+    if (typeof doc?.token_endpoint !== "string") return undefined;
+    discovered = { token: doc.token_endpoint, revocation: typeof doc.revocation_endpoint === "string" ? doc.revocation_endpoint : undefined };
+    return discovered;
+  };
+
+  const form = (fields: Record<string, string>): RequestInit => ({
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({ client_id: ACCOUNT_DESKTOP_CLIENT, ...fields }).toString(),
+  });
+
+  const refreshNow = async (): Promise<string | undefined> => {
+    const refreshToken = opts.tokens.get();
+    if (refreshToken === null) return undefined;
+    if (access !== undefined && access.for === refreshToken && access.until > now()) return access.token;
+    const endpoints = await discover();
+    if (endpoints === undefined) {
+      opts.log("[account] the auth Worker did not answer (discovery)");
+      return undefined;
+    }
+    const response = await call(endpoints.token, form({ grant_type: "refresh_token", refresh_token: refreshToken }));
+    if (response === undefined || response.status >= 500) {
+      opts.log("[account] the auth Worker did not answer (refresh)");
+      return undefined;
+    }
+    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; error?: unknown } | null;
+    if (!response.ok || typeof body?.access_token !== "string" || typeof body.refresh_token !== "string") {
+      if (!refusedToken(response.status, body?.error)) {
+        // A rate limit, a proxy or captive portal, a garbled answer: the token may still be good.
+        opts.log(`[account] the auth Worker did not answer the refresh properly (${response.status}); trying again later`);
+        return undefined;
+      }
+      // Revoked, expired or reused: this Mac is no longer connected to the account.
+      opts.log(`[account] the auth Worker refused the refresh token (${response.status}); disconnected`);
+      if (opts.tokens.get() === refreshToken) opts.tokens.set(null);
+      access = undefined;
+      return undefined;
+    }
+    // Stored before anything else can run: the old token is dead from now on.
+    opts.tokens.set(body.refresh_token);
+    const ttlS = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : DEFAULT_ACCESS_TTL_S;
+    access = { token: body.access_token, until: now() + ttlS * MS_PER_SECOND - ACCESS_MARGIN_MS, for: body.refresh_token };
+    return access.token;
+  };
+
+  const accessToken = (): Promise<string | undefined> => {
+    const next = chain.then(refreshNow, refreshNow);
+    chain = next.catch(() => undefined);
+    return next.catch(() => undefined);
+  };
+
+  const directory = (hostId: string): string => `${opts.authUrl}${ACCOUNT_DIRECTORY_PATH}/${encodeURIComponent(hostId)}`;
+
+  /** One directory call with a live access token; a 401 drops the cached access token and tries once more. */
+  const withAccess = async (send: (token: string) => Promise<Response | undefined>): Promise<Response | undefined> => {
+    for (let tries = 0; tries < 2; tries++) {
+      const token = await accessToken();
+      if (token === undefined) return undefined;
+      const response = await send(token);
+      if (response?.status !== HTTP_UNAUTHORIZED) return response;
+      access = undefined;
+    }
+    return undefined;
+  };
+
+  return {
+    authUrl: opts.authUrl,
+    discoveryUrl,
+    accessToken,
+    putMac: async (row) => {
+      const response = await withAccess((token) =>
+        call(directory(row.hostId), {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ name: row.name, noisePub: row.noisePub, routes: row.routes }),
+        }),
+      );
+      if (response?.ok !== true) opts.log(`[account] this Mac's directory row was not written (${response?.status ?? "no answer"})`);
+      return response?.ok === true;
+    },
+    hostToken: async (hostId, nonce) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_HOST_TOKEN_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ hostId, nonce }),
+        }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : undefined;
+    },
+    listMachines: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_DIRECTORY_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { macs?: unknown } | null;
+      if (!Array.isArray(body?.macs)) return undefined;
+      return body.macs.flatMap((x): DirectoryRow[] => {
+        const r = x as Partial<Record<keyof DirectoryRow, unknown>>;
+        if (typeof r.hostId !== "string" || typeof r.name !== "string" || typeof r.noisePub !== "string") return [];
+        const routes = Array.isArray(r.routes) ? r.routes.filter((v): v is string => typeof v === "string") : [];
+        return [{ hostId: r.hostId, name: r.name, noisePub: r.noisePub, routes }];
+      });
+    },
+    listCloudHosts: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { hosts?: unknown } | null;
+      if (!Array.isArray(body?.hosts)) return undefined;
+      return body.hosts.flatMap((h) => cloudHostOf(h) ?? []);
+    },
+    sharedBoards: async (remote) => {
+      const url = `${opts.authUrl}${ACCOUNT_CLOUD_BOARDS_PATH}?remote=${encodeURIComponent(remote)}`;
+      const response = await withAccess((token) => call(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { boards?: unknown } | null;
+      if (!Array.isArray(body?.boards)) return undefined;
+      return body.boards.flatMap((b) => sharedBoardOf(b, remote));
+    },
+    wakeCloudHost: async (hostId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}/wake`, { method: "POST", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok !== true) {
+        opts.log(`[account] a cloud host was not woken (${response?.status ?? "no answer"})`);
+        return undefined;
+      }
+      const body = (await response.json().catch(() => null)) as { host?: unknown } | null;
+      return cloudHostOf(body?.host);
+    },
+    createCloudHost: async (name) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ name }),
+        }),
+      );
+      const body = (await response?.json().catch(() => null)) as { host?: unknown; error_description?: unknown } | null;
+      const host = response?.ok === true ? cloudHostOf(body?.host) : undefined;
+      if (host !== undefined) return { ok: true as const, host };
+      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+    },
+    removeCloudHost: async (hostId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_HOSTS_PATH}/${encodeURIComponent(hostId)}`, { method: "DELETE", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok === true) return { ok: true as const };
+      const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
+      const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
+      return { ok: false as const, status: response?.status ?? 0, message };
+    },
+    teamsRequest: async (method, path, body) => {
+      if (!TEAMS_PATH.test(path)) return undefined;
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+      if (response === undefined) return undefined;
+      return { status: response.status, body: await response.json().catch(() => null) };
+    },
+    teamPolicyToken: async (teamId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}/cloud/teams/${encodeURIComponent(teamId)}/policy`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : body?.token === null ? null : undefined;
+    },
+    cloudUsage: async () => {
+      const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));
+      return response?.ok === true ? await response.json().catch(() => undefined) : undefined;
+    },
+    setCloudLimit: async (period, usd) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_CLOUD_LIMITS_PATH}`, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ period, usd }),
+        }),
+      );
+      if (response?.ok === true) return { ok: true as const };
+      const body = (await response?.json().catch(() => null)) as { error_description?: unknown } | null;
+      return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+    },
+    deleteMac: async (hostId) => {
+      const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));
+      return response?.ok === true || response?.status === 404;
+    },
+    revoke: async () => {
+      // After a refresh in flight: the token it stores is the one to revoke.
+      await chain;
+      const refreshToken = opts.tokens.get();
+      access = undefined;
+      opts.tokens.set(null);
+      if (refreshToken === null) return;
+      const endpoints = await discover();
+      if (endpoints?.revocation === undefined) return;
+      await call(endpoints.revocation, form({ token: refreshToken, token_type_hint: "refresh_token" }));
+    },
+    reset: () => {
+      access = undefined;
+    },
+  };
+};

@@ -1,18 +1,11 @@
-import { type AppleClient, DATA_KEY_BYTES, type EmailSender, type GoogleClient, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
+import { DATA_KEY_BYTES, type McpSecrets, SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { startOrphanSuiteSweep } from "./agents/orphan-suites.js";
-import {
-  type AppleClientHolder,
-  type EmailSenderHolder,
-  followSignInSecrets,
-  type GoogleClientHolder,
-  makeAppleClientHolder,
-  makeEmailSenderHolder,
-  makeGoogleClientHolder,
-} from "./auth/google-client.js";
+import { type AccountTokenStore, makeAccountTokenStore } from "./auth/account-token.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, SELF_UPDATE_ENV, ServerStartError } from "./config.js";
+import { directConfigOf } from "./machines/direct-config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
 import { followMcpSecretsKept, makeMcpSecretStore, type McpSecretStore } from "./mcp-servers/secrets.js";
@@ -39,26 +32,22 @@ interface Booted {
 
 /**
  * Remote access: what the desktop main read from the Keychain, beside the `Launch`. Absent for the
- * standalone server (no Keychain): nothing is sealed and no Google client is known.
+ * standalone server (no Keychain): nothing is sealed and no account token is known.
  */
 export interface LaunchSecrets {
   /** `DATA_KEY_BYTES` bytes, base64. */
   readonly dataKey?: string;
-  readonly googleClient?: GoogleClient;
-  /** Sign in with Apple's client and the magic links' Cloudflare sender (amendment 2026-12-10). */
-  readonly appleClient?: AppleClient;
-  readonly emailSender?: EmailSender;
+  /** The Worker refresh token of the account signed in here (spec 2026-12-11). */
+  readonly accountToken?: string;
   /** MCP servers: the managed servers' secret values, from the Keychain. */
   readonly mcpSecrets?: McpSecrets;
 }
 
-/** The boot's secrets, for the sign-in and pairing services: the sealer and the in-memory Google client. */
+/** The boot's secrets, for the sign-in and pairing services: the sealer and the in-memory account token. */
 export interface BootSecrets {
   readonly sealer: Sealer | undefined;
-  readonly googleClient: GoogleClientHolder;
-  /** Sign in with Apple's client and the magic links' sender (absent: none, as for the standalone server). */
-  readonly appleClient?: AppleClientHolder;
-  readonly emailSender?: EmailSenderHolder;
+  /** The Worker refresh token (each change goes back to the Keychain through the main). */
+  readonly accountToken: AccountTokenStore;
   /** MCP servers: the managed servers' secrets (in memory; each change goes back to the Keychain). */
   readonly mcpSecrets?: McpSecretStore;
 }
@@ -86,7 +75,7 @@ export const boot = (
   launch: Launch & LaunchSecrets,
   shellPort: ShellPortShape,
 ): Effect.Effect<Booted> =>
-  // The Google-client follower lives in its own scope, made before anything else: closed by
+  // The followers (the MCP secrets' answers) live in their own scope, made before anything else: closed by
   // `close`, or by the whole boot's error path, so no fiber outlives a boot that did not finish.
   Effect.flatMap(Scope.make(), (followers) =>
   Effect.gen(function* () {
@@ -104,13 +93,13 @@ export const boot = (
       return yield* Effect.fail(new ServerStartError({ message: "no auth token was provided" }));
     }
     const token = launch.token;
+    // The desktop main's Keychain, or the headless server's secrets folder (Cloud 1).
+    const keeper = shellPort.connected || shellPort.keepsSecrets === true ? shellPort.post : null;
     const secrets: BootSecrets = {
       sealer: yield* sealerOf(launch.dataKey),
-      googleClient: makeGoogleClientHolder(launch.googleClient ?? null),
-      appleClient: makeAppleClientHolder(launch.appleClient ?? null),
-      emailSender: makeEmailSenderHolder(launch.emailSender ?? null),
-      // Without the desktop main there is no Keychain: the values last until this server stops.
-      mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, shellPort.connected ? shellPort.post : null),
+      accountToken: makeAccountTokenStore(launch.accountToken ?? null, keeper),
+      // Without a keeper (the standalone dev server) the values last until this server stops.
+      mcpSecrets: makeMcpSecretStore(launch.mcpSecrets, keeper),
     };
     // Before the SQL layer: a packaged server never opens another build's data.
     yield* checkDataDir(config.dataDir, config.profile);
@@ -122,7 +111,11 @@ export const boot = (
     yield* Effect.promise(() => openAgentPids(config.dataDir));
     // The floor under leaked harness fake suites (orphaned `whole-suite-*/suite.cjs`, temp dir gone).
     startOrphanSuiteSweep();
+    // Cloud 2: a cloud host's or own server's public endpoint, from its environment.
+    const direct = directConfigOf(env);
+    if (direct.problem !== undefined) console.error(`[server] direct endpoint off: ${direct.problem}`);
     const { port, close } = yield* startServer({
+      direct: direct.direct,
       token,
       dataDir: config.dataDir,
       version: config.version,
@@ -135,25 +128,29 @@ export const boot = (
       testSuiteTimeoutMs: config.testSuiteTimeoutMs,
       testRetryDelayMs: config.testRetryDelayMs,
       testWatchdogIdleMs: config.testWatchdogIdleMs,
+      testSuiteIdleMs: config.testSuiteIdleMs,
       testGitFileRemote: config.testGitFileRemote,
       testGitSyncIntervalMs: config.testGitSyncIntervalMs,
       testGitSyncGapMs: config.testGitSyncGapMs,
       testPipelineDefault: config.testPipelineDefault,
       testMergeQueue: config.testMergeQueue,
       testNewChatSandbox: config.testNewChatSandbox,
+      testOnboarding: config.testOnboarding,
+      testTeamPolicy: config.testTeamPolicy,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,
+      testAnthropicUrl: config.testAnthropicUrl,
       testDeviceSet: config.testDeviceSet,
       testDeviceHelper: config.testDeviceHelper,
+      testComputerHelper: config.testComputerHelper,
       testXcrun: config.testXcrun,
       testSimReapMs: config.testSimReapMs,
       testPsFailFile: config.testPsFailFile,
       testNoAdbFile: config.testNoAdbFile,
       testAdbSourceProperties: config.testAdbSourceProperties,
       testAdbEmuScan: config.testAdbEmuScan,
-      testOidcDiscovery: config.testOidcDiscovery,
-      testEmailApi: config.testEmailApi,
+      authUrl: config.authUrl,
       testAuthAttemptTtlMs: config.testAuthAttemptTtlMs,
       testFailPasskeyInsertFile: config.testFailPasskeyInsertFile,
       testRemoteBind: config.testRemoteBind,
@@ -180,14 +177,6 @@ export const boot = (
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     }).pipe(
-      // After the notifier subscribed (inside startServer): the shell port hands its early messages
-      // to its first listener only, and the main sends a Google client only after ready.
-      Effect.tap(() =>
-        followSignInSecrets(
-          { google: secrets.googleClient, ...(secrets.appleClient === undefined ? {} : { apple: secrets.appleClient }), ...(secrets.emailSender === undefined ? {} : { email: secrets.emailSender }) },
-          shellPort.messages,
-        ).pipe(Effect.forkIn(followers)),
-      ),
       // The Keychain's answer to each MCP secrets save (follow-ups batch 4: a failed save shows).
       Effect.tap(() =>
         secrets.mcpSecrets === undefined ? Effect.void : followMcpSecretsKept(secrets.mcpSecrets, shellPort.messages).pipe(Effect.forkIn(followers)),

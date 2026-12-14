@@ -32,6 +32,7 @@ import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepa
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
 import { productChangesSince } from "./test-paths.js";
+import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
 
 /**
@@ -335,7 +336,10 @@ export const resolveChecks = (
   const e2eTests = (note: string): ResolvedCheck => ({
     label: `e2e tests: affected${note}`,
     dir: "",
-    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --output ${MERGE_E2E_OUTPUT}`,
+    // `--no-main-check` (review 2026-12-14): the adapter's main check (fresh worktree, install,
+    // build, re-run: at least 15 min) cannot fit the merge check's limit, and the merge queue asks
+    // main itself (`mainRedWhy`). Without it a real failure timed out as a harness failure.
+    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --no-main-check --output ${MERGE_E2E_OUTPUT}`,
   });
   /**
    * The configured command as written, under its own label: no affected form covers this merge
@@ -388,7 +392,61 @@ export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
  * the owner.
  */
 export const transientMergeWait = (reason: string | null): boolean =>
-  reason === RUN_LIVE_REASON || reason === GIT_BUSY_REASON || (reason?.startsWith(`${CARD_MERGE_FAILED_REASON}: `) ?? false);
+  reason === RUN_LIVE_REASON ||
+  reason === GIT_BUSY_REASON ||
+  (reason?.startsWith(`${CARD_MERGE_FAILED_REASON}: `) ?? false) ||
+  heldAtSha(reason) !== null;
+
+/*
+ * 2026-12-11 (board steward): while main is red, a card whose merge check fails holds instead of
+ * going back to work. Main is red when the nightly's "main is red" card is open (`mainRed`), or
+ * when the failing check fails on main alone too (run once per main commit and check). The card
+ * waits with `mainRedHoldReason`, which names main's commit: later passes leave it waiting while
+ * main is still there, and check it again once main moves (the fix landed). Never for the fixing
+ * card itself (`openMainRedTitle`).
+ */
+const MAIN_RED_HOLD = /^Main is red at ([0-9a-f]{7,64}) /;
+
+/** The `waiting` reason of a card held while main is red at `sha` (`why`: the nightly or the check). */
+export const mainRedHoldReason = (sha: string, why: string): string =>
+  `Main is red at ${sha.slice(0, 12)} (${why}): waiting for main to go green`;
+
+/** The main commit a held card waits on, or null when its reason is not a red-main hold. */
+export const heldAtSha = (reason: string | null): string | null => (reason === null ? null : (MAIN_RED_HOLD.exec(reason)?.[1] ?? null));
+
+/** The `why` of a hold the nightly's open "main is red" card made (`mainRedWhy`). */
+export const NIGHTLY_WHY = "the nightly: ";
+/**
+ * Review 2026-12-14: the `why` of a hold an open "main is red" card made that the board opened from
+ * cards' test runs (`openMainRedTitle` puts it before that card's title): never the nightly's copy.
+ */
+export const BOARD_WHY = "the board: ";
+
+/** Whether a `why` names an open "main is red" card (the nightly's or the board's), not a failing check. */
+export const whyIsOpenCard = (why: string): boolean => why.startsWith(NIGHTLY_WHY) || why.startsWith(BOARD_WHY);
+
+/** Whether a red-main hold came from an open "main is red" card (it lifts once that card closes). */
+export const heldByNightly = (reason: string | null): boolean =>
+  heldAtSha(reason) !== null && ((reason?.includes(`(${NIGHTLY_WHY}`) ?? false) || (reason?.includes(`(${BOARD_WHY}`) ?? false));
+
+/** Whether a card held at `held` (a short sha) still waits on main at `head`. */
+export const stillHeld = (held: string | null, head: string): boolean => held !== null && head.startsWith(held);
+
+/** Card activity of a red-main hold (exact copy). */
+export const mainRedHoldLine = (why: string): string => `Merge held: main is red (${why}) → waits, no round spent`;
+
+/** Per checkout, main commit and check: whether the check failed on main alone (bounded). */
+const mainCheckFails = new Map<string, boolean>();
+const MAIN_CHECK_CACHE_MAX = 64;
+const rememberMainCheck = (key: string, fails: boolean) => {
+  if (mainCheckFails.size >= MAIN_CHECK_CACHE_MAX) {
+    const oldest = mainCheckFails.keys().next();
+    if (oldest.done !== true) mainCheckFails.delete(oldest.value);
+  }
+  mainCheckFails.set(key, fails);
+};
+/** TEST seam: forgets every main check result. */
+export const clearMainCheckCache = () => mainCheckFails.clear();
 
 /** A `merge-tree` that failed for another reason than a conflict. */
 export const mergeTreeFailedReason = (message: string): string => `git merge-tree failed: ${message}`;
@@ -412,6 +470,8 @@ export interface MergeCard {
   readonly title: string;
   readonly column: string;
   readonly mergeState: MergeState | null;
+  /** 2026-12-11: the merge state's reason (a red-main hold names main's commit). Absent: none. */
+  readonly mergeReason?: string | null;
   readonly queuedBy: MergeQueuedBy | null;
   /**
    * 2026-12-07: the card had a worktree once (its row, any state). One that is gone (removed by
@@ -506,6 +566,25 @@ export interface MergeDeps {
    * over. Called under `withProject`, only while the card is still in Merge.
    */
   readonly checksPassed?: (cardId: string, skips: SandboxSkips | null) => Effect.Effect<void>;
+  /**
+   * Harness 2026-12-14: the merge check's affected e2e results, once the merge is on main: main's
+   * baseline at `sha` (the merged commit, now main's head), source `merge-check`. Best effort.
+   */
+  readonly mergedTestResults?: (
+    projectId: string,
+    sha: string,
+    results: ReadonlyArray<{ readonly name: string; readonly failed: boolean }>,
+  ) => Effect.Effect<void>;
+  /**
+   * 2026-12-11 (board steward): the nightly says main is red (its open "main is red" card's title,
+   * never `cardId` itself), or null. Absent: only the check on main decides.
+   */
+  readonly mainRed?: (projectId: string, cardId: string) => Effect.Effect<string | null>;
+  /**
+   * 2026-12-11 (board steward): a card now held while main is red (its `waiting` state written just
+   * before): its activity and its Metrics stall. Called under `withProject`. Absent: nothing more.
+   */
+  readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
 }
 
 export type MergeResult =
@@ -574,13 +653,23 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       | { readonly kind: "ok"; readonly card: MergeCard; readonly worktree: NonNullable<MergeCard["worktree"]>; readonly head: string }
       | { readonly kind: "skip"; readonly reason: string }
       | { readonly kind: "nothing"; readonly reason: string }
-      | { readonly kind: "refuse"; readonly reason: string };
+      | { readonly kind: "refuse"; readonly reason: string }
+      | { readonly kind: "held"; readonly reason: string };
     const pinned: Pinned = yield* deps.withProject(
       projectId,
       Effect.gen(function* () {
         const card = yield* deps.card(cardId);
         if (card === null || card.column !== MERGE_COLUMN) return { kind: "skip", reason: "not in Merge" } as Pinned;
         if (!inQueueState(card.mergeState)) return { kind: "skip", reason: "not queued" } as Pinned;
+        // Board steward: held while main is red, and main has not moved: it keeps waiting as it is.
+        const held = card.mergeState === "waiting" ? heldAtSha(card.mergeReason ?? null) : null;
+        if (held !== null) {
+          const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+          // A hold the nightly made lasts only while its "main is red" card is still open.
+          const nightlyGreen =
+            heldByNightly(card.mergeReason ?? null) && deps.mainRed !== undefined && (yield* deps.mainRed(projectId, cardId)) === null;
+          if (heads !== null && stillHeld(held, heads.head) && !nightlyGreen) return { kind: "held", reason: card.mergeReason ?? "" } as Pinned;
+        }
         const refuse = (reason: string) => deps.refuse(cardId, reason).pipe(Effect.as({ kind: "refuse", reason } as Pinned));
         /** 2026-12-07: nothing to merge: on to Done (`land`), or refused without it (older tests). */
         const landNothing = (reason: string) =>
@@ -611,6 +700,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
     if (pinned.kind === "skip") return { kind: "skipped", reason: pinned.reason } as const;
     if (pinned.kind === "refuse") return { kind: "refused", reason: pinned.reason } as const;
     if (pinned.kind === "nothing") return { kind: "nothing", reason: pinned.reason } as const;
+    if (pinned.kind === "held") return { kind: "waiting", reason: pinned.reason } as const;
     const { card, worktree, head } = pinned;
     const waiting = (reason: string) => mark("waiting", reason).pipe(Effect.as({ kind: "waiting", reason } as MergeResult));
     const gitFailed = (step: string) => waiting(`git failed (${step})`);
@@ -622,7 +712,10 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       return facts !== null && facts.head === head && !facts.dirty ? ("same" as const) : ("moved" as const);
     });
 
+    /** The merge check's affected e2e results (harness 2026-12-14), for main's baseline once merged. */
+    let e2eResults: ReadonlyArray<{ readonly name: string; readonly failed: boolean }> = [];
     for (let attempt = 0; attempt < MAX_TARGET_TRIES; attempt += 1) {
+      e2eResults = [];
       // 2. Target: the branch the checkout is on, and the card's base branch.
       const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
       if (heads === null) return yield* gitFailed("HEAD");
@@ -750,30 +843,90 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             yield* deps.changed(projectId);
             return result;
           });
+        /** The dependency step for the tree checked out in `dir` (the merge worktree). */
+        const installInto = (dir: string) =>
+          Effect.gen(function* () {
+            const list = (at: string, args: ReadonlyArray<string>) =>
+              git.records(at, ["ls-files", "-z", ...args]).pipe(
+                Effect.map((files): ReadonlyArray<string> | null => files),
+                Effect.orElseSucceed(() => null),
+              );
+            const packageJsons = ["--", ":(glob)**/package.json"];
+            const symlinks = yield* git.records(dir, ["ls-files", "-s", "-z"]).pipe(
+              Effect.map((rows): ReadonlyArray<string> | null =>
+                rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
+              ),
+              Effect.orElseSucceed(() => null),
+            );
+            return yield* (deps.installDeps ?? prepareDependencies)({
+              root: git.realRoot,
+              mergePath: dir,
+              mergedPackages: yield* list(dir, packageJsons),
+              mergedSymlinks: symlinks,
+              rootPackages: yield* list(git.realRoot, packageJsons),
+            });
+          });
+        /**
+         * Board steward: why main is red for this failed check (the nightly, or the check fails on
+         * main alone too: run once per main commit in the merge worktree, reset to main, with its
+         * own dependency step first: the reset cleans what the merged tree's step installed), else
+         * null. Main's tree that cannot be prepared or installed tells nothing: null (the card's
+         * failure stands).
+         */
+        const mainRedWhy = (check: { readonly label: string; readonly dir: string; readonly command: string }) =>
+          Effect.gen(function* () {
+            const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
+            if (nightly !== null) return nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`;
+            const key = `${git.realRoot}\0${targetSha}\0${check.dir}\0${check.command}`;
+            let fails = mainCheckFails.get(key);
+            if (fails === undefined) {
+              const mainPath = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, targetSha).pipe(Effect.option));
+              if (mainPath === null) return null;
+              const installed = yield* installInto(mainPath);
+              if (installed.kind === "failed") return null;
+              const policy = yield* deps.sandbox(projectId, mainPath);
+              if (policy === undefined) return null;
+              const onMain = yield* (deps.runCheck ?? runCheck)({
+                cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
+                command: check.command,
+                sandbox: policy,
+                env: checkCacheEnv(mainPath),
+              });
+              fails =
+                onMain.kind === "failed" &&
+                classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===
+                  "card";
+              rememberMainCheck(key, fails);
+            }
+            return fails ? `${check.label} fails on main too` : null;
+          });
+        /** Board steward: the card waits while main is red (no round, never sent back). */
+        const holdForMain = (why: string) =>
+          Effect.gen(function* () {
+            const reason = mainRedHoldReason(targetSha, why);
+            const result = yield* deps.withProject(
+              projectId,
+              Effect.gen(function* () {
+                const now = yield* unchanged;
+                if (now === "left") return { kind: "skipped", reason: "left Merge" } as MergeResult;
+                if (now === "moved") {
+                  yield* deps.setMerge(cardId, { state: "queued", reason: null });
+                  return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
+                }
+                yield* deps.setMerge(cardId, { state: "waiting", reason });
+                if (deps.held !== undefined) yield* deps.held(cardId, why, targetSha);
+                return { kind: "waiting", reason } as MergeResult;
+              }),
+            );
+            yield* deps.changed(projectId);
+            return result;
+          });
         if (resolved.length > 0) {
           // The dependencies: the harness's step, outside the sandbox, running no card code. Its
           // failure is the harness's: the card waits (retried on the sync cycle), never sent back,
           // no round spent; unless the card's own change is at fault (an out-of-date lockfile).
           if (!(yield* mark("merging", DEPS_STEP_LABEL))) return { kind: "skipped", reason: "left Merge" } as const;
-          const list = (dir: string, args: ReadonlyArray<string>) =>
-            git.records(dir, ["ls-files", "-z", ...args]).pipe(
-              Effect.map((files): ReadonlyArray<string> | null => files),
-              Effect.orElseSucceed(() => null),
-            );
-          const packageJsons = ["--", ":(glob)**/package.json"];
-          const symlinks = yield* git.records(path, ["ls-files", "-s", "-z"]).pipe(
-            Effect.map((rows): ReadonlyArray<string> | null =>
-              rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
-            ),
-            Effect.orElseSucceed(() => null),
-          );
-          const installed = yield* (deps.installDeps ?? prepareDependencies)({
-            root: git.realRoot,
-            mergePath: path,
-            mergedPackages: yield* list(path, packageJsons),
-            mergedSymlinks: symlinks,
-            rootPackages: yield* list(git.realRoot, packageJsons),
-          });
+          const installed = yield* installInto(path);
           if (installed.kind === "failed") {
             if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
             if (installed.blame === "owner") {
@@ -807,12 +960,22 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
           const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: checkCacheEnv(path) });
           if (outcome.kind === "failed") {
             const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
-            if (cls.origin === "card") return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
+            if (cls.origin === "card") {
+              const red = yield* mainRedWhy(check);
+              if (red !== null) return yield* holdForMain(red);
+              return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
+            }
             // The network: no streak, no attention, never a stop; the sync cycle tries it again.
             if (cls.origin === "transient") return yield* waiting(`${check.label}: ${HARNESS_REASON_COPY[cls.reason]}`);
             return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
+          // Harness 2026-12-14: the affected e2e check's per-test results, for main's baseline.
+          if (check.command.includes(MERGE_E2E_OUTPUT)) {
+            const names = yield* Effect.promise(() => reportResultNames(join(path, MERGE_E2E_OUTPUT)));
+            if (names !== null)
+              e2eResults = [...names.passed.map((name) => ({ name, failed: false })), ...names.failed.map((name) => ({ name, failed: true }))];
+          }
         }
         const passed = deps.checksPassed;
         if (passed !== undefined) {
@@ -875,6 +1038,11 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       if (moved.kind === "retry") continue;
       if (moved.kind === "skip") return { kind: "skipped", reason: moved.reason } as const;
       if (moved.kind === "wait") return yield* waiting(moved.reason);
+      // Harness 2026-12-14: the merged tree is main now: its affected e2e results are main's.
+      if (e2eResults.length > 0 && deps.mergedTestResults !== undefined)
+        yield* deps.mergedTestResults(projectId, merged, e2eResults).pipe(
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+        );
       // 2026-12-10: main stays installed (every card worktree mirrors it): under the git lock.
       yield* afterMergeInstall(deps, projectId, cardId, git.realRoot);
       // 7. After: the worktree and branch go, dependents start.

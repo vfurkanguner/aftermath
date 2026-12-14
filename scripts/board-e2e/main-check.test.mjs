@@ -14,24 +14,75 @@ import {
   addMainCheckWorktree,
   headOf,
   MAIN_CHECK_MIN_MS,
+  mainCheckApplies,
+  prepLockPath,
+  releasePrepLock,
   rerunPlan,
   staleMainChecks,
   sweepMainChecks,
+  takePrepLock,
   tooLateFor,
 } from "./main-check.mjs";
+
+// Review 2026-12-14: three card runs failing at once ran three main checks' installs and builds at
+// once. They now take one lock per repo, in git's common dir: a second waits, a dead owner's lock
+// is taken over, and a lock held too long is passed by.
+test("main checks' install and build: one at a time per repo; a dead owner's lock is taken over", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "prep-lock-"));
+  try {
+    const lock = join(dir, "ae2e-main-prep.lock");
+    assert.equal(await takePrepLock(lock), true);
+    assert.equal(existsSync(join(lock, "pid")), true);
+    // Another live run holds it (this pid is ours, so fake a live other owner): a second waits,
+    // then passes it by once the wait is over.
+    writeFileSync(join(lock, "pid"), "424242");
+    let clock = 0;
+    const waited = await takePrepLock(lock, { isAlive: () => true, pollMs: 1, waitMs: 5, now: () => (clock += 2) });
+    assert.equal(waited, false);
+    assert.equal(existsSync(lock), true, "a live owner's lock is never removed");
+    // The owner died: its lock is taken over at once.
+    assert.equal(await takePrepLock(lock, { isAlive: () => false, pollMs: 1, waitMs: 0 }), true);
+    releasePrepLock();
+    assert.equal(existsSync(lock), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the prep lock lives in the repo's common git dir, shared by all its worktrees", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "prep-lock-repo-")));
+  try {
+    spawnSync("git", ["init", "-q", dir]);
+    assert.equal(prepLockPath(dir), join(dir, ".git", "ae2e-main-prep.lock"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 import { packagingResult } from "./packaging.mjs";
 import {
   annotateFailures,
   failedKeys,
   failedTests,
+  passedKeys,
   failureSignature,
   mainCheckNote,
+  mainCheckResults,
   markPreExisting,
   noLaneReportCopy,
   toHtml,
   toReportDocument,
   withoutLaneReports,
 } from "./report.mjs";
+
+test("harness 2026-12-14: an affected card run checks its failures at main too (main's baseline is fed); never the nightly or a probe", () => {
+  // The card runs are affected-only: a main check kept for the whole suite never ran, and main's
+  // baseline stayed empty (every failure red on main cost the card a round).
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: false, probe: false }), true);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: true, probe: false }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: true, nightly: false, probe: true }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: false, enabled: false, nightly: false, probe: false }), false);
+  assert.equal(mainCheckApplies({ wholeSuite: true, enabled: true, nightly: false, probe: false }), true);
+});
 
 const doc = () => ({
   schemaVersion: "report-1",
@@ -115,6 +166,36 @@ test("failures that also fail at main's head are marked pre-existing, listed, an
   const html = toHtml(marked);
   assert.match(html, /2 failed · 2 pre-existing on main/);
   assert.match(html, /<h2>Pre-existing on main/);
+});
+
+test("main's baseline (harness 2026-12-13): what the check saw at main's sha, by the board's test names", () => {
+  // At main: the drawer failure fails the same way, the MCP one differently, the card's own passes.
+  const lanes = [
+    lane([
+      ["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"],
+      ["phase-15-mcp-apps.spec.ts", "mcp-app-read-only", false, "something else"],
+      ["phase-13-test-runs.spec.ts", "mine", true],
+    ]),
+  ];
+  assert.deepEqual(mainCheckResults(doc(), failedKeys(lanes), "7dbaccd7865ed0ab", passedKeys(lanes)), {
+    sha: "7dbaccd7865ed0ab",
+    passed: ["phase-13-test-runs.spec.ts › mine"],
+    failed: ["phase-13-drawer-tests.spec.ts › badge-tests-failed"],
+  });
+});
+
+test("main's baseline: a failure that never ran at main (a spec main lacks, a torn report) is in neither list", () => {
+  // Review f7ba5cd18: recorded as passed, it overwrote the nightly's red-on-main row, and every
+  // later card failing it got an "own" verdict for a test red on main.
+  // Main lacks phase-13-test-runs.spec.ts (rerunPlan drops it); the MCP spec's lane report is torn.
+  const lanes = [lane([["phase-13-drawer-tests.spec.ts", "badge-tests-failed", false, "lamp"]])];
+  assert.deepEqual(mainCheckResults(doc(), failedKeys(lanes), "7dbaccd7865ed0ab", passedKeys(lanes)), {
+    sha: "7dbaccd7865ed0ab",
+    passed: [],
+    failed: ["phase-13-drawer-tests.spec.ts › badge-tests-failed"],
+  });
+  // No spec left to run at main: nothing at all is recorded.
+  assert.deepEqual(mainCheckResults(doc(), new Map(), "7dbaccd7865ed0ab", new Set()), { sha: "7dbaccd7865ed0ab", passed: [], failed: [] });
 });
 
 test("nothing fails at main: the report is unchanged", () => {
@@ -246,6 +327,22 @@ test("the main check's note tells 'passes at main' from 'fails there differently
   assert.match(mainCheckNote(mixed.doc, "main", "7dbaccd786"), /1 failure\(s\) pass there; 1 fail there too, but differently/);
   // None fails at main.
   assert.match(mainCheckNote(card(result("t1", assertion)), "main", "7dbaccd786"), /none of the failures fails there/);
+  // Review: one fails there differently, the other never ran there (its spec is not on main): it
+  // is not said to pass there.
+  const atMain = [lane([["a.spec.ts", "t1", false, "Test timeout of 30000ms exceeded."]])];
+  const unrun = markPreExisting(card(result("t1", assertion), result("t2", assertion)), failedKeys(atMain), "7dbaccd7865ed0ab");
+  const note2 = mainCheckNote(unrun.doc, "main", "7dbaccd786", passedKeys(atMain));
+  assert.match(note2, /: 1 fail there too, but differently; 1 did not run there\. All count against this change\.$/);
+  assert.doesNotMatch(note2, /pass there/);
+  // Nothing ran there: never "none of the failures fails there".
+  const note3 = mainCheckNote(card(result("t1", assertion)), "main", "7dbaccd786", new Set());
+  assert.match(note3, /: 1 did not run there\. All count against this change\.$/);
+  // One passes, one never ran.
+  const passedT1 = [lane([["a.spec.ts", "t1", true]])];
+  assert.match(
+    mainCheckNote(card(result("t1", assertion), result("t2", assertion)), "main", "7dbaccd786", passedKeys(passedT1)),
+    /: 1 failure\(s\) pass there; 1 did not run there\./,
+  );
 });
 
 test("a failure's signature ignores worktree paths and ids that differ between the card's run and main's (follow-ups E)", () => {

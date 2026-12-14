@@ -1,10 +1,12 @@
-import { KEEP_AWAKE_MODES, type KeepAwakeMode, type Thread } from "@aftermath/contracts";
+import type { ScheduledTask, Thread } from "@aftermath/contracts";
 import {
   Fragment,
   type KeyboardEvent,
+  type RefObject,
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,39 +17,46 @@ import { ConfirmDialog } from "@/board/confirm-dialog";
 import { closeChatTerminals } from "@/side/side-terminal-relief";
 import {
   activeProjectId,
-  addProjectAndOpen,
   closeThreadPanels,
-  openBoard,
   openDraft,
-  openSettings,
-  openThread,
-  openFromTerminal,
   openScheduled,
-  openUsage,
+  openThread,
   useDockState,
 } from "@/dock/dock-store";
-import { formatShortcut } from "@/dock/shortcuts";
 import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
-import { openSpotlight } from "@/spotlight/spotlight-host";
-import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { call } from "@/data/connection";
-import { KEEP_AWAKE_LABEL, KEEP_AWAKE_LID_NOTE, KEEP_AWAKE_MODE_LABEL } from "@/settings/power-section";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { RunLamp, type RunLampState, threadLampState } from "@/components/run-lamp";
-import { UsagePlanChip } from "@/usage/plan-chip";
+import { RunIcon, RunLamp, type RunLampState, StatusGlyph, type StatusGlyphState } from "@/components/run-lamp";
+import { StatusBadge } from "@/components/ui/status";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import {
+  chatHoverText,
+  needsYouChats,
+  nextNeedsYou,
+  shortAgo,
+} from "./sidebar-details";
+import {
+  AccountButton,
+  AllProjectsHeader,
+  type BoardMember,
+  BoardButton,
+  FooterIcons,
+  NEW_CHAT_MENU_TRIGGER,
+  NewChatButton,
+  PanelSection,
+  ProjectHeader,
+  UsageBar,
+} from "./sidebar-panel";
 import {
   buildSidebarTree,
   childDeletable,
@@ -63,125 +72,55 @@ import {
 import { pruneExpandedChoices, setExpandedChoice, useExpandedChoices } from "./sidebar-expanded";
 import { SIDEBAR_REVEAL_EVENT, type SidebarRevealTarget } from "./sidebar-reveal";
 import { useToasts } from "@/board/toast-store";
-import { useOutsideLists, useScheduledLists } from "./global-lists";
-import { outsideCount, scheduledCount } from "./global-list-words";
 import { Icon } from "@/components/ui/icon";
-import { useAppSettings } from "@/data/accounts";
 import { isRemoteWindow, useIsHostOwner } from "@/remote/remote-config";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { ProjectContextMenu, ProjectGitLine } from "./project-git-line";
-
-/**
- * The cup beside the server status: Settings › Power's "Keep the Mac awake", changed right here
- * from its menu (owner request 2026-12-05). Lit while the Mac is kept awake, dim while it may
- * sleep. Nothing on a host's window (its settings are the host's).
- */
-function KeepAwakeMark() {
-  const settings = useAppSettings();
-  if (settings === null || isRemoteWindow()) return null;
-  const awake = settings.keepingAwake === true;
-  const mode = settings.power.keepAwake;
-  const hint = !awake
-    ? "Not keeping the Mac awake"
-    : mode === "always"
-      ? "Keeping the Mac awake while Aftermath is open"
-      : "Keeping the Mac awake while Claude works";
-  return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button
-              data-testid="keep-awake-mark"
-              data-awake={awake}
-              variant="ghost"
-              size="icon"
-              aria-label={KEEP_AWAKE_LABEL}
-              className={cn("size-8 shrink-0", awake ? "text-text-muted" : "text-text-muted/40")}
-            >
-              <Icon name="keepAwake" />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top">{hint}</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent side="top" align="start" className="w-72">
-        <DropdownMenuLabel>{KEEP_AWAKE_LABEL}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={mode}
-          onValueChange={(v) => void call((c) => c.UpdateSettings({ power: { keepAwake: v as KeepAwakeMode } }))}
-        >
-          {KEEP_AWAKE_MODES.map((m) => (
-            <DropdownMenuRadioItem key={m} value={m} data-testid={`keep-awake-menu-${m}`}>
-              {KEEP_AWAKE_MODE_LABEL[m]}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <div className="px-2 py-1.5 text-[11px] text-text-muted">{KEEP_AWAKE_LID_NOTE}</div>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+import { followActiveChat, getRailProject, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import {
+  chatRecentItem,
+  holdOrder,
+  recentChats,
+  recentOrder,
+  isRunning as isRunningThread,
+  runningChats,
+  runningSubline,
+  scheduledRecentId,
+  scheduledRecentItem,
+  shortUntil,
+} from "./sidebar-panel-words";
+import { useScheduledLists } from "./global-lists";
+import {
+  PERSONAL_WORKSPACE,
+  currentWorkspaceOf,
+  projectsInWorkspace,
+  selectWorkspace,
+  useWorkspaceState,
+} from "./workspace-store";
+import { addLocalProject } from "./add-local-project";
+import { ProjectContextMenu } from "./project-git-line";
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
-const STATUS_DOT: Record<AppInfoState["status"], string> = {
-  connected: "bg-ok",
-  connecting: "bg-text-muted",
-  disconnected: "bg-danger",
-};
-
-/** Collapsed projects in the sidebar's list, kept across restarts (every project starts open). */
-const COLLAPSED_KEY = "aftermath.sidebar.collapsedProjects";
-const readCollapsed = (): ReadonlySet<string> => {
-  try {
-    const raw = localStorage.getItem(COLLAPSED_KEY);
-    const ids: unknown = raw === null ? [] : JSON.parse(raw);
-    return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
-  } catch {
-    return new Set();
-  }
-};
-let collapsed = readCollapsed();
-const collapsedListeners = new Set<() => void>();
-const toggleCollapsed = (projectId: string): void => {
-  const next = new Set(collapsed);
-  if (next.has(projectId)) next.delete(projectId);
-  else next.add(projectId);
-  collapsed = next;
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-  } catch {
-    // Storage full or unavailable: the state still holds for this session.
-  }
-  for (const l of collapsedListeners) l();
-};
-/** A dock tab's "Reveal in sidebar" unfolds the project (and a card chat's parent) first. */
+/**
+ * A dock tab's "Reveal in sidebar": the panel shows the entry's project when the rail picked
+ * another one, and a card chat's parent opens first.
+ */
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
-  if (t.kind !== "thread" && t.kind !== "project") return;
-  if (collapsed.has(t.projectId)) toggleCollapsed(t.projectId);
+  if (t.kind !== "thread" && t.kind !== "project" && t.kind !== "board") return;
+  // A board's button shows in its project's view only: the pick moves there, even from All.
+  if (t.kind === "board") {
+    if (getRailProject() !== t.projectId) selectRailProject(t.projectId);
+  } else {
+    // A rail pick of another project would hide the target: the pick follows it (All stays All).
+    revealRailProject(t.projectId);
+  }
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
-const useCollapsedProjects = (): ReadonlySet<string> =>
-  useSyncExternalStore(
-    useCallback((l: () => void) => {
-      collapsedListeners.add(l);
-      return () => collapsedListeners.delete(l);
-    }, []),
-    () => collapsed,
-  );
-
-function statusText({ status, info }: AppInfoState): string {
-  if (status === "connected" && info) return `Connected · v${info.version}`;
-  if (status === "connecting") return "Connecting…";
-  return "Disconnected";
-}
 
 const DELETE_REFUSED: Record<"busy" | "card", string> = {
   busy: "A turn is running in this chat. Stop it first, then delete the chat.",
@@ -275,12 +214,179 @@ interface ParentProps {
 /** The focus ring shared by tree rows: inset, so the list's clipping edge never cuts it. */
 const ROW_FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset";
 
+/**
+ * UI 10: the minute clock the rows' relative times read. One interval for the whole sidebar,
+ * started by the first row that reads it and stopped with the last.
+ */
+const MINUTE_MS = 60_000;
+let minuteNow = Date.now();
+const minuteListeners = new Set<() => void>();
+let minuteTimer: ReturnType<typeof setInterval> | null = null;
+const subscribeMinute = (l: () => void): (() => void) => {
+  minuteListeners.add(l);
+  if (minuteTimer === null) {
+    minuteNow = Date.now();
+    minuteTimer = setInterval(() => {
+      minuteNow = Date.now();
+      for (const fn of minuteListeners) fn();
+    }, MINUTE_MS);
+  }
+  return () => {
+    minuteListeners.delete(l);
+    if (minuteListeners.size === 0 && minuteTimer !== null) {
+      clearInterval(minuteTimer);
+      minuteTimer = null;
+    }
+  };
+};
+const useMinuteNow = (): number => useSyncExternalStore(subscribeMinute, () => minuteNow);
+
+/**
+ * A chat row's time on its right (`5m`), drawn by `.am-row-time` from `data-time` so the row's
+ * text stays its title. Hidden from assistive tech: the row's hover line says it in words.
+ */
+function RowTime({ iso, className }: { iso: string; className?: string }) {
+  return <MetaTime text={shortAgo(iso, useMinuteNow())} className={className} />;
+}
+
+/** A scheduled row's next run on its right ("in 8h"), ticking like `RowTime`. */
+function UntilTime({ at }: { at: number }) {
+  return <MetaTime text={shortUntil(at, useMinuteNow())} />;
+}
+
+function MetaTime({ text, className }: { text: string; className?: string }) {
+  if (text === "") return null;
+  return (
+    <span
+      data-testid="thread-time"
+      data-time={text}
+      aria-hidden="true"
+      className={cn("am-row-time shrink-0 font-mono text-ui-xs whitespace-nowrap text-text-muted tabular-nums", className)}
+    />
+  );
+}
+
+/**
+ * Arrow keys across the whole list: project rows and every shown chat, in order. A tree moves
+ * within itself first and lets the key through at its ends; this takes it on to the next
+ * project (or back to the previous one). Rows in a folded project are inert and skipped.
+ */
+const NAV_ROW = "[data-nav-row]";
+const moveAcrossRows = (e: KeyboardEvent<HTMLElement>): void => {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const from = (e.target as HTMLElement).closest<HTMLElement>(NAV_ROW);
+  if (from === null) return;
+  const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(NAV_ROW)].filter(
+    (row) => row.closest("[inert],[hidden]") === null,
+  );
+  const at = rows.indexOf(from);
+  const next = rows[e.key === "ArrowDown" ? at + 1 : at - 1];
+  if (at < 0 || next === undefined) return;
+  e.preventDefault();
+  next.focus();
+};
+
+/**
+ * A Recent row's leading glyph (Sidebar.dc.html `.st`): a spinner while it runs, needs-you while
+ * it waits for the owner, a ringed cross when its card's run failed, else a hollow dot.
+ */
+const rowGlyph = (thread: Thread): StatusGlyphState =>
+  thread.status === "running"
+    ? "running"
+    : thread.status === "awaiting-approval"
+      ? "needs-you"
+      : thread.card !== undefined && childState(thread).failed
+        ? "failed"
+        : "idle";
+
+/** Tells Recent a row is held (its menu, rename or delete is open): the list keeps its order. */
+type HoldRow = (id: string, held: boolean) => void;
+
+const useHold = (id: string, held: boolean, hold: HoldRow): void => {
+  useEffect(() => {
+    if (!held) return;
+    hold(id, true);
+    return () => hold(id, false);
+  }, [id, held, hold]);
+};
+
+/**
+ * A row's muted meta on the right (Sidebar.dc.html `.sb-meta`, mono 11 px): a parent's card chat
+ * count (and a lamp while one runs, folded), the pin, then the relative time. Hovering the row (or
+ * its open menu) hides it and shows the menu in its place.
+ */
+function RowMeta({ thread, parent, menuOpen }: { thread: Thread; parent: ParentProps | undefined; menuOpen: boolean }) {
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 items-center gap-1.5 font-mono text-ui-xs text-text-muted tabular-nums group-hover/thread:opacity-0",
+        menuOpen && "opacity-0",
+      )}
+    >
+      {parent === undefined ? null : (
+        <span aria-hidden="true" className="flex items-center gap-1.5">
+          {parent.collapsedLamp === null ? null : (
+            <RunLamp
+              state={parent.collapsedLamp}
+              data-child-running={parent.collapsedLamp === "running" ? "true" : undefined}
+              data-testid="thread-child-running"
+            />
+          )}
+          <span data-testid="thread-child-count" data-thread-id={thread.id}>
+            {parent.childCount}
+          </span>
+        </span>
+      )}
+      {thread.pinnedAt === undefined ? null : (
+        <Icon name="pin" size="auto" data-testid="thread-pinned-icon" aria-label="Pinned" className="size-3.5" />
+      )}
+      <RowTime iso={thread.updatedAt} />
+    </span>
+  );
+}
+
+/**
+ * A scheduled task in Recent (Sidebar.dc.html: "Nightly dependency check · in 8h"): a muted clock,
+ * its title and when it runs next. It opens the Scheduled panel, where the task is edited.
+ */
+function ScheduledRow({ task, tree }: { task: ScheduledTask & { nextRunAt: number }; tree: TreeItemProps }) {
+  return (
+    <div className="group/thread relative ml-3">
+      <button
+        type="button"
+        data-testid="recent-scheduled-row"
+        data-task-id={task.id}
+        data-tree-id={scheduledRecentId(task.id)}
+        data-nav-row=""
+        role="treeitem"
+        aria-level={1}
+        title={`${task.title}\nScheduled · ${task.words}`}
+        tabIndex={tree.tabIndex}
+        onKeyDown={tree.onKeyDown}
+        onFocus={tree.onFocus}
+        onClick={openScheduled}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-ui-base text-text hover:bg-surface",
+          ROW_FOCUS,
+        )}
+      >
+        <StatusGlyph state="scheduled" className="size-3.5" />
+        <span className="min-w-0 flex-1 truncate">{task.title}</span>
+        <UntilTime at={task.nextRunAt} />
+      </button>
+    </div>
+  );
+}
+
 function ThreadRow({
   thread,
   active,
   open,
   tree,
   parent,
+  subline,
+  hold,
 }: {
   thread: Thread;
   /** The thread of the single active panel. */
@@ -289,17 +395,23 @@ function ThreadRow({
   open: boolean;
   tree: TreeItemProps;
   parent?: ParentProps;
+  /** A running chat's second line: "<project> · <what it does>" (the project in All only). */
+  subline?: string;
+  hold: HoldRow;
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  useHold(thread.id, menuOpen || editing || confirming, hold);
+  const twoLine = subline !== undefined;
   /** Set by the menu's Rename: the menu must not take focus back from the input it opens. */
   const renaming = useRef(false);
   const pending = useRef(false);
   /** The row: a closed menu gives focus back here, never to its hidden trigger. */
   const rowRef = useRef<HTMLButtonElement | null>(null);
   const pinned = thread.pinnedAt !== undefined;
+  const hoverText = chatHoverText(thread, useMinuteNow());
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -342,9 +454,13 @@ function ThreadRow({
         setMenuOpen(true);
       }}
       data-testid="thread-row"
+      data-nav-row=""
       data-thread-id={thread.id}
+      data-tree-id={thread.id}
       data-status={thread.status}
       data-pinned={pinned ? "true" : "false"}
+      // The full title (truncated in the row), status, agent and last activity on hover.
+      title={hoverText}
       aria-current={active ? "true" : undefined}
       data-open={open ? "true" : "false"}
       role="treeitem"
@@ -372,15 +488,18 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-8 pl-2 text-left text-[13px] text-text hover:bg-surface",
+        // Sidebar.dc.html `.sb-row`: 32 px one-line rows; a running row grows to two lines.
+        "flex w-full gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
+        twoLine ? "items-start py-2" : "h-8 items-center",
         ROW_FOCUS,
-        // Room for the caret on the left and the count before the menu slot.
-        parent !== undefined && "pr-14 pl-6",
-        active ? "bg-selection hover:bg-selection" : open && "bg-surface/50",
+        // Room for the caret on the left.
+        parent !== undefined && "pl-6",
+        active ? "bg-selected-row hover:bg-transparent" : open && "bg-surface/50",
         menuOpen && !active && "bg-surface",
       )}
     >
-      <RunLamp state={threadLampState(thread.status)} />
+      {/* A fixed slot: spinner, needs-you, failed or a hollow dot, so every title lines up. */}
+      <StatusGlyph state={rowGlyph(thread)} className={cn("size-3.5", twoLine && "mt-px")} />
       {thread.scheduledTask !== undefined ? (
         <span
           data-testid="thread-scheduled-glyph"
@@ -411,7 +530,26 @@ function ThreadRow({
           )}
         </span>
       ) : null}
-      <span className="truncate" title={thread.title}>{thread.title}</span>
+      {twoLine ? (
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span data-testid="thread-row-title" title={thread.title} className="min-w-0 flex-1 truncate">
+              {thread.title}
+            </span>
+            <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
+          </span>
+          <span data-testid="thread-row-activity" className="truncate text-ui-sm text-text-muted">
+            {subline}
+          </span>
+        </span>
+      ) : (
+        <>
+          <span data-testid="thread-row-title" title={thread.title} className="min-w-0 flex-1 truncate">
+            {thread.title}
+          </span>
+          <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
+        </>
+      )}
     </button>
       {parent === undefined ? null : (
         <>
@@ -426,7 +564,8 @@ function ThreadRow({
             aria-label={parent.expanded ? "Hide card chats" : "Show card chats"}
             aria-controls={parent.groupId}
             onClick={() => setExpandedChoice(thread.id, !parent.expanded)}
-            className="absolute top-1/2 left-0.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:text-text"
+            // On the first line (16 px down), so a two-line running row keeps it beside its title.
+            className="absolute top-1.5 left-0.5 flex size-5 items-center justify-center rounded text-text-muted hover:text-text"
           >
             <Icon
               name="chevronRight"
@@ -441,37 +580,8 @@ function ThreadRow({
           <span id={`${parent.groupId}-summary`} hidden>
             {parent.summary}
           </span>
-          {/* Left of the pin and menu slot, so pinning or hovering never moves it. */}
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 right-8 flex -translate-y-1/2 items-center gap-1.5 text-[11px] text-text-muted tabular-nums"
-          >
-            {parent.collapsedLamp === null ? null : (
-              <RunLamp
-                state={parent.collapsedLamp}
-                data-child-running={parent.collapsedLamp === "running" ? "true" : undefined}
-                data-testid="thread-child-running"
-              />
-            )}
-            <span data-testid="thread-child-count" data-thread-id={thread.id}>
-              {parent.childCount}
-            </span>
-          </span>
         </>
       )}
-      {/* A pinned chat shows its pin at rest; hovering the row (or the open menu) swaps in the menu. */}
-      {pinned ? (
-        <Icon
-          name="pin"
-          size="auto"
-          data-testid="thread-pinned-icon"
-          aria-label="Pinned"
-          className={cn(
-            "pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-text-muted group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
-            menuOpen && "opacity-0",
-          )}
-        />
-      ) : null}
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
       <DropdownMenu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
@@ -484,8 +594,9 @@ function ThreadRow({
             tabIndex={-1}
             aria-hidden="true"
             aria-label={`Chat options for ${thread.title}`}
+            // Over the meta, on the first line: hovering swaps the time (and pin) for the menu.
             className={cn(
-              "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
+              "absolute top-1 right-1 size-6 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
               menuOpen && "opacity-100",
             )}
           >
@@ -506,8 +617,10 @@ function ThreadRow({
             rowRef.current?.focus();
           }}
         >
+          <OpenItems thread={thread} />
+          <DropdownMenuSeparator />
           <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
-            {pinned ? <Icon name="unpin" size="auto" /> : <Icon name="pin" size="auto" />}
+            <Icon name={pinned ? "unpin" : "pin"} />
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -517,7 +630,7 @@ function ThreadRow({
               setEditing(true);
             }}
           >
-            <Icon name="edit" size="auto" />
+            <Icon name="rename" />
             Rename
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -526,7 +639,7 @@ function ThreadRow({
             variant="destructive"
             onSelect={() => setConfirming(true)}
           >
-            <Icon name="delete" size="auto" />
+            <Icon name="delete" />
             Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -554,6 +667,7 @@ function ChildRow({
   tree,
   posInSet,
   setSize,
+  hold,
 }: {
   thread: Thread;
   active: boolean;
@@ -561,9 +675,11 @@ function ChildRow({
   tree: TreeItemProps;
   posInSet: number;
   setSize: number;
+  hold: HoldRow;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  useHold(thread.id, menuOpen || confirming, hold);
   const state = childState(thread);
   const deletable = childDeletable(thread);
   const title = thread.card?.title ?? thread.title;
@@ -579,7 +695,9 @@ function ChildRow({
           if (deletable) setMenuOpen(true);
         }}
         data-testid="thread-row"
+        data-nav-row=""
         data-thread-id={thread.id}
+        data-tree-id={thread.id}
         data-parent-id={thread.parentThreadId ?? undefined}
         data-child-status={state.key}
         data-badge={state.badge ?? undefined}
@@ -606,16 +724,16 @@ function ChildRow({
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
-          active ? "bg-selection text-text hover:bg-selection" : open && "bg-surface/50",
+          active ? "bg-selected-row text-text hover:bg-transparent" : open && "bg-surface/50",
           menuOpen && !active && "bg-surface text-text",
         )}
       >
-        {/* A fixed slot: a quiet child draws no dot, and its title still lines up. */}
-        <span className="flex w-1.5 shrink-0 justify-center">
+        {/* A fixed slot: a quiet child draws no icon, and its title still lines up. */}
+        <span className="flex w-icon-sm shrink-0 justify-center">
           {state.done ? (
-            <Icon name="check" aria-hidden="true" data-testid="thread-child-done" className="size-2.5 shrink-0 text-text-muted" />
+            <RunIcon state="done" aria-hidden="true" data-testid="thread-child-done" />
           ) : (
-            <RunLamp state={state.lamp} aria-hidden="true" />
+            <RunIcon state={state.lamp} aria-hidden="true" />
           )}
         </span>
         <span className="min-w-0 flex-1 truncate">{title}</span>
@@ -666,12 +784,14 @@ function ChildRow({
                 rowRef.current?.focus();
               }}
             >
+              <OpenItems thread={thread} />
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 data-testid="thread-menu-delete"
                 variant="destructive"
                 onSelect={() => setConfirming(true)}
               >
-                <Icon name="delete" size="auto" />
+                <Icon name="delete" />
                 Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -680,6 +800,34 @@ function ChildRow({
         </>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The chat menus' first group, as the dock tab menu leads with what the tab does: Open, and Open
+ * in a split (what ⌘-click on the row does, its keys on the right like the tab menu's).
+ */
+function OpenItems({ thread }: { thread: Thread }) {
+  return (
+    <>
+      <DropdownMenuItem data-testid="thread-menu-open" onSelect={() => openThread(thread.id, thread.projectId)}>
+        <Icon name="chat" />
+        Open
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        data-testid="thread-menu-split"
+        onSelect={() => openThread(thread.id, thread.projectId, { split: true })}
+      >
+        <Icon name="splitRight" />
+        Open in a split
+        <DropdownMenuShortcut>
+          <KbdGroup>
+            <Kbd>⌘</Kbd>
+            <Kbd>Click</Kbd>
+          </KbdGroup>
+        </DropdownMenuShortcut>
+      </DropdownMenuItem>
+    </>
   );
 }
 
@@ -700,31 +848,104 @@ const openMenuFromKey = (e: { preventDefault: () => void }, open: (on: boolean) 
 
 const TREE_KEYS: ReadonlySet<string> = new Set<TreeKey>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
+/** A scheduled task Recent shows: one with a next run. */
+type UpcomingTask = ScheduledTask & { nextRunAt: number };
+
+/** One Recent row: a chat with its card chats, or a scheduled task. */
+type RecentEntry =
+  | { readonly kind: "chat"; readonly id: string; readonly node: SidebarNode }
+  | { readonly kind: "scheduled"; readonly id: string; readonly task: UpcomingTask };
+
 /**
- * One project's chats as a WAI-ARIA tree: roots in the workspace's order (pinned first), each
- * card chat under the chat that made it. One row is the tab stop (the last focused, else the
- * active chat, else the first); the arrow keys move and fold as `treeKeyAction` says. A parent
- * follows the owner's last choice, else opens while a child runs or waits for approval.
+ * Recent's order, held still while the pointer is on the list or a row's menu, rename or delete is
+ * open (owner 2026-12-14: no row jumps under the pointer). Native pointer events on purpose: a row's
+ * menu is a React portal, and React's enter/leave would count the pointer on the menu as on the list.
  */
-function ThreadTree({
-  label,
+function useRecentOrder(entries: ReadonlyArray<RecentEntry>, ref: RefObject<HTMLDivElement | null>) {
+  const [hovered, setHovered] = useState(false);
+  const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set());
+  const hold = useCallback<HoldRow>(
+    (id, on) =>
+      setHeld((prev) => {
+        if (prev.has(id) === on) return prev;
+        const next = new Set(prev);
+        if (on) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+    [],
+  );
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const enter = () => setHovered(true);
+    const leave = () => setHovered(false);
+    el.addEventListener("pointerenter", enter);
+    el.addEventListener("pointerleave", leave);
+    return () => {
+      el.removeEventListener("pointerenter", enter);
+      el.removeEventListener("pointerleave", leave);
+    };
+  }, [ref]);
+  const sorted = useMemo(
+    () =>
+      recentOrder(
+        entries.map((e) => (e.kind === "chat" ? chatRecentItem(e.node.thread, e.node.children) : scheduledRecentItem(e.task))),
+      ),
+    [entries],
+  );
+  const shown = useRef<ReadonlyArray<string>>(sorted);
+  const order = hovered || held.size > 0 ? holdOrder(shown.current, sorted) : sorted;
+  useLayoutEffect(() => {
+    shown.current = order;
+  });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  return { ordered: order.map((id) => byId.get(id)).filter((e) => e !== undefined), hold };
+}
+
+/**
+ * Recent (owner 2026-12-14: the panel's one list) as a WAI-ARIA tree: running chats first, then
+ * pinned ones, then the rest by their latest activity (`recentOrder`), with scheduled tasks that
+ * have a next run among them (Sidebar.dc.html); each card chat under the chat that made it. One
+ * row is the tab stop (the last focused, else the active chat, else the first); the arrow keys move
+ * and fold as `treeKeyAction` says. A parent follows the owner's last choice, else opens while a
+ * child runs or waits for approval.
+ */
+function RecentTree({
   threads,
+  scheduled,
+  projectNames,
   activeThreadId,
   openThreadIds,
 }: {
-  label: string;
   threads: ReadonlyArray<Thread>;
+  scheduled: ReadonlyArray<UpcomingTask>;
+  /** All projects: a running row's second line names its project first. `null` in one project's view. */
+  projectNames: ReadonlyMap<string, string> | null;
   activeThreadId: string | null | undefined;
   openThreadIds: ReadonlySet<string>;
 }) {
   const nodes = useMemo(() => buildSidebarTree(threads), [threads]);
+  const entries = useMemo<ReadonlyArray<RecentEntry>>(
+    () => [
+      ...nodes.map((node): RecentEntry => ({ kind: "chat", id: node.thread.id, node })),
+      ...scheduled.map((task): RecentEntry => ({ kind: "scheduled", id: scheduledRecentId(task.id), task })),
+    ],
+    [nodes, scheduled],
+  );
   const choices = useExpandedChoices();
   const [focusId, setFocusId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const { ordered, hold } = useRecentOrder(entries, ref);
   const expandedOf = (node: SidebarNode): boolean =>
     node.children.length > 0 && (choices[node.thread.id] ?? defaultExpanded(node.children));
   const items: VisibleItem[] = [];
-  for (const node of nodes) {
+  for (const entry of ordered) {
+    if (entry.kind === "scheduled") {
+      items.push({ id: entry.id, parentId: null, expandable: false, expanded: false });
+      continue;
+    }
+    const { node } = entry;
     const expanded = expandedOf(node);
     items.push({ id: node.thread.id, parentId: null, expandable: node.children.length > 0, expanded });
     if (expanded) {
@@ -741,8 +962,10 @@ function ThreadTree({
     onFocus: () => setFocusId(id),
     onKeyDown: (e) => {
       if (!TREE_KEYS.has(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      e.preventDefault();
       const action = treeKeyAction(items, id, e.key as TreeKey);
+      // At the tree's ends Up and Down go on to the projects around it (`moveAcrossRows`).
+      if (action === null && (e.key === "ArrowDown" || e.key === "ArrowUp")) return;
+      e.preventDefault();
       if (action === null) return;
       if ("toggle" in action) {
         setExpandedChoice(action.toggle, action.expanded);
@@ -750,18 +973,22 @@ function ThreadTree({
       }
       setFocusId(action.focus);
       ref.current
-        ?.querySelector<HTMLElement>(`[role="treeitem"][data-thread-id="${CSS.escape(action.focus)}"]`)
+        ?.querySelector<HTMLElement>(`[role="treeitem"][data-tree-id="${CSS.escape(action.focus)}"]`)
         ?.focus();
     },
   });
   return (
-    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" className="flex flex-col gap-0.5">
-      {nodes.map((node) => {
-        const { thread, children } = node;
-        const expanded = expandedOf(node);
+    <div ref={ref} role="tree" aria-label="Recent" data-testid="thread-tree" className="flex flex-col gap-0.5">
+      {ordered.map((entry) => {
+        if (entry.kind === "scheduled") return <ScheduledRow key={entry.id} task={entry.task} tree={treeItem(entry.id)} />;
+        const { thread, children } = entry.node;
+        const expanded = expandedOf(entry.node);
         const groupId = `thread-children-${thread.id}`;
         const states = children.map(childState);
         const collapsedLamp: RunLampState | null = expanded ? null : collapsedLampOf(states);
+        const subline = isRunningThread(thread)
+          ? runningSubline(thread, projectNames === null ? null : (projectNames.get(thread.projectId) ?? ""))
+          : undefined;
         return (
           <div key={thread.id} className="flex flex-col">
             <ThreadRow
@@ -769,6 +996,8 @@ function ThreadTree({
               active={activeThreadId === thread.id}
               open={openThreadIds.has(thread.id)}
               tree={treeItem(thread.id)}
+              hold={hold}
+              {...(subline === undefined ? {} : { subline })}
               {...(children.length === 0
                 ? {}
                 : {
@@ -802,6 +1031,7 @@ function ThreadTree({
                         active={activeThreadId === child.id}
                         open={openThreadIds.has(child.id)}
                         tree={treeItem(child.id)}
+                        hold={hold}
                       />
                       <SubagentLines thread={child} nested />
                     </Fragment>
@@ -841,63 +1071,121 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
 function ThreadListScroller({ children }: { children: ReactNode }) {
   const toastShowing = useToasts().shown.length > 0;
   return (
-    <div className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}>
+    <div
+      data-testid="sidebar-list"
+      onKeyDown={moveAcrossRows}
+      className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}
+    >
       {children}
     </div>
   );
 }
 
-/** The global section's rows (Search, New chat, Usage, Scheduled, From terminal): one look. */
-const GLOBAL_ROW = "h-8 justify-start gap-2 rounded-md px-2.5 text-ui-base text-text";
-
 /**
- * UI 1: Scheduled tasks and From terminal, every project's, as one entry each under Usage (they
- * were rows under every project). Each opens its dock panel, grouped by project inside, and
- * counts beside its name: the tasks with a next run, the sessions found. The owner's only: their
- * RPCs are owner-only (decisions 2026-12-06).
+ * UI 10: the chats waiting for the owner, beside "Recent": a button that opens the next one, every
+ * press walks on. Nothing while none waits. (No running count: running chats sit on top of Recent
+ * with their spinners, and All projects' header counts them.)
  */
-function GlobalListEntries({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
-  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
-  const sessions = outsideCount(useOutsideLists(projectIds, true));
+function ActivitySummary({
+  projects,
+  activeThreadId,
+}: {
+  projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>;
+  activeThreadId: string | null | undefined;
+}) {
+  const waiting = needsYouChats(projects);
+  if (waiting.length === 0) return null;
   return (
-    <>
-      <Button data-testid="open-scheduled" onClick={openScheduled} variant="ghost" className={GLOBAL_ROW}>
-        <Icon name="scheduled" />
-        Scheduled
-        {scheduled > 0 ? (
-          <span data-testid="scheduled-count" aria-label={`${scheduled} with a next run`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
-            {scheduled}
-          </span>
-        ) : null}
-      </Button>
-      <Button data-testid="open-from-terminal" onClick={openFromTerminal} variant="ghost" className={GLOBAL_ROW}>
-        <Icon name="fromTerminal" />
-        From terminal
-        {sessions > 0 ? (
-          <span data-testid="from-terminal-count" aria-label={`${sessions} sessions`} className="ml-auto text-ui-xs text-text-muted tabular-nums">
-            {sessions}
-          </span>
-        ) : null}
-      </Button>
-    </>
+    <div data-testid="sidebar-activity" className="flex items-center gap-1">
+      {waiting.length === 0 ? null : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {/* The badge is the button: one target, the shared status look (as the Usage chip). */}
+            <button
+              type="button"
+              data-testid="sidebar-needs-you"
+              data-count={waiting.length}
+              aria-label={`${waiting.length} waiting for you: open the next`}
+              onClick={() => {
+                const next = nextNeedsYou(waiting, activeThreadId);
+                if (next !== undefined) openThread(next.id, next.projectId);
+              }}
+              // 24 px tall around the 20 px badge: the hit-target floor (the audit's rule).
+              className={cn("flex h-6 items-center rounded-full", ROW_FOCUS)}
+            >
+              <StatusBadge tone="waiting" className="tabular-nums hover:border-status-waiting">
+                <Icon name="warning" weight="fill" />
+                {`${waiting.length} Needs you`}
+              </StatusBadge>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">Open the next chat waiting for you</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
   );
 }
+
+/** Every shown project's scheduled tasks that have a next run (none for a non-owner). */
+const upcomingTasks = (
+  lists: ReadonlyMap<string, { readonly items: ReadonlyArray<ScheduledTask> | null }>,
+  owner: boolean,
+): ReadonlyArray<UpcomingTask> => {
+  if (!owner) return [];
+  const out: UpcomingTask[] = [];
+  for (const { items } of lists.values()) for (const t of items ?? []) if (t.nextRunAt !== null) out.push(t as UpcomingTask);
+  return out;
+};
+
+/** + beside "Recent": add a project (the same action as the empty state's button). */
+function AddProjectButton() {
+  return (
+    <Button
+      data-testid="add-project"
+      variant="ghost"
+      size="icon"
+      aria-label="Add project"
+      onClick={() => addLocalProject()}
+      className="no-drag size-6 text-text-muted"
+    >
+      <Icon name="add" />
+    </Button>
+  );
+}
+
+/**
+ * The project's shared-board people: only an organization workspace shares a board, and this
+ * build has none yet (Goal 5), so every board is local and the header shows no avatars.
+ */
+const NO_MEMBERS: ReadonlyArray<BoardMember> = [];
 
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
   const dock = useDockState();
-  // Scheduled and From terminal are the owner's (their RPCs are owner-only): hidden for a grantee.
+  // The signed-in account is the owner's window's only (a grantee sees the selected account).
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
-  const projects = workspace?.projects ?? [];
-  const collapsedProjects = useCollapsedProjects();
+  const allProjects = workspace?.projects ?? [];
+  // The rail's pick (Sidebar rail v2): All, or one project's chats only.
+  const railProject = useRailProject();
+  // The current workspace's boards only (Workspaces: Personal and organizations).
+  const workspaces = useWorkspaceState();
+  const currentWorkspace = currentWorkspaceOf(workspaces);
+  const inWorkspace = projectsInWorkspace(allProjects, workspaces, currentWorkspace.id);
+  const projects = visibleProjects(inWorkspace, railProject);
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
-  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
+  // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
+  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds,
+  // and so does a pick kept across a restart (the restored chat is the one it was made beside).
+  const activeChatProject = allProjects.find(({ threads }) => threads.some((t) => t.id === dock.activeThreadId))?.project.id;
+  useEffect(() => {
+    followActiveChat(dock.activeThreadId, activeChatProject);
+  }, [activeChatProject, dock.activeThreadId]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -905,9 +1193,28 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     pruneExpandedChoices(new Set(workspace.projects.flatMap(({ threads }) => threads.map((thread) => thread.id))));
   }, [workspace]);
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
+  // UI v2: the panel is about the active project (the dock's), else the first one.
+  const activeId = activeProjectId();
+  const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
+  // All projects (the rail's All, or a pick that names no project here): no project header or Board.
+  const all =
+    railProjectOf(
+      railProject,
+      inWorkspace.map(({ project }) => project.id),
+    ) === null;
+  const runningCount = runningChats(projects).length;
+  const recent = useMemo(() => recentChats(projects), [projects]);
+  const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
+  // Scheduled tasks with a next run sit in Recent too (Sidebar.dc.html); the host owner's only,
+  // as the rail's Scheduled entry (its RPC is owner-only).
+  const scheduledLists = useScheduledLists(
+    projects.map(({ project }) => project.id),
+    hostOwner,
+  );
+  const upcoming = useMemo(() => upcomingTasks(scheduledLists, hostOwner), [scheduledLists, hostOwner]);
   const newChat = (worktree: boolean) => {
-    const projectId = activeProjectId() ?? projects[0]?.project.id;
-    if (projectId === undefined) void addProjectAndOpen(true);
+    const projectId = current?.project.id;
+    if (projectId === undefined) addLocalProject(true);
     else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
   };
   return (
@@ -920,242 +1227,125 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       className="h-full shrink-0 overflow-hidden transition-[width] duration-(--motion-base) ease-(--motion-easing)"
     >
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
-      <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
+      {/* The rail's colour around an inset card (Sidebar.dc.html: radius 14, 8 px margin, a hairline). */}
+      <div className="flex h-full w-(--sidebar-width) flex-col bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
-      <div className="no-drag flex flex-col gap-1 px-2 pt-1">
-        <Button
-          data-testid="open-spotlight"
-          onClick={() => openSpotlight()}
-          variant="ghost"
-          className={GLOBAL_ROW}
-        >
-          <Icon name="search" />
-          Search
-          <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
-        </Button>
-        <div className="flex items-center">
-          <Button
-            data-testid="new-chat"
-            onClick={() => newChat(false)}
-            variant="ghost"
-            className={cn(GLOBAL_ROW, "flex-1")}
-          >
-            <Icon name="compose" />
-            New chat
-          </Button>
-          {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                data-testid="new-chat-menu"
-                variant="ghost"
-                size="icon"
-                aria-label="New chat options"
-                className="size-8 shrink-0 rounded-md text-text-muted"
-              >
-                <Icon name="chevronDown" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
-                <Icon name="compose" size="auto" />
-                New chat
-              </DropdownMenuItem>
-              <NewChatWorktreeItem
-                projectId={activeProjectId() ?? projects[0]?.project.id}
-                onSelect={() => newChat(true)}
-              />
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-usage"
-              onClick={openUsage}
-              variant="ghost"
-              className={GLOBAL_ROW}
-            >
-              <Icon name="usage" />
-              Usage
-              <UsagePlanChip />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right">Usage ⌘U</TooltipContent>
-        </Tooltip>
-        {hostOwner ? <GlobalListEntries projectIds={projectIds} /> : null}
+      <section
+        data-testid="sidebar-panel"
+        data-view={all ? "all" : "project"}
+        aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
+        className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-sidebar ring-1 ring-border ring-inset"
+      >
+      {/* UI v2: the project (or All projects), New chat and the project's board on top. */}
+      <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">
+        {all ? (
+          <AllProjectsHeader projects={projects.length} running={runningCount} />
+        ) : (
+          <ProjectHeader
+            project={current?.project}
+            members={NO_MEMBERS}
+            wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
+          />
+        )}
+        <NewChatButton
+          onClick={() => newChat(false)}
+          menu={
+            // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <button type="button" data-testid="new-chat-menu" aria-label="New chat options" className={NEW_CHAT_MENU_TRIGGER}>
+                  <Icon name="chevronDown" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
+                  <Icon name="compose" size="auto" />
+                  New chat
+                </DropdownMenuItem>
+                <NewChatWorktreeItem projectId={current?.project.id} onSelect={() => newChat(true)} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          }
+        />
+        {all || current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
       </div>
-
-      <div className="mt-6 flex min-h-0 flex-1 flex-col px-4">
-        <div className="flex items-center justify-between">
-          <div className="text-[11px] font-semibold text-text-muted">Projects</div>
-          <Button
-            data-testid="add-project"
-            variant="ghost"
-            size="icon"
-            aria-label="Add project"
-            onClick={() => void addProjectAndOpen()}
-            className="no-drag size-6 text-text-muted"
-          >
-            <Icon name="add" />
-          </Button>
-        </div>
+      {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
+      <div className="mt-2 flex min-h-0 flex-1 flex-col px-2">
         {error ? (
           <div data-testid="sidebar-error" className="mt-2 text-xs text-danger">
             {error}
           </div>
         ) : null}
-        {projects.length === 0 ? (
-          <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
-            <div className="flex items-center gap-2 text-sm text-text-muted">
-              <Icon name="folder" />
-              No projects yet
-            </div>
-            {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+        {projects.length === 0 && currentWorkspace.organization ? (
+          <div
+            data-testid="projects-empty"
+            data-workspace-id={currentWorkspace.id}
+            className="no-drag mt-2 flex flex-col items-start gap-2"
+          >
+            <div className="text-sm text-text-muted">No shared boards in {currentWorkspace.name} yet</div>
+            {/* A local board lives in Personal; sharing one moves it here. */}
             <Button
-              data-testid="projects-empty-add"
+              data-testid="projects-empty-personal"
               variant="secondary"
-              onClick={() => void addProjectAndOpen()}
-              className="h-8 gap-2 px-3 text-[13px]"
+              onClick={() => {
+                selectWorkspace(PERSONAL_WORKSPACE.id);
+                selectRailProject(null);
+              }}
+              className="h-8 gap-2 px-3 text-ui-sm"
             >
-              <Icon name="add" />
-              Add a project
+              Go to Personal
             </Button>
+          </div>
+        ) : projects.length === 0 ? (
+          <div className="flex flex-col">
+            <PanelSection title="Recent">
+              <AddProjectButton />
+            </PanelSection>
+            <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2 text-sm text-text-muted">
+                <Icon name="folder" />
+                No projects yet
+              </div>
+              {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+              <Button
+                data-testid="projects-empty-add"
+                variant="secondary"
+                onClick={() => addLocalProject()}
+                className="h-8 gap-2 px-3 text-[13px]"
+              >
+                <Icon name="add" />
+                Add a project
+              </Button>
+            </div>
           </div>
         ) : (
           <ThreadListScroller>
-            {projects.map(({ project, threads }) => {
-              const open = !collapsedProjects.has(project.id);
-              const listId = `project-threads-${project.id}`;
-              return (
-                <div key={project.id} data-testid="project-group" data-project-id={project.id} className="flex flex-col">
-                  {/* The row folds its chats away; + starts a new chat in it, the board opens on hover. */}
-                  <div className="group/project relative flex items-center rounded-[7px] hover:bg-surface">
-                    <ProjectContextMenu projectId={project.id}>
-                      <button
-                        type="button"
-                        data-testid="project-row"
-                        data-project-id={project.id}
-                        data-open={open ? "true" : "false"}
-                        aria-expanded={open}
-                        aria-controls={listId}
-                        title={project.path}
-                        onClick={() => toggleCollapsed(project.id)}
-                        className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[7px] pr-16 pl-1 text-left text-[13px] font-semibold text-text"
-                      >
-                        <Icon
-                          name="chevronRight"
-                          size="auto"
-                          aria-hidden="true"
-                          className={cn(
-                            "size-3.5 shrink-0 text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)",
-                            open && "rotate-90",
-                          )}
-                        />
-                        <Icon name="folder" className="shrink-0 text-text-muted" />
-                        <span className="truncate">{project.name}</span>
-                      </button>
-                    </ProjectContextMenu>
-                    <div className="absolute right-1 flex items-center gap-0.5">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            data-testid="project-board"
-                            data-project-id={project.id}
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`Open board for ${project.name}`}
-                            onClick={() => openBoard(project.id)}
-                            className="size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 data-revealed:opacity-100"
-                          >
-                            <Icon name="board" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent side="right">Board</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            data-testid="project-new-chat"
-                            data-project-id={project.id}
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`New chat in ${project.name}`}
-                            onClick={() => openDraft(project.id, { focusComposer: true })}
-                            className="size-6 text-text-muted hover:text-text"
-                          >
-                            <Icon name="add" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent side="right">New chat</TooltipContent>
-                      </Tooltip>
-                    </div>
-                  </div>
-                  <ProjectGitLine projectId={project.id} projectName={project.name} open={open} />
-                  {/* Folded with a grid-rows transition, so the list's height animates without measuring. */}
-                  <div
-                    id={listId}
-                    inert={!open}
-                    className={cn(
-                      // `visibility` transitions with the rows, so a fold animates closed and then
-                      // hides its chats (a 0fr row only clips them: they kept their boxes and read
-                      // as shown, the fix 988f1136 made for card chats).
-                      "grid transition-[grid-template-rows,visibility] duration-(--motion-base) ease-(--motion-easing)",
-                      open ? "visible grid-rows-[1fr]" : "invisible grid-rows-[0fr]",
-                    )}
-                  >
-                    <div className="flex min-h-0 flex-col overflow-hidden pb-1">
-                      <ThreadTree
-                        label={project.name}
-                        threads={threads}
-                        activeThreadId={dock.activeThreadId}
-                        openThreadIds={dock.openThreadIds}
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            <PanelSection title="Recent" testId="sidebar-recent">
+              <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
+              <AddProjectButton />
+            </PanelSection>
+            {/* The one list (no Running section, no project groups): running chats on top. */}
+            <RecentTree
+              threads={recent}
+              scheduled={upcoming}
+              projectNames={all ? projectNames : null}
+              activeThreadId={dock.activeThreadId}
+              openThreadIds={dock.openThreadIds}
+            />
           </ThreadListScroller>
         )}
       </div>
 
-      <div className="no-drag flex items-center gap-1 border-t border-border p-3">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              data-testid="server-status"
-              className="flex min-w-0 flex-1 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface"
-            >
-              <span className={cn("size-2 rounded-full", STATUS_DOT[app.status])} />
-              {statusText(app)}
-            </div>
-          </TooltipTrigger>
-          {info ? (
-            <TooltipContent side="top" align="start">
-              <span data-testid="server-status-details">
-                {`${info.dataDir} · pid: ${info.pid} · started ${info.serverStartedAt}`}
-              </span>
-            </TooltipContent>
-          ) : null}
-        </Tooltip>
-        <KeepAwakeMark />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              data-testid="open-settings"
-              variant="ghost"
-              size="icon"
-              aria-label="Settings"
-              onClick={openSettings}
-              className="size-8 shrink-0 text-text-muted"
-            >
-              <Icon name="settings" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">Settings ⌘,</TooltipContent>
-        </Tooltip>
+      {/* UI v2: the 5-hour bar, then the account with Pull requests and Docs beside it. */}
+      <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-3 border-t border-border p-3">
+        <UsageBar />
+        <div className="flex items-center gap-0.5">
+          <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
+          <span className="flex-1" />
+          <FooterIcons owner={hostOwner} />
+        </div>
       </div>
+      </section>
       </div>
     </aside>
   );

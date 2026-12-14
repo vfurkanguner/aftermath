@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  "Aftermath Computer Use": the separate identity that holds Screen Recording and Accessibility for
+  computer use (owner decision 2026-12-12). Aftermath itself never asks for them. A background
+  helper (no Dock icon); scripts/bundle-computer-use.mjs wraps the built executable in it.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>local.aftermath.computer-use</string>
+  <key>CFBundleName</key>
+  <string>Aftermath Computer Use</string>
+  <key>CFBundleDisplayName</key>
+  <string>Aftermath Computer Use</string>
+  <key>CFBundleExecutable</key>
+  <string>aftermath-computer-use</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

@@ -16,7 +16,7 @@
 // Rig: no real tailnet is touched. `AFTERMATH_TEST_TAILNET_IFACE` names a file holding `127.0.0.1`
 // (the loopback bind becomes "this Mac's tailnet address"; the file can be emptied and refilled), and
 // `AFTERMATH_TEST_TAILSCALE_CLI` a shell script answering `status --json` and `whois --json <ip>` from
-// files beside it (logging every call). A (host) is signed in through the fake issuer with remote
+// files beside it (logging every call). A (host) is signed in through the fake auth Worker with remote
 // access on; B (client) holds A's pin and a device key, seeded as a pairing stores them.
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { createCipheriv, randomBytes, type KeyObject } from "node:crypto";
@@ -26,8 +26,8 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
-import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { type MacNames, macNameGuard, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
 import { DATA_KEY_FILE, disposeInstances, type Instance, type InstanceName, KEYCHAIN_DIR, launchInstance, openStandIn, p14, relaunchInstance, STAND_IN_KEY_FILE, UI_MS } from "./helpers/phase14";
 import { openSettings } from "./helpers/phase9";
@@ -35,7 +35,13 @@ import { hello, makeDevice, seedPairedDevice } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
-test.describe.configure({ mode: "serial" });
+// In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
+// (dns-sd), and two of its adverts at once could collide and have macOS rename the Mac. Not serial:
+// each test tears down its own rig, so one failure must not skip the tests after it. The rename
+// guard keeps its baseline, flag and checks in files (`macNameGuard`), so they outlive the worker
+// restart a failure causes, and a rename stops the rest of the spec as serial did.
+test.describe.configure({ mode: "default" });
+const SPEC = "phase-14-tailscale";
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
 // ---------------------------------------------------------------- spec values (restated, E2E cannot import the app)
@@ -45,7 +51,7 @@ const COPY_LAN_CHIP = "LAN · not encrypted";
 const COPY_VIA_TAILNET = "via tailnet";
 const COPY_TAILNET_MISSING = "Tailscale isn't running on this Mac. Waiting for it…";
 const COPY_CHECK_FAILED_START = "Tailscale couldn't confirm who is connecting";
-const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const DB_FILE = "aftermath.db";
@@ -64,10 +70,14 @@ let live: Instance[] = [];
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 let scratch: string[] = [];
-let namesBefore: ReturnType<typeof macNames> | undefined;
+const guard = () => macNameGuard(test.info().project.outputDir, SPEC);
+let namesBefore: MacNames;
 
 test.beforeAll(() => {
-  namesBefore = macNames();
+  namesBefore = guard().baseline();
+});
+test.beforeEach(() => {
+  test.skip(guard().renamed(), "this Mac's names changed during an earlier test: no further adverts");
 });
 test.afterEach(async () => {
   const info = test.info();
@@ -82,7 +92,9 @@ test.afterEach(async () => {
   scratch = [];
   stopDnsSd();
   await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
-  expect(macNames(), "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
+  const after = macNames();
+  guard().check(info.title, namesBefore, after);
+  expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 test.afterAll(() => writeReport());
 
@@ -136,11 +148,8 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
 const signInOwner = async (inst: Instance): Promise<void> => {
   const panel = await openSettings(inst.page, "accounts");
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
-  await section.getByTestId("google-client-save").click();
-  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
-  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-aftermath")).toHaveText(COPY_SIGN_IN_ACCOUNT, { timeout: UI_MS });
+  await section.getByTestId("sign-in-aftermath").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
@@ -225,7 +234,7 @@ const rig = async (opts: { routes?: (port: number) => unknown[]; beforeOn?: (t: 
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
-  const env = { AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
+  const env = { AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_AUTH_URL: issuer.authUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
   const a = await launchInstance("A", { env: { ...env, AFTERMATH_TEST_TAILNET_IFACE: tailnet.iface, AFTERMATH_TEST_TAILSCALE_CLI: tailnet.cli } });
   live.push(a);
   await signInOwner(a);

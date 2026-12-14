@@ -54,6 +54,7 @@ import {
   type TurnToolServer,
   type Timing,
   type Workspace,
+  modelNotAllowedNotice,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -98,6 +99,7 @@ import {
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
+import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
@@ -367,6 +369,8 @@ export const toThread = (
   // Scheduled tasks: a run's chat says so (sidebar glyph, header chip), and while it is unattended.
   ...(row.scheduledTask === undefined ? {} : { scheduledTask: row.scheduledTask }),
   ...(row.unattended === true ? { unattended: true as const } : {}),
+  // Thread move: a moving, moved or arriving thread says so (the banner where its composer was).
+  ...(row.move === undefined ? {} : { move: row.move }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -395,6 +399,22 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
  * account (`remote-non-owner`). A remote actor whose owner flag was not passed counts as a non-owner.
  */
 export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
+
+/**
+ * Cloud 3: whether a turn may start now on a managed host (spend limits): a notice when it is held
+ * back (the turn ends at once with it), null when it may run. `accountId` is the remote member who
+ * started it; undefined for a turn this host started itself (a schedule, a board run of its owner).
+ */
+export type RunGate = (turn: { readonly projectId: string; readonly accountId: string | undefined }) => string | null;
+
+/** Cloud 3: what a turn spent (its own cost, as the agent reported it), for the control plane. */
+export type SpendListener = (spend: { readonly projectId: string; readonly accountId: string | undefined; readonly model: string; readonly usd: number }) => void;
+
+/** See `ChatServiceShape.setProjectEnv`. Never fails (empty on any error). */
+export type ProjectEnvProvider = (
+  projectId: string,
+  opts: { readonly secrets: boolean },
+) => Effect.Effect<Readonly<Record<string, string>>>;
 
 /** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
 export interface ProjectMcpProvider {
@@ -428,6 +448,8 @@ export type TurnToolsProvider = (turn: {
 export type TurnPromptOptions = {
   readonly systemPromptAppend?: string;
   readonly disallowedTools?: ReadonlyArray<string>;
+  /** A board run's time limit (ms): the agent sees it, and the time spent, as it works. */
+  readonly timeLimitMs?: number;
 };
 
 /** See `ChatServiceShape.addTurnPrompt`. A provider that fails gives the turn nothing. */
@@ -613,6 +635,28 @@ export interface ChatServiceShape {
    */
   readonly setProjectMcp: (provider: ProjectMcpProvider) => void;
   /**
+   * Internal (project environments, cloud spec UX 2): the project's vars and secrets every turn in
+   * it gets (`TurnContext.projectEnv`, asked on each attempt); a remote non-owner's turn gets the
+   * vars only. Set once by the server; none before.
+   */
+  readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
+  /**
+   * Internal (Settings › Agent account): the host's agent credential env every turn gets
+   * (`TurnContext.agentCredentialEnv`, asked on each attempt; empty when the host uses the CLI's
+   * own login). Set once by the server; none before.
+   */
+  readonly setAgentCredentialEnv: (provider: Effect.Effect<Readonly<Record<string, string>>>) => void;
+  /**
+   * Internal (Cloud 3, a managed host): the spend-limit gate every turn asks before its agent runs,
+   * and the listener every turn's cost goes to. Set once by the server; none before (a Mac).
+   */
+  readonly setCloudSpend: (o: { readonly gate: RunGate; readonly spent: SpendListener }) => void;
+  /**
+   * Internal (Cloud 4d, a team's host): which models the team allows (`null`: any). A model outside
+   * it is not offered (`getAgents`), cannot start a new chat, and holds back a turn of an older chat.
+   */
+  readonly setModelPolicy: (allowed: ((model: string) => boolean) | null) => void;
+  /**
    * Thread move: claims idle threads for a move in one synchronous step (no turn, hold, approval,
    * subagent or queued message on any of them; `ThreadBusy` otherwise) and holds them `moving`.
    */
@@ -769,6 +813,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const turnPromptProviders: TurnPromptProvider[] = [];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
+    let projectEnvOf: ProjectEnvProvider | null = null;
+    let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
+    let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
+    let modelAllowed: ((model: string) => boolean) | null = null;
     const inputPrefixFor = (threadId: string): string =>
       inputPrefixProviders
         .map((provider) => {
@@ -784,16 +832,20 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const appends: string[] = [];
         const disallowed: string[] = [];
+        let timeLimitMs: number | undefined;
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
           );
           if (got.systemPromptAppend !== undefined && got.systemPromptAppend !== "") appends.push(got.systemPromptAppend);
           if (got.disallowedTools !== undefined) disallowed.push(...got.disallowedTools);
+          // The shortest limit wins (one provider sets it today: the board's watchdog).
+          if (got.timeLimitMs !== undefined && got.timeLimitMs > 0) timeLimitMs = Math.min(timeLimitMs ?? Infinity, got.timeLimitMs);
         }
         return {
           ...(appends.length === 0 ? {} : { systemPromptAppend: appends.join("\n\n") }),
           ...(disallowed.length === 0 ? {} : { disallowedTools: disallowed }),
+          ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
         } satisfies TurnPromptOptions;
       });
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
@@ -1313,6 +1365,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
          */
         const attempt = (resumeSessionId: string | null) =>
           Effect.gen(function* () {
+            // Cloud 3: a reached spend limit holds back new turns of whom it covers (with its notice).
+            // Cloud 4d: a model the team does not allow does not run (a chat made before the policy).
+            const held =
+              modelAllowed !== null && !modelAllowed(thread.model)
+                ? modelNotAllowedNotice(thread.model)
+                : (cloudSpend?.gate({ projectId: thread.projectId, accountId: turn.accountId }) ?? null);
+            if (held !== null) {
+              yield* log(`turn ${turnId} held back: ${held.startsWith("Your team") ? "model not allowed" : "spend limit reached"}`);
+              return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: failed(held) as TerminalBody | undefined, refused: true };
+            }
             const ready = yield* setup(cwd, excluded);
             if (!ready.ok) {
               return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
@@ -1348,11 +1410,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
-            const turnPrompt = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            const { timeLimitMs, ...turnPrompt } = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
+            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
+            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
+            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
+            // Settings › Agent account: the host's key, for every turn on the default agent account
+            // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
+            const agentCredentialEnv =
+              agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1386,6 +1455,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(agentEnvAllow === undefined ? {} : { agentEnvAllow }),
+              ...(Object.keys(projectEnv).length === 0 ? {} : { projectEnv }),
+              ...(Object.keys(agentCredentialEnv).length === 0 ? {} : { agentCredentialEnv }),
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...(Object.keys(managedMcp).length === 0 ? {} : { projectMcpServers: managedMcp }),
               ...turnTools,
@@ -1397,6 +1468,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(cardTurn ? { cardTurn: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
+              // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
+              ...(timeLimitMs === undefined
+                ? {}
+                : { timeLimit: { limitMs: timeLimitMs, elapsedMs: () => Math.max(0, Date.now() - turn.startedAtMs) } }),
             };
 
             /** This turn's tool inputs, by call: a view row keeps its call's. */
@@ -1458,7 +1533,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   );
                 if (event.type === "tool-result") return persisted.pipe(Effect.andThen(hub.noteSubagent(threadId, event)));
                 // The trigger has projected the row by now: open usage watchers recompute.
-                if (event.type === "usage") return persisted.pipe(Effect.andThen(usage.changed));
+                if (event.type === "usage") {
+                  // Cloud 3: this turn's own cost, for the control plane's usage and limits.
+                  if (cloudSpend !== null && event.costUsd !== null && event.costUsd > 0) {
+                    cloudSpend.spent({ projectId: thread.projectId, accountId: turn.accountId, model: event.model ?? "unknown", usd: event.costUsd });
+                  }
+                  return persisted.pipe(Effect.andThen(usage.changed));
+                }
                 return event.type === "session"
                   ? persisted.pipe(
                       Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
@@ -1909,7 +1990,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
         }
         // The model is fixed for the thread's life: only an id the agent offers is stored.
-        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model);
+        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model) && (modelAllowed === null || modelAllowed(p.model));
         if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
         const accountId = yield* accountFor(p.agent, p.accountId);
         const row = yield* Threads.insert({
@@ -2026,7 +2107,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
             const source = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
-            const copied = Option.isSome(source)
+            // Only Claude's transcript layout is known here: a Codex session is not copied (its
+            // next turn starts a fresh Codex thread on the new account, with the usual notice).
+            const copied = Option.isSome(source) && current.agent === "claude"
               ? yield* Effect.promise(() => copySessionTranscript(source.value.configDir, target.configDir, sessionId))
               : false;
             yield* log(`thread account moved; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
@@ -2105,6 +2188,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* gate.cancelAppAsks(threadId);
           mcpConnections.forgetThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
+          // Computer use: the chat's app grants end with it (Settings stops listing them).
+          revokeComputerChat(threadId);
           // The chat is gone: so is its open session, and every background subagent in it.
           background.closeThread(threadId, registry.get(deleted.agent));
           // A delete refused (an active card) keeps the session: its waiting work may run now.
@@ -2157,7 +2242,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         nestedRepoScanMs: nestedScanTiming.timing(),
         agentCallsByAccount: Object.fromEntries(callsByAccount),
       }),
-      getAgents: () => registry.list(),
+      getAgents: () => {
+        const allowed = modelAllowed;
+        return allowed === null ? registry.list() : registry.list().map((a) => ({ ...a, models: a.models.filter((m) => allowed(m.id)) }));
+      },
       watchWorkspace: () =>
         hub
           .watchWorkspace(
@@ -2210,6 +2298,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       setProjectMcp: (provider) => {
         projectMcp = provider;
+      },
+      setProjectEnv: (provider) => {
+        projectEnvOf = provider;
+      },
+      setAgentCredentialEnv: (provider) => {
+        agentCredentialEnvOf = provider;
+      },
+      setModelPolicy: (allowed) => {
+        modelAllowed = allowed;
+      },
+      setCloudSpend: (o) => {
+        cloudSpend = o;
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

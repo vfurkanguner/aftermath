@@ -13,6 +13,8 @@ import {
   actorActivityLine,
   AttachmentRejected,
   type AgentId,
+  type BoardAgentSettings,
+  type ReviewAgentMode,
   BOARD_CARDS_MAX,
   MERGE_AUTO_KEY_PREFIX,
   MERGE_PAUSED_KEY_PREFIX,
@@ -22,6 +24,10 @@ import {
   type GoalPlanSummary,
   type BoardColumn,
   type CardBadge,
+  type CardRisk,
+  type CardPriority,
+  type CardType,
+  type TrackerSource,
   CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
@@ -44,6 +50,12 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  QUARANTINE_RELEASE_AFTER_MAX,
+  QUARANTINE_RELEASE_AFTER_MIN,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
+  BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -61,6 +73,7 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
+import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
@@ -91,6 +104,7 @@ import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing, ThreadHub } from "../chat/hub.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
+import * as CardComments from "../db/card-comments.js";
 import * as Cards from "../db/cards.js";
 import * as CardMetrics from "../db/card-metrics.js";
 import * as GoalPlans from "../db/goal-plans.js";
@@ -109,8 +123,44 @@ import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
 import { todoWaitingFor } from "./dispatcher.js";
-import { syncGoalFollowUp } from "./follow-ups.js";
+import { isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
+import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
+import { cardRiskOfRow } from "./risk-policy.js";
+import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+import * as ScheduledStore from "../scheduled/store.js";
+
+/** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
+const ANCHOR_LOOKBACK = 20;
+
+/** `BoardCard.risk`: present once the card's level was read or raised. */
+const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?: CardRisk } => {
+  const risk = cardRiskOfRow(card);
+  return risk === null ? {} : { risk };
+};
+
+/** Card fields on `BoardCard`: priority (always), aged priority, type and bug proof when set. */
+const fieldsOf = (
+  card: Pick<CardRow, "priority" | "cardType" | "bugProof">,
+  aged: CardPriority | null,
+): Pick<BoardCard, "priority" | "agedPriority" | "type" | "bugProof"> => {
+  const proof = card.cardType === "bug" ? parseStoredBugProof(card.bugProof) : null;
+  return {
+    priority: card.priority,
+    ...(aged !== null && aged !== card.priority ? { agedPriority: aged } : {}),
+    ...(card.cardType === null ? {} : { type: card.cardType }),
+    ...(proof === null ? {} : { bugProof: proof }),
+  };
+};
+
+/** Ticket import: an imported card's source, its ticket key and link. */
+export const ticketFieldsOf = (
+  card: Pick<CardRow, "source" | "sourceKey" | "sourceUrl">,
+): Pick<BoardCard, "source" | "issueKey" | "sourceUrl"> => ({
+  ...(card.source === null ? {} : { source: card.source }),
+  ...(card.sourceKey === null ? {} : { issueKey: card.sourceKey }),
+  ...(card.sourceUrl === null ? {} : { sourceUrl: card.sourceUrl }),
+});
 
 /*
  * The board's CRUD and read side. Every mutation of a project's cards runs under the project
@@ -206,7 +256,25 @@ export interface BoardServiceShape {
      * `CardInvalid("goal-level" | "goal-full")`, nothing made. The caller has checked who may.
      */
     readonly parentId?: string | undefined;
+    /**
+     * Card fields: absent priority → `defaultPriority` (a goal's card takes its goal's); the caller
+     * has refused Urgent where it is not allowed (an agent's create). Absent type: not set.
+     */
+    readonly priority?: CardPriority | undefined;
+    readonly cardType?: CardType | undefined;
+    /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
+    readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
+  /**
+   * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
+   * with an activity line naming who (`by`: "by the owner", "by Claude", …). Unchanged: nothing written.
+   */
+  readonly setFields: (p: {
+    readonly cardId: string;
+    readonly priority?: CardPriority | undefined;
+    readonly type?: CardType | null | undefined;
+    readonly by: string;
+  }) => Effect.Effect<BoardCard, CardNotFound>;
   readonly update: (p: {
     readonly cardId: string;
     readonly title?: string;
@@ -316,9 +384,19 @@ export interface BoardServiceShape {
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
+    readonly quarantineReleaseAfter?: number;
+    readonly mainBatchHours?: number;
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
+  /** Codex as a second agent: the project's default card agent and who reviews. */
+  readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
+  /** Writes the fields given; an unregistered agent fails `NotFound("agent")`. */
+  readonly setBoardAgents: (p: {
+    readonly projectId: string;
+    readonly defaultAgent?: AgentId;
+    readonly reviewAgent?: ReviewAgentMode;
+  }) => Effect.Effect<BoardAgentSettings, NotFound>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
 }
@@ -479,6 +557,10 @@ export const boardServiceLayer = (
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         queuePosition: state.queuePosition,
+        ...(badge === "queued" && live !== undefined && live.kind === "test" && live.phase === "queued"
+          ? // Whole minutes: a board read does not change the card every millisecond.
+            { testQueuedMs: Math.max(0, Math.floor((nowMs - (Date.parse(live.requestedAt) || nowMs)) / 60_000) * 60_000) }
+          : {}),
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
@@ -491,6 +573,9 @@ export const boardServiceLayer = (
           : {}),
         liveKind: state.liveKind,
         createdBy: card.createdByLabel ?? (card.createdByAgent === null ? null : agentLabel(card.createdByAgent)),
+        ...(card.createdByAccountId === null
+          ? {}
+          : { createdByAccount: { accountId: card.createdByAccountId, name: card.createdByAccountName ?? "", remote: true as const } }),
         dependsOn: card.dependsOn,
         todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id)),
         merge:
@@ -509,6 +594,9 @@ export const boardServiceLayer = (
           ? { attentionNote: attentionNote(card.lastError) }
           : {}),
         ...(harnessCard !== null ? { harnessCard } : {}),
+        ...riskField(card),
+        ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
+        ...ticketFieldsOf(card),
         updatedAt: card.updatedAt,
       };
     };
@@ -832,6 +920,34 @@ export const boardServiceLayer = (
         yield* engine.changed(card.value.projectId);
       }).pipe(Effect.catch(() => Effect.void));
 
+    /**
+     * The card's newest review run for its drawer. A re-review that checked previous findings
+     * (`report.previous`) also carries them (`previousFindings`): the verdict it anchored on (the
+     * one before it, past reuses of it: `anchorVerdictOf`), read as the re-review's anchor was
+     * (`reviewAnchorOf`), so the drawer's numbers match the checks.
+     */
+    const reviewOf = (card: CardRow) =>
+      Effect.gen(function* () {
+        const latest = yield* CardRuns.latestReview(card.id).pipe(withDb);
+        if (Option.isNone(latest)) return null;
+        const { run, report } = latest.value;
+        const shown = Option.getOrNull(report);
+        const base: NonNullable<CardDetail["review"]> = {
+          runId: run.id,
+          state: run.state,
+          threadId: run.threadId,
+          report: shown,
+          error: run.error,
+          endedAt: run.endedAt,
+        };
+        if (shown === null || (shown.previous ?? []).length === 0) return base;
+        // Skipping reuses of the shown verdict (a review skipped on unchanged content copies it).
+        const earlier = yield* CardRuns.verdicts(card.id, run.id, ANCHOR_LOOKBACK).pipe(withDb);
+        const before = anchorVerdictOf({ threadId: run.threadId, report: shown }, earlier);
+        const prior = priorFindingsOf(reviewAnchorOf(before, isFollowUpCard(card)));
+        return prior.length === 0 ? base : { ...base, previousFindings: prior };
+      });
+
     const detail: BoardServiceShape["detail"] = (cardId) =>
       Effect.gen(function* () {
         yield* refreshMissing(cardId);
@@ -840,8 +956,11 @@ export const boardServiceLayer = (
         const images = yield* Cards.images(cardId).pipe(withDb);
         const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
+        const starters = yield* CardRuns.startersOf(runs.map((r) => r.id)).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
         const sandboxSkips = yield* Cards.sandboxSkips(cardId).pipe(withDb);
+        const comments = yield* CardComments.list(cardId).pipe(withDb);
+        const review = yield* reviewOf(card);
         const result: CardDetail = {
           card: view,
           description: card.description,
@@ -867,25 +986,17 @@ export const boardServiceLayer = (
             requestedAt: r.requestedAt,
             startedAt: r.startedAt,
             endedAt: r.endedAt,
+            ...(starters.has(r.id) ? { startedBy: { ...starters.get(r.id)!, remote: true as const } } : {}),
           })),
           lastError: card.lastError,
           progress: yield* Cards.progress(cardId).pipe(withDb),
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
           activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
-          review: Option.match(yield* CardRuns.latestReview(cardId).pipe(withDb), {
-            onNone: () => null,
-            onSome: ({ run, report }) => ({
-              runId: run.id,
-              state: run.state,
-              threadId: run.threadId,
-              report: Option.getOrNull(report),
-              error: run.error,
-              endedAt: run.endedAt,
-            }),
-          }),
+          review,
           autoRounds: card.autoRounds,
           ...(sandboxSkips === null ? {} : { sandboxSkips }),
+          ...(comments.length === 0 ? {} : { comments }),
         };
         return result;
       });
@@ -918,7 +1029,8 @@ export const boardServiceLayer = (
           if ((yield* Cards.countByProject(p.projectId).pipe(withDb)) >= BOARD_CARDS_MAX) {
             return yield* Effect.fail(new CardInvalid({ reason: "too-many-cards" }));
           }
-          const agent = p.agent ?? registry.list()[0]?.id ?? "claude";
+          // The project's default card agent (`board.defaultAgent`), else the first registered.
+          const agent = p.agent ?? (yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb)).defaultAgent;
           const model = p.model ?? DEFAULT_MODEL_ID;
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
@@ -932,9 +1044,11 @@ export const boardServiceLayer = (
             return yield* Effect.fail(new CardInvalid({ reason: "column" }));
           }
           const parentId = p.parentId ?? null;
+          let parentPriority: CardPriority | null = null;
           if (parentId !== null) {
             const parent = yield* Cards.get(parentId).pipe(withDb);
             const found = Option.isSome(parent) && parent.value.projectId === p.projectId ? parent.value : null;
+            parentPriority = found?.priority ?? null;
             const refusal = placementRefusal({
               kind,
               parent: found ?? { kind: null, parentId: null },
@@ -973,6 +1087,11 @@ export const boardServiceLayer = (
                   ...(p.createdByTask === undefined ? {} : { createdByTask: p.createdByTask }),
                   ...(kind === null ? {} : { kind }),
                   parentId,
+                  priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
+                  ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
+                  ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
+                  // Cloud 4b: a paired account's card records who made it ("by {name}").
+                  ...(p.actor === undefined ? {} : { createdByAccount: { accountId: p.actor.accountId, name: p.actor.name } }),
                 });
                 if (dependsOn.length > 0) yield* Cards.setDependsOn(inserted.id, dependsOn);
                 if (p.nonOwnerAuthor !== undefined) yield* Cards.setNonOwnerAuthor(inserted.id, p.nonOwnerAuthor);
@@ -1030,10 +1149,12 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
             }
             const nextAgent = p.agent ?? card.agent;
-            // A new account, or a new agent under the kept one: the pair is checked again.
+            // A new account, or a new agent under the kept one: the pair is checked again. A new
+            // agent with no account named moves to that agent's default (the kept account is of
+            // the other kind: Claude → Codex).
             const accountId =
               accountChanges || nextAgent !== card.agent
-                ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
+                ? yield* cardAccount(nextAgent, p.accountId ?? (nextAgent === card.agent ? card.accountId : undefined))
                 : undefined;
             // The same list again (order aside) changes nothing: no write, no dispatch (as agent-tools).
             const dependsOn = p.dependsOn !== undefined && !sameIds(p.dependsOn, card.dependsOn) ? p.dependsOn : undefined;
@@ -1149,6 +1270,35 @@ export const boardServiceLayer = (
         const card = yield* getCard(cardId);
         yield* Cards.setProgress(cardId, text).pipe(withDb);
         yield* engine.changed(card.projectId);
+      });
+
+    const setFields: BoardServiceShape["setFields"] = (p) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(p.cardId);
+        const changedAny = yield* engine.withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const card = yield* getCard(p.cardId);
+            let changedAny = false;
+            if (p.priority !== undefined && p.priority !== card.priority) {
+              yield* Cards.setPriority(card.id, p.priority).pipe(withDb);
+              yield* CardActivity.add(card.id, priorityLine(p.priority, p.by)).pipe(withDb);
+              changedAny = true;
+            }
+            if (p.type !== undefined && p.type !== card.cardType) {
+              yield* Cards.setCardType(card.id, p.type).pipe(withDb);
+              yield* CardActivity.add(card.id, typeLine(p.type, p.by)).pipe(withDb);
+              changedAny = true;
+            }
+            return changedAny;
+          }),
+        );
+        if (changedAny) {
+          yield* engine.changed(first.projectId);
+          // A higher priority may make a To do card the next to start.
+          if (first.column === "todo") yield* engine.requestDispatch();
+        }
+        return yield* cardView(p.cardId);
       });
 
     const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor, nonOwnerAuthor) =>
@@ -1588,6 +1738,19 @@ export const boardServiceLayer = (
         yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
       });
 
+    const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);
+    const boardAgents: BoardServiceShape["boardAgents"] = (projectId) =>
+      requireProject(projectId).pipe(Effect.andThen(readBoardAgents(projectId, registeredAgents()).pipe(withDb)));
+    const setBoardAgents: BoardServiceShape["setBoardAgents"] = (p) =>
+      Effect.gen(function* () {
+        yield* requireProject(p.projectId);
+        if (p.defaultAgent !== undefined && !registeredAgents().includes(p.defaultAgent)) {
+          return yield* Effect.fail(new NotFound({ what: "agent", id: p.defaultAgent }));
+        }
+        yield* writeBoardAgents(p.projectId, p).pipe(withDb);
+        return yield* boardAgents(p.projectId);
+      });
+
     const testSettings: BoardServiceShape["testSettings"] = (projectId) =>
       Effect.gen(function* () {
         yield* requireProject(projectId);
@@ -1596,8 +1759,11 @@ export const boardServiceLayer = (
         const values = yield* readTestSettings(projectId).pipe(withDb);
         const folder = safeProjectFolder(values.projectFolder) ?? "";
         const dir = folder === "" ? root : join(root, folder);
+        // Review 2026-12-14: the main batch runs only as a run of an enabled nightly task.
+        const nightlyOn = yield* ScheduledStore.hasEnabledActionTask(projectId, "main-e2e").pipe(withDb);
         return {
           ...values,
+          mainBatchOn: values.suiteUnsandboxed && nightlyOn,
           detected: yield* detectConfig(dir),
           defaultCommand: yield* defaultSuiteCommand(dir),
         };
@@ -1629,10 +1795,29 @@ export const boardServiceLayer = (
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
+        // Checked with the others, before anything is written (review 2026-12-13: no half-applied update).
+        const release = p.quarantineReleaseAfter;
+        if (
+          release !== undefined &&
+          (!Number.isInteger(release) || release < QUARANTINE_RELEASE_AFTER_MIN || release > QUARANTINE_RELEASE_AFTER_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
+        const batchHours = p.mainBatchHours;
+        if (
+          batchHours !== undefined &&
+          (!Number.isInteger(batchHours) || batchHours < MAIN_BATCH_HOURS_MIN || batchHours > MAIN_BATCH_HOURS_MAX)
+        ) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
         for (const [prefix, value] of fields) {
           if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
         }
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        if (release !== undefined)
+          yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, p.projectId), String(release)).pipe(withDb);
+        if (batchHours !== undefined)
+          yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
         if (p.suiteUnsandboxed !== undefined) {
           yield* Settings.set(
             projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),
@@ -1716,6 +1901,7 @@ export const boardServiceLayer = (
       interruptTurn: engine.interruptWithStopIntent,
       setDependsOn,
       setProgress,
+      setFields,
       addImage,
       removeImage,
       removeWorktree: removeWorktree_,
@@ -1726,6 +1912,8 @@ export const boardServiceLayer = (
       recreateForThread,
       testSettings,
       setTestSettings,
+      boardAgents,
+      setBoardAgents,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });
   }),

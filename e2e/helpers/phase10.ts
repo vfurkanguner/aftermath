@@ -266,7 +266,7 @@ export async function setupP10(t: Tracker, env: Record<string, string> = {}, h: 
   const launched = await launchTracked(t, h, env);
   const repo = repoOf(t);
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   return { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 
@@ -329,9 +329,9 @@ export async function rpcTurn(page: Page, dataDir: string, threadId: string, tex
 export const assistantMessages = (panel: Locator): Locator => panel.getByTestId("message-assistant");
 
 /**
- * The visible draft's panel, newest last. `draft-thread` is only the draft's heading; the composer
- * is its sibling inside the same `chat-panel`, so composer controls are found from the panel. A
- * draft in a background tab stays mounted but hidden, hence the visibility filter.
+ * The visible draft's panel, newest last. `draft-thread` is the draft's Home v2 screen (the
+ * composer is inside it); composer controls are found from the panel all the same. A draft in a
+ * background tab stays mounted but hidden, hence the visibility filter.
  */
 export const draftPanel = (page: Page): Locator =>
   page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last();

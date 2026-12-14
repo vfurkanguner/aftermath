@@ -87,7 +87,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     lib: {
-      entry: { main: "src/main.ts", standalone: "src/standalone.ts" },
+      entry: { main: "src/main.ts", standalone: "src/standalone.ts", headless: "src/headless.ts" },
       formats: ["es"],
     },
     rollupOptions: { output: { entryFileNames: "[name].js" } },
@@ -102,6 +102,9 @@ export default defineConfig({
       "@effect/platform-node",
       "@effect/platform-node-shared",
       "@aftermath/agent-claude",
+      "@aftermath/agent-codex",
+      "@aftermath/agent-acp",
+      "@aftermath/agent-antigravity",
       "@aftermath/agent-scripted",
       "@effect/sql-sqlite-node",
       // Pure JS: bundled, so the packaged app's runtime externals stay the four in

@@ -45,8 +45,8 @@ import {
   type P13Env,
   p13,
   relaunchP13,
-  setupP13,
-  setupP13E2e,
+  setupP13 as setupP13Base,
+  setupP13E2e as setupP13E2eBase,
   setWindowSize,
   sleep,
   START_UNDO_MS,
@@ -72,12 +72,41 @@ import {
 } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
+
+/**
+ * Risk policy (651d4a76): the pipeline fixtures change only `card.txt` (or only tests), which the
+ * built-in default reads as light, and a light approve goes to Merge with no Test (e2e). This spec
+ * is about the normal path (Review → Test, fix rounds), so every project here commits an
+ * `.aftermath-risk.json` with `default: "normal"` before any card starts (policies are read at the
+ * card's base). The light path has its own tests.
+ */
+const withNormalRisk = (e: P13Env): P13Env => {
+  writeFileSync(join(e.repo, ".aftermath-risk.json"), `${JSON.stringify({ default: "normal" })}\n`);
+  execFileSync("git", ["add", ".aftermath-risk.json"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "risk policy"], { cwd: e.repo });
+  return e;
+};
+const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> => withNormalRisk(await setupP13Base(...args));
+const setupP13E2e = async (...args: Parameters<typeof setupP13E2eBase>): Promise<P13Env> => withNormalRisk(await setupP13E2eBase(...args));
 const tr = newP13Tracker();
 const PRESET_MAX_CHARS = 8_000;
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 /** The board's "continue" prompt (`CONTINUE_PROMPT` in contracts). */
 const CONTINUE_PROMPT = "Continue the task.";
+/**
+ * Card fields (5c1c95b3): an implement-thread run (first, continue, resume, fix) of a card with no
+ * type ends with this section (`TYPE_UNSET_ASK`), after a blank line.
+ */
+const TYPE_UNSET_ASK =
+  "Card type: this card has none yet. From what it asks, set one with board_set_type before you start: bug (something that should work is broken), feature (new or changed behaviour), chore (refactoring, tests, docs or infrastructure: no behaviour change).";
+const CONTINUE_RUN_PROMPT = `${CONTINUE_PROMPT}\n\n${TYPE_UNSET_ASK}`;
 const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
+/**
+ * Board steward (2026-12-11): a review that ends without a verdict is retried once on its own; the
+ * retry's failure gives up (`giveUpMessage`), so a silent reviewer leaves two failed review runs.
+ */
+const NO_VERDICT_RUNS = ["review:failed", "review:failed", "first:completed"];
+const NO_VERDICT_GAVE_UP_COPY = `Gave up after 1 retry: ${REVIEW_NO_VERDICT_COPY}`;
 const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
 const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
 /**
@@ -146,7 +175,13 @@ test("pipeline-preset-reaches-run", async () => {
   await rpcMove(e.page, d.id, "in_progress", 0);
   const resetThread = await threadOfCard(e, d.id);
   await waitTurnEnd(e.dataDir, resetThread, undefined, PIPELINE_TURN_MS);
-  expect(echoOf(e, resetThread).systemAppend).toBe(reset.defaults.implement);
+  const resetAppend = echoOf(e, resetThread).systemAppend;
+  expect(resetAppend).toBe(reset.defaults.implement);
+  // Harness 2026-12-14: the shipped Implement preset names the sandbox's by-design limits (setuid
+  // /bin/ps, launching the app: board_run_e2e), so card runs stop reporting them as problems.
+  expect(resetAppend).toContain("by design, not problems to report");
+  expect(resetAppend).toContain("/bin/ps");
+  expect(resetAppend).toContain("board_run_e2e");
 
   // A chat turn off any card thread gets no preset.
   const chat = await createThread(e.page, e.projectId, "plain chat");
@@ -163,6 +198,7 @@ test("pipeline-preset-reaches-run", async () => {
     disallowedTools: echo.disallowedTools,
     tooLong: tooLong.ok ? "ok" : tooLong.tag,
     resetGetsDefault: true,
+    defaultNamesSandboxLimits: true,
     plainChatAppend: plain.systemAppend,
   });
 });
@@ -204,11 +240,11 @@ test("pipeline-review-missing-verdict", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-silent one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  await waitRuns(e, c.id, NO_VERDICT_RUNS);
   await expect(card(e.page, "pipe-silent one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(REVIEW_NO_VERDICT_COPY);
+  expect(d.lastError).toBe(NO_VERDICT_GAVE_UP_COPY);
   expect(d.review?.state).toBe("failed");
   expect(d.review?.report).toBeNull();
   expect(d.review?.error).toBe(REVIEW_NO_VERDICT_COPY);
@@ -237,11 +273,15 @@ test("pipeline-review-reads-only", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "echo-options review");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // The echo submits no verdict: the review fails, after its turn echoed its options.
-  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  // The echo submits no verdict: the review fails (and so does its one automatic retry), after its
+  // turn echoed its options.
+  await waitRuns(e, c.id, NO_VERDICT_RUNS);
   const d = await pipelineDetail(e, c.id);
   const reviewEcho = echoOf(e, d.review!.threadId!);
   expect([...(reviewEcho.disallowedTools ?? [])].sort()).toEqual(REVIEW_DISALLOWED_SORTED);
+  // A live review's board server holds only the problem report and comments (2026-12-13): no card tools.
+  // (Its own `aftermath-review` server, with `board_submit_review`, is beside it.)
+  expect(reviewEcho.sdkMcp?.["aftermath-board"]).toEqual(["board_report_problem", "board_comment"]);
   const presets = await getPresets(e.page, e.projectId);
   expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
   // The implementer's own turn on the card's thread is never restricted.
@@ -252,6 +292,7 @@ test("pipeline-review-reads-only", async () => {
     cardId: c.id,
     reviewDisallowed: [...(reviewEcho.disallowedTools ?? [])].sort(),
     reviewPreset: "default",
+    reviewBoardTools: reviewEcho.sdkMcp?.["aftermath-board"] ?? null,
     implementDisallowed: implementEcho.disallowedTools,
   });
 });
@@ -322,19 +363,19 @@ test("pipeline-self-move-starts-review", async () => {
   await setBoardSettings(e.page, { agentsManageCards: true });
   const c = await rpcCard(e.page, e.projectId, "pipe-selfmove one");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // Its review runs the same fixture: a review turn gets no board tools (the reviewer only
-  // reads), so both board calls fail there and no verdict comes: the review ends as an error.
-  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  // Its review runs the same fixture: a review turn gets no card tools (the reviewer only reads;
+  // its board server holds only board_report_problem and board_comment), so both board calls fail there and no
+  // verdict comes: the review ends as an error, as does its one automatic retry.
+  await waitRuns(e, c.id, NO_VERDICT_RUNS);
   await expect(card(e.page, "pipe-selfmove one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
   expect(d.review?.threadId).not.toBe(d.card.threadId);
   const reviewResults = storedEvents(e.dataDir, d.review!.threadId!).filter((ev) => ev.type === "tool-result");
-  expect(reviewResults.length).toBe(2);
-  for (const r of reviewResults) {
-    expect(r.body.isError).toBe(true);
-    expect(String(r.body.output)).toBe("no aftermath-board server on this turn");
-  }
+  expect(reviewResults.map((r) => [r.body.isError, String(r.body.output)])).toEqual([
+    [true, "no board_list_cards tool on aftermath-board"],
+    [true, "no board_move_card tool on aftermath-board"],
+  ]);
   evidence("pipeline-self-move-starts-review", { cardId: c.id, runs: await runsOf(e, c.id), reviewBoardTools: false });
 });
 
@@ -343,13 +384,15 @@ test("pipeline-retry-review", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-silent retry");
   await rpcMove(e.page, c.id, "in_progress", 0);
-  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  // The review and its one automatic retry fail (no verdict); then the owner retries.
+  await waitRuns(e, c.id, NO_VERDICT_RUNS);
   const before = (await pipelineDetail(e, c.id)).review!.threadId!;
   const resumed = await rawRpc(e.page, "ResumeCard", { cardId: c.id });
   expect(resumed.ok).toBe(true);
   const start = (resumed.ok ? resumed.value : null) as { start: { undoMs: number } | null } | null;
   expect(start?.start?.undoMs).toBe(0);
-  await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
+  // The owner's retry starts a new chain: it fails the same way and gets its own automatic retry.
+  await waitRuns(e, c.id, ["review:failed", "review:failed", ...NO_VERDICT_RUNS]);
   const d = await pipelineDetail(e, c.id);
   expect(d.review!.threadId).not.toBe(before);
   expect(d.review!.threadId).not.toBe(d.card.threadId);
@@ -506,8 +549,8 @@ test("pipeline-review-approve-empty-diff", async () => {
   const c = await rpcCard(e.page, e.projectId, "pipe-nochange one");
   await rpcMove(e.page, c.id, "in_progress", 0);
   // The approve is refused as a tool error; nothing is recorded, so the review ends with no
-  // verdict and the card stays in Review.
-  await waitRuns(e, c.id, ["review:failed", "first:completed"]);
+  // verdict (twice: the board steward retries it once) and the card stays in Review.
+  await waitRuns(e, c.id, NO_VERDICT_RUNS);
   await expect(card(e.page, "pipe-nochange one")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
@@ -517,6 +560,46 @@ test("pipeline-review-approve-empty-diff", async () => {
   expect(results.map((r) => [r.body.isError, String(r.body.output)])).toEqual([[true, VERDICT_APPROVE_EMPTY_DIFF]]);
   expect(savedApproval(e, d.review!.runId)).toBeNull();
   evidence("pipeline-review-approve-empty-diff", { cardId: c.id, refused: true, runs: await runsOf(e, c.id) });
+});
+
+// Harness 2026-12-14 (cards 019998a8, 324a5b2d): the card's fix reached main through another card.
+// How it could fail: its branch has no net diff against main, the reviewer cannot approve "nothing",
+// the review ends without a verdict twice and the card sits in Review with review-error; Done is
+// refused for want of an approved review, so only the owner's cancel gets it out.
+test("pipeline-review-already-on-main", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  // The pipeline is off: the implement run ends in Review with no review.
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve onmain");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("review");
+  const tree = (await pipelineDetail(e, c.id)).worktree!.path;
+  const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd }).toString().trim();
+  // The card's own commit of its change…
+  gitAt(tree, "add", "card.txt");
+  gitAt(tree, "commit", "-q", "-m", "the card's fix");
+  // …and the same change landing on main through another card (a commit of its own).
+  writeFileSync(join(e.repo, "card.txt"), readFileSync(join(tree, "card.txt")));
+  gitAt(e.repo, "add", "card.txt");
+  gitAt(e.repo, "commit", "-q", "-m", "another card: the same fix");
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "todo", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  // The review run ends before any turn; the card closes in Done, never marked merged.
+  await waitRuns(e, c.id, ["review:cancelled", "first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS }).toBe("done");
+  // What the owner sees: the card on the board in Done, with no review-error badge.
+  await waitColumn(e.page, "pipe-approve onmain", "done");
+  await expect(card(e.page, "pipe-approve onmain")).not.toHaveAttribute("data-badge", "review-error");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.badge).toBeNull();
+  expect(d.review?.threadId ?? null).toBeNull();
+  expect(d.activity.map((a) => a.text)).toContain("Already on main: moved to Done (not merged by this card)");
+  expect(d.activity.map((a) => a.text).some((t) => t.includes("review-error") || t.includes(REVIEW_NO_VERDICT_COPY))).toBe(false);
+  evidence("pipeline-review-already-on-main", { cardId: c.id, column: "done", badge: null, runs: await runsOf(e, c.id) });
 });
 
 // How it could fail: the approval lives only in memory (`run.review`), so an app restart between
@@ -573,32 +656,126 @@ const renameForTestTurn = async (e: Parameters<typeof pipelineDetail>[0], cardId
   expect(renamed.ok).toBe(true);
 };
 
+/**
+ * Harness 2026-12-13 ("Unreviewed product code → Code Review" never started the review): the
+ * settle that sends a card to Code Review requests its review at once (pipeline on), behind the
+ * usual undo window. Waits for that pending review on top of `before` (the runs so far, newest
+ * first) and Undoes it, so the card stays in Review for the checks that follow.
+ */
+const undoBounceReview = async (e: Parameters<typeof pipelineDetail>[0], cardId: string, before: string[]) => {
+  await waitRuns(e, cardId, ["review:pending", ...before], TEST_RUN_MS * 2);
+  const pending = (await pipelineDetail(e, cardId)).runs[0]!;
+  expect((await rawRpc(e.page, "UndoStart", { cardId, runId: pending.id })).ok).toBe(true);
+  await waitRuns(e, cardId, ["review:cancelled", ...before], UI_MS);
+};
+
+// How it could fail (harness 2026-12-13): the settle sends the card to Code Review, writes
+// "Unreviewed product code → Code Review", and then nothing: no review starts, and the card sits in
+// Review with review-error until the owner moves it by hand.
 test("pipeline-test-turn-product-change", async () => {
-  test.setTimeout(TEST_RUN_MS * 3);
+  test.setTimeout(TEST_RUN_MS * 4);
   const e = await setupP13E2e(tr, PIPELINE_ENV);
+  // The merge queue's default checks cannot pass in the fixture repo (see pipeline-test-turn-rewrites-artifacts).
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
   // Implement writes card.txt; the review approves exactly that.
   const c = await rpcCard(e.page, e.projectId, "pipe-approve prod");
   await rpcMove(e.page, c.id, "in_progress", 0);
   // The test turn then rewrites card.txt (product) and adds e2e/card.spec.ts (a test).
   await renameForTestTurn(e, c.id, "pipe-prodchange prod");
-  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
-  // The suite passed, yet the card is back in Review with the finding, not in Done.
-  await expect(card(e.page, "pipe-prodchange prod")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
-  const d = await pipelineDetail(e, c.id);
-  expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(productChangedFinding(["card.txt"]));
-  expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
-  // The test turn's edit stays (nothing is reverted); the approved review is still the newest.
-  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change\n");
-  expect(d.review?.report?.verdict).toBe("approve");
+  // The suite passed, yet the card is back in Review, and its review is requested at once.
+  await waitRuns(e, c.id, ["review:pending", "test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
+  const bounced = await pipelineDetail(e, c.id);
+  expect(bounced.card.column).toBe("review");
+  expect(bounced.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(bounced.activity.map((a) => a.text)).toContain(productChangedFinding(["card.txt"]));
+  // The test turn's edit stays (nothing is reverted).
+  expect(readFileSync(join(bounced.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change\n");
+  // The review that approved the code before the test turn (`review` is the newest, already the pending one).
+  const firstReview = bounced.runs.find((r) => r.kind === "review" && r.state === "completed")!.id;
+  expect(bounced.review?.runId).not.toBe(firstReview);
   await screenshot(e.page, "pipeline-test-turn-product-change", "back-in-review");
+  // That review (`pipe-nochange`: approve, nothing written) reads the new card.txt and approves;
+  // Test runs again on the reviewed code and the card reaches Done, with no owner action.
+  expect((await rawRpc(e.page, "UpdateCard", { cardId: c.id, title: "pipe-nochange prod" })).ok).toBe(true);
+  await waitColumn(e.page, "pipe-nochange prod", "done", TEST_RUN_MS * 2);
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "review:completed", "test:completed", "review:completed", "first:completed"]);
+  await expect(card(e.page, "pipe-nochange prod")).not.toHaveAttribute("data-badge", "review-error");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("done");
+  expect(d.review?.runId).not.toBe(firstReview);
+  expect(d.review?.report?.verdict).toBe("approve");
+  // The review it took cost no fix round.
+  expect(d.autoRounds).toBe(0);
+  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change\n");
+  await screenshot(e.page, "pipeline-test-turn-product-change", "done");
   evidence("pipeline-test-turn-product-change", {
     cardId: c.id,
-    column: "review",
-    badge: "review-error",
+    column: "done",
+    reviewedAgain: true,
     paths: ["card.txt"],
     runs: await runsOf(e, c.id),
   });
+});
+
+// Follow-up 2026-12-14 (finding f23cc9634): such a bounce's review approves without a round, so a
+// test turn that edits product code every time would bounce Test → Review → Test forever. After
+// two bounces in a row (no implement or fix run between) the third stops the card on review-error.
+const PRODUCT_CHANGE_BOUNCES_LINE = "Unreviewed product code 3 times in a row: review not started (Retry review)";
+
+/** Renames the card once its `n`th review run is under way (see `renameForTestTurn`). */
+const renameAtReview = async (e: Parameters<typeof pipelineDetail>[0], cardId: string, n: number, title: string) => {
+  await expect
+    .poll(
+      async () => {
+        const reviews = (await pipelineDetail(e, cardId)).runs.filter((r) => r.kind === "review");
+        const newest = reviews[0];
+        return reviews.length >= n && newest !== undefined && (newest.state === "running" || newest.state === "completed");
+      },
+      { timeout: TEST_RUN_MS * 2, ...POLL_FAST },
+    )
+    .toBe(true);
+  expect((await rawRpc(e.page, "UpdateCard", { cardId, title })).ok).toBe(true);
+};
+
+// How it could fail: every test turn rewrites card.txt (`pipe-bounceN`, each with new content);
+// each settle sends the card to Code Review and starts its review, which approves (no round), and
+// Test runs again: the card never stops and spends review and test runs without end.
+test("pipeline-test-turn-product-change-bounce-limit", async () => {
+  test.setTimeout(TEST_RUN_MS * 8);
+  const e = await setupP13E2e(tr, PIPELINE_ENV);
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  const c = await rpcCard(e.page, e.projectId, "pipe-approve loop");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // Test turn 1 changes card.txt: bounce 1, its review starts by itself (and approves).
+  await renameAtReview(e, c.id, 1, "pipe-bounce1 loop");
+  // Test turn 2 changes card.txt again: bounce 2, its review still starts by itself.
+  await renameAtReview(e, c.id, 2, "pipe-bounce2 loop");
+  // Test turn 3 changes it a third time: the card stops in Review, no review starts.
+  await renameAtReview(e, c.id, 3, "pipe-bounce3 loop");
+  const stopped = [
+    "test:completed",
+    "review:completed",
+    "test:completed",
+    "review:completed",
+    "test:completed",
+    "review:completed",
+    "first:completed",
+  ];
+  await waitRuns(e, c.id, stopped, TEST_RUN_MS * 4);
+  await expect(card(e.page, "pipe-bounce3 loop")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  const d = await pipelineDetail(e, c.id);
+  expect(d.card.column).toBe("review");
+  const texts = d.activity.map((a) => a.text);
+  expect(texts.filter((t) => t === PRODUCT_CHANGED_LINE)).toHaveLength(3);
+  expect(texts).toContain(PRODUCT_CHANGE_BOUNCES_LINE);
+  // No round was spent on those reviews.
+  expect(d.autoRounds).toBe(0);
+  expect(readFileSync(join(d.worktree!.path, "card.txt"), "utf8")).toBe("the test turn's change 3\n");
+  await screenshot(e.page, "pipeline-test-turn-product-change-bounce-limit", "stopped-in-review");
+  // Past the undo window nothing more starts: the card waits for the owner (Retry review).
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  expect(await runsOf(e, c.id)).toEqual(stopped);
+  evidence("pipeline-test-turn-product-change-bounce-limit", { cardId: c.id, column: "review", bounces: 3, runs: stopped });
 });
 
 // Pre-merge reviews: no saved approval. An agent never skips review (an agent-started test run
@@ -622,15 +799,14 @@ test("pipeline-test-without-approval-agent", async () => {
   await expect.poll(createdId, { timeout: UI_MS, ...POLL_FAST }).not.toBeNull();
   const created = (await createdId())!;
   // Its test turn writes card.txt (product) and e2e/card.spec.ts; the suite passes.
-  await waitRuns(e, created, ["test:completed"], TEST_RUN_MS * 2);
-  await expect(card(e.page, "pipe-prodchange agent")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  // To Code Review, its review requested at once (Undone here: the card stays in Review).
+  await undoBounceReview(e, created, ["test:completed"]);
   const d = await pipelineDetail(e, created);
   expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(NO_APPROVAL_COPY);
   expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
-  expect(d.review).toBeNull();
+  expect(d.activity.map((a) => a.text)).toContain(NO_APPROVAL_COPY);
   await screenshot(e.page, "pipeline-test-without-approval-agent", "in-review");
-  evidence("pipeline-test-without-approval-agent", { cardId: created, column: "review", badge: "review-error", runs: await runsOf(e, created) });
+  evidence("pipeline-test-without-approval-agent", { cardId: created, column: "review", reviewRequested: true, runs: await runsOf(e, created) });
 });
 
 // How it could fail: the owner's own move of an unreviewed card into Test is stopped anyway
@@ -671,18 +847,17 @@ test("pipeline-test-without-approval-owner-test-turn-changes", async () => {
   // (product) and e2e/card.spec.ts.
   const c = await rpcCard(e.page, e.projectId, "pipe-prodchange direct");
   await rpcMove(e.page, c.id, "test", 0);
-  await waitRuns(e, c.id, ["test:completed"], TEST_RUN_MS * 2);
-  await expect(card(e.page, "pipe-prodchange direct")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  // To Code Review, its review requested at once (Undone here: the card stays in Review).
+  await undoBounceReview(e, c.id, ["test:completed"]);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(testTurnChangedFinding(["card.txt"]));
   expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
-  expect(d.review).toBeNull();
+  expect(d.activity.map((a) => a.text)).toContain(testTurnChangedFinding(["card.txt"]));
   await screenshot(e.page, "pipeline-test-without-approval-owner-test-turn-changes", "in-review");
   evidence("pipeline-test-without-approval-owner-test-turn-changes", {
     cardId: c.id,
     column: "review",
-    badge: "review-error",
+    reviewRequested: true,
     runs: await runsOf(e, c.id),
   });
 });
@@ -695,17 +870,17 @@ test("pipeline-test-turn-deletes-test", async () => {
   await rpcMove(e.page, c.id, "in_progress", 0);
   // The test turn deletes that test: a test the review saw is gone, so it counts as product.
   await renameForTestTurn(e, c.id, "pipe-specdel del");
-  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
-  await expect(card(e.page, "pipe-specdel del")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  // To Code Review, its review requested at once (Undone here: the card stays in Review).
+  await undoBounceReview(e, c.id, ["test:completed", "review:completed", "first:completed"]);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
-  expect(d.lastError).toBe(productChangedFinding(["e2e/card.spec.ts"]));
   expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(d.activity.map((a) => a.text)).toContain(productChangedFinding(["e2e/card.spec.ts"]));
   expect(existsSync(join(d.worktree!.path, "e2e/card.spec.ts"))).toBe(false);
   evidence("pipeline-test-turn-deletes-test", {
     cardId: c.id,
     column: "review",
-    badge: "review-error",
+    reviewRequested: true,
     paths: ["e2e/card.spec.ts"],
     runs: await runsOf(e, c.id),
   });
@@ -847,19 +1022,19 @@ test("pipeline-test-turn-xcodeproj-is-product", async () => {
   await rpcMove(e.page, c.id, "in_progress", 0);
   // The test turn writes apps/ios/UITests/PhoneFlows.swift and apps/ios/Aftermath.xcodeproj/project.pbxproj.
   await renameForTestTurn(e, c.id, "pipe-xcodeproj xcode");
-  await waitRuns(e, c.id, ["test:completed", "review:completed", "first:completed"], TEST_RUN_MS * 2);
-  await expect(card(e.page, "pipe-xcodeproj xcode")).toHaveAttribute("data-badge", "review-error", { timeout: UI_MS });
+  // To Code Review, its review requested at once (Undone here: the card stays in Review).
+  await undoBounceReview(e, c.id, ["test:completed", "review:completed", "first:completed"]);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("review");
   // Only the project file is named: the UITests flow beside it is a test.
-  expect(d.lastError).toBe(productChangedFinding(["apps/ios/Aftermath.xcodeproj/project.pbxproj"]));
   expect(d.activity.map((a) => a.text)).toContain(PRODUCT_CHANGED_LINE);
+  expect(d.activity.map((a) => a.text)).toContain(productChangedFinding(["apps/ios/Aftermath.xcodeproj/project.pbxproj"]));
   expect(existsSync(join(d.worktree!.path, "apps/ios/UITests/PhoneFlows.swift"))).toBe(true);
   await screenshot(e.page, "pipeline-test-turn-xcodeproj-is-product", "back-in-review");
   evidence("pipeline-test-turn-xcodeproj-is-product", {
     cardId: c.id,
     column: "review",
-    badge: "review-error",
+    reviewRequested: true,
     paths: ["apps/ios/Aftermath.xcodeproj/project.pbxproj"],
     runs: await runsOf(e, c.id),
   });
@@ -1295,13 +1470,15 @@ test("pipeline-retry-review-button", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-silent retry");
   await rpcMove(e.page, c.id, "in_progress", 0);
+  // The board steward's one automatic retry fails too before the card waits for the owner.
+  await waitRuns(e, c.id, NO_VERDICT_RUNS, PIPELINE_MS);
   await expect(card(e.page, "pipe-silent retry")).toHaveAttribute("data-badge", "review-error", { timeout: PIPELINE_MS });
   const drawer = await openPipelineDrawer(e, "pipe-silent retry");
   const retry = drawer.getByTestId("drawer-retry-review");
   await expect(retry).toHaveText("Retry review");
   await retry.click();
-  // A new review run starts (it fails the same way: the fixture never submits).
-  await waitRuns(e, c.id, ["review:failed", "review:failed", "first:completed"]);
+  // A new review run starts (it fails the same way: the fixture never submits), with its own retry.
+  await waitRuns(e, c.id, ["review:failed", "review:failed", ...NO_VERDICT_RUNS]);
   expect((await pipelineDetail(e, c.id)).card.badge).toBe("review-error");
   evidence("pipeline-retry-review-button", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
@@ -1356,7 +1533,7 @@ test("pipeline-restart-resumes", async () => {
   const d = await pipelineDetail(e, c.id);
   expect(d.card.threadId).toBe(thread);
   expect(d.runs.at(-1)).toMatchObject({ kind: "first", state: "interrupted", error: "app-restart" });
-  expect(prompts(e, thread!).at(-1)).toBe(CONTINUE_PROMPT);
+  expect(prompts(e, thread!).at(-1)).toBe(CONTINUE_RUN_PROMPT);
   await screenshot(e.page, "pipeline-restart-resumes", "resumed");
   evidence("pipeline-restart-resumes", { cardId: c.id, runs: await runsOf(e, c.id), sameThread: true });
 });
@@ -2279,7 +2456,7 @@ test("progress-note-carries-to-the-next-run", async () => {
   expect(first.startsWith(title)).toBe(true);
   expect(second.startsWith(`${PROGRESS_HEADING}\n${NOTE_NOTICE}\n\`\`\`text\n${PROGRESS_NOTE}\n\`\`\`\n\nThe last run failed (transient).`)).toBe(true);
   expect(second).toContain("API Error: Connection lost while your computer was asleep");
-  expect(second.endsWith("Continue the task.")).toBe(true);
+  expect(second.endsWith(CONTINUE_RUN_PROMPT)).toBe(true);
   const drawer = await openPipelineDrawer(e, title);
   await expect(drawer.getByTestId("drawer-progress-text")).toHaveText(PROGRESS_NOTE, { timeout: UI_MS });
   await screenshot(e.page, "progress-note-carries-to-the-next-run", "drawer");
