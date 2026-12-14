@@ -3,6 +3,7 @@ import {
   AccessRemoved,
   type AccessClass,
   APP_SCOPE,
+  guestMayCall,
   NotFound,
   OWN_UPLOAD_TAGS,
   projectPermissionFor,
@@ -18,8 +19,8 @@ import { RemoteAccessRegistry } from "./registry.js";
 import { recordAccessCheck, remoteCallClosed, remoteCallOpened } from "./remote-stats.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
-export { Caller, type CallerValue, currentRemote, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
-import { Caller } from "./caller.js";
+export { Caller, type CallerValue, currentGuest, currentRemote, guestCallerOf, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
+import { Caller, type GuestCaller } from "./caller.js";
 
 /*
  * The access guard (remote-access spec, "Access table, project grants and attribution"): one RPC
@@ -34,6 +35,10 @@ import { Caller } from "./caller.js";
  *   (`projectPermissionFor`: read, write or board management); `filtered`: passes (the handler's filter, `filters.ts`,
  *   narrows what a person sees).
  *
+ * Cloud 4c: a `Guest` (a guest link's bound browser) is refused every tag but `GUEST_TAGS`, whatever
+ * its `REMOTE_ACCESS` class; an allowed call runs only while its link is alive (not expired, not
+ * revoked, still this browser's), checked before the handler and again after a unary result.
+ *
  * Every refusal is a `NotFound`: for a resolved id, exactly the one a missing id gets; for a tag the
  * caller may not use, `{ what: "rpc", id: <tag> }`. A remote caller's streams are registered with
  * the `RemoteAccessRegistry` under their project (or `"app"`): an ungrant or a revocation ends them
@@ -45,6 +50,23 @@ const RPC_WHAT = "rpc";
 const NO_CALLER = "access guard: a request reached the RPC server with no caller";
 
 const refuse = (tag: string) => Effect.fail(new NotFound({ what: RPC_WHAT, id: tag }));
+
+/**
+ * Cloud 4c, the guest class: only `GUEST_TAGS`, and only while the link is alive (checked before the
+ * handler runs and again before a result leaves). Every refusal is the bare `NotFound` an unknown tag gets.
+ */
+export const guardGuest = <A, E, R>(
+  guest: GuestCaller,
+  tag: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | NotFound, R> =>
+  Effect.gen(function* () {
+    if (!guestMayCall(tag)) return yield* refuse(tag);
+    if (!(yield* guest.alive)) return yield* refuse(tag);
+    const result = yield* effect;
+    if (!(yield* guest.alive)) return yield* refuse(tag);
+    return result;
+  });
 
 export interface AccessGuardOptions {
   /**
@@ -78,6 +100,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         const caller = yield* Effect.serviceOption(Caller);
         if (Option.isNone(caller)) return yield* Effect.die(new Error(NO_CALLER));
         if (caller.value._tag === "Local") return yield* effect;
+        if (caller.value._tag === "Guest") return yield* guardGuest(caller.value.guest, rpc._tag, effect);
         const remote = caller.value.remote;
         // Task 13 (perf): this call's access/grant resolution, guard entry to its check passed.
         const startedAt = performance.now();

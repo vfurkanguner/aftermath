@@ -126,6 +126,7 @@ import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
 import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { notesHandlersLayer } from "./notes/handlers.js";
+import { guestHandlersLayer } from "./remote/guest-handlers.js";
 import { Environments, environmentHandlersLayer } from "./environments/handlers.js";
 import { makeEnvironmentsService } from "./environments/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
@@ -1110,6 +1111,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       notesHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      guestHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine)), Layer.provide(Layer.succeedContext(db))),
       environmentHandlersLayer.pipe(Layer.provide(Layer.succeed(Environments, environments))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
