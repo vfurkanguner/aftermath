@@ -29,6 +29,7 @@ import {
   missingPackages,
   MODULES_STAMP,
   packageOf,
+  PNPM_WORKSPACE_STATE,
   refreshMainInstall,
   syncWorktreeModules,
   workspaceDirs,
@@ -172,6 +173,40 @@ describe("syncWorktreeModules: the mirror", () => {
     const { root, wt } = setup();
     rmSync(join(root, "node_modules"), { recursive: true });
     expect(await sync(root, wt)).toEqual({ kind: "none" });
+  });
+
+  // Harness 2026-12-14: without it, `pnpm exec` in a mirrored worktree reinstalled into main's store.
+  test("the mirror gets pnpm's workspace state, its projects moved to the worktree, on every sync", async () => {
+    const { root, wt } = setup();
+    const mainState = {
+      lastValidatedTimestamp: 1,
+      projects: {
+        [root]: { name: "r" },
+        [join(root, "apps/web")]: { name: "web" },
+        [join(root, "packages/contracts")]: { name: "@aftermath/contracts" },
+        [join(root, "packages/gone")]: { name: "gone" },
+      },
+      pnpmfiles: [],
+      settings: { dev: true },
+    };
+    write(join(root, "node_modules", PNPM_WORKSPACE_STATE), JSON.stringify(mainState));
+    const before = Date.now();
+    expect((await sync(root, wt)).kind).toBe("mirrored");
+    const path = join(wt, "node_modules", PNPM_WORKSPACE_STATE);
+    // A file of the worktree's own (main's holds main's paths), never a link to main's.
+    expect(lstatSync(path).isFile()).toBe(true);
+    const state = JSON.parse(readFileSync(path, "utf8")) as typeof mainState;
+    expect(state.projects).toEqual({
+      [wt]: { name: "r" },
+      [join(wt, "apps/web")]: { name: "web" },
+      [join(wt, "packages/contracts")]: { name: "@aftermath/contracts" },
+    });
+    expect(state.settings).toEqual({ dev: true });
+    expect(state.lastValidatedTimestamp).toBeGreaterThanOrEqual(before);
+    // An existing mirror (stamp current) gets it too.
+    rmSync(path);
+    expect(await sync(root, wt)).toEqual({ kind: "current" });
+    expect(existsSync(path)).toBe(true);
   });
 });
 
