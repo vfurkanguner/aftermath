@@ -23,8 +23,8 @@ import { cn } from "@/lib/utils";
 /*
  * The unified composer's controls row (UI v2, `docs/design/ui-v2/Composer.dc.html`): under the
  * message box, small ghost chips: the project (a draft only), the account, the agent and model
- * pill, then Worktree (a draft only) and the permission mode on the right. The machine chip (where
- * the chat runs) comes from the goal's "Machine picker in the composer" card, after the pill.
+ * pill, the machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a
+ * draft only) and the permission mode on the right.
  * Every chip has one style: 26 px tall, the 12 px text role, the medium radius.
  */
 

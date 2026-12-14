@@ -45,6 +45,7 @@ import {
   setDraftWorktree,
 } from "@/dock/dock-store";
 import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ChipDivider, ProjectChip } from "./composer-controls";
+import { MachinePicker } from "./machine-picker";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { noteTextNow } from "@/side/notes/note-drafts";
@@ -133,6 +134,8 @@ export type ComposerTarget =
       running: boolean;
       /** The thread's account; absent until the workspace has the thread. */
       accountId?: string | undefined;
+      /** A root chat: it can move to another machine (the machine picker). */
+      movable?: boolean | undefined;
     };
 
 /** The account picker's "Add account…" row; never an account id (those are UUIDs). */
@@ -1300,8 +1303,7 @@ export function Composer({
           * The controls row under the box (UI v2 unified composer): the project (a draft), the
           * account, the agent and model pill; Worktree (a draft) and the permission mode on the
           * right. It wraps on a narrow panel rather than clipping. The machine chip ("This Mac ▾",
-          * where the chat runs) is the goal's "Machine picker in the composer" card: it goes right
-          * after the pill, with `CHIP_CLASS`.
+          * where the chat runs, `MachinePicker`) goes right after the pill, with `CHIP_CLASS`.
           */}
         <div data-testid="composer-controls" className="flex flex-wrap items-center gap-0.5 px-1 pt-2">
           {target.kind === "draft" && target.projectId !== null ? (
@@ -1364,6 +1366,11 @@ export function Composer({
                 : undefined
             }
           />
+          {target.kind === "thread" && target.movable === true ? (
+            // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
+            // icon alone (the name stays in its label and title); the row wraps rather than clip it.
+            <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CHIP_CLASS} labelClassName="@max-md/panel:hidden" />
+          ) : null}
           {agent?.scripted === true ? (
             // A fixture-replay build (E2E switch): never mistakable for real Claude.
             <span
