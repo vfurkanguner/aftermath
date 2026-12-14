@@ -32,6 +32,12 @@ const { screenshot, evidence, record, writeReport } = p14;
 test.describe.configure({ mode: "parallel" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
+/**
+ * A password input that is a sign-in credential. An agent account's own API key (Settings →
+ * Accounts, `account-api-key-input-<id>`: Codex with an API key) is not one: it belongs to that
+ * account, not to signing in to Aftermath.
+ */
+const SIGN_IN_PASSWORD = 'input[type="password"]:not([data-testid^="account-api-key-input-"])';
 /** `apps/desktop/src/keychain.ts`: the sealed account token. */
 const ACCOUNT_TOKEN_FILE = "account-token.bin";
 /** Testids of every credential field earlier builds had in Settings → Sign-in (none may remain). */
@@ -85,7 +91,7 @@ test("sign-in-account-no-credential-fields: Settings has no credential field; wi
   await expect(section.getByTestId("sign-in-passkey")).toBeVisible({ timeout: UI_MS });
   await expect(section.getByTestId("sign-in-aftermath")).toHaveCount(0);
   for (const id of CREDENTIAL_TESTIDS) await expect(panel.getByTestId(id), id).toHaveCount(0);
-  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  await expect(panel.locator(SIGN_IN_PASSWORD)).toHaveCount(0);
   await expect(panel.locator("textarea")).toHaveCount(0);
   await screenshot(a.page, "sign-in-account-no-credential-fields");
   evidence("sign-in-account-no-credential-fields", { checked: CREDENTIAL_TESTIDS, accountButton: false });
@@ -100,7 +106,7 @@ test("sign-in-account-round-trip: sign in through the Worker, the row is written
   // Settings: still no credential field, now with the account button.
   const panel = await openSettings(a.page, "accounts");
   for (const id of CREDENTIAL_TESTIDS) await expect(panel.getByTestId(id), id).toHaveCount(0);
-  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  await expect(panel.locator(SIGN_IN_PASSWORD)).toHaveCount(0);
   await a.page.keyboard.press("Escape");
 
   await signInAccount({ issuer, browser }, a, "owner");
