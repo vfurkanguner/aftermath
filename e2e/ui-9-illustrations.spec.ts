@@ -139,7 +139,14 @@ test("ui-9-empty-states-every-theme", async () => {
   await expect(thread.getByTestId("composer-input")).toBeDisabled();
   await expect(thread.getByTestId("attach-button")).toBeDisabled();
   await expect(thread.getByTestId("composer-send")).toBeDisabled();
-  await expect(thread.getByTestId("composer-send-blocked")).toHaveAttribute("aria-label", "Add a project to start");
+  const blocked = thread.getByTestId("composer-send-blocked");
+  await expect(blocked).toHaveAttribute("aria-label", "Add a project to start");
+  // Hovering the greyed-out send shows the reason on screen.
+  await blocked.hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "Add a project to start" }).first()).toBeVisible({ timeout: UI_MS });
+  // The pointer leaves, so no tooltip stays over the layout measured below.
+  await thread.getByTestId("empty-thread-illustration").hover();
+  await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: UI_MS });
   await expect(thread.getByTestId("composer-project")).toHaveCount(0);
 
   // The minimum window: illustration, heading and button above the composer, none overlapping.
