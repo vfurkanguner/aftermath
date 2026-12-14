@@ -211,6 +211,13 @@ export const PRECHECK_RUNS_PER_ROUND = 2;
  * fails) and one with it (it passes), so it gets one more for a run lost to its own slip.
  */
 export const PRECHECK_BUG_RUNS_PER_ROUND = 3;
+/**
+ * Runs that errored (the suite could not judge the change) do not count against the round's cap,
+ * since many are the harness's (a busy App URL, a missing dependency). But some are the change's
+ * own (the app crashes at boot) and repeat on every call, so a round may have at most this many
+ * of them; after that the tool is refused, like a round with no runs left.
+ */
+export const PRECHECK_ERRORED_RUNS_PER_ROUND = 3;
 /** Its full tool name, as the approval gate sees it. */
 export const PRECHECK_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PRECHECK_TOOL_NAME}`;
 /**
