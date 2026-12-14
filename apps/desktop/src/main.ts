@@ -20,6 +20,7 @@ import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
 import { BROWSER_COPY } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
+import { installChromeImportIpc } from "./browser/chrome-import/install.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
 // path. Already installed by the first import; kept as the explicit, idempotent statement of it.
@@ -219,6 +220,7 @@ const installWindow = (opened: BrowserWindow): void => {
   installMailAppIpc(opened);
   installDictationIpc(opened);
   browserPanes = installBrowserIpc(opened);
+  installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {
     if (window === opened) browserPanes = undefined;
   });

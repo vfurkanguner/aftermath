@@ -16,6 +16,7 @@ export const BRAND_LOGOS = [
   "linear",
   "github",
   "google",
+  "chrome",
   "apple",
   "slack",
   "figma",
@@ -35,6 +36,7 @@ export const BRAND_LOGO_NAME: Readonly<Record<BrandLogoId, string>> = {
   linear: "Linear",
   github: "GitHub",
   google: "Google",
+  chrome: "Google Chrome",
   apple: "Apple",
   slack: "Slack",
   figma: "Figma",
@@ -51,6 +53,7 @@ const ALIASES: Readonly<Record<string, BrandLogoId>> = {
   "google-ai": "gemini",
   "gemini-cli": "gemini",
   atlassian: "jira",
+  "google-chrome": "chrome",
 };
 
 const isBrandLogo = (s: string): s is BrandLogoId => (BRAND_LOGOS as ReadonlyArray<string>).includes(s);

@@ -29,6 +29,8 @@ declare global {
       dictation?: DictationBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */
       browser?: BrowserBridge;
+      /** Chrome session import (this Mac's own window only): names and counts, never a cookie value. */
+      chromeImport?: ChromeImportBridge;
     };
   }
 
@@ -94,6 +96,41 @@ declare global {
     /** Registers the chat's Browser side tabs (in order), the active one and the tab cap. */
     tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number) => void;
     onEvent: (listener: (event: BrowserEvent) => void) => () => void;
+  }
+
+  type ChromeImportFailure = "no-chrome" | "no-profile" | "locked" | "no-cookies" | "bad-db" | "no-key" | "keychain-denied" | "failed";
+  interface ChromeImportStatus {
+    readonly lastImport: {
+      readonly at: number;
+      readonly profileDir: string;
+      readonly profileName: string;
+      readonly sites: readonly string[] | null;
+      readonly cookies: number;
+    } | null;
+    readonly projects: readonly string[];
+  }
+  interface ChromeProfileView {
+    readonly dir: string;
+    readonly name: string;
+    readonly email: string | null;
+    readonly avatar: string | null;
+  }
+  type ChromeImportResult =
+    | {
+        readonly ok: true;
+        readonly status: ChromeImportStatus;
+        readonly imported: number;
+        readonly skipped: { readonly partitioned: number; readonly expired: number; readonly unreadable: number; readonly refused: number };
+      }
+    | { readonly ok: false; readonly reason: ChromeImportFailure };
+  interface ChromeImportBridge {
+    status: () => Promise<ChromeImportStatus>;
+    profiles: () => Promise<{ readonly ok: true; readonly profiles: readonly ChromeProfileView[] } | { readonly ok: false; readonly reason: ChromeImportFailure }>;
+    sites: (
+      profileDir: string,
+    ) => Promise<{ readonly ok: true; readonly sites: readonly { readonly site: string; readonly cookies: number }[] } | { readonly ok: false; readonly reason: ChromeImportFailure }>;
+    run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]) => Promise<ChromeImportResult>;
+    remove: () => Promise<ChromeImportStatus>;
   }
 
   interface DictationBridge {
