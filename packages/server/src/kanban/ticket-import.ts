@@ -233,6 +233,8 @@ export const TICKET_ARGS_COPY = {
   url: "sourceUrl must be an http(s) link to the ticket.",
   column: "An imported ticket goes to backlog or todo.",
   goal: "An imported ticket is a card, never a goal.",
+  placement:
+    "An imported ticket is made with no goal and no dependencies. For a goal's card, make it without source and sourceKey, then link the ticket with board_update_card; set dependsOn with board_update_card.",
   taken: (key: string, title: string) => `${key} is already on the board as another card ("${title}").`,
 } as const;
 

@@ -1,4 +1,4 @@
-import { accountLabel, type BoardCard, priorityOf, sourceOf } from "@aftermath/contracts";
+import { type BoardCard, priorityOf, sourceOf } from "@aftermath/contracts";
 import { memo } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { BOARD_SOURCE_NAME, SourceGlyph } from "@/components/source-logos";
@@ -7,7 +7,7 @@ import { Icon } from "@/components/ui/icon";
 import { useAccounts } from "@/data/accounts";
 import { cn } from "@/lib/utils";
 import { PRIORITY_ICON, priorityTitle } from "./card-drawer/fields-view";
-import { assigneeText, cardRefText, ownerFirstName, pullRequestLabel } from "./card-footer-view";
+import { assigneeText, cardRefText, ownerFirstName, ownerNameOf, pullRequestLabel } from "./card-footer-view";
 
 /*
  * Shared board (UI v2, `docs/design/ui-v2/BoardCard.dc.html`): the card's footer. Where it comes
@@ -16,10 +16,9 @@ import { assigneeText, cardRefText, ownerFirstName, pullRequestLabel } from "./c
  * ("Claude for Furkan"), or the person alone.
  */
 
-/** The owner of the card: the account its runs use, by the name that account goes by. */
+/** The owner of the card: who is logged in on the account its runs use; null while unknown. */
 function useOwnerName(accountId: string): string | null {
-  const account = (useAccounts() ?? []).find((a) => a.id === accountId);
-  return account === undefined ? null : accountLabel(account);
+  return ownerNameOf((useAccounts() ?? []).find((a) => a.id === accountId));
 }
 
 /** The assignee: the agent's mark, the owner's avatar overlapping its lower right (or alone). */

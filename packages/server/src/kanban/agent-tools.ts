@@ -561,6 +561,10 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         if ("refused" in args) return refused(args.refused);
         if (input.kind !== undefined && input.kind !== "") return refused(TICKET_ARGS_COPY.goal);
+        // The import never places the card: refused rather than dropped, so the agent never
+        // believes it filed the ticket under a goal or behind other cards.
+        const given = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
+        if (given(input.parentId) || given(input.dependsOn)) return refused(TICKET_ARGS_COPY.placement);
         const asked = input.column === undefined ? "backlog" : columnArg(input);
         if (asked !== "backlog" && asked !== "todo") return refused(TICKET_ARGS_COPY.column);
         const title = stringArg(input, "title");
