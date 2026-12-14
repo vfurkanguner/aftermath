@@ -153,16 +153,19 @@ export const makeMainE2e = (p: {
       if (!under.ok) return [];
       const out = yield* git.run(
         git.realRoot,
-        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX + 1}`, "--format=%H%x09%s", `${from}..${to}`],
+        ["log", "--first-parent", "--merges", `--max-count=${MERGES_MAX + 1}`, "--format=%H%x09%P%x09%s", `${from}..${to}`],
         { readOnly: true },
       );
       return out
         .split("\n")
         .filter((l) => l !== "")
         .flatMap((l) => {
-          const tab = l.indexOf("\t");
-          const sha = tab === -1 ? null : shaOf(l.slice(0, tab));
-          return sha === null ? [] : [{ sha, subject: l.slice(tab + 1) }];
+          // `<sha>\t<parents>\t<subject>`; review 2026-12-14: the first parent, for the bisection.
+          const [first = "", parents = "", ...rest] = l.split("\t");
+          const sha = shaOf(first);
+          if (sha === null) return [];
+          const parent = shaOf(parents.split(" ")[0] ?? "");
+          return [{ sha, subject: rest.join("\t"), ...(parent === null ? {} : { parent }) }];
         });
     }).pipe(Effect.orElseSucceed((): ReadonlyArray<MainRedMerge> => []));
 

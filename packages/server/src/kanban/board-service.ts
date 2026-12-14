@@ -128,6 +128,7 @@ import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js"
 import { goalStatusOf, placementRefusal } from "./goals.js";
 import { cardRiskOfRow } from "./risk-policy.js";
 import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+import * as ScheduledStore from "../scheduled/store.js";
 
 /** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
 const ANCHOR_LOOKBACK = 20;
@@ -1751,8 +1752,11 @@ export const boardServiceLayer = (
         const values = yield* readTestSettings(projectId).pipe(withDb);
         const folder = safeProjectFolder(values.projectFolder) ?? "";
         const dir = folder === "" ? root : join(root, folder);
+        // Review 2026-12-14: the main batch runs only as a run of an enabled nightly task.
+        const nightlyOn = yield* ScheduledStore.hasEnabledActionTask(projectId, "main-e2e").pipe(withDb);
         return {
           ...values,
+          mainBatchOn: values.suiteUnsandboxed && nightlyOn,
           detected: yield* detectConfig(dir),
           defaultCommand: yield* defaultSuiteCommand(dir),
         };
