@@ -16,7 +16,6 @@ import {
   landingColumn,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
-  PRECHECK_RUNS_PER_ROUND,
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
   AUTO_PIPELINE_DEFAULT,
@@ -318,11 +317,14 @@ import {
   PRECHECK_NO_WORKTREE,
   PRECHECK_NOT_A_CARD_RUN,
   precheckActivityLine,
+  precheckCapOf,
+  precheckDeadlineMs,
   precheckGateRefusal,
   precheckRefusal,
   type PrecheckResult,
   precheckResultOf,
   precheckRowOf,
+  precheckTimedOutResult,
 } from "./precheck.js";
 import {
   continuePrompt,
@@ -595,6 +597,11 @@ export interface KanbanEngineOptions {
   readonly watchdogIdleMs?: number | undefined;
   /** E2E only (`ServerConfig.testSuiteIdleMs`): replaces the suite runner's silence limit (harness 2026-12-13). */
   readonly suiteIdleMs?: number | undefined;
+  /**
+   * Tests only: replace `PRECHECK_TURN_MARGIN_MS` and `PRECHECK_MIN_RUN_MS` (a pre-review run's
+   * margin before its turn's limit, and the least time it needs) (harness 2026-12-14).
+   */
+  readonly precheckTimes?: { readonly marginMs: number; readonly minRunMs: number } | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -1148,9 +1155,11 @@ export interface KanbanEngineShape {
    * the e2e tests its change affects, before review. The project's E2E command runs in the card's
    * worktree outside the sandbox (only with "Run the test suite outside the sandbox" on, and a
    * change the diff gates pass), on the shared test slots, App URL key and whole-suite slot, at
-   * most `PRECHECK_RUNS_PER_ROUND` per run, one at a time per card. Ends with the suite: its
-   * tree is dead. Stopped (every process closed) when the card's run ends first. Never moves the
-   * card; the Test stage still runs after review.
+   * most `PRECHECK_RUNS_PER_ROUND` per run (a bug card's: `PRECHECK_BUG_RUNS_PER_ROUND`), one at
+   * a time per card. Ends with the suite: its tree is dead. Stopped (every process closed) when the
+   * card's run ends first, or (harness 2026-12-14) when the turn's watchdog limit, less
+   * `PRECHECK_TURN_MARGIN_MS`, comes first: the tool then answers `timed-out` instead of hanging
+   * until the watchdog cuts the turn. Never moves the card; the Test stage still runs after review.
    */
   readonly runPrecheck: (p: {
     readonly threadId: string;
@@ -1168,6 +1177,8 @@ export interface KanbanEngineShape {
     readonly projectId: string;
     readonly kind: CardRunKind;
     readonly agentLabel: string;
+    /** The turn's time left before its watchdog limit (absent or null: no limit, no deadline). */
+    readonly turnLeftMs?: number | null;
   }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
@@ -6688,7 +6699,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.suspend(() => {
         const live = runOfTurn(p.threadId, p.turnId);
         if (live === null) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
-        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel);
+        // The turn's time left before the watchdog cuts it, as the watchdog counts it.
+        const turn = chat.turnActivity(p.threadId);
+        const limitMs = totalMs(live.kind, watchdogLimits());
+        const turnLeftMs = limitMs === null || turn === null || turn.turnId !== p.turnId ? null : limitMs - (Date.now() - turn.startedAtMs);
+        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel, turnLeftMs);
       });
 
     const runPrecheckFor: KanbanEngineShape["runPrecheckFor"] = (p) =>
@@ -6699,23 +6714,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           { id: p.runId, cardId: p.cardId, projectId: p.projectId, kind: p.kind, phase: "running" },
           () => live === undefined || runs.get(p.runId) === live,
           p.agentLabel,
+          p.turnLeftMs ?? null,
         );
       });
 
     /**
      * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
      * project's settings, the worktree and the diff gates, then the suite on the shared slots.
-     * `alive`: the card run is still live (else the suite is stopped before it runs).
+     * `alive`: the card run is still live (else the suite is stopped before it runs). `turnLeftMs`:
+     * the calling turn's time left before its watchdog limit (null: none); the run, its wait for a
+     * slot included, is stopped `PRECHECK_TURN_MARGIN_MS` before it (harness 2026-12-14).
      */
     const precheckFor = (
       run: Pick<LiveRun, "id" | "cardId" | "projectId" | "kind" | "phase">,
       alive: () => boolean,
       agentLabel: string,
+      turnLeftMs: number | null,
     ): Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }> =>
       Effect.gen(function* () {
+        const calledAtMs = Date.now();
+        const deadlineMs = precheckDeadlineMs(turnLeftMs, opts.precheckTimes?.marginMs);
         const used = yield* CardPrechecks.countForRun(run.id).pipe(withDb);
         const settings = yield* readTestSettings(run.projectId).pipe(withDb);
-        const refusal = precheckRefusal({ run, busy: prechecks.has(run.cardId), used, unsandboxed: settings.suiteUnsandboxed });
+        const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+        const cap = precheckCapOf(card?.cardType ?? null);
+        const refusal = precheckRefusal({
+          run,
+          busy: prechecks.has(run.cardId),
+          used,
+          cap,
+          deadlineMs,
+          ...(opts.precheckTimes === undefined ? {} : { minRunMs: opts.precheckTimes.minRunMs }),
+          unsandboxed: settings.suiteUnsandboxed,
+        });
         if (refusal !== null) return { refused: refusal };
         // Taken with no yield since the check above: a second call of the same card is refused.
         if (prechecks.has(run.cardId)) return { refused: PRECHECK_BUSY };
@@ -6763,10 +6794,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           entry.fiber = fiber;
           // The card's run ended while the suite was being set up: it never runs.
           if (!alive()) yield* Fiber.interrupt(fiber);
-          const exit = yield* Fiber.await(fiber);
-          const outcome = Exit.isSuccess(exit) ? exit.value : null;
+          // Harness 2026-12-14: never past the turn's deadline (its wait for a slot included):
+          // stopped there, its tree closed, so the agent gets an answer before the watchdog.
+          const waited =
+            deadlineMs === null
+              ? Option.some(yield* Fiber.await(fiber))
+              : yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, deadlineMs - (Date.now() - calledAtMs)))));
+          if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
+          const exit = Option.getOrNull(waited);
+          const outcome = exit !== null && Exit.isSuccess(exit) ? exit.value : null;
           yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
-          const result = precheckResultOf(outcome, PRECHECK_RUNS_PER_ROUND - (used + 1));
+          const runsLeft = cap - (yield* CardPrechecks.countForRun(run.id).pipe(withDb));
+          const result =
+            exit === null && deadlineMs !== null ? precheckTimedOutResult(deadlineMs, runsLeft) : precheckResultOf(outcome, runsLeft);
           yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
           yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
             withDb,
