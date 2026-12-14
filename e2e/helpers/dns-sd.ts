@@ -2,6 +2,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { currentRunId } from "./run-id";
 
 /*
  * Phase 14 harness: the LAN's view of the advert, through macOS's own mDNSResponder, query-only
@@ -167,9 +168,12 @@ export type MacNames = ReturnType<typeof macNames>;
 export type MacNameCheck = { test: string; before: MacNames; after: MacNames };
 
 /**
- * One spec's Mac-name guard, kept in files in the lane's output dir (`testInfo.project.outputDir`,
- * cleared at each run's start) instead of module variables. A spec that runs in "default" mode
- * gets a new worker after a failed test, and the new worker must keep all three:
+ * One spec's Mac-name guard, kept in files in the lane's output dir (`testInfo.project.outputDir`)
+ * instead of module variables, named with the run's id (helpers/run-id.ts). The id, not the dir,
+ * scopes them to one run: a CLI run clears the dir at its start, but Playwright's test server (UI
+ * mode, the VS Code extension) keeps it between runs, so an earlier run's flag would skip the spec
+ * and its checks would show in this run's evidence. A spec that runs in "default" mode gets a new
+ * worker after a failed test, and the new worker (same run, same id) must keep all three:
  * - the baseline: the names read before the spec's first test. A later worker reads it from the
  *   file, never again from the Mac, so a rename that no afterEach caught (a hook that threw before
  *   its check) still shows;
@@ -177,8 +181,8 @@ export type MacNameCheck = { test: string; before: MacNames; after: MacNames };
  *   by a check that differs, and by a later worker that finds the names already changed;
  * - every test's check, for the spec's evidence (each worker's afterAll writes it whole).
  */
-export function macNameGuard(outputDir: string, spec: string) {
-  const file = (what: string): string => join(outputDir, `${spec}.mac-${what}`);
+export function macNameGuard(outputDir: string, spec: string, runId: string = currentRunId()) {
+  const file = (what: string): string => join(outputDir, macNameGuardFile(spec, runId, what));
   const baselineFile = file("names-before.json");
   const renamedFile = file("renamed.json");
   const checksFile = file("name-checks.jsonl");
@@ -215,6 +219,11 @@ export function macNameGuard(outputDir: string, spec: string) {
       return readFileSync(checksFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as MacNameCheck);
     },
   };
+}
+
+/** A guard file's name: `<spec>.<run id>.mac-<what>` (`names-before.json`, `renamed.json`, `name-checks.jsonl`). */
+export function macNameGuardFile(spec: string, runId: string, what: string): string {
+  return `${spec}.${runId}.mac-${what}`;
 }
 
 /** Our `dns-sd` processes (by service type in their argv) still alive anywhere on the machine. */
