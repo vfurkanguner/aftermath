@@ -16,6 +16,21 @@ export const assigneeText = (agent: string | null, owner: string | null): string
   return owner === null ? agentName(agent) : `${agentName(agent)} for ${ownerFirstName(owner)}`;
 };
 
+/**
+ * The owner's name from the account its runs use: who is logged in on it (identity name, else
+ * email). Null while that is unknown: the account's own stored name ("Claude (default)") names the
+ * account, not a person, so it is never shown as the owner.
+ */
+export const ownerNameOf = (
+  account: { readonly identity: { readonly name?: string | null; readonly email?: string | null } | null } | undefined,
+): string | null => {
+  const identity = account?.identity ?? null;
+  if (identity === null) return null;
+  if (typeof identity.name === "string" && identity.name.trim() !== "") return identity.name;
+  if (typeof identity.email === "string" && identity.email.trim() !== "") return identity.email;
+  return null;
+};
+
 /** The name an owner goes by on a card: the first word of the account's name ("Furkan Güner" → "Furkan"; an email by its local part). */
 export const ownerFirstName = (owner: string): string => {
   const name = owner.replace(/@.*$/, "").trim();
