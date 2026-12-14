@@ -5,8 +5,9 @@ import type { AccountIdentity, AccountKind } from "@aftermath/contracts";
  * one entry here (and its account kind on the server), never a new layout: the Add account flow
  * and the account cards read this table.
  *
- * Every method signs in with the agent's OWN login in a terminal. Aftermath never asks for, reads
- * or keeps a password, token or key: the methods only say which option to pick in that login.
+ * Every method signs in with the agent's OWN login in a terminal, and Aftermath never reads an
+ * agent's credential files. One exception keeps a secret: a Codex account's OpenAI API key, set on
+ * its card, sealed with the data key and handed only to Codex (`SetAccountApiKey`).
  */
 
 export type ProviderId = AccountKind | "codex" | "antigravity";
@@ -47,7 +48,24 @@ export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [
       },
     ],
   },
-  { id: "codex", label: "Codex", description: "OpenAI's Codex CLI", kind: null, methods: [] },
+  {
+    id: "codex",
+    label: "Codex",
+    description: "OpenAI's Codex CLI",
+    kind: "codex",
+    methods: [
+      {
+        id: "subscription",
+        label: "ChatGPT sign-in",
+        hint: "Plus, Pro, Business or Enterprise. In Codex's login, sign in with ChatGPT: in the browser, or with a device code on another device.",
+      },
+      {
+        id: "api-key",
+        label: "OpenAI API key",
+        hint: "Billed to an OpenAI API account. Set the key on this account's card after adding it: Aftermath keeps it sealed and hands it only to Codex.",
+      },
+    ],
+  },
   { id: "antigravity", label: "Antigravity", description: "Google's Antigravity", kind: null, methods: [] },
 ];
 

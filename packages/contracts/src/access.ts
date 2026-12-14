@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 import { AccessRemoved, DbError, NotFound } from "./errors.js";
 import type { AftermathRpcs } from "./rpc.js";
+import { PROJECT_PERMISSIONS } from "./team-permissions.js";
 
 export { AccessRemoved } from "./errors.js";
 
@@ -233,7 +234,15 @@ export const AccessRpcs = RpcGroup.make(
    * account's filtered streams and `WatchRemoteSelf` without a reconnect.
    */
   Rpc.make("SetGrants", {
-    payload: { accountId: Schema.String, projectIds: Schema.Array(Schema.String) },
+    payload: {
+      accountId: Schema.String,
+      projectIds: Schema.Array(Schema.String),
+      /**
+       * Cloud 4: what these grants allow (`team-permissions.ts`; its project part). Omitted: kept
+       * grants keep theirs, new ones allow reading, writing and managing the board.
+       */
+      permissions: Schema.optionalKey(Schema.Array(Schema.Literals(PROJECT_PERMISSIONS))),
+    },
     success: GrantChange,
     error: Schema.Union([NotFound, DbError]),
   }),
@@ -401,6 +410,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  // Codex as a second agent: which agent runs and reviews the owner's cards is the owner's.
+  GetBoardAgents: project("project"),
+  SetBoardAgents: OWNER_REMOTE,
   // Goals 3: planning a goal starts an agent run and approving it makes cards: the owner's.
   PlanGoal: OWNER_REMOTE,
   GetGoalPlan: OWNER_REMOTE,
@@ -421,6 +433,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveAccount: HOST_ONLY,
   RelinkAccountSetup: HOST_ONLY,
   CheckAccountLogin: HOST_ONLY,
+  SetAccountApiKey: HOST_ONLY,
+  GetAccountApiKey: HOST_ONLY,
   OpenAccountTerminal: HOST_ONLY,
   // Onboarding: which agents this Mac has (file paths: the host's)
   DetectAgents: HOST_ONLY,

@@ -1,4 +1,5 @@
 import { isAccountStrippedEnvKey } from "@aftermath/agent-claude";
+import { CODEX_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-codex";
 
 /**
  * Env variables a shell never inherits: the app's own settings, test switches and (in standalone
@@ -32,7 +33,12 @@ export const shellEnv = (base: NodeJS.ProcessEnv): Record<string, string> => {
  * rule as a turn's child env): no inherited API key, token, config dir, base URL, Bedrock/Vertex
  * or cloud-provider switch can send an account's `auth login|status` anywhere but the account's
  * own login. Applied to account terminals and login checks, for every account, before the
- * account's own env (its `CLAUDE_CONFIG_DIR`) is added; project terminals keep the owner's env.
+ * account's own env (its `CLAUDE_CONFIG_DIR` or `CODEX_HOME`) is added; Codex's own credential
+ * keys (`CODEX_CREDENTIAL_ENV_KEYS`) go too. Project terminals keep the owner's env.
  */
 export const withoutCredentials = (env: Readonly<Record<string, string>>): Record<string, string> =>
-  Object.fromEntries(Object.entries(env).filter(([key]) => !isAccountStrippedEnvKey(key)));
+  Object.fromEntries(
+    Object.entries(env).filter(
+      ([key]) => !isAccountStrippedEnvKey(key) && !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key),
+    ),
+  );

@@ -1283,9 +1283,11 @@ test("test-run-suite-only-setting", async () => {
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
-  // 2026-12-13: the settings say the whole suite runs on main per batch, and how often.
+  // 2026-12-13: the settings say where the whole suite runs. Review 2026-12-14: only with an enabled
+  // "Nightly e2e on main" task and the suite outside the sandbox; this project has neither, so they
+  // say it does not run on main (not that it runs per batch).
   await expect(dialog.getByTestId("test-settings-main-batch")).toHaveText(
-    "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.",
+    "The whole suite does not run on main: that needs the “Nightly e2e on main” scheduled task turned on and the suite allowed outside the sandbox. Cards run only their affected tests.",
   );
   // Harness 2026-12-14: "at least every N hours" while busy, 3 by default.
   await expect(dialog.getByTestId("test-settings-main-batch-hours")).toHaveValue("3");
@@ -1297,7 +1299,7 @@ test("test-run-suite-only-setting", async () => {
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   const stored = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
   expect(stored.ok).toBe(true);
-  expect((stored as { value?: unknown }).value).toMatchObject({ testTurn: "never", suiteUnsandboxed: true });
+  expect((stored as { value?: unknown }).value).toMatchObject({ testTurn: "never", suiteUnsandboxed: true, mainBatchOn: false });
 
   const c = await rpcCard(e.page, e.projectId, "e2e-pass suite only");
   await rpcMove(e.page, c.id, "test", 0);
