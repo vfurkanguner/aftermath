@@ -175,7 +175,13 @@ test("pipeline-preset-reaches-run", async () => {
   await rpcMove(e.page, d.id, "in_progress", 0);
   const resetThread = await threadOfCard(e, d.id);
   await waitTurnEnd(e.dataDir, resetThread, undefined, PIPELINE_TURN_MS);
-  expect(echoOf(e, resetThread).systemAppend).toBe(reset.defaults.implement);
+  const resetAppend = echoOf(e, resetThread).systemAppend;
+  expect(resetAppend).toBe(reset.defaults.implement);
+  // Harness 2026-12-14: the shipped Implement preset names the sandbox's by-design limits (setuid
+  // /bin/ps, launching the app: board_run_e2e), so card runs stop reporting them as problems.
+  expect(resetAppend).toContain("by design, not problems to report");
+  expect(resetAppend).toContain("/bin/ps");
+  expect(resetAppend).toContain("board_run_e2e");
 
   // A chat turn off any card thread gets no preset.
   const chat = await createThread(e.page, e.projectId, "plain chat");
@@ -192,6 +198,7 @@ test("pipeline-preset-reaches-run", async () => {
     disallowedTools: echo.disallowedTools,
     tooLong: tooLong.ok ? "ok" : tooLong.tag,
     resetGetsDefault: true,
+    defaultNamesSandboxLimits: true,
     plainChatAppend: plain.systemAppend,
   });
 });
