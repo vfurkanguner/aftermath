@@ -52,7 +52,7 @@ export const d1 = (db: DatabaseSync): D1Database => ({
 });
 
 export const ISSUER = "https://auth.example.test";
-export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_shared_boards.sql"];
+export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql"];
 export const DESKTOP_REDIRECT = "http://127.0.0.1:51234/api/auth/oauth2/callback/aftermath";
 export const START_MS = Date.UTC(2026, 11, 11, 12, 0, 0);
 

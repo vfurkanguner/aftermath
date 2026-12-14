@@ -117,6 +117,12 @@ export const CardRow = Schema.Struct({
   source: Schema.NullOr(TrackerSource),
   sourceKey: Schema.NullOr(Schema.String),
   sourceUrl: Schema.NullOr(Schema.String),
+  /**
+   * Cloud 4b (0076): the paired account that made the card over a remote link, and its name as
+   * this host stored it then; null: this Mac's own window (the host owner), an agent or a task.
+   */
+  createdByAccountId: Schema.NullOr(Schema.String),
+  createdByAccountName: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -155,7 +161,8 @@ const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title
   parent_id AS parentId, risk, risk_raised AS riskRaised,
   COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
   card_type AS cardType, bug_proof AS bugProof,
-  source, source_key AS sourceKey, source_url AS sourceUrl, created_at AS createdAt, updated_at AS updatedAt`;
+  source, source_key AS sourceKey, source_url AS sourceUrl,
+  created_by_account_id AS createdByAccountId, created_by_account_name AS createdByAccountName, created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
@@ -293,20 +300,24 @@ export const insert = (c: {
   readonly cardType?: CardType | null;
   /** Ticket import: the tracker, key and link of an imported ticket. */
   readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null };
+  /** Cloud 4b: the paired account that made it over a remote link (absent: this Mac's own window). */
+  readonly createdByAccount?: { readonly accountId: string; readonly name: string };
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     const by = c.createdBy;
     const task = c.createdByTask;
+    const account = c.createdByAccount;
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
-        parent_id, priority, card_type, source, source_key, source_url, created_at, updated_at)
+        parent_id, priority, card_type, source, source_key, source_url, created_by_account_id, created_by_account_name, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
         ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
-        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null}, ${now}, ${now})`;
+        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null},
+        ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 

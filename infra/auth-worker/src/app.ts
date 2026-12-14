@@ -1,5 +1,6 @@
 import { createHost, heartbeat, hostRoute, listHosts } from "./cloud/hosts.js";
 import type { CloudProvider } from "./cloud/provider.js";
+import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
 import { createBoard, listBoards } from "./cloud/boards.js";
 import { createTeam, joinRoute, listTeams, memberRoute, myInviteRoute, teamInviteRoute } from "./cloud/teams.js";
@@ -70,7 +71,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/teams" && method === "POST") return createTeam(ctx);
     if (pathname === "/cloud/boards" && get) return listBoards(ctx);
     if (pathname === "/cloud/boards" && method === "POST") return createBoard(ctx);
-    return (await hostRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
+    return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
   }
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);

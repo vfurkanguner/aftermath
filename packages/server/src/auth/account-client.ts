@@ -47,6 +47,8 @@ export interface CloudHostRow {
   readonly state: CloudHostState;
   readonly detail: string | null;
   readonly limitsReached: readonly CloudLimitReached[];
+  /** Cloud 4d: the team that owns it (null: a personal host, or an older control plane). */
+  readonly teamId?: string | null;
 }
 
 /** One board of the Worker's `GET /cloud/boards` answer (its team is the organization), or none. */
@@ -61,6 +63,11 @@ export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
 
 const PERIODS = ["daily", "weekly", "monthly"] as const;
 
+const teamOf = (owner: unknown): string | null => {
+  const o = owner as Record<string, unknown> | null;
+  return o !== null && typeof o === "object" && o.kind === "team" && typeof o.id === "string" ? o.id : null;
+};
+
 /** One host of the control plane's answer, or undefined when it is not one. */
 export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   const r = x as Record<string, unknown> | null;
@@ -70,6 +77,7 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   return {
     hostId: r.hostId,
     name: typeof r.name === "string" ? r.name : r.hostId,
+    teamId: teamOf(r.owner),
     state: r.state as CloudHostState,
     detail: typeof r.stateDetail === "string" ? r.stateDetail : null,
     limitsReached: limits.flatMap((l): CloudLimitReached[] => {
@@ -125,6 +133,11 @@ export interface AccountClient {
   readonly removeCloudHost: (hostId: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Cloud 3: this account's usage this month (the Worker's answer, decoded by the caller). */
   readonly cloudUsage: () => Promise<unknown>;
+  /**
+   * Cloud 4d: the team's policy as the Worker signed it (`GET /cloud/teams/<id>/policy`): the token
+   * (checked by the caller), null when the team set none, undefined when it could not be read.
+   */
+  readonly teamPolicyToken: (teamId: string) => Promise<string | null | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
@@ -329,6 +342,14 @@ export const makeAccountClient = (opts: {
       const body = (await response?.json().catch(() => null)) as { host?: { stateDetail?: unknown }; error_description?: unknown } | null;
       const message = typeof body?.error_description === "string" ? body.error_description : typeof body?.host?.stateDetail === "string" ? body.host.stateDetail : "";
       return { ok: false as const, status: response?.status ?? 0, message };
+    },
+    teamPolicyToken: async (teamId) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}/cloud/teams/${encodeURIComponent(teamId)}/policy`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
+      return typeof body?.token === "string" ? body.token : body?.token === null ? null : undefined;
     },
     cloudUsage: async () => {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_CLOUD_USAGE_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));

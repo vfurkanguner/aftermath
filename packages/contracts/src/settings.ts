@@ -6,7 +6,7 @@ import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
 import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
-import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
+import { NotifySettings, PRESENCE_THREADS_MAX, ProjectViewers, ShellEvent } from "./notify.js";
 
 /*
  * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
@@ -214,6 +214,17 @@ const SANDBOX_PATH_ISSUES_LIST = [
   "duplicate",
 ] as const;
 
+/** Cloud 4d: what the apps need of a team policy (`team-policy.ts`). */
+export const TeamPolicyView = Schema.Struct({
+  teamId: Schema.String,
+  version: Schema.Number,
+  /** The locked `LOCKABLE_SETTINGS` keys. */
+  locked: Schema.Array(Schema.String),
+  allowedModels: Schema.NullOr(Schema.Array(Schema.String)),
+  minAppVersion: Schema.NullOr(Schema.String),
+});
+export type TeamPolicyView = typeof TeamPolicyView.Type;
+
 export const AppSettings = Schema.Struct({
   notify: NotifySettings,
   sandbox: SandboxPrefs,
@@ -243,6 +254,12 @@ export const AppSettings = Schema.Struct({
    * a symlink). Absent means "not checked yet".
    */
   sandboxPathIssues: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.Literals(SANDBOX_PATH_ISSUES_LIST)))),
+  /**
+   * Cloud 4d: the team policy in force on this host (its signature checked), absent when none.
+   * Its locked settings already hold their locked values above; Settings disables their controls
+   * and marks them "Managed by your team". Not stored.
+   */
+  policy: Schema.optionalKey(TeamPolicyView),
 });
 export type AppSettings = typeof AppSettings.Type;
 
@@ -250,14 +267,15 @@ export type AppSettings = typeof AppSettings.Type;
 export const SANDBOX_PATH_ISSUES = SANDBOX_PATH_ISSUES_LIST;
 export type SandboxPathIssue = (typeof SANDBOX_PATH_ISSUES)[number];
 
-/** `SettingsInvalid` reasons: a sandbox path issue. */
-export const SETTINGS_INVALID_REASONS = SANDBOX_PATH_ISSUES;
+/** `SettingsInvalid` reasons: a sandbox path issue, or `locked` (Cloud 4d: the team locked that setting). */
+export const SETTINGS_INVALID_REASONS = [...SANDBOX_PATH_ISSUES, "locked"] as const;
 export type SettingsInvalidReason = (typeof SETTINGS_INVALID_REASONS)[number];
 
-/** `index` names the offending `extraWritePaths` entry. */
+/** `index` names the offending `extraWritePaths` entry; `key` the locked setting (`locked`). */
 export class SettingsInvalid extends Schema.TaggedError<SettingsInvalid>()("SettingsInvalid", {
   reason: Schema.Literals(SETTINGS_INVALID_REASONS),
   index: Schema.optionalKey(Schema.Int),
+  key: Schema.optionalKey(Schema.String),
 }) {}
 
 export const SettingsRpcs = RpcGroup.make(
@@ -279,12 +297,27 @@ export const SettingsRpcs = RpcGroup.make(
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),
   }),
-  /** The thread panels visible right now. Sent only on change (debounced), never on a timer. */
+  /**
+   * The thread panels visible right now, and (Cloud 4b) the cards whose drawer is open and the
+   * projects whose board is shown. Sent only on change (debounced), never on a timer.
+   */
   Rpc.make("ReportPresence", {
     payload: {
       visibleThreadIds: Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX)),
+      visibleCardIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
+      visibleBoardProjectIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX))),
     },
     error: DbError,
+  }),
+  /**
+   * Cloud 4b (presence): who is viewing the project's chats, cards and board, now and on every
+   * change (`ProjectViewers`). The caller's own presence is included.
+   */
+  Rpc.make("WatchViewers", {
+    payload: { projectId: Schema.String },
+    success: ProjectViewers,
+    error: DbError,
+    stream: true,
   }),
   /** Notification clicks to act on; emits only on a click. */
   Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),

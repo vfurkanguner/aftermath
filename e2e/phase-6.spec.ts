@@ -283,11 +283,9 @@ test("board-open-key-and-button", async () => {
 
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
-  // The sidebar opens a board from its project's row: the icon shows on hover, never before.
-  const rowBoard = page.locator(`[data-testid="project-board"][data-project-id="${p1}"]`);
-  await expect(rowBoard).toHaveCSS("opacity", "0");
-  await page.locator(`[data-testid="project-row"][data-project-id="${p1}"]`).hover();
-  await expect(rowBoard).toHaveCSS("opacity", "1");
+  // The sidebar opens a board from the project's panel: its rail tile, then the Board button.
+  await page.locator(`[data-testid="rail-project"][data-project-id="${p1}"]`).click();
+  const rowBoard = page.locator(`[data-testid="sidebar-board"][data-project-id="${p1}"]`);
   await rowBoard.click();
   await expect(readyBoard(page, p1)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const tabsViaButton = await tabCount(page);

@@ -13,6 +13,7 @@ import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 type NotifyKey = keyof Omit<NotifySettings, "when">;
 
@@ -41,6 +42,7 @@ const TEST_SENT = "Test notification sent.";
 /** Notifications: the master switch, the three kinds, sound, when to notify and a test button. */
 export function NotificationsSection({ notify }: { readonly notify: NotifySettings }) {
   const [error, setError] = useState<string | null>(null);
+  const enabledLocked = useLocked("notify.enabled");
   const [testResult, setTestResult] = useState<string | null>(null);
 
   /** The newest value sent or received, so a second click inside one round trip builds on the first. */
@@ -74,8 +76,14 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
         const checked = notify[key] ?? true;
         return (
           // The kinds sit under the master switch, indented as its children (UI v2).
-          <SettingRow key={key} label={label} hint={hint} className={key === "enabled" ? undefined : "pl-10"}>
+          <SettingRow
+            key={key}
+            label={key === "enabled" ? <ManagedLabel setting="notify.enabled">{label}</ManagedLabel> : label}
+            hint={hint}
+            className={key === "enabled" ? undefined : "pl-10"}
+          >
             <Switch
+              disabled={key === "enabled" && enabledLocked}
               data-testid={`notify-toggle-${key}`}
               data-checked={checked ? "true" : "false"}
               checked={checked}

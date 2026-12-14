@@ -16,6 +16,7 @@ import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { APPROVALS_HINT, APPROVALS_LABEL, ApprovalsControl } from "./approvals-control";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 const EXPLANATION =
   "Sandboxed, shell commands can write only inside the chat's folder, temp folders and package caches.";
@@ -49,6 +50,7 @@ const REASON_COPY: Readonly<Record<SettingsInvalidReason, string>> = {
     "This folder is, holds or sits inside a folder on your PATH: a program planted there would run outside the sandbox.",
   "claude-dir": "Folders inside ~/.claude or an account's config folder are protected.",
   duplicate: "This folder is already in the list.",
+  locked: "Your team manages this setting.",
 };
 
 interface PathError {
@@ -81,6 +83,7 @@ export function SandboxSection({
 
   const newChats = newChatSandbox(sandbox);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const newChatsLocked = useLocked("sandbox.newChats");
   // The section is replaced whole on the server: every save sends the other field as it stands.
   const setNewChats = (on: boolean): void => {
     setSwitchError(null);
@@ -112,10 +115,13 @@ export function SandboxSection({
   return (
     <>
       <Section data-testid="settings-sandbox" title="Sandbox" description={EXPLANATION}>
-        <SettingRow label={NEW_CHATS_LABEL} hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}>
-          <Switch data-testid="sandbox-new-chats" data-checked={newChats === "on" ? "true" : "false"} checked={newChats === "on"} onCheckedChange={setNewChats} />
+        <SettingRow
+          label={<ManagedLabel setting="sandbox.newChats">{NEW_CHATS_LABEL}</ManagedLabel>}
+          hint={newChats === "on" ? NEW_CHATS_ON_HINT : NEW_CHATS_OFF_HINT}
+        >
+          <Switch disabled={newChatsLocked} data-testid="sandbox-new-chats" data-checked={newChats === "on" ? "true" : "false"} checked={newChats === "on"} onCheckedChange={setNewChats} />
         </SettingRow>
-        <SettingRow label={APPROVALS_LABEL} hint={APPROVALS_HINT}>
+        <SettingRow label={<ManagedLabel setting="sandbox.newChatMode">{APPROVALS_LABEL}</ManagedLabel>} hint={APPROVALS_HINT}>
           <ApprovalsControl sandbox={sandbox} onSaved={(ok) => setSwitchError(ok ? null : SAVE_FAILED)} />
         </SettingRow>
         {switchError === null ? null : (

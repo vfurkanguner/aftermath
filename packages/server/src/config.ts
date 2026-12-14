@@ -23,6 +23,8 @@ import {
   PROFILE_MARKER,
   PROFILES,
   type Profile,
+  parsePolicyFields,
+  type TeamPolicy,
 } from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 
@@ -40,6 +42,21 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
  * Cloud 1: the headless server's secrets folder in its data dir (`headless/secrets-dir.ts`),
  * written before the first boot like the desktop's `KEYCHAIN_DIR`, so it is not data either.
  */
+
+/** `AFTERMATH_TEST_TEAM_POLICY` as a policy, or undefined when absent or unreadable. */
+const testTeamPolicyOf = (raw: string | undefined): TeamPolicy | undefined => {
+  if (raw === undefined || raw === "") return undefined;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof v.teamId !== "string") return undefined;
+    const fields = parsePolicyFields(v);
+    if (typeof fields === "string") return undefined;
+    return { teamId: v.teamId, version: typeof v.version === "number" ? v.version : 1, ...fields };
+  } catch {
+    return undefined;
+  }
+};
+
 export const HEADLESS_SECRETS_DIR = "secrets";
 
 const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
@@ -204,6 +221,12 @@ export interface ServerConfig {
    */
   readonly testOnboarding: "off" | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_TEAM_POLICY`, JSON `{ teamId, version?, locked?, allowedModels?,
+   * minAppVersion? }`): a team policy in force from boot, as if the control plane had sent it
+   * signed. Always `undefined` when packaged.
+   */
+  readonly testTeamPolicy: TeamPolicy | undefined;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -361,6 +384,7 @@ export const readConfig = (
       testMergeQueue: undefined,
       testNewChatSandbox: undefined,
       testOnboarding: undefined,
+      testTeamPolicy: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testComputerHelper: undefined,
@@ -418,6 +442,7 @@ export const readConfig = (
     testMergeQueue: testMergeQueueOf(env.AFTERMATH_TEST_MERGE_QUEUE, env.AFTERMATH_TEST_PIPELINE_DEFAULT),
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
+    testTeamPolicy: testTeamPolicyOf(env.AFTERMATH_TEST_TEAM_POLICY),
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),

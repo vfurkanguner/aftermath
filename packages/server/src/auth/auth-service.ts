@@ -210,6 +210,8 @@ export interface AuthServiceShape {
   readonly createCloudHost: (name: string) => Effect.Effect<Awaited<ReturnType<AccountClient["createCloudHost"]>> | undefined>;
   readonly removeCloudHost: (hostId: string) => Effect.Effect<Awaited<ReturnType<AccountClient["removeCloudHost"]>> | undefined>;
   readonly cloudUsage: Effect.Effect<unknown>;
+  /** Cloud 4d: the team's signed policy (unchecked; null: none; undefined: not signed in or unreadable). */
+  readonly teamPolicyToken: (teamId: string) => Effect.Effect<string | null | undefined>;
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<Awaited<ReturnType<AccountClient["setCloudLimit"]>> | undefined>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
@@ -1008,6 +1010,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         wakeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.wakeCloudHost(hostId))),
         createCloudHost: (name) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.createCloudHost(name))),
         cloudUsage: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.cloudUsage())),
+        teamPolicyToken: (teamId) =>
+          Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.teamPolicyToken(teamId))),
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
         onSignOut: Stream.fromPubSub(signOuts),

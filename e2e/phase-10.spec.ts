@@ -138,7 +138,7 @@ import {
   worktreeRows,
   WORKTREES_DIR,
 } from "./helpers/worktree-chat";
-import { repoName } from "./helpers/project";
+import { repoName, newChatIn, projectTile } from "./helpers/project";
 import { terminals } from "./helpers/terminal";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import {
@@ -872,7 +872,7 @@ test("search-files", async () => {
   writeFileSync(join(repo, "node_modules/ignored-needle.txt"), "x\n");
   const projectId = await addProjectRpc(launched.page, repo);
   const e: P10Env = { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
-  await expect(e.page.getByTestId("project-row").filter({ hasText: e.project })).toBeVisible({ timeout: UI_MS });
+  await expect(projectTile(e.page, e.project)).toBeVisible({ timeout: UI_MS });
   const c = await chat(e, "File target");
   // A nested file by a path substring.
   await openSpotlight(e.page);
@@ -2098,7 +2098,6 @@ async function sendInDraft(draft: Locator, text: string): Promise<void> {
   await draft.getByTestId("composer-send").click();
 }
 
-const projectRow = (page: Page, projectId: string): Locator => page.locator(`[data-testid="project-new-chat"][data-project-id="${projectId}"]`);
 
 /** `aftermath/*` branches of a repo, or [] when git cannot read it. */
 function safeBranches(repo: string): string[] {
@@ -2126,7 +2125,7 @@ test("worktree-chat-create", async () => {
   const t = "worktree-chat-create";
   const e = await setupP10(tr);
   const root = realpathSync(e.repo);
-  await projectRow(e.page, e.projectId).click();
+  await newChatIn(e.page, e.projectId);
   const draft = await worktreeDraftFromSidebar(e.page);
   await shot(e.page, t, "draft");
   const title = "wt-write first";
@@ -2212,7 +2211,7 @@ test("worktree-chat-command", async () => {
   const t = "worktree-chat-command";
   const e0 = await setupP10(tr);
   // ⌘K in a repo project: the command opens a worktree draft.
-  await projectRow(e0.page, e0.projectId).click();
+  await newChatIn(e0.page, e0.projectId);
   await openSpotlight(e0.page);
   await typeQuery(e0.page, ">");
   await selectByKeyboard(e0.page, e0.page.locator('[data-testid="spotlight-item"][data-command-id="new-chat-worktree"]'));
@@ -2231,7 +2230,7 @@ test("worktree-chat-command", async () => {
   const e = await relaunchFresh(e0);
   const seen: Record<string, { rowAbsent: boolean; menuDisabled: boolean; toggleDisabled: boolean }> = {};
   for (const [label, projectId] of [["not-git", notGitId], ["git-file", gitFileId]] as const) {
-    await projectRow(e.page, projectId).click();
+    await newChatIn(e.page, projectId);
     await openSpotlight(e.page);
     await typeQuery(e.page, ">");
     await expect(group(e.page, "command")).toBeVisible({ timeout: UI_MS });
@@ -2262,7 +2261,7 @@ test("worktree-chat-toggle-never-stuck", async () => {
   const cases: Record<string, boolean> = {};
   for (const shape of ["no-git", "git-file"] as const) {
     const e0 = await setupP10(tr);
-    await projectRow(e0.page, e0.projectId).click();
+    await newChatIn(e0.page, e0.projectId);
     await worktreeDraftFromSidebar(e0.page);
     await sleep(SETTLE_MS * 3);
     // The layout (a worktree draft, toggle on) is saved; the project then changes shape.
@@ -2329,7 +2328,7 @@ test("worktree-chat-fail-closed", async () => {
     results[c.reason] = { refused: true, noThread: true, noRow: true, noFolder: true, noBranch: true };
   }
   // Through the UI (no-commits: the toggle is usable, the send fails closed): the toast copy, the draft text kept.
-  await projectRow(e.page, cases[2].id).click();
+  await newChatIn(e.page, cases[2].id);
   const draft = await worktreeDraftFromSidebar(e.page);
   const text = "fail closed through the draft";
   await sendInDraft(draft, text);

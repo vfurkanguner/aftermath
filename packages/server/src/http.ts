@@ -30,7 +30,8 @@ import { makeTailscale } from "./remote/tailscale.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, LinkManager, linkManagerLayer } from "./remote/link-manager.js";
 import { makeCloudGate } from "./machines/cloud-gate.js";
-import { makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { type ControlAnswer, makeControlClient, spendHooks, startHeartbeat } from "./cloud-host/control-client.js";
+import { makeTeamPolicyStore, verifyTeamPolicy, workerPolicyCheck } from "./cloud-host/team-policy.js";
 import { makeTeamRoster, rosterOf, syncRoster } from "./cloud-host/team-roster.js";
 import { controlToken } from "./cloud-host/control-token.js";
 import { hostActive } from "./cloud-host/activity.js";
@@ -43,6 +44,7 @@ import { proxyRoute } from "./remote/proxy-route.js";
 import { isRemotePath, makeRemoteGate, makeWindowTokens, WindowTokens } from "./remote/window-scope.js";
 import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
 import { RemoteWindowRpcs } from "@aftermath/contracts";
+import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
@@ -186,6 +188,8 @@ export interface StartServerOptions {
   readonly testNewChatSandbox?: "on" | undefined;
   /** E2E only: onboarding counts as done until stored (see `ServerConfig.testOnboarding`). */
   readonly testOnboarding?: "off" | undefined;
+  /** E2E only: a team policy in force from boot (see `ServerConfig.testTeamPolicy`). */
+  readonly testTeamPolicy?: TeamPolicy | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -473,6 +477,7 @@ export const startServer = (
             newChatSandboxDefault: opts.testNewChatSandbox,
             buildSha: opts.selfUpdate?.buildSha,
             onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
+            policy: opts.testTeamPolicy,
           },
         );
       }),
@@ -580,6 +585,10 @@ export const startServer = (
     // The notifier hears the chat service's approval and turn-end signals, the main's window
     // state and clicks (the shell port) and panel presence; it reads names from memory only.
     const chatService = Context.get(engine, ChatService);
+    // Cloud 4d: the policy in force at boot (the last checked one, kept in the database; or the e2e
+    // one) gates the models from the first turn, before any heartbeat answers.
+    const bootPolicy = settingsService.currentPolicy();
+    if (bootPolicy !== null && bootPolicy.allowedModels !== null) chatService.setModelPolicy((model) => modelAllowed(bootPolicy, model));
     const accountService = Context.get(engine, AccountService);
     const notify = yield* Layer.buildWithScope(
       notifierLayer({
@@ -757,6 +766,9 @@ export const startServer = (
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
     const teamRoster = makeTeamRoster();
+    // Cloud 4d: the team policy in force here (checked against the Worker's keys before it is taken).
+    const policyStore = makeTeamPolicyStore();
+    policyStore.set(settingsService.currentPolicy());
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -792,6 +804,7 @@ export const startServer = (
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
         rosterActive: () => teamRoster.current() !== undefined,
+        minAppVersion: () => policyStore.current()?.minAppVersion ?? null,
         announceDirect: (host) => {
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
@@ -920,6 +933,7 @@ export const startServer = (
       links: Context.get(links, LinkManager),
       sealer: opts.secrets?.sealer,
       dataDir: opts.dataDir,
+      appVersion: opts.version,
       self: Effect.sync(() => ({ hostId: moveMe.hostId, name: moveMe.name })),
       workspace: () => chatService.watchWorkspace(),
       localNetwork: Context.get(pairingClient, PairingClient).localNetwork,
@@ -930,6 +944,17 @@ export const startServer = (
         create: (name) => Context.get(auth, AuthService).createCloudHost(name),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
+        // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
+        teamPolicy: (teamId) =>
+          Context.get(auth, AuthService)
+            .teamPolicyToken(teamId)
+            .pipe(
+              Effect.flatMap((token) =>
+                typeof token !== "string" || opts.authUrl === undefined
+                  ? Effect.succeed(null)
+                  : Effect.promise(() => workerPolicyCheck(opts.authUrl!, teamId).then((check) => verifyTeamPolicy(token, check)).catch(() => null)),
+              ),
+            ),
         setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });
@@ -943,6 +968,25 @@ export const startServer = (
         Effect.map((rows) => rows[0]?.next ?? null),
         Effect.orElseSucceed(() => null),
       );
+      const applyPolicy = (policy: TeamPolicy | null) => {
+        if (!policyStore.set(policy)) return;
+        const current = policyStore.current();
+        chatService.setModelPolicy(current === null || current.allowedModels === null ? null : (model) => modelAllowed(current, model));
+        Effect.runFork(settingsService.setPolicy(current));
+      };
+      const applyTeamPolicy = (answer: ControlAnswer) => {
+        if (answer.policy === undefined || answer.teamId === undefined) return;
+        if (answer.policy === null) return applyPolicy(null);
+        const token = answer.policy;
+        const teamId = answer.teamId;
+        void workerPolicyCheck(opts.authUrl!, teamId)
+          .then((check) => verifyTeamPolicy(token, check))
+          .then((policy) => {
+            if (policy === null) console.error("[cloud] the team policy's signature did not check out: refused");
+            else applyPolicy(policy);
+          })
+          .catch(() => console.error("[cloud] the team policy could not be checked"));
+      };
       const control = makeControlClient({
         authUrl: opts.authUrl,
         token: hostControlToken,
@@ -954,6 +998,9 @@ export const startServer = (
         // Cloud 4: the team's roster: who is admitted here, to which projects, with what permissions.
         // Only a roster with permissions (a control plane that has them) is acted on.
         onAnswer: (answer) => {
+          // Cloud 4d: the team's policy, acted on only once its signature checks out (a refused one
+          // leaves the last checked policy in force).
+          applyTeamPolicy(answer);
           // An old control plane sends no roster: leave the access table alone. A member holding no
           // permission at all is no member here (it is revoked like one who left).
           const members = rosterOf(answer);

@@ -13,7 +13,7 @@ import { LONG_THREAD_SEED, seedLongThread } from "./helpers/seed";
 import { launchApp } from "./helpers/launch";
 import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
-import { serverPid } from "./helpers/project";
+import { serverPid, newChatIn } from "./helpers/project";
 import { rawRpc } from "./helpers/observe";
 import { axeViolations } from "./helpers/audit";
 import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, terminalTab, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
@@ -521,7 +521,6 @@ test("side-storage-corrupt", async () => {
 
 // ------------------------------------------------------------------ Task 2: the column's tabs
 
-const projectRowOf = (e: P10Env) => e.page.locator(`[data-testid="project-new-chat"][data-project-id="${e.projectId}"]`);
 const kindCard = (e: P10Env, kind: string) => e.page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`);
 
 /** Two scripted chats A and B, each open as a dock tab (B active), with a wide window. */
@@ -646,7 +645,7 @@ test("side-tabs-worktree-draft", async () => {
   const t = "side-tabs-worktree-draft";
   const e = await setupP10(tr);
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
-  await projectRowOf(e).click();
+  await newChatIn(e.page, e.projectId);
   await e.page.getByTestId("new-chat-menu").click();
   await e.page.getByTestId("new-chat-worktree").click();
   const draft = draftPanel(e.page);
@@ -905,7 +904,7 @@ test("side-tabs-worktree-fallback-enables", async () => {
   const t = "side-tabs-worktree-fallback-enables";
   const e = await setupP10(tr);
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
-  await projectRowOf(e).click();
+  await newChatIn(e.page, e.projectId);
   await e.page.getByTestId("new-chat-menu").click();
   await e.page.getByTestId("new-chat-worktree").click();
   const draft = draftPanel(e.page);
@@ -1629,7 +1628,7 @@ test("side-tabs-draft-worktree-locked", async () => {
   const t = "side-tabs-draft-worktree-locked";
   const e = await setupP10(tr);
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
-  await projectRowOf(e).click();
+  await newChatIn(e.page, e.projectId);
   await e.page.getByTestId("new-chat").click();
   const draft = draftPanel(e.page);
   const toggle = draft.getByTestId("composer-worktree-toggle");
@@ -1880,7 +1879,7 @@ test("side-tabs-failed-terminal-keeps-worktree-toggle", async () => {
     const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, ...FILLER_SIZE });
     if (!opened.ok) throw new Error(`filler terminal ${i} failed: ${opened.tag}`);
   }
-  await projectRowOf(e).click();
+  await newChatIn(e.page, e.projectId);
   await e.page.getByTestId("new-chat").click();
   const draft = draftPanel(e.page);
   const toggle = draft.getByTestId("composer-worktree-toggle");

@@ -262,6 +262,9 @@ struct CardRow: View {
                     }
                     if let by = card.createdBy {
                         meta(.account, by)
+                    } else if let account = card.createdByAccount {
+                        meta(.account, "by \(account.name)")
+                            .accessibilityIdentifier("card-created-by-account")
                     }
                     Spacer(minLength: 0)
                     if card.threadId != nil {
