@@ -590,15 +590,18 @@ test("four-chats-narrow", async () => {
       const header = panel.querySelector('[data-testid="chat-header"]')!;
       // The draft's heading (Home v2's title): an h2 since phase 10's audit (the page's one h1 is the shell's, G06).
       const h1 = panel.querySelector('[data-testid="draft-thread"] :is(h1, h2)');
-      let heading: { lines: number; gapLeft: number; gapRight: number; fontPx: number } | null = null;
+      let heading: { text: string; lines: number; gapLeft: number; gapRight: number; fontPx: number; composerInside: boolean } | null = null;
       if (h1 !== null) {
         const hr = rect(h1);
         const lineHeight = Number.parseFloat(getComputedStyle(h1).lineHeight);
         heading = {
+          text: (h1.textContent ?? "").trim(),
           lines: Math.round(hr.height / lineHeight),
           gapLeft: hr.left - panelRect.left,
           gapRight: panelRect.right - hr.right,
           fontPx: Number.parseFloat(getComputedStyle(h1).fontSize),
+          // The new chat screen is Home v2: the composer sits inside it, under the title.
+          composerInside: panel.querySelector('[data-testid="draft-thread"] [data-testid="composer"]') !== null,
         };
       }
       return {
@@ -637,6 +640,8 @@ test("four-chats-narrow", async () => {
     expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, belowBox: true, overflows: false });
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
+      expect(m.heading!.text).toBe("What should we build?");
+      expect(m.heading!.composerInside).toBe(true);
       expect(m.heading!.lines).toBeLessThanOrEqual(HEADING_MAX_LINES);
       expect(m.heading!.gapLeft).toBeGreaterThanOrEqual(HEADING_MIN_SIDE_GAP_PX);
       expect(m.heading!.gapRight).toBeGreaterThanOrEqual(HEADING_MIN_SIDE_GAP_PX);
