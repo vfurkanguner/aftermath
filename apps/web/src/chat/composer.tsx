@@ -492,7 +492,13 @@ export function Composer({
   above,
   fold,
   className,
+  blockedHint,
 }: {
+  /**
+   * Why nothing can be written yet (Home with no project): the input and attach are disabled and
+   * the send button says this on hover. Absent, the composer takes input.
+   */
+  blockedHint?: string | undefined;
   agents: AgentInfo[];
   target: ComposerTarget;
   /** The column's own spacing, replaced where the composer sits outside a chat (Home). */
@@ -1135,6 +1141,8 @@ export function Composer({
           ) : null}
             <PromptInputTextarea
               data-testid="composer-input"
+              disabled={blockedHint !== undefined}
+              title={blockedHint}
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
               className={cn("relative z-[1] [scrollbar-gutter:stable]", fold !== undefined && "pr-10")}
@@ -1225,7 +1233,7 @@ export function Composer({
                 size="icon-sm"
                 data-testid="attach-button"
                 aria-label="Attach files"
-                disabled={starting}
+                disabled={starting || blockedHint !== undefined}
                 className="shrink-0"
                 onClick={() => fileInput.current?.click()}
               >
@@ -1263,6 +1271,20 @@ export function Composer({
                   <span className="size-3 rounded-[2px] bg-current" />
                 </Button>
               </>
+            ) : blockedHint !== undefined ? (
+              // A disabled button takes no hover: its wrapper carries the tooltip saying why.
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span data-testid="composer-send-blocked" className="inline-flex shrink-0" tabIndex={0} aria-label={blockedHint}>
+                    <PromptInputSubmit
+                      data-testid="composer-send"
+                      disabled
+                      className="rounded-full disabled:bg-accent disabled:text-accent-foreground"
+                    />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">{blockedHint}</TooltipContent>
+              </Tooltip>
             ) : (
               <PromptInputSubmit
                 data-testid="composer-send"
@@ -1275,8 +1297,10 @@ export function Composer({
         </PromptInput>
         {/*
           * The controls row under the box (UI v2 unified composer): the project (a draft), the
-          * account, the agent and model pill, where the chat runs; Worktree (a draft) and the
-          * permission mode on the right. It wraps on a narrow panel rather than clipping.
+          * account, the agent and model pill; Worktree (a draft) and the permission mode on the
+          * right. It wraps on a narrow panel rather than clipping. The machine chip ("This Mac ▾",
+          * where the chat runs) is the goal's "Machine picker in the composer" card: it goes right
+          * after the pill, with `CHIP_CLASS`.
           */}
         <div data-testid="composer-controls" className="flex flex-wrap items-center gap-0.5 px-1 pt-2">
           {target.kind === "draft" && target.projectId !== null ? (

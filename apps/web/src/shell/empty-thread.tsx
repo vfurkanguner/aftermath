@@ -18,7 +18,8 @@ import { activityOf, needsYouChats, nextNeedsYou, shortAgo } from "./sidebar-det
 
 const TITLE = "What should we build?";
 const SUBTITLE = "Start a chat and tell an agent what to work on.";
-const NO_PROJECT_LINE = "Add a project first: a git repository on this Mac.";
+const NO_PROJECT_HINT = "Add a project to start";
+const NO_PROJECT_LINE ="Add a project first: a git repository on this Mac.";
 const ADD_PROJECT = "Add a project";
 const PICK_UP = "Pick up where you left off";
 const SEE_ALL = "See all";
@@ -141,6 +142,8 @@ export function EmptyThread() {
         {/* The unified composer, as in every chat: its first message starts the chat and opens it. */}
         <Composer
           agents={agents}
+          // No project yet: nothing to start a chat in, and the composer says so.
+          blockedHint={projectId === null ? NO_PROJECT_HINT : undefined}
           className="mt-8 max-w-none px-0 pb-0"
           target={{
             kind: "draft",

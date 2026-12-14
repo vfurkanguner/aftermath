@@ -135,6 +135,12 @@ test("ui-9-empty-states-every-theme", async () => {
   const action = thread.getByTestId("empty-thread-action");
   await expect(action).toHaveRole("button");
   await expect(action).toHaveText("Add a project");
+  // The shared composer with no project: nothing to write into yet, and the send says why.
+  await expect(thread.getByTestId("composer-input")).toBeDisabled();
+  await expect(thread.getByTestId("attach-button")).toBeDisabled();
+  await expect(thread.getByTestId("composer-send")).toBeDisabled();
+  await expect(thread.getByTestId("composer-send-blocked")).toHaveAttribute("aria-label", "Add a project to start");
+  await expect(thread.getByTestId("composer-project")).toHaveCount(0);
 
   // The minimum window: illustration, heading and button above the composer, none overlapping.
   await setContentSize(app, page, WINDOW_MIN.width, WINDOW_MIN.height);
