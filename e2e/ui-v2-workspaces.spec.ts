@@ -10,6 +10,9 @@
 //    reload; an organization with no boards says so and leads back to Personal.
 //  - workspaces-add-project-goes-to-personal: Add project in the rail while Acme is current adds a
 //    local board, so the rail switches to Personal and the new project shows there.
+//  - workspaces-create-organization: "Create an organization" in the menu walks its four steps
+//    (design V2CreateOrgName/Invite/Connect/Done): name and address, invites, tools (not
+//    connectable yet), the local boards to move in; "Open" makes it current with the board moved.
 //  - workspaces-themes: the tile and its menu in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -156,6 +159,78 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, "workspaces-add-project-goes-to-personal", "added");
   evidence("workspaces-add-project-goes-to-personal", { personalBoards: local + 1 });
+});
+
+test("workspaces-create-organization", async () => {
+  test.setTimeout(120_000);
+  const { page, seed } = await setup();
+  const rail = page.getByTestId("rail");
+  const tile = rail.getByTestId("rail-workspace");
+  const comet = seed.projectIds.comet!;
+  const local = Object.values(seed.projectIds).filter((id) => id !== comet);
+
+  const menu = await openMenu(page);
+  await menu.getByTestId("rail-create-organization").click();
+  const dialog = page.getByTestId("create-org-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+
+  // 1 · Name and address: the address follows the name; nothing goes on without a name.
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "1");
+  await dialog.getByTestId("create-org-next").click();
+  await expect(dialog).toContainText("Name the organization.");
+  await dialog.getByTestId("create-org-name").fill("Initech Labs");
+  await expect(dialog.getByTestId("create-org-address")).toHaveValue("initech-labs");
+  await expect(dialog.getByTestId("create-org-tile")).toHaveText("I");
+  // Signed out: no work email, so joining by domain is off.
+  await expect(dialog.getByTestId("create-org-join-by-domain")).toBeDisabled();
+  await screenshot(page, "workspaces-create-organization", "name");
+  await dialog.getByTestId("create-org-next").click();
+
+  // 2 · Invite: addresses become rows with a role; a bad one is named.
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "2");
+  await dialog.getByTestId("create-org-invite-input").fill("ayse@initech.dev, mert@initech.dev, nope");
+  await dialog.getByTestId("create-org-invite-add").click();
+  await expect(dialog.getByTestId("create-org-invitee")).toHaveCount(2);
+  await expect(dialog.getByTestId("create-org-invite-note")).toContainText("Not an email: nope");
+  await screenshot(page, "workspaces-create-organization", "invite");
+  await dialog.getByTestId("create-org-next").click();
+
+  // 3 · Connect: GitHub, Jira, Linear, not connectable yet.
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "3");
+  await expect(dialog.getByTestId("create-org-connect-github")).toBeDisabled();
+  await expect(dialog.getByTestId("create-org-tool-jira")).toBeVisible();
+  await expect(dialog.getByTestId("create-org-tool-linear")).toBeVisible();
+  await screenshot(page, "workspaces-create-organization", "connect");
+  await dialog.getByTestId("create-org-skip").click();
+
+  // 4 · Move boards in: the local boards, all ticked; untick all but the first.
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "4");
+  await expect(dialog.getByTestId("create-org-summary")).toContainText("2 people to invite");
+  const boards = dialog.getByTestId("create-org-board");
+  await expect(boards).toHaveCount(local.length);
+  await expect(dialog.locator(`[data-testid="create-org-board"][data-board-id="${comet}"]`)).toHaveCount(0);
+  await expect(dialog.locator('[data-testid="create-org-board"][aria-checked="true"]')).toHaveCount(local.length);
+  for (let i = 1; i < local.length; i++) {
+    await boards.nth(i).click();
+    await expect(boards.nth(i)).toHaveAttribute("aria-checked", "false");
+  }
+  const ticked = dialog.locator('[data-testid="create-org-board"][aria-checked="true"]');
+  await expect(ticked).toHaveCount(1);
+  const moved = await ticked.getAttribute("data-board-id");
+  await screenshot(page, "workspaces-create-organization", "done");
+  await dialog.getByTestId("create-org-open").click();
+
+  // Open Initech Labs: it is the current workspace and holds the one board moved in.
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  await expect(tile).toHaveAttribute("data-organization", "true", { timeout: UI_MS });
+  await expect(tile).toHaveText("I");
+  await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
+  await expect(rail.getByTestId("rail-project")).toHaveAttribute("data-project-id", moved!);
+  const after = await openMenu(page);
+  await expect(after.getByTestId("rail-workspace-item")).toHaveCount(4);
+  await expect(after.getByTestId("rail-workspace-item").nth(2)).toContainText("Initech Labs");
+  await expect(after.getByTestId("rail-workspace-item").nth(2).getByTestId("rail-workspace-detail")).toHaveText("1 member · 1 shared board");
+  evidence("workspaces-create-organization", { localBoards: local.length, moved: 1, invites: 2 });
 });
 
 test("workspaces-themes", async () => {

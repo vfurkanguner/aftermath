@@ -1,4 +1,4 @@
-import { ACCOUNTS_MAX, type Account } from "@aftermath/contracts";
+import { ACCOUNTS_MAX, countsTowardAccountsMax, type Account } from "@aftermath/contracts";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -34,7 +34,7 @@ export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray
   const [adding, setAdding] = useState(false);
   const limits = usePlanLimits();
   const now = useMinuteNow(true);
-  const atLimit = accounts !== null && accounts.length >= ACCOUNTS_MAX;
+  const atLimit = accounts !== null && accounts.filter(countsTowardAccountsMax).length >= ACCOUNTS_MAX;
   const canAdd = accounts !== null && !atLimit && !adding;
   const addButton = (
     <Button data-testid="account-add" variant="secondary" size="sm" onClick={() => setAdding(true)}>

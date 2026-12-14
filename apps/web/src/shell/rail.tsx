@@ -28,10 +28,15 @@ import { useOutsideLists, useScheduledLists } from "./global-lists";
 import { outsideCount, scheduledCount } from "./global-list-words";
 import { projectMonograms, railProjectOf, selectRailProject, useRailProject } from "./rail-store";
 import { addLocalProject } from "./add-local-project";
+import { CreateOrgDialog } from "@/org/create-org-dialog";
+import { createOrganization } from "@/org/create-org";
+import type { OrgBoard } from "@/org/create-org-plan";
 import {
   type Workspace,
+  PERSONAL_WORKSPACE,
   addProjectHint,
   boardCounts,
+  boardWorkspaceOf,
   currentWorkspaceOf,
   projectsInWorkspace,
   selectWorkspace,
@@ -142,22 +147,29 @@ const switchWorkspace = (id: string): void => {
  * The workspace tile (Workspaces: Personal and organizations; design V2HomeWorkspaces), a caret
  * badge at its corner. Hover or a click opens its menu to the right: each organization with its
  * members and shared boards, then Personal, where local boards live; a check on the current one,
- * and picking one switches. Then "Create an organization" and "Organization settings", whose flows
- * are cards of their own (shown disabled until they land).
+ * and picking one switches. Then "Create an organization" (its four-step dialog, `CreateOrgDialog`)
+ * and "Organization settings", a card of its own (shown disabled until it lands).
  */
 function WorkspaceTile({
-  projectIds,
+  projects,
   personalName,
+  email = null,
 }: {
-  readonly projectIds: ReadonlyArray<string>;
+  readonly projects: ReadonlyArray<OrgBoard>;
   /** Who is signed in, for Personal's letter (`null`: signed out, or not this Mac's owner). */
   readonly personalName: string | null;
+  /** The signed-in email, for "Join by email domain" when creating an organization. */
+  readonly email?: string | null;
 }) {
   const state = useWorkspaceState();
   const workspaces = workspacesOf(state);
   const current = currentWorkspaceOf(state);
+  const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   const counts = boardCounts(state, projectIds);
   const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  // The boards that can move into a new organization: the local ones, in Personal.
+  const localBoards = useMemo(() => projects.filter((p) => boardWorkspaceOf(state, p.id).id === PERSONAL_WORKSPACE.id), [projects, state]);
   const closeTimer = useRef<number | null>(null);
   const hold = () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
@@ -169,6 +181,7 @@ function WorkspaceTile({
     closeTimer.current = window.setTimeout(() => setOpen(false), 150);
   };
   return (
+    <>
     <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <button
@@ -231,8 +244,8 @@ function WorkspaceTile({
           );
         })}
         <DropdownMenuSeparator />
-        <DropdownMenuItem data-testid="rail-create-organization" disabled className="gap-2.5 text-text-muted">
-          <span className="flex w-7 justify-center">
+        <DropdownMenuItem data-testid="rail-create-organization" onSelect={() => setCreating(true)} className="gap-2.5">
+          <span className="flex w-7 justify-center text-text-muted">
             <Icon name="organization" size="sm" />
           </span>
           Create an organization
@@ -245,13 +258,24 @@ function WorkspaceTile({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <CreateOrgDialog
+      open={creating}
+      onOpenChange={setCreating}
+      me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
+      boards={localBoards}
+      onCreate={(plan) => {
+        const org = createOrganization(plan);
+        switchWorkspace(org.id);
+      }}
+    />
+    </>
   );
 }
 
 /** The owner's tile: Personal shows the signed-in name's initial (AuthState is the owner's). */
-function SignedInWorkspaceTile({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
+function SignedInWorkspaceTile({ projects }: { readonly projects: ReadonlyArray<OrgBoard> }) {
   const { state } = useSignIn();
-  return <WorkspaceTile projectIds={projectIds} personalName={state.signedIn ? state.name : null} />;
+  return <WorkspaceTile projects={projects} personalName={state.signedIn ? state.name : null} email={state.signedIn ? state.email : null} />;
 }
 
 /** Picking a project or All also brings the panel back when it was folded away. */
@@ -453,6 +477,7 @@ export function Rail() {
   );
   const stored = useRailProject();
   const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
+  const boards = useMemo(() => projects.map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
   const marks = useMemo(() => projectMonograms(shown.map(({ project }) => project.name)), [shown]);
   const selected = railProjectOf(
     stored,
@@ -485,9 +510,9 @@ export function Rail() {
           <AftermathMark className="w-6.5" />
         </span>
         {hostOwner && !isRemoteWindow() ? (
-          <SignedInWorkspaceTile projectIds={projectIds} />
+          <SignedInWorkspaceTile projects={boards} />
         ) : (
-          <WorkspaceTile projectIds={projectIds} personalName={null} />
+          <WorkspaceTile projects={boards} personalName={null} />
         )}
         <Tooltip>
           <TooltipTrigger asChild>

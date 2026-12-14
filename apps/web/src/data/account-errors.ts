@@ -8,6 +8,7 @@ const ACCOUNT_INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
   kind: "That account is for another agent.",
   removed: "That account was removed.",
   "in-use": "Locked: the card's chat has started.",
+  "api-key": "That API key could not be stored.",
 };
 const ACCOUNT_NOT_FOUND_COPY = "That account no longer exists.";
 

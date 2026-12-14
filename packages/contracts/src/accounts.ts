@@ -19,8 +19,8 @@ import {
  * (`AccountIdentity`) is shown from the CLI's `auth status` output, kept in memory only.
  */
 
-/** Equals `AgentId`'s literals; Codex adds `"codex"` to both. */
-export const ACCOUNT_KINDS = ["claude"] as const;
+/** Equals `AgentId`'s literals. */
+export const ACCOUNT_KINDS = ["claude", "codex"] as const;
 export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
 export type AccountKind = typeof AccountKind.Type;
 /** Compile-time guard: the kinds and the agent ids never drift apart. */
@@ -45,15 +45,25 @@ export interface AccountKindInfo {
 
 export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> = {
   claude: { label: "Claude", homeDir: ".claude", configDirEnv: "CLAUDE_CONFIG_DIR" },
+  codex: { label: "Codex", homeDir: ".codex", configDirEnv: "CODEX_HOME" },
 };
 
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
 export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
 
+/** The seeded default Codex account (migration `0074_codex_default`): `~/.codex` and the CLI's own login. */
+export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
+
 export const ACCOUNT_NAME_MAX = 40;
-/** Non-removed accounts, all kinds. */
+/**
+ * Non-removed accounts the owner keeps, all kinds. The seeded default Codex account is not
+ * counted: it arrived with an update (0074), so it never takes a place an owner already had.
+ */
 export const ACCOUNTS_MAX = 8;
+
+/** Whether an account takes one of the `ACCOUNTS_MAX` places (every account but `codex-default`). */
+export const countsTowardAccountsMax = (account: { readonly id: string }): boolean => account.id !== DEFAULT_CODEX_ACCOUNT_ID;
 
 export const ACCOUNT_STATUSES = ["unknown", "ok", "needs-login"] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
@@ -79,7 +89,11 @@ export type SharedSetupEntry = (typeof SHARED_SETUP_ENTRIES)[number];
 export const LINK_STATES = ["linked", "missing-source", "replaced", "absent"] as const;
 export type LinkState = (typeof LINK_STATES)[number];
 
-export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout"] as const;
+/**
+ * `install` (Codex as a second agent): a terminal that installs the agent's CLI with the owner's
+ * own package manager (`npm install -g @openai/codex`); an agent without one refuses it.
+ */
+export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout", "install"] as const;
 export type AccountTerminalAction = (typeof ACCOUNT_TERMINAL_ACTIONS)[number];
 
 export const AccountLink = Schema.Struct({
@@ -178,9 +192,10 @@ export class AccountNotFound extends Schema.TaggedError<AccountNotFound>()("Acco
  * `name`: empty or over `ACCOUNT_NAME_MAX`. `limit`: `ACCOUNTS_MAX` reached. `config-dir`: not
  * absolute, unusable, inside `~/.claude`, another account's dir or a sandbox allow-write root.
  * `kind`: not the agent's kind. `removed`: the account is soft-deleted. `in-use`: the account of
- * a card that already has a thread, or the default account on remove.
+ * a card that already has a thread, or the default account on remove. `api-key`: an empty or
+ * over-long key, or no data key to seal it with (a Codex account's OpenAI API key).
  */
-export const ACCOUNT_INVALID_REASONS = ["name", "limit", "config-dir", "kind", "removed", "in-use"] as const;
+export const ACCOUNT_INVALID_REASONS = ["name", "limit", "config-dir", "kind", "removed", "in-use", "api-key"] as const;
 export type AccountInvalidReason = (typeof ACCOUNT_INVALID_REASONS)[number];
 
 export class AccountInvalid extends Schema.TaggedError<AccountInvalid>()("AccountInvalid", {
@@ -196,9 +211,15 @@ const Rows = Schema.Int.check(
   Schema.isLessThanOrEqualTo(TERMINAL_MAX_ROWS),
 );
 
+/** The longest API key accepted (OpenAI keys are far shorter). */
+export const API_KEY_MAX = 512;
+/** A Codex account's sign-in: `api-key` once a key is stored, else the CLI's own login. */
+export const AccountApiKeyState = Schema.Struct({ set: Schema.Boolean });
+export type AccountApiKeyState = typeof AccountApiKeyState.Type;
+
 /**
  * The coding agents onboarding looks for on this Mac (UI v2, "Onboarding: workspace and agents").
- * Only Claude Code runs in Aftermath today; the others are listed so the owner sees what was found.
+ * Claude Code and Codex run in Aftermath; the others are listed so the owner sees what was found.
  */
 export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity"] as const;
 export type DetectableAgent = (typeof DETECTABLE_AGENTS)[number];
@@ -269,6 +290,22 @@ export const AccountRpcs = RpcGroup.make(
     payload: { accountId: Schema.String, identityOnly: Schema.optionalKey(Schema.Boolean) },
     success: Account,
     error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /**
+   * Codex as a second agent: a Codex account signs in with an OpenAI API key instead of the CLI's
+   * own login. The key is sealed at rest (the Keychain-held data key) and handed to the Codex
+   * app-server at its start; it is never returned, logged or shown again. Empty clears it.
+   */
+  Rpc.make("SetAccountApiKey", {
+    payload: { accountId: Schema.String, apiKey: Schema.String.check(Schema.isMaxLength(API_KEY_MAX)) },
+    success: AccountApiKeyState,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** Whether the account holds an API key (never the key). */
+  Rpc.make("GetAccountApiKey", {
+    payload: { accountId: Schema.String },
+    success: AccountApiKeyState,
+    error: Schema.Union([AccountNotFound, DbError]),
   }),
   /** A PTY running the agent's `auth login|logout` with the account's env. */
   Rpc.make("OpenAccountTerminal", {

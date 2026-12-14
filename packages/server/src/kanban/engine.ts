@@ -79,7 +79,9 @@ import {
   type TurnMcpServer,
   UndoExpired,
   WorktreeError,
+  DEFAULT_MODEL_ID,
 } from "@aftermath/contracts";
+import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
   Cause,
   Context,
@@ -544,6 +546,13 @@ const KEPT_FALLBACK_DIR = "kept";
 /** 2026-12-10: the nightly's kept reports (`<dataDir>/test-reports/main-nightly-<runId>`), newest few kept. */
 export const MAIN_REPORT_PREFIX = "main-nightly-";
 const MAIN_REPORTS_KEPT = 7;
+/**
+ * Review 2026-12-14: a main batch's bisection probes keep their reports apart
+ * (`main-probe-<runId>-bisect-<n>`), pruned on their own: a long bisection never evicts the whole-suite
+ * reports the "main is red" cards link to.
+ */
+export const MAIN_PROBE_REPORT_PREFIX = "main-probe-";
+const MAIN_PROBE_REPORTS_KEPT = 12;
 export const MAIN_SUITE_SANDBOXED_COPY =
   "The nightly runs the suite only outside the sandbox: turn on “Run the test suite outside the sandbox” (Board → Tests).";
 const MS_PER_MINUTE = 60_000;
@@ -1820,9 +1829,9 @@ const staysInside = async (root: string, dir: string): Promise<boolean> => {
  * 2026-12-10: the nightly's kept reports beyond the newest `keep` are deleted (no card run stores
  * them, so the reports' own pruning never sees them). Best effort.
  */
-const pruneMainReports = async (reportsRoot: string, keep: number): Promise<void> => {
+export const pruneMainReports = async (reportsRoot: string, keep: number, prefix: string = MAIN_REPORT_PREFIX): Promise<void> => {
   try {
-    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(MAIN_REPORT_PREFIX));
+    const names = (await readdir(reportsRoot)).filter((n) => n.startsWith(prefix));
     const dated = await Promise.all(
       names.map(async (name) => ({ name, at: await lstat(join(reportsRoot, name)).then((s) => s.mtimeMs, () => 0) })),
     );
@@ -4362,15 +4371,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const cardThread =
             card.value.threadId === null ? Option.none() : yield* Threads.get(card.value.threadId).pipe(withDb);
           const reviewParent = Option.isSome(cardThread) ? cardThread.value.parentThreadId : null;
-          // A fresh thread (never a self-review), on the card's agent, model, mode and account.
+          // A fresh thread (never a self-review), on the card's agent, model, mode and account; or,
+          // when the project reviews with the other agent (cross-model review), on that agent's
+          // default model and default account.
+          const reviewMode = (yield* readBoardAgents(card.value.projectId, []).pipe(withDb)).reviewAgent;
+          const reviewAgent =
+            reviewMode === "same" ? card.value.agent : reviewAgentFor(card.value.agent, reviewMode, chat.getAgents().map((a) => a.id));
+          const ownAgent = reviewAgent === card.value.agent;
+          const reviewAccountId = ownAgent
+            ? card.value.accountId
+            : yield* accounts.defaultFor(reviewAgent).pipe(
+                Effect.map((a) => a.id),
+                Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
+              );
           const thread = yield* chat
             .createThreadInternal({
               projectId: card.value.projectId,
-              agent: card.value.agent,
-              model: card.value.model,
+              agent: reviewAgent,
+              model: ownAgent ? card.value.model : DEFAULT_MODEL_ID,
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
-              accountId: card.value.accountId,
+              accountId: reviewAccountId,
               parentThreadId: reviewParent,
               hidden: true,
             })
@@ -6602,9 +6623,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
         const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
         const holder: MainSuiteHolder = { kind: "main", id: p.id, projectId: p.projectId, appKey: appKeyOf(app) };
+        const reportPrefix = p.probe === undefined ? MAIN_REPORT_PREFIX : MAIN_PROBE_REPORT_PREFIX;
         if (reportsRoot !== null) {
           const root = reportsRoot;
-          yield* Effect.promise(() => pruneMainReports(root, MAIN_REPORTS_KEPT - 1));
+          yield* Effect.promise(() =>
+            p.probe === undefined
+              ? pruneMainReports(root, MAIN_REPORTS_KEPT - 1, MAIN_REPORT_PREFIX)
+              : pruneMainReports(root, MAIN_PROBE_REPORTS_KEPT - 1, MAIN_PROBE_REPORT_PREFIX),
+          );
         }
         return yield* runHeldSuite(holder, {
           dir,
@@ -6612,7 +6638,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           app,
           baseMs,
           outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
-          reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${MAIN_REPORT_PREFIX}${p.id}`),
+          reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${reportPrefix}${p.id}`),
           extraEnv: {
             ...(p.probe === undefined
               ? { [E2E_NIGHTLY_ENV]: "1" }

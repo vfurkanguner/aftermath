@@ -892,7 +892,8 @@ test("rate-limit-status", async () => {
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
   // UI 3: the "Plan left" section stays, its card in the no-data state; the sidebar's 5-hour bar
   // reads "—" (the selected account has no data yet), never another account's numbers.
-  await expect(fresh.page.getByTestId("usage-plan-empty")).toBeVisible();
+  // The seeded Codex account has its own card (also empty): this is the Claude account's.
+  await expect(fresh.page.getByTestId("rate-limits-account-claude-default").getByTestId("usage-plan-empty")).toBeVisible();
   await expect(fresh.page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await screenshot(fresh.page, "rate-limit-status", "fresh-data-dir");
 

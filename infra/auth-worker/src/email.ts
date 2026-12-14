@@ -17,8 +17,8 @@ import { finishSignIn, openRequest, parseRequestJson, sealRequest } from "./oidc
 
 export const LINK_TTL_S = 10 * 60;
 export const LINKS_PER_ADDRESS = 3;
-const EMAIL_MAX = 254;
-const EMAIL_SHAPE = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
+export const EMAIL_MAX = 254;
+export const EMAIL_SHAPE = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
 
 const unavailable = (): Response => page(404, "Sign-in unavailable", "<p>Email links are not turned on for this server.</p>");
 const expiredRequest = (): Response => page(400, "Sign-in expired", "<p>This sign-in took too long or did not start here. Start again from Aftermath.</p>");
@@ -49,7 +49,7 @@ export const emailPage = async (ctx: Ctx): Promise<Response> => {
   return formPage(sealed!);
 };
 
-const sender = (from: string): { email: string; name: string } => {
+export const sender = (from: string): { email: string; name: string } => {
   const match = /^\s*(.*?)\s*<\s*([^<>\s]+)\s*>\s*$/.exec(from);
   return match === null ? { email: from.trim(), name: "Aftermath" } : { email: match[2]!, name: match[1] === "" ? "Aftermath" : match[1]!.replace(/^"|"$/g, "") };
 };

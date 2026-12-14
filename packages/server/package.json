@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@aftermath/agent-claude": "workspace:*",
+    "@aftermath/agent-codex": "workspace:*",
     "@aftermath/agent-scripted": "workspace:*",
     "@aftermath/contracts": "workspace:*",
     "@better-auth/kysely-adapter": "1.7.29",
