@@ -865,7 +865,7 @@ test("a tree end that rejects still closes the card turn's session", async () =>
  * `cli-login-required-no-fallback`). The stand-in child here outlives SIGTERM the same way: only a
  * SIGKILL ends it.
  */
-const OUTLIVES_SIGTERM = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.stdout.write('ready');";
+const OUTLIVES_SIGTERM = "process.on('SIGTERM', () => {}); setInterval(() => process.stdout.write('.'), 10); process.stdout.write('ready');";
 
 /** A 401 `api_retry` frame, as the CLI reports a rejected credential while it backs off. */
 const loginRetry = () => ({
@@ -929,19 +929,27 @@ test("a login failure SIGKILLs the claude child before the turn ends: a CLI shut
   }
 });
 
-test("a login failure in an owner chat ends the process tree while the child runs, then SIGKILLs the child", async () => {
+test("a login failure in an owner chat freezes the child, ends its process tree, then SIGKILLs it", async () => {
   const cli = makeSpawningCli();
   try {
-    const walked: Array<{ threadId: string; childAlive: boolean }> = [];
+    const walked: Array<{ threadId: string; childAlive: boolean; childStopped: boolean }> = [];
     const adapter = makeClaudeAdapter({
       query: cli.query,
       endProcessTree: async (threadId) => {
         const proc = cli.procs[0]!;
-        walked.push({ threadId, childAlive: proc.exitCode === null && proc.signalCode === null });
+        // Stopped (SIGSTOP) while the tree is walked: the child, which ticks every 10 ms while it
+        // runs, writes nothing in this window, so it could send no request either.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        let ticks = 0;
+        const count = () => (ticks += 1);
+        proc.stdout!.on("data", count);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        proc.stdout!.off("data", count);
+        walked.push({ threadId, childAlive: proc.exitCode === null && proc.signalCode === null, childStopped: ticks === 0 });
       },
     });
     await failedTurn(adapter);
-    expect(walked).toEqual([{ threadId: THREAD, childAlive: true }]);
+    expect(walked).toEqual([{ threadId: THREAD, childAlive: true, childStopped: true }]);
     expect(await exitOf(cli.procs[0]!, 3_000)).toBe("SIGKILL");
   } finally {
     for (const p of cli.procs) p.kill("SIGKILL");

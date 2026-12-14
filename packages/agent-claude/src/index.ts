@@ -456,6 +456,11 @@ interface TurnProcess {
    * still fires during that shutdown, so one more request went out after the failure.
    */
   readonly killNow: () => void;
+  /**
+   * SIGSTOPs the live child: it sends nothing more, yet keeps its children (still findable by a
+   * process-tree walk). `killNow` ends it afterwards; SIGKILL works on a stopped process.
+   */
+  readonly freezeNow: () => void;
 }
 
 /** Logs a refused child-env key by NAME only (never its value). */
@@ -543,17 +548,23 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions, threadId: string): TurnProc
     return tail === "" || message.includes(tail) ? message : `${message}. stderr: ${tail}`;
   };
 
-  const killNow = (): void => {
+  const signalLive = (signal: NodeJS.Signals): void => {
     const child = live;
     if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
     try {
-      child.kill("SIGKILL");
+      child.kill(signal);
     } catch {
       // Already gone.
     }
   };
 
-  return { spawn: spawnChild, withStderr, envRefused: () => refused, killNow };
+  return {
+    spawn: spawnChild,
+    withStderr,
+    envRefused: () => refused,
+    freezeNow: () => signalLive("SIGSTOP"),
+    killNow: () => signalLive("SIGKILL"),
+  };
 };
 
 /**
@@ -1193,11 +1204,13 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
             // is retried with backoff) is ended now, not after the SDK's grace (R9-2). SIGKILL,
             // after the tree walk when there is one: before the session closes, so before the
-            // turn's terminal is stored, the child can send nothing more.
+            // turn's terminal is stored, the child can send nothing more. With a walk, the child
+            // is frozen (SIGSTOP) first, so its retry timer cannot fire while `ps` runs.
             const killOnReason = (): void => {
               if (onReason) child.killNow();
             };
             if (endTree === undefined) killOnReason();
+            else if (onReason) child.freezeNow();
             // The engine stopped pulling (its terminal arrived, or it cut the turn).
             detach(s, turn);
             if (!closing) return Effect.void;
