@@ -2,6 +2,7 @@ import type { AndroidDevice, DeviceList, IosDevice, SimulatorOptions } from "@af
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import type { DeviceRef } from "./device-store";
@@ -50,6 +51,12 @@ const DELETE_FAILED: Record<string, string> = {
 };
 const DELETE_FAILED_OTHER = "Couldn't delete the simulator";
 const IPHONE_FAMILY = "iPhone";
+const LIGHTWEIGHT_LABEL = "Lightweight mode";
+const LIGHTWEIGHT_HINT =
+  "Lightweight mode: turns off background services the simulator doesn't need (Siri, Spotlight, iCloud…), keeping push, universal links, Files recents and StoreKit. Applies the next time Aftermath boots it.";
+const LIGHTWEIGHT_FAILED = "Lightweight mode couldn't be applied; it booted normally.";
+const LIGHTWEIGHT_SAVE_FAILED = "Couldn't save Lightweight mode. Try again.";
+const LIGHTWEIGHT_MEMORY_TITLE = "Memory in use (measured by simslim)";
 /** How often the list is asked again while the picker shows (states change: boots, shutdowns). */
 const REFRESH_MS = 3_000;
 
@@ -112,6 +119,7 @@ function Row({
   stateLabel,
   onChoose,
   onDelete,
+  trailing,
 }: {
   device: DeviceRef;
   detail: string;
@@ -119,6 +127,8 @@ function Row({
   stateLabel: string;
   onChoose: () => void;
   onDelete?: (() => void) | undefined;
+  /** Controls after the row's button (an iOS simulator's Lightweight switch). */
+  trailing?: ReactNode;
 }) {
   return (
     <li className="flex items-center gap-1">
@@ -143,6 +153,7 @@ function Row({
           {stateLabel}
         </span>
       </button>
+      {trailing}
       {onDelete !== undefined ? (
         <Button data-testid="device-delete" data-id={device.id} variant="ghost" size="icon-xs" aria-label={DELETE_LABEL} title={DELETE_LABEL} onClick={onDelete}>
           <Icon name="delete" size="auto" aria-hidden />
@@ -285,6 +296,52 @@ function NewSimulator({ onCreated, onCancel }: { onCreated: (device: IosDevice) 
   );
 }
 
+/**
+ * Card 2026-12-11: a simulator's Lightweight mode (simslim), shown only while simslim is installed.
+ * The switch is remembered per simulator and applies at Aftermath's next boot of it; while booted
+ * slim the row shows simslim's measured memory, and a failed slim (booted stock) a small notice.
+ */
+function Lightweight({ device, onChanged }: { device: IosDevice; onChanged: () => void }) {
+  const [pending, setPending] = useState<boolean | null>(null);
+  const [failed, setFailed] = useState(false);
+  const on = pending ?? device.lightweight === true;
+  const change = (next: boolean): void => {
+    setPending(next);
+    setFailed(false);
+    void call((c) => c.SetSimulatorLightweight({ udid: device.udid, on: next })).then((r) => {
+      if (!r.ok) setFailed(true);
+      onChanged();
+      setPending(null);
+    });
+  };
+  const notice = failed ? LIGHTWEIGHT_SAVE_FAILED : device.lightweightFailed === true ? LIGHTWEIGHT_FAILED : null;
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      {device.memory !== undefined && on ? (
+        <span data-testid="device-memory" className="text-xs text-text-muted" title={LIGHTWEIGHT_MEMORY_TITLE}>
+          {device.memory}
+        </span>
+      ) : null}
+      {notice !== null ? (
+        <span data-testid="device-lightweight-notice" role="status" title={notice} className="flex text-status-warning">
+          <Icon name="warning" size="sm" aria-label={notice} />
+        </span>
+      ) : null}
+      <Switch
+        data-testid="device-lightweight"
+        data-id={device.udid}
+        data-checked={on ? "true" : "false"}
+        aria-label={LIGHTWEIGHT_LABEL}
+        title={LIGHTWEIGHT_HINT}
+        checked={on}
+        disabled={pending !== null}
+        onCheckedChange={change}
+        className="scale-75"
+      />
+    </span>
+  );
+}
+
 /** Asks before deleting one of Aftermath's simulators. */
 function DeleteConfirm({ name, busy, onYes, onNo }: { name: string; busy: boolean; onYes: () => void; onNo: () => void }) {
   return (
@@ -355,6 +412,7 @@ export function DevicePicker({
                       state={d.state}
                       stateLabel={IOS_STATE_LABEL[d.state]}
                       onChoose={() => onChoose(ref, d.state !== "booted")}
+                      trailing={list.simslim === true ? <Lightweight device={d} onChanged={refresh} /> : undefined}
                       onDelete={() => {
                         setDeleteNotice(null);
                         setConfirming(d.udid);
