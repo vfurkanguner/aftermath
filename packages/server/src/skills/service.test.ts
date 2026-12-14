@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { createSkill, listPlugins, listSkills, parseSkillFrontmatter, SettingsFileError, SkillExistsError, setPluginEnabled, setSkillEnabled } from "./service.js";
+import { createSkill, listPlugins, listSkills, parseSkillFrontmatter, readPluginIcon, SettingsFileError, SkillExistsError, setPluginEnabled, setSkillEnabled } from "./service.js";
 
 let root: string;
 let config: string;
@@ -161,6 +161,63 @@ describe("listPlugins", () => {
     expect((await settings())["enabledPlugins"]).toEqual({ "design-kit@team": true, "sentry@sentry": true });
     const skills = await listSkills({ configDir: config, projects: [] });
     expect(skills.map((s) => s.name)).toContain("design-kit:design-tokens");
+  });
+
+  it("reads a plugin's own icon from plugin.json, else from its marketplace entry, as a data URL", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const kit = join(config, "plugins", "cache", "team", "design-kit", "1.0.0");
+    await mkdir(join(kit, "assets"), { recursive: true });
+    await writeFile(join(kit, "assets", "icon.png"), png);
+    await put(join(kit, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "design-kit", icon: "./assets/icon.png" }));
+    const market = join(config, "plugins", "marketplaces", "team");
+    await put(join(market, "plugins", "linear", "logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await put(
+      join(market, ".claude-plugin", "marketplace.json"),
+      JSON.stringify({
+        name: "team",
+        plugins: [
+          { name: "design-kit", icon: "data:image/png;base64,AAAA" },
+          { name: "linear", source: "./plugins/linear", icon: "logo.svg" },
+          { name: "remote", icon: "https://example.com/icon.png" },
+        ],
+      }),
+    );
+    // sentry has no manifest icon but its marketplace entry gives one.
+    await put(join(config, "plugins", "known_marketplaces.json"), JSON.stringify({ team: { installLocation: market }, sentry: { installLocation: join(root, "sentry-market") } }));
+    await put(join(root, "sentry-market", ".claude-plugin", "marketplace.json"), JSON.stringify({ plugins: [{ name: "sentry", icon: "data:image/svg+xml;base64,PHN2Zy8+" }] }));
+    const { installed, discover } = await listPlugins(config);
+    // The manifest's icon wins over the marketplace entry's.
+    expect(installed.find((p) => p.key === "design-kit@team")?.icon).toBe(`data:image/png;base64,${png.toString("base64")}`);
+    expect(installed.find((p) => p.key === "sentry@sentry")?.icon).toBe("data:image/svg+xml;base64,PHN2Zy8+");
+    expect(discover.find((p) => p.key === "linear@team")?.icon).toBe(
+      `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`,
+    );
+    // A remote URL is never fetched: no icon.
+    const remote = discover.find((p) => p.key === "remote@team");
+    expect(remote).toBeDefined();
+    expect(remote && "icon" in remote).toBe(false);
+  });
+
+  it("reads no icon from outside the plugin's folder, of an unknown type, too big, or remote", async () => {
+    const plugin = join(root, "plug");
+    await put(join(plugin, "icon.png"), "png");
+    await put(join(plugin, "notes.txt"), "text");
+    await put(join(root, "secret.png"), "secret");
+    await put(join(plugin, "big.png"), "x".repeat(256 * 1024 + 1));
+    await symlink(join(root, "secret.png"), join(plugin, "link.png"));
+    expect(await readPluginIcon("icon.png", plugin, plugin)).toBe(`data:image/png;base64,${Buffer.from("png").toString("base64")}`);
+    expect(await readPluginIcon("../secret.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon(join(root, "secret.png"), plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("link.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("notes.txt", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("big.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("missing.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("https://example.com/icon.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("//example.com/icon.png", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon(`file://${join(plugin, "icon.png")}`, plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("data:text/html,<script>", plugin, plugin)).toBeNull();
+    expect(await readPluginIcon("data:image/gif;base64,R0lGOD", plugin, plugin)).toBe("data:image/gif;base64,R0lGOD");
+    expect(await readPluginIcon(42, plugin, plugin)).toBeNull();
   });
 
   it("reads nothing from a missing config", async () => {
