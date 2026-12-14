@@ -201,6 +201,10 @@ test("workspaces-create-organization", async () => {
   await expect(dialog.getByTestId("create-org-connect-github")).toBeDisabled();
   await expect(dialog.getByTestId("create-org-tool-jira")).toBeVisible();
   await expect(dialog.getByTestId("create-org-tool-linear")).toBeVisible();
+  // UI v2 audit: each tool shows its real logo from the shared logo set.
+  for (const tool of ["github", "jira", "linear"]) {
+    await expect(dialog.getByTestId(`create-org-tool-${tool}`).locator(`[data-brand-logo="${tool}"]`)).toBeVisible();
+  }
   await screenshot(page, "workspaces-create-organization", "connect");
   await dialog.getByTestId("create-org-skip").click();
 

@@ -33,7 +33,7 @@ import { NeedsYouStrip } from "./needs-you-strip";
  * board" with its people, or "Local board · only you".
  * Right: the view (Flat or Group by goal), Share, New card and New goal, Auto-pull, the merge queue chip
  * and `…` (the board's settings and the rarely used actions). Under it, the sources row (UI v2,
- * Shared board card 1: a chip per source, "+ Source", and on a shared board Everyone / Mine /
+ * Shared board card 1: the Import (Jira / Linear) button, and on a shared board Everyone / Mine /
  * My agents), then, only when there is something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
  */
 
@@ -203,7 +203,7 @@ function BoardFilter({ projectId }: { projectId: string }) {
   );
 }
 
-/** Ticket import: the menu's way to the Import dialog ("+ Source" is the other). */
+/** Ticket import: the menu's way to the Import dialog (the row's Import button is the other). */
 const IMPORT_ITEM = "Import tickets…";
 
 const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
