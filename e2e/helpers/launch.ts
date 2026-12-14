@@ -255,6 +255,9 @@ export async function launchApp(
         // run, so a harness card a spec moves to Done would otherwise read the app as stale and
         // reports would reopen nothing (`builtBeforeLastFix`). A packaged app strips it.
         AFTERMATH_BUILT_AT: "",
+        // Lightweight mode (simslim): not installed unless a spec passes a fake's path, so a host's
+        // simslim never reconfigures a fixture simulator (the real one is checked by hand).
+        AFTERMATH_TEST_SIMSLIM: "none",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },

@@ -322,7 +322,24 @@ export interface DeviceTestSwitches {
   readonly testAdbEmuScan: boolean | undefined;
   /** E2E only: the idle simulator reaper's idle time and interval (`AFTERMATH_TEST_SIM_REAP_MS`). */
   readonly testSimReapMs?: number | undefined;
+  /** E2E only: the simslim binary (a fake), or `none` (`AFTERMATH_TEST_SIMSLIM`). */
+  readonly testSimslim?: string | undefined;
 }
+
+/**
+ * Which `simslim` Lightweight mode runs: the e2e switch when given (`none`: not installed), else
+ * none under the e2e test set (a host's simslim must not reconfigure fixture simulators), else the
+ * one installed on PATH or in Homebrew's dirs.
+ */
+export const simslimSource = (sw: { readonly testSimslim?: string | undefined; readonly testDeviceSet?: string | undefined }): (() => string | null) => {
+  if (sw.testSimslim === "none") return () => null;
+  if (sw.testSimslim !== undefined) {
+    const fake = sw.testSimslim;
+    return () => fake;
+  }
+  if (sw.testDeviceSet !== undefined) return () => null;
+  return () => findSimslim(process.env);
+};
 
 export class DeviceManager {
   private readonly sessions = new Map<string, Session>();
@@ -1572,8 +1589,7 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         testAdbSourceProperties: opts.testAdbSourceProperties,
         testAdbEmuScan: opts.testAdbEmuScan,
         // Card 2026-12-11: Lightweight mode through simslim when installed (never bundled).
-        // Never under the e2e test set: a host's simslim must not reconfigure fixture simulators.
-        simslim: opts.testDeviceSet === undefined ? () => findSimslim(process.env) : () => null,
+        simslim: simslimSource(opts),
         simslimPrefsFile: join(opts.dataDir, SIMSLIM_PREFS_FILE),
         isCardChat: (chatKey) =>
           Effect.runPromise(Threads.isCardThread(chatKey).pipe(Effect.catchCause(() => Effect.succeed(false)), Effect.provideContext(db))),

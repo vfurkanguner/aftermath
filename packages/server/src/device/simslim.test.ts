@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
-import { DeviceManager, type DeviceOpener, visibleDeviceList } from "./device-service.js";
+import { DeviceManager, type DeviceOpener, simslimSource, visibleDeviceList } from "./device-service.js";
 import { setXcrun } from "./discovery.js";
 import { findSimslim, LightweightPrefs, parseMeasure, SIMSLIM_KEEP, simslimOffArgs, simslimOnArgs, slimPersistsBeforeBoot } from "./simslim.js";
 
@@ -64,6 +64,13 @@ test("simslim is found on PATH or in the extra dirs; not installed is null", () 
   // Not executable: not it.
   chmodSync(join(bin, "simslim"), 0o644);
   expect(findSimslim({ PATH: bin }, [])).toBeNull();
+});
+
+test("which simslim runs: the e2e switch, none under the e2e test set, else the host's", () => {
+  expect(simslimSource({ testSimslim: "none" })()).toBeNull();
+  expect(simslimSource({ testSimslim: "none", testDeviceSet: "/s" })()).toBeNull();
+  expect(simslimSource({ testSimslim: "/fake/simslim", testDeviceSet: "/s" })()).toBe("/fake/simslim");
+  expect(simslimSource({ testDeviceSet: "/s" })()).toBeNull();
 });
 
 test("the choices persist per simulator", () => {
