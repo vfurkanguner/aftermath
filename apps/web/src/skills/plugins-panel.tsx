@@ -192,14 +192,22 @@ function PluginCard({
     >
       <div className="flex items-center gap-3">
         <PluginMarkTile name={plugin.name} />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span data-testid="plugins-card-names" className="flex min-w-0 flex-1 flex-col gap-0.75">
           <span className="truncate text-ui-md font-medium text-text">{title}</span>
           <span className="truncate text-ui-sm text-text-muted">{plugin.author}</span>
         </span>
         {onToggle !== undefined ? (
           <Switch data-testid="plugins-switch" checked={plugin.enabled} onCheckedChange={onToggle} aria-label={`${title} enabled`} />
         ) : onInstall !== undefined ? (
-          <Button data-testid="plugins-install" variant="outline" size="xs" onClick={onInstall} title={`Copy /plugin install ${plugin.key}`}>
+          // Plugins.dc.html: 28 high, padded 10, the icon 6 from its label (Button xs is 24).
+          <Button
+            data-testid="plugins-install"
+            variant="outline"
+            size="xs"
+            className="h-7 gap-1.5 px-2.5 has-[>svg]:px-2.5"
+            onClick={onInstall}
+            title={`Copy /plugin install ${plugin.key}`}
+          >
             <Icon name="download" size="sm" />
             Install
           </Button>
@@ -209,7 +217,7 @@ function PluginCard({
       {chips.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {chips.map((c) => (
-            <span key={c} className="inline-flex h-5 items-center rounded-md bg-sidebar-hover px-1.5 text-ui-xs whitespace-nowrap text-text-muted">
+            <span key={c} data-testid="plugins-chip" className="inline-flex h-5 items-center rounded-sm bg-sidebar-hover px-1.75 text-ui-xs whitespace-nowrap text-text-muted">
               {c}
             </span>
           ))}

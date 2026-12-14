@@ -110,6 +110,17 @@ test("skills-panel-list-filter-switch-new", async () => {
   await expect(rows.nth(1)).toHaveAttribute("data-name", "release-notes");
   await expect(rows.nth(2)).toHaveAttribute("data-name", "design-kit:design-tokens");
   await expect(rows.nth(2)).toContainText("From design-kit");
+  // UI v2 audit (Skills.dc.html): the row's name/description stack is 5 apart; the source chip is
+  // padded 7 with a 6 radius; New skill is 30 high, radius 8, 12 px, padded 12.
+  await expect(rows.first().getByTestId("skills-row-text")).toHaveCSS("row-gap", "5px");
+  const source = rows.first().getByTestId("skills-source");
+  await expect(source).toHaveCSS("padding-left", "7px");
+  await expect(source).toHaveCSS("border-top-left-radius", "6px");
+  const newSkill = panel.getByTestId("skills-new");
+  await expect(newSkill).toHaveCSS("height", "30px");
+  await expect(newSkill).toHaveCSS("border-top-left-radius", "8px");
+  await expect(newSkill).toHaveCSS("font-size", "12px");
+  await expect(newSkill).toHaveCSS("padding-left", "12px");
   await screenshot(page, "skills-panel-list-filter-switch-new", "list");
 
   // The filter and the search narrow the list.
@@ -177,6 +188,16 @@ test("plugins-panel-installed-switch-discover", async () => {
   const title = panel.getByRole("heading", { level: 2, name: "Plugins" });
   await expect(title).toHaveCSS("font-size", "20px");
   await expect(title).toHaveCSS("line-height", "26px");
+  // UI v2 audit (Plugins.dc.html): name over author 3 apart; tag chips padded 7 with a 6 radius;
+  // Install 28 high, padded 10, its icon 6 from the label.
+  await expect(kit.getByTestId("plugins-card-names")).toHaveCSS("row-gap", "3px");
+  const chip = kit.getByTestId("plugins-chip").first();
+  await expect(chip).toHaveCSS("padding-left", "7px");
+  await expect(chip).toHaveCSS("border-top-left-radius", "6px");
+  const install = panel.locator('[data-key="linear@team"]').getByTestId("plugins-install");
+  await expect(install).toHaveCSS("height", "28px");
+  await expect(install).toHaveCSS("padding-left", "10px");
+  await expect(install).toHaveCSS("column-gap", "6px");
   await screenshot(page, "plugins-panel-installed-switch-discover", "installed");
 
   // The switch sets enabledPlugins and keeps the other keys.
