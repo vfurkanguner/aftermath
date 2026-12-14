@@ -332,6 +332,11 @@ export type SuiteOutcome =
       readonly passedAll?: ReadonlyArray<string>;
       /** Every screenshot the tests saved (`SuiteSpec.keepScreenshots`), passing tests included. */
       readonly shots?: KeptScreenshots;
+      /**
+       * Harness 2026-12-14: the adapter's main check, when it ran (every failure it saw was main's,
+       * so the run passed): main's baseline keeps it all the same.
+       */
+      readonly mainCheck?: SuiteMainCheck;
     }
   | {
       readonly kind: "failed";
@@ -1198,6 +1203,22 @@ const readReport = async (outputDir: string): Promise<Option.Option<ReportDocume
   }
 };
 
+/**
+ * Harness 2026-12-14: every test a kept run's report (`report.json` in `outputDir`) passed and
+ * failed, by its report name, uncapped (the merge check's affected e2e run feeds main's baseline).
+ * Null: no readable report.
+ */
+export const reportResultNames = async (
+  outputDir: string,
+): Promise<{ readonly passed: ReadonlyArray<string>; readonly failed: ReadonlyArray<string> } | null> => {
+  const doc = await readReport(outputDir);
+  if (Option.isNone(doc)) return null;
+  const failed = doc.value.run.results
+    .filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status))
+    .map((result) => clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX));
+  return { passed: reportPassedAll(doc.value), failed };
+};
+
 /** The first line of the suite's output that names an e2e error code (`CODE: message`, `ERROR …`). */
 const errorLine = (tail: string): string | null => {
   for (const raw of tail.split("\n")) {
@@ -1398,10 +1419,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         const passedAll = reportPassedAll(doc.value);
         const mainCheck = reportMainCheck(doc.value);
         const shots = await shotsOf(doc.value);
-        if (failing || report.failed > 0) {
-          return { kind: "failed", report, ...shots, flakyAll, passedAll, ...(mainCheck === null ? {} : { mainCheck }) };
-        }
-        return { kind: "passed", report, ...shots, flakyAll, passedAll };
+        const checkedOnMain = mainCheck === null ? {} : { mainCheck };
+        if (failing || report.failed > 0) return { kind: "failed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
+        return { kind: "passed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
       }
       return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
     };

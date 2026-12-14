@@ -119,12 +119,19 @@ export const parseMaxTestRuns = (raw: string | null | undefined): number => {
 };
 /**
  * 2026-12-13 (owner): a card's Test stage runs its affected tests only; the whole suite runs on main
- * once per batch of merges (every merge since the last whole-suite run), at most this often, or
- * sooner when no test run is queued. A failing batch is bisected over its merges.
+ * once per batch of merges (every merge since the last whole-suite run): as soon as no test run is
+ * queued, and (harness 2026-12-14: the queue is never idle) while the queue is busy at least every
+ * `mainBatchHours` hours (`BOARD_MAIN_BATCH_HOURS_KEY_PREFIX`, default 3). A failing batch is
+ * bisected over its merges.
  */
-export const MAIN_BATCH_INTERVAL_MIN = 60;
+export const MAIN_BATCH_HOURS_DEFAULT = 3;
+export const MAIN_BATCH_HOURS_MIN = 1;
+export const MAIN_BATCH_HOURS_MAX = 24;
+/** The project's "whole suite on main at least every N hours" (an integer, hours). */
+export const BOARD_MAIN_BATCH_HOURS_KEY_PREFIX = "board.mainBatchHours";
 /** The settings' line for the main batch (exact copy). */
-export const MAIN_BATCH_COPY = `The whole suite runs on main once per batch of merges: at most every ${MAIN_BATCH_INTERVAL_MIN} min, or sooner when no test run is queued. Cards run only their affected tests.`;
+export const MAIN_BATCH_COPY =
+  "The whole suite runs on main once per batch of merges: as soon as no test run is queued, and at least every set number of hours while the queue is busy. Cards run only their affected tests.";
 /** A test run's timeout in minutes (`board.testTimeoutMin`). */
 export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
 export const TEST_TIMEOUT_MIN_DEFAULT = 15;
@@ -791,6 +798,8 @@ export const TestSettings = Schema.Struct({
   timeoutMin: PositiveInt,
   /** `BOARD_QUARANTINE_RELEASE_KEY_PREFIX`: passes on main in a row that release a quarantined test. */
   quarantineReleaseAfter: PositiveInt,
+  /** `BOARD_MAIN_BATCH_HOURS_KEY_PREFIX`: the whole suite on main at least this often (hours) while the queue is busy. */
+  mainBatchHours: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
   suiteUnsandboxed: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
@@ -2539,6 +2548,7 @@ export const BoardRpcs = RpcGroup.make(
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
       quarantineReleaseAfter: Schema.optionalKey(Schema.Int),
+      mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
     },

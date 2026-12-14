@@ -1,6 +1,7 @@
 import {
   type AgentId,
   describeCron,
+  MAIN_BATCH_HOURS_DEFAULT,
   MAIN_E2E_TASK_PROMPT,
   isTimeZone,
   NotFound,
@@ -27,9 +28,11 @@ import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
+import { readTestSettings } from "../kanban/e2e-config.js";
 import { failingSpecs, type MainRedInput } from "../kanban/main-red.js";
 import { batchDue, type BisectResult, bisectMerges, type ProbeResult, probeResultOf } from "./main-batch.js";
 import { seedBoardReportTasks } from "./board-report-task.js";
+import { seedMainE2eTasks } from "./main-e2e-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
 import { MERGES_MAX, type MainE2eDeps, type MainQuarantineSignal, type MainSuiteResult } from "./main-e2e.js";
 import * as Store from "./store.js";
@@ -590,6 +593,17 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         ),
       );
       for (const projectId of seeded) yield* changed(projectId);
+      // Harness 2026-12-14: the nightly too (it also runs the main batch), once per project whose
+      // suite may run outside the sandbox: none was ever added, so main's baseline stayed empty.
+      const nightlies = yield* seedMainE2eTasks(nowMs, localTimeZone()).pipe(
+        withDb,
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : deps.log(`nightly tasks not seeded: ${Cause.pretty(cause)}`).pipe(Effect.as([] as ReadonlyArray<string>)),
+        ),
+      );
+      for (const projectId of nightlies) yield* changed(projectId);
     });
 
     /**
@@ -612,7 +626,14 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         }
         if (last.sha === head.success.sha) continue;
         const merges = yield* deps.mainE2e.merges(task.projectId, last.sha, head.success.sha);
+        // Harness 2026-12-14: while the queue is busy, at least every `mainBatchHours` (default 3).
+        const hours = yield* readTestSettings(task.projectId).pipe(
+          withDb,
+          Effect.map((s) => s.mainBatchHours),
+          Effect.orElseSucceed(() => MAIN_BATCH_HOURS_DEFAULT),
+        );
         const due = batchDue({
+          intervalMs: hours * 3_600_000,
           head: head.success.sha,
           lastSha: last.sha,
           lastAtMs: last.atMs,

@@ -5,6 +5,7 @@ import {
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
+  BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
@@ -14,6 +15,9 @@ import {
   BOARD_TEST_TURN_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
   E2E_TELEMETRY_ENV,
+  MAIN_BATCH_HOURS_DEFAULT,
+  MAIN_BATCH_HOURS_MAX,
+  MAIN_BATCH_HOURS_MIN,
   TEST_TIMEOUT_MIN_DEFAULT,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -144,6 +148,8 @@ export interface TestSettingValues {
   readonly timeoutMin: number;
   /** Passes on main in a row that release a quarantined test (automatic quarantine, 2026-12-13). */
   readonly quarantineReleaseAfter: number;
+  /** The whole suite on main at least this often (hours) while the queue is busy (harness 2026-12-14). */
+  readonly mainBatchHours: number;
   /** The owner let this project's suite run outside the card's sandbox. */
   readonly suiteUnsandboxed: boolean;
   /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
@@ -218,6 +224,13 @@ export const parseQuarantineReleaseAfter = (raw: string): number => {
   return Math.min(QUARANTINE_RELEASE_AFTER_MAX, Math.max(QUARANTINE_RELEASE_AFTER_MIN, n));
 };
 
+/** A stored "whole suite on main every N hours", clamped; the default (3) when unset or unreadable. */
+export const parseMainBatchHours = (raw: string): number => {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isInteger(n)) return MAIN_BATCH_HOURS_DEFAULT;
+  return Math.min(MAIN_BATCH_HOURS_MAX, Math.max(MAIN_BATCH_HOURS_MIN, n));
+};
+
 /** The project's test settings (empty strings when unset). Needs the SQL client. */
 export const readTestSettings = (projectId: string) =>
   Effect.gen(function* () {
@@ -230,6 +243,7 @@ export const readTestSettings = (projectId: string) =>
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
       quarantineReleaseAfter: parseQuarantineReleaseAfter(yield* text(BOARD_QUARANTINE_RELEASE_KEY_PREFIX)),
+      mainBatchHours: parseMainBatchHours(yield* text(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
     } satisfies TestSettingValues;
