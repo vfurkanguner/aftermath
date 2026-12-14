@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AccountStatus, DATA_KEY_BYTES, TerminalUnavailable } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { agentCredentialEnvFor, AGENT_CREDENTIAL_ENV_KEYS, SUBPROCESS_ENV_SCRUB, unexpectedOwnEnvKey, unexpectedSpawnEnvKey } from "@aftermath/agent-claude";
@@ -192,6 +192,11 @@ test("the server's credential env names equal the adapter's, and the adapter let
   // No credential, no scrub switch (the turn's env is left as it was).
   expect(agentCredentialEnvFor({}, undefined)).toEqual({});
   expect(agentCredentialEnvFor({ ANTHROPIC_BASE_URL: "http://evil" }, undefined)).toEqual({});
+  // A project with its own BYOK key gets none of the host credential: a Bedrock or Vertex switch
+  // left beside it would route the turn there and ignore the project's key.
+  const bedrock = { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "A", AWS_SECRET_ACCESS_KEY: "S" };
+  expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: "project-key" })).toEqual({});
+  expect(agentCredentialEnvFor(bedrock, undefined, { LOG_LEVEL: "debug" })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
   // The test-API tier: no real key ever reaches the stand-in.
   expect(agentCredentialEnvFor({ ANTHROPIC_API_KEY: KEY }, { url: "http://127.0.0.1:9" })).toEqual({});
 });
@@ -250,6 +255,45 @@ test("a failed Test marks the host as needing sign-in, with the fix; a passing o
   expect(refused.summary).toMatchObject({ method: "api-key", provider: "anthropic", state: "needed" });
   const notices = healthNotices({ memTotal: 1, memFree: 1, diskFree: null, diskTotal: null, load1: 0, cores: 1, agentAuth: refused.summary });
   expect(notices).toEqual([{ kind: "agent-sign-in", level: "critical", text: expect.stringMatching(/^Agent sign-in needed: .*Settings › Agent account/) }]);
+  vi.restoreAllMocks();
+});
+
+test("a Test still out when the key is removed or replaced never brings the old key back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  let release: (r: { ok: boolean; message: string }) => void = () => undefined;
+  const slow: AgentCredentialsConfig["tester"] = () => new Promise((resolve) => (release = resolve));
+  const removed = await boot({ tester: slow }, ({ svc, sql }) =>
+    Effect.gen(function* () {
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      const testing = yield* Effect.forkChild(svc.test);
+      yield* Effect.sleep("10 millis");
+      // Remove from another window while the check is out.
+      yield* svc.clearKey;
+      release({ ok: true, message: "The key works" });
+      yield* Effect.ignore(Fiber.join(testing));
+      const state = yield* svc.get;
+      const rows = yield* sql<{ sealed: string | null; method: string | null }>`SELECT sealed, method FROM agent_credential`;
+      return { state, rows, env: yield* svc.turnEnv };
+    }),
+  );
+  expect(removed.rows).toEqual([{ sealed: null, method: null }]);
+  expect(removed.env).toEqual({});
+  expect(removed.state).toMatchObject({ method: null, provider: null, lastTest: null });
+
+  const replaced = await boot({ tester: slow }, ({ svc }) =>
+    Effect.gen(function* () {
+      yield* svc.setKey("anthropic", { apiKey: KEY });
+      const testing = yield* Effect.forkChild(svc.test);
+      yield* Effect.sleep("10 millis");
+      yield* svc.setKey("anthropic", { apiKey: "unit-test-key-new" });
+      release({ ok: false, message: "Anthropic refused the key (401)" });
+      yield* Effect.ignore(Fiber.join(testing));
+      return { state: yield* svc.get, env: yield* svc.turnEnv };
+    }),
+  );
+  // The new key stays, and the old key's result is not pinned on it.
+  expect(replaced.env).toEqual({ ANTHROPIC_API_KEY: "unit-test-key-new" });
+  expect(replaced.state.lastTest).toBeNull();
   vi.restoreAllMocks();
 });
 

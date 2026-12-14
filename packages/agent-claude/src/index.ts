@@ -1004,10 +1004,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // past the allowlist; stripped names dropped again (`projectEnvFor`).
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
       // Plus the host's agent credential (Settings › Agent account: an API key, or Bedrock / Vertex
-      // credentials), before the project's own env, whose `ANTHROPIC_API_KEY` wins.
+      // credentials), before the project's own env; a project with its own `ANTHROPIC_API_KEY` gets
+      // no host credential at all (`agentCredentialEnvFor`).
       const env: Options["env"] = {
         ...childEnvFor(ctx.account, opts.testApi, childEnvOptionsFor(ctx.agentEnvAllow)),
-        ...agentCredentialEnvFor(ctx.agentCredentialEnv, opts.testApi),
+        ...agentCredentialEnvFor(ctx.agentCredentialEnv, opts.testApi, ctx.projectEnv),
         ...projectEnvFor(ctx.projectEnv, opts.testApi),
         ...ctx.agentEnv,
       };

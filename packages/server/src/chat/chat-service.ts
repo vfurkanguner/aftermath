@@ -1418,8 +1418,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
             // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
             const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
-            // Settings › Agent account: the host's key, for every turn on it (its owner pays for them).
-            const agentCredentialEnv = agentCredentialEnvOf === null ? {} : yield* agentCredentialEnvOf;
+            // Settings › Agent account: the host's key, for every turn on the default agent account
+            // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
+            const agentCredentialEnv =
+              agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
             const ctx: TurnContext = {
               threadId,
               turnId,

@@ -243,10 +243,18 @@ export const makeAgentCredentialsService = (config: AgentCredentialsConfig): Age
       config.tester(provider, fields).catch(() => ({ ok: false, message: "The check could not run" })),
     );
     const lastTest: AgentKeyTest = { ok: result.ok, message: result.message, at: now() };
-    const row: Row = { ...current, lastTestJson: JSON.stringify(lastTest) };
-    yield* write(row);
+    // Only the result, and only onto the very key that was tested: a Remove or a new key saved while
+    // the check was out (another window) stays as it is, never overwritten by this stale row.
+    const tested = current.sealed;
+    yield* withSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE agent_credential SET last_test_json = ${JSON.stringify(lastTest)}, updated_at = ${now()}
+          WHERE id = 1 AND sealed = ${tested}`;
+      }),
+    );
     yield* log(`key tested (${provider}): ${result.ok ? "ok" : "refused"}`);
-    return yield* stateOf(row);
+    return yield* read.pipe(Effect.flatMap(stateOf));
   }).pipe(db("TestAgentApiKey"));
 
   const checkSignIn = Effect.gen(function* () {

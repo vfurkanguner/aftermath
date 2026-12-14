@@ -176,8 +176,12 @@ export const claudeAccountRecipe: AccountRecipe = {
 export const agentCredentialEnvFor = (
   credentialEnv: Readonly<Record<string, string>> | undefined,
   testApi: TestApi | undefined,
+  projectEnv?: Readonly<Record<string, string>>,
 ): Record<string, string> => {
   if (testApi !== undefined) return {};
+  // The project's own BYOK key replaces the host credential whole: left beside it, a Bedrock or
+  // Vertex switch would route the turn there and ignore the project's key.
+  if (projectEnvFor(projectEnv, testApi)[PROJECT_BYOK_KEY] !== undefined) return {};
   const kept = Object.fromEntries(
     Object.entries(credentialEnv ?? {}).filter(([key]) => (AGENT_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)),
   );

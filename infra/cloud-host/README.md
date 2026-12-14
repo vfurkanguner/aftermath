@@ -111,7 +111,9 @@ Choose in the host's window: **Settings › Agent account**. Two ways, both the 
   reads; written once when the key is set, removed when the method is no longer the API key). With
   it the CLI also gets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`: the CLI authenticates with the key, but
   no command, hook or stdio MCP server an agent starts inherits it, so a member's turn or a card's
-  repo code cannot print the owner's key. **Test** asks Anthropic's Models API with the key (no tokens spent); Bedrock and Vertex
+  repo code cannot print the owner's key. The key goes to turns on the host's default agent account
+  only (an account added in Settings › Accounts keeps its own login), and a project with its own
+  `ANTHROPIC_API_KEY` secret gets none of it. **Test** asks Anthropic's Models API with the key (no tokens spent); Bedrock and Vertex
   credentials are checked by their provider on the first turn. A project's own `ANTHROPIC_API_KEY`
   secret (below) still wins for that project.
 - **Sign in with your Claude account**: opens a terminal on the host running the official Claude

@@ -31,7 +31,7 @@ const COPY = {
   loading: "Loading…",
   keyTitle: "Use an API key",
   keyNote:
-    "Your own Anthropic API key, or Amazon Bedrock or Google Vertex AI credentials. Stored on this machine only, sealed with its data key: never sent to Aftermath's servers, never shown again.",
+    "Your own Anthropic API key, or Amazon Bedrock or Google Vertex AI credentials. Stored on this machine only, sealed with its data key: never sent to Aftermath's servers, never shown again. Used by chats on the default agent account; accounts added in Settings › Accounts keep their own login, and a project's own API key (its Environment) wins.",
   noDataKey: "This machine has no data key, so it cannot store a key.",
   save: "Save key",
   replace: "Replace key",
