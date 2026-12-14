@@ -135,7 +135,8 @@ switch, `CLOUD_SUBSCRIPTION_SIGNIN = "on"` on the auth Worker, **off by default*
 says it is not offered yet, the method cannot be chosen and the sign-in terminal is refused; use
 an API key. Turned off after a sign-in, it also holds every default-account turn that has no API
 key in its env (the CLI's login stays, so the turn would run on the owner's subscription): the turn
-ends with the fix instead. It is turned on only once Anthropic has confirmed the use in writing
+ends with the fix instead. A project with its own `ANTHROPIC_API_KEY` secret is not held: the
+owner's turns there run on that key (a grantee's turn gets no secrets, so it is held). It is turned on only once Anthropic has confirmed the use in writing
 (`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). Own servers always offer
 both. The Machines list shows each reached host's method, or **Agent sign-in needed** with the fix.
 

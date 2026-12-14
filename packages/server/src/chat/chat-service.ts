@@ -3,7 +3,8 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
+import { LOGIN_REQUIRED_MESSAGE, projectEnvFor, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
+
 import {
   type AccountContext,
   type McpAppViewSignal,
@@ -109,6 +110,25 @@ import {
   holdsForBackground,
   makeBackgroundTurns,
 } from "./background-turns.js";
+
+/** The project secret that runs a Claude turn on the project's own key (BYOK, `projectEnvFor`). */
+const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
+
+/**
+ * Settings › Agent account: whether a turn is one the host's credential hold (`turnHold`) is asked
+ * for. Only a Claude turn on the host's default account (an added account keeps its own login; the
+ * other agents never use a Claude subscription) and only without the project's own BYOK key in the
+ * env it gets (a grantee's turn gets no secrets, so it has none).
+ */
+export const credentialHoldApplies = (turn: {
+  readonly agent: string;
+  readonly accountConfigDir: string | null;
+  readonly projectEnv: Readonly<Record<string, string>>;
+}): boolean =>
+  turn.agent === "claude" &&
+  turn.accountConfigDir === null &&
+  // An empty value is no key: the CLI would fall back to its login.
+  (projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] ?? "").trim() === "";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -1387,7 +1407,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Settings › Agent account: a managed host with Claude sign-in off runs no default-account
             // turn on the CLI's own login (the owner's subscription); it needs the host's API key.
             // Claude turns only: the other agents never sign in with a Claude subscription.
-            if (agentCredentialHold !== null && thread.agent === "claude" && ready.account.configDir === null) {
+            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
+            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
+            // Read first: a project's own `ANTHROPIC_API_KEY` (BYOK) runs the turn on that key, never
+            // on the owner's subscription, so it is not held (a grantee's turn gets no secrets: held).
+            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
+            if (
+              agentCredentialHold !== null &&
+              credentialHoldApplies({ agent: thread.agent, accountConfigDir: ready.account.configDir, projectEnv })
+            ) {
               const credentialHeld = yield* agentCredentialHold;
               if (credentialHeld !== null) {
                 yield* log(`turn ${turnId} held back: no agent API key (Claude sign-in off on this managed host)`);
@@ -1430,9 +1458,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
-            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
-            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
-            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
             // Settings › Agent account: the host's key, for every turn on the default agent account
             // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
             const agentCredentialEnv =
