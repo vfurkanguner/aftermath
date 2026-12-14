@@ -19,6 +19,7 @@ import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
 import { MachineRpcs } from "./machines.js";
+import { TeamRpcs } from "./teams.js";
 import { PushRpcs } from "./push.js";
 import { EnvironmentRpcs } from "./environments.js";
 import { AgentCredentialRpcs } from "./agent-credentials.js";
@@ -323,6 +324,7 @@ export const AftermathRpcs = AppRpcs.merge(
   AuthRpcs,
   RemoteRpcs,
   MachineRpcs,
+  TeamRpcs,
   AccessRpcs,
   OutsideSessionRpcs,
   ScmRpcs,
