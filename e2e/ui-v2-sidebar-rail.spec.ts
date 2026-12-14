@@ -19,6 +19,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
+import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame } from "./helpers/window-frame";
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 
@@ -163,6 +164,14 @@ test("rail-v2-bell", async () => {
     expect(popBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
     expect(Math.abs(popBox.y + popBox.height - (bellBox.y + bellBox.height))).toBeLessThanOrEqual(8);
     expect(popBox.y).toBeLessThan(bellBox.y);
+    // The rail now sits inside the sidebar card (overflow hidden, 22 px corners): the popover is
+    // not clipped by it. What is drawn at the popover's centre and near its right edge is the popover.
+    const unclipped = await pop.evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      const at = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
+      return at(b.left + b.width / 2, b.top + b.height / 2) && at(b.right - 4, b.top + b.height / 2);
+    });
+    expect(unclipped, "the needs-you popover shows whole, over the sidebar card").toBe(true);
     await screenshot(page, "rail-v2-bell", "popover");
     const waitingRow = pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`);
     await expect(waitingRow).toContainText("Rail waiting chat");
@@ -186,6 +195,20 @@ test("rail-v2-themes", async () => {
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
     await expect(rail.getByTestId("rail-workspace")).toBeVisible();
+    // The window frame: the rail lies inside the sidebar card (one card with the panel), paints
+    // no fill of its own, and the card wears the theme's --sidebar, 8 px in from the window.
+    await expect
+      .poll(async () => {
+        const f = await measureWindowFrame(page);
+        return { railBg: f.sidebar.railBg, cardBg: f.sidebar.bg === f.sidebar.sidebarToken, radius: f.sidebar.radius, left: f.sidebar.left, top: f.sidebar.top };
+      }, { message: `${theme.id}: the rail in the sidebar card`, timeout: UI_MS })
+      .toEqual({ railBg: "rgba(0, 0, 0, 0)", cardBg: true, radius: FRAME_RADIUS, left: FRAME_GAP, top: FRAME_GAP });
+    const inCard = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="sidebar-card"]')!;
+      const r = document.querySelector('[data-testid="rail"]')!;
+      return r.parentElement === card;
+    });
+    expect(inCard, `${theme.id}: the rail is the sidebar card's first column`).toBe(true);
     await rail.screenshot({ path: test.info().outputPath(`rail-${theme.id}.png`) });
   }
   evidence("rail-v2-themes", { themes: DS_THEMES.length });

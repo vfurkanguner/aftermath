@@ -32,6 +32,8 @@ export type WindowFrame = {
     gapFromSidebar: number;
     /** From the window's right edge (the side panel closed). */
     right: number;
+    /** The side panel is open beside the dock (then `right` includes its width). */
+    sidePanelOpen: boolean;
     bottomGap: number;
   } | null;
   statusRow: { height: number; bottom: number };
@@ -68,6 +70,7 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
               shadow: st.boxShadow !== "none",
               gapFromSidebar: Math.round(box.left - cardBox.right),
               right: Math.round(window.innerWidth - box.right),
+              sidePanelOpen: document.querySelector('[data-testid="side-panel"]')?.getAttribute("data-open") === "true",
               bottomGap: Math.round(slotBox.top - box.bottom),
             };
           })();

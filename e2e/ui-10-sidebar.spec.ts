@@ -284,6 +284,8 @@ test("ui10-sidebar-themes", async () => {
             { radius: f.content.radius, shadow: f.content.shadow, gap: f.content.gapFromSidebar, bottomGap: f.content.bottomGap },
             `${at}: the content card`,
           ).toEqual({ radius: FRAME_RADIUS, shadow: true, gap: FRAME_GAP, bottomGap: FRAME_GAP });
+          // 8 px from the window's right edge, when no side panel stands beside it.
+          if (!f.content.sidePanelOpen) expect(f.content.right, `${at}: the content card's right inset`).toBe(FRAME_GAP);
         }
         await screenshot(page, "ui10-sidebar-themes", `${theme.id}--${view}--${size.name}`);
         }
