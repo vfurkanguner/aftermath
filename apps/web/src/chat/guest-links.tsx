@@ -103,7 +103,7 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
           <DialogTitle>{GUEST_COPY.createLink}</DialogTitle>
           <DialogDescription>{COPY.description}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3 text-[13px]">
+        <div className="flex flex-col gap-3 text-ui-base">
           <label className="flex items-center gap-3">
             <span className="text-text-muted">{COPY.lifetime}</span>
             <select
@@ -130,7 +130,7 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
                   data-testid="guest-link-url"
                   value={made}
                   onFocus={(e) => e.currentTarget.select()}
-                  className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-[12px] text-text"
+                  className="min-w-0 flex-1 rounded-md border border-border bg-surface px-2 py-1 font-mono text-ui-sm text-text"
                 />
                 <Button
                   type="button"
@@ -142,7 +142,7 @@ export function GuestLinkDialog({ threadId, open, onClose }: { threadId: string;
                   {copied ? COPY.copied : COPY.copy}
                 </Button>
               </div>
-              <span className="text-[12px] text-text-muted">{COPY.shownOnce}</span>
+              <span className="text-ui-sm text-text-muted">{COPY.shownOnce}</span>
             </div>
           ) : null}
           {error !== null ? (
@@ -212,18 +212,18 @@ export function HeldGuestMessages({ threadId }: { threadId: string }) {
       aria-label={GUEST_COPY.heldTitle}
       className="mx-3 flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-border bg-surface/60"
     >
-      <header className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-[12px]">
+      <header className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-ui-sm">
         <Icon name="account" size="sm" aria-hidden="true" className="shrink-0 text-text-muted" />
         <span className="font-medium text-text">{GUEST_COPY.heldTitle}</span>
         <span className="min-w-0 flex-1 truncate text-text-muted">{error ?? COPY.waitingHint}</span>
       </header>
       <ol className="flex flex-col border-t border-border/60 py-1">
         {held.map((message) => (
-          <li key={message.id} data-testid="held-guest-message" className="flex items-center gap-2.5 pr-1.5 pl-4 text-[13px]">
+          <li key={message.id} data-testid="held-guest-message" className="flex items-center gap-2.5 pr-1.5 pl-4 text-ui-base">
             <span data-testid="held-guest-message-text" title={message.text} className="min-w-0 flex-1 truncate text-text">
               {message.text}
             </span>
-            <Button type="button" size="sm" data-testid="held-guest-send" className="h-6 px-2 text-[12px]" onClick={() => void decide(message.id, true)}>
+            <Button type="button" size="sm" data-testid="held-guest-send" className="h-6 px-2 text-ui-sm" onClick={() => void decide(message.id, true)}>
               {GUEST_COPY.send}
             </Button>
             <Button
@@ -231,7 +231,7 @@ export function HeldGuestMessages({ threadId }: { threadId: string }) {
               size="sm"
               variant="ghost"
               data-testid="held-guest-dismiss"
-              className="h-6 px-2 text-[12px]"
+              className="h-6 px-2 text-ui-sm"
               onClick={() => void decide(message.id, false)}
             >
               {GUEST_COPY.dismiss}
