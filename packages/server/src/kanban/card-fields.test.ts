@@ -12,6 +12,7 @@ import {
   CHORE_LIGHT_REASON,
   CHORE_RUN_NOTE,
   choreRisk,
+  reviewChoreSection,
   defaultPriority,
   HARNESS_CARD_FIELDS,
   parseBugTestInput,
@@ -139,6 +140,10 @@ describe("chore and the risk policy", () => {
     expect(choreRisk(strict, "chore")).toBe(strict);
     expect(choreRisk(normal, "feature")).toBe(normal);
     expect(choreRisk(normal, null)).toBe(normal);
+    // The review checks a chore's light path is earned; nothing for a feature or a strict chore.
+    expect(reviewChoreSection("chore", choreRisk(normal, "chore"))).toContain("changes no behaviour");
+    expect(reviewChoreSection("chore", strict)).toBeNull();
+    expect(reviewChoreSection("feature", normal)).toBeNull();
   });
 });
 

@@ -224,6 +224,15 @@ export const runTypeSection = (p: { readonly type: CardType | null; readonly kin
   return null;
 };
 
+/**
+ * The review prompt's chore section: a chore whose light path (no Test step) rests on its type
+ * alone, a type its own agent may have set. The review checks the word holds; null otherwise.
+ */
+export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | null): string | null =>
+  type === "chore" && risk?.level === "light" && risk.reasons.includes(CHORE_LIGHT_REASON)
+    ? "This card is a chore, so it takes the light path with no Test (e2e) step on that word alone. Check that the change really changes no behaviour (refactoring, tests, docs or infrastructure). A change in what the app or server does is a major finding: the card is not a chore and needs its e2e step."
+    : null;
+
 /** The review prompt's bug section, given the fenced proof (`fence` quotes agent output as data). */
 export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string): string => {
   if (proof === null) {

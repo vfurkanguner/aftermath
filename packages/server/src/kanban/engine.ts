@@ -406,7 +406,7 @@ import {
   riskLine,
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
-import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, runTypeSection } from "./card-fields.js";
+import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, reviewChoreSection, runTypeSection } from "./card-fields.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -2769,8 +2769,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   run.review.anchor,
                   isFollowUpCard(card.value),
                   run.review.risk,
-                  // Card fields: a bug's review checks its recorded regression test.
-                  card.value.cardType === "bug" ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced) : null,
+                  // Card fields: a bug's review checks its recorded regression test; a chore's, that
+                  // its light path (no e2e) is earned (its agent may have set the type itself).
+                  card.value.cardType === "bug"
+                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced)
+                    : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
