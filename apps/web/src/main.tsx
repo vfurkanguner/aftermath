@@ -1,6 +1,6 @@
 // Must stay the first import: it captures the preload's diagnostics flag before any other code runs.
 import "./diagnostics-gate";
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { AppErrorPanel, ErrorBoundary, errorTag } from "./components/error-boundary";
@@ -13,6 +13,12 @@ import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
+
+/** The app never got ready: the launch screen goes (an effect, not a side effect of render), the error panel shows. */
+function AppFailed({ reset }: { reset: () => void }) {
+  useEffect(dismissLaunchScreen, []);
+  return <AppErrorPanel reset={reset} />;
+}
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
@@ -31,11 +37,7 @@ createRoot(root, {
   <StrictMode>
     <ErrorBoundary
       scope="app"
-      fallback={(reset) => {
-        // The app never got ready: the launch screen must not hide the error panel.
-        dismissLaunchScreen();
-        return <AppErrorPanel reset={reset} />;
-      }}
+      fallback={(reset) => <AppFailed reset={reset} />}
     >
       <App />
     </ErrorBoundary>
