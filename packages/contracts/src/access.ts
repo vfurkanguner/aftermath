@@ -68,7 +68,7 @@ export const FILTER_IDS = [
   "agent-starts",
   /** `ListTerminals`: none for a person (every terminal is the owner's shell, remote final wave I3). */
   "terminals",
-  /** `ReportPresence`: threads of granted projects only. */
+  /** `ReportPresence`: threads, cards and boards of granted projects only. */
   "presence",
   /**
    * Task 12, `ListDevices`: devices held (or being booted) by chats of granted projects, and free
@@ -446,6 +446,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RevokeComputerApp: OWNER_REMOTE,
   ComputerPermissions: OWNER_REMOTE,
   ReportPresence: filtered("presence"),
+  WatchViewers: project("project"),
   WatchShellEvents: HOST_ONLY,
   SendTestNotification: HOST_ONLY,
   // search and bookmarks
