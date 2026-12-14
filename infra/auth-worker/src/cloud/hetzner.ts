@@ -373,7 +373,14 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         await removeServers(host.hostId);
         const [volume] = await find<Volume>("volumes", host.hostId);
         if (volume === undefined) throw new ProviderError("This host's disk is gone at Hetzner Cloud.");
-        return ensureServer(host.hostId, host.region, volume, await ensureIp(host.hostId, host.region), image, host.env);
+        const ip = await ensureIp(host.hostId, host.region);
+        try {
+          return await ensureServer(host.hostId, host.region, volume, ip, image, host.env);
+        } catch (error) {
+          // As in start: a server half made is removed, not left running (and billed) uncounted.
+          await removeServers(host.hostId).catch(() => undefined);
+          throw error;
+        }
       }),
 
     snapshot: (host: HostRef): Promise<{ snapshotId: string }> =>

@@ -46,6 +46,8 @@ export interface HostRow {
   control_hash: string;
   auth_url: string;
   asleep_counted_at: number | null;
+  sleep_requested_at: number | null;
+  updating_at: number | null;
   created_by: string;
   created_at: number;
 }
@@ -200,7 +202,7 @@ const wakeRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider, later: (
   if (ref === null) return;
   const img = image(ctx.env) ?? row.image;
   await countAsleep(db, row, ctx.nowS);
-  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL", [ctx.nowS]);
+  await setState(db, row.id, "waking", null, ctx.nowS, ", last_active_at = ?, asleep_counted_at = NULL, sleep_requested_at = NULL, updating_at = NULL", [ctx.nowS]);
   await later(() => startOn(ctx, row, ref, img, provider));
 };
 
@@ -225,7 +227,7 @@ const sleepRow = async (ctx: Ctx, row: HostRow, provider: CloudProvider): Promis
     await ctx.env.DB.prepare("UPDATE cloud_hosts SET state_detail = ? WHERE id = ?").bind(`Could not put it to sleep: ${providerMessage(error)}`, row.id).run();
     return false;
   }
-  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, ctx.nowS]);
+  await setState(ctx.env.DB, row.id, "asleep", null, ctx.nowS, ", machine_id = ?, asleep_counted_at = ?, sleep_requested_at = NULL", [kept, ctx.nowS]);
   return true;
 };
 
@@ -323,8 +325,13 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (verb === "sleep") {
     const auth = await authorized(ctx, id, "use");
     if (auth instanceof Response) return auth;
-    // Shutting a server down takes up to half a minute: after the answer.
-    if (auth.row.state === "running" || auth.row.state === "wake_failed") ctx.defer(() => sleepRow(ctx, auth.row, provider));
+    // Shutting a server down takes up to half a minute: after the answer. The request is kept until
+    // the host is asleep, so a run cut off (a server shut down but not deleted, still billed) is
+    // finished by the cron.
+    if (auth.row.state === "running" || auth.row.state === "wake_failed") {
+      await db.prepare("UPDATE cloud_hosts SET sleep_requested_at = ? WHERE id = ?").bind(ctx.nowS, id).run();
+      ctx.defer(() => sleepRow(ctx, auth.row, provider));
+    }
     return reply(auth.role, 202);
   }
   const auth = await authorized(ctx, id, "manage");
@@ -349,11 +356,13 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
   if (row.state === "running" && ref !== null && img !== row.image) {
     // A new server on the new image, after the answer; the host is waking meanwhile (and a run cut
     // off is caught by the wake timeout, which removes any server and offers a retry).
-    await setState(db, id, "waking", null, ctx.nowS, ", image = ?", [img]);
+    // Until the new server is stored, heartbeats are the old server's (it beats until it is shut
+    // down) and must not mark the host running: `updating_at` holds that.
+    await setState(db, id, "waking", null, ctx.nowS, ", image = ?, updating_at = ?", [img, ctx.nowS]);
     ctx.defer(() =>
       provider.update(ref, img).then(
-        (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ? WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
-        (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), ctx.nowS),
+        (woken) => db.prepare("UPDATE cloud_hosts SET machine_id = ?, public_host = ?, updating_at = NULL WHERE id = ?").bind(woken.machineId, woken.publicHost, id).run(),
+        (error: unknown) => setState(db, id, "wake_failed", providerMessage(error), ctx.nowS, ", updating_at = NULL"),
       ),
     );
     return reply(auth.role, 202);
@@ -436,7 +445,8 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
   }
   if (spend.length > 0) statements.push(db.prepare("UPDATE cloud_hosts SET spend_seq = ? WHERE id = ? AND spend_seq < ?").bind(seq, row.id, seq));
   // A heartbeat means the host is up: waking (or asleep, if it was started at the provider) → running.
-  const up = row.state === "running" || row.state === "waking" || row.state === "asleep" || row.state === "wake_failed";
+  // Not while an update replaces the server: the beat is the old server's.
+  const up = row.state === "running" || (row.state === "waking" && row.updating_at === null) || row.state === "asleep" || row.state === "wake_failed";
   statements.push(
     db
       .prepare(
@@ -545,8 +555,8 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
   // (a limit reached) would otherwise run and bill for ever.
   const { results: idle } = await db
     .prepare(
-      `SELECT * FROM cloud_hosts WHERE state = 'running' AND last_active_at + idle_minutes * 60 <= ?
-       AND (wake_at IS NULL OR wake_at <= ? OR wake_at > ?)`,
+      `SELECT * FROM cloud_hosts WHERE (state IN ('running', 'wake_failed') AND sleep_requested_at IS NOT NULL)
+       OR (state = 'running' AND last_active_at + idle_minutes * 60 <= ? AND (wake_at IS NULL OR wake_at <= ? OR wake_at > ?))`,
     )
     .bind(nowS, nowS, nowS + SCHEDULE_GRACE_S)
     .all<HostRow>();
@@ -579,7 +589,7 @@ export const cloudTick = async (env: Env, provider: CloudProvider | null, nowS: 
       await setState(db, row.id, "failed", "Its first start did not finish. Remove it and create it again.", nowS, ", machine_id = ?", [kept]);
       continue;
     }
-    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?", [kept, nowS]);
+    await setState(db, row.id, "wake_failed", "It did not start within 10 minutes.", nowS, ", machine_id = ?, asleep_counted_at = ?, updating_at = NULL", [kept, nowS]);
   }
 
   // Storage while asleep (or after a failed wake): only the volume is kept, and billed.
