@@ -14,6 +14,15 @@ import {
   type BrowserRect,
   type BrowserState,
   type BrowserTabHint,
+  CHROME_IMPORT_PROFILES_CHANNEL,
+  CHROME_IMPORT_REMOVE_CHANNEL,
+  CHROME_IMPORT_RUN_CHANNEL,
+  CHROME_IMPORT_SITES_CHANNEL,
+  CHROME_IMPORT_STATUS_CHANNEL,
+  type ChromeImportResult,
+  type ChromeImportStatus,
+  type ChromeProfilesResult,
+  type ChromeSitesResult,
   CONFIG_CHANNEL,
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
@@ -135,6 +144,18 @@ contextBridge.exposeInMainWorld("aftermathShell", {
               ipcRenderer.removeListener(BROWSER_EVENT_CHANNEL, handler);
             };
           },
+        },
+        /**
+         * Chrome session import (Settings › Browser › Browser sessions): profile and site names only;
+         * cookie values and the Chrome key never reach a renderer.
+         */
+        chromeImport: {
+          status: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_STATUS_CHANNEL),
+          profiles: (): Promise<ChromeProfilesResult> => ipcRenderer.invoke(CHROME_IMPORT_PROFILES_CHANNEL),
+          sites: (profileDir: string): Promise<ChromeSitesResult> => ipcRenderer.invoke(CHROME_IMPORT_SITES_CHANNEL, { profileDir }),
+          run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]): Promise<ChromeImportResult> =>
+            ipcRenderer.invoke(CHROME_IMPORT_RUN_CHANNEL, { profileDir, profileName, sites: sites === null ? null : [...sites], projectIds: [...projectIds] }),
+          remove: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_REMOVE_CHANNEL),
         },
       }
     : {}),
