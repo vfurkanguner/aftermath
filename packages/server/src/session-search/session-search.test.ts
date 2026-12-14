@@ -1,0 +1,308 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type AppSettings, SESSION_SEARCH_DEFAULTS, type SessionSearchPrefs } from "@aftermath/contracts";
+import { Effect, Layer, type Scope, Stream, SubscriptionRef } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, expect, test } from "vite-plus/test";
+import { dbLayer } from "../db/client.js";
+import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
+import { OUTSIDE_TURN_KIND } from "../db/session-search-schema.js";
+import { type IndexableSession, OutsideSessionsService } from "../outside-sessions/service.js";
+import type { SessionMessage } from "../outside-sessions/worker.js";
+import { buildMatchQuery } from "../search/query.js";
+import { SettingsService } from "../settings/settings-service.js";
+import {
+  clearOutsideIndex,
+  extractClaudeTurns,
+  outsideCounts,
+  outsideTurnBody,
+  writeOutsideSession,
+  type ExtractedSession,
+} from "./indexer.js";
+import { roleOf, sessionHits } from "./query.js";
+import { makeSessionSearch } from "./service.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const freshDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), "session-search-"));
+  dirs.push(dir);
+  return dir;
+};
+
+const run = <A>(body: Effect.Effect<A, unknown, SqlClient.SqlClient | Scope.Scope>): Promise<A> =>
+  Effect.runPromise(body.pipe(Effect.provide(dbLayer(freshDir())), Effect.scoped, Effect.orDie));
+
+let uuid = 0;
+const user = (content: unknown, parent: string | null = null): SessionMessage => ({
+  type: "user",
+  uuid: `u${(uuid += 1)}`,
+  session_id: "s",
+  message: { role: "user", content },
+  parent_tool_use_id: parent,
+});
+const assistant = (content: unknown, parent: string | null = null): SessionMessage => ({
+  type: "assistant",
+  uuid: `a${(uuid += 1)}`,
+  session_id: "s",
+  message: { role: "assistant", content },
+  parent_tool_use_id: parent,
+});
+
+const ANTHROPIC_KEY = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+
+test("extract keeps user and assistant text only: tool calls, tool output, thinking and subagents left out", () => {
+  const out = extractClaudeTurns([
+    user("Why does the login hang?"),
+    assistant([
+      { type: "thinking", thinking: "secret thoughts" },
+      { type: "text", text: "Looking at the auth flow." },
+      { type: "tool_use", id: "t1", name: "Read", input: { path: "auth.ts" } },
+    ]),
+    user([{ type: "tool_result", tool_use_id: "t1", content: "TOOL OUTPUT body" }]),
+    assistant([{ type: "text", text: "subagent text" }], "t1"),
+    assistant([{ type: "text", text: "Raised the login timeout to 30s." }]),
+    user([{ type: "text", text: "Thanks" }]),
+  ]);
+  expect(out.turns).toEqual([
+    { user: "Why does the login hang?", assistant: "Looking at the auth flow.\n\nRaised the login timeout to 30s." },
+    { user: "Thanks", assistant: "" },
+  ]);
+  expect(out.messageCount).toBe(4);
+  const all = JSON.stringify(out.turns);
+  expect(all).not.toContain("TOOL OUTPUT");
+  expect(all).not.toContain("secret thoughts");
+  expect(all).not.toContain("subagent text");
+});
+
+test("secret-looking strings are redacted before indexing", () => {
+  const out = extractClaudeTurns([user(`my key is ${ANTHROPIC_KEY}`), assistant([{ type: "text", text: `use ${ANTHROPIC_KEY} here` }])]);
+  expect(out.masked).toBe(2);
+  expect(JSON.stringify(out.turns)).not.toContain(ANTHROPIC_KEY);
+  expect(outsideTurnBody(out.turns[0]!)).toMatch(/^User: my key is sk-a…\n\nAssistant: use sk-a… here$/);
+});
+
+test("roleOf names the label the snippet sits under", () => {
+  const body = "User: does the login page hang?\n\nAssistant: Raised the login timeout to 30s.";
+  expect(roleOf(body, "Raised the login timeout")).toBe("assistant");
+  expect(roleOf(body, "…does the login page hang")).toBe("user");
+  expect(roleOf(body, "nowhere to be found")).toBeNull();
+});
+
+const extracted = (turns: ReadonlyArray<{ user: string; assistant: string }>): ExtractedSession => ({
+  turns,
+  messageCount: turns.length * 2,
+  masked: 0,
+});
+
+const seed = Effect.gen(function* () {
+  const a = yield* Projects.insertOrGet({ name: "a", path: "/tmp/session-search-a" });
+  const b = yield* Projects.insertOrGet({ name: "b", path: "/tmp/session-search-b" });
+  yield* Threads.insert({
+    id: "thread-1",
+    projectId: a.id,
+    title: "Fix flaky auth redirect",
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    accountId: "claude-default",
+  });
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql.unsafe(
+    `INSERT INTO search_entries (kind, ref_id, project_id, thread_id, turn_id, at_ms, title, body) VALUES ('turn', 'thread-1:t1', ?, 'thread-1', 't1', 1, '', ?)`,
+    [a.id, "Bump the session cookie lifetime"],
+  );
+  yield* writeOutsideSession({
+    source: "claude-code",
+    sessionId: "s-1",
+    projectId: a.id,
+    accountId: "claude-default",
+    title: "Session refresh after sleep",
+    lastModified: 1_000,
+    extracted: extracted([{ user: "does the login page hang after a timeout on wake?", assistant: "Raised the login timeout to 30s." }]),
+  });
+  yield* writeOutsideSession({
+    source: "claude-code",
+    sessionId: "s-2",
+    projectId: b.id,
+    accountId: "claude-default",
+    title: "Işık theme",
+    lastModified: 2_000,
+    extracted: extracted([{ user: "Make the ışık colours warmer", assistant: "Done." }]),
+  });
+  return { a: a.id, b: b.id };
+});
+
+const find = (query: string, projectIds: ReadonlyArray<string> | null, includeOutside = true, agents: ReadonlyArray<"claude" | "codex" | "other"> = []) =>
+  sessionHits({ match: buildMatchQuery(query) ?? "", projectIds, includeOutside, agents });
+
+test("a search finds Aftermath chats and outside sessions, one hit per session, with role, count and snippet", () =>
+  run(
+    Effect.gen(function* () {
+      const { a } = yield* seed;
+      const hits = yield* find("login timeout", null);
+      expect(hits.map((h) => h.id)).toEqual(["claude-code:s-1"]);
+      const hit = hits[0]!;
+      expect(hit).toMatchObject({ source: "claude-code", agent: "claude", projectId: a, sessionId: "s-1", accountId: "claude-default", messageCount: 2, atMs: 1_000 });
+      expect(hit.snippet.some((s) => s.hit && s.text.toLowerCase() === "login")).toBe(true);
+      expect(hit.role).not.toBeNull();
+      const chat = yield* find("cookie", null);
+      expect(chat).toHaveLength(1);
+      expect(chat[0]).toMatchObject({ source: "aftermath", threadId: "thread-1", turnId: "t1", title: "Fix flaky auth redirect" });
+    }),
+  ));
+
+test("scopes: a project list limits every kind; an empty list finds nothing", () =>
+  run(
+    Effect.gen(function* () {
+      const { a, b } = yield* seed;
+      expect((yield* find("isik", [a])).length).toBe(0);
+      expect((yield* find("isik", [b])).map((h) => h.id)).toEqual(["claude-code:s-2"]);
+      expect((yield* find("login", [])).length).toBe(0);
+      expect((yield* find("login", null, true, ["codex"])).length).toBe(0);
+    }),
+  ));
+
+test("Turkish ı/İ fold both ways", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seed;
+      expect((yield* find("ışık", null)).map((h) => h.id)).toEqual(["claude-code:s-2"]);
+      expect((yield* find("ISIK", null)).map((h) => h.id)).toEqual(["claude-code:s-2"]);
+    }),
+  ));
+
+test("ranking: a title hit outranks a body hit", () =>
+  run(
+    Effect.gen(function* () {
+      const { a } = yield* seed;
+      yield* writeOutsideSession({
+        source: "claude-code",
+        sessionId: "s-3",
+        projectId: a,
+        accountId: "claude-default",
+        title: "Unrelated",
+        lastModified: 3_000,
+        extracted: extracted([{ user: "the refresh token expired", assistant: "ok" }]),
+      });
+      const hits = yield* find("refresh", null);
+      expect(hits.map((h) => h.id)).toEqual(["claude-code:s-1", "claude-code:s-3"]);
+    }),
+  ));
+
+test("re-indexing a session replaces its turns; opt-out deletes outside rows and keeps Aftermath's own", () =>
+  run(
+    Effect.gen(function* () {
+      const { a } = yield* seed;
+      yield* writeOutsideSession({
+        source: "claude-code",
+        sessionId: "s-1",
+        projectId: a,
+        accountId: "claude-default",
+        title: "Session refresh after sleep",
+        lastModified: 5_000,
+        extracted: extracted([{ user: "now about webhooks", assistant: "ok" }]),
+      });
+      expect((yield* find("timeout", null)).length).toBe(0);
+      expect((yield* find("webhooks", null)).map((h) => h.atMs)).toEqual([5_000]);
+      const sql = yield* SqlClient.SqlClient;
+      const turns = yield* sql.unsafe<{ n: number }>(`SELECT COUNT(*) AS n FROM search_entries WHERE kind = ? AND thread_id = 'claude-code:s-1'`, [OUTSIDE_TURN_KIND]);
+      expect(Number(turns[0]?.n)).toBe(1);
+      yield* clearOutsideIndex();
+      expect(yield* outsideCounts()).toEqual({ claudeCode: 0, codex: 0 });
+      expect((yield* find("webhooks", null)).length).toBe(0);
+      expect((yield* find("cookie", null)).length).toBe(1);
+    }),
+  ));
+
+test("removing a project removes its outside rows", () =>
+  run(
+    Effect.gen(function* () {
+      const { b } = yield* seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.unsafe(`DELETE FROM projects WHERE id = ?`, [b]);
+      expect((yield* find("isik", null)).length).toBe(0);
+      expect(yield* outsideCounts()).toEqual({ claudeCode: 1, codex: 0 });
+    }),
+  ));
+
+/** The service against fake settings and a fake reader that counts its reads. */
+const serviceHarness = Effect.gen(function* () {
+  const project = yield* Projects.insertOrGet({ name: "p", path: "/tmp/session-search-svc" });
+  const prefs = yield* SubscriptionRef.make<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS);
+  const settings = {
+    get: () => ({ sessionSearch: SubscriptionRef.getUnsafe(prefs) }) as AppSettings,
+    changes: SubscriptionRef.changes(prefs).pipe(Stream.map((sessionSearch) => ({ sessionSearch }) as AppSettings)),
+  };
+  const sessions: Array<IndexableSession> = [{ sessionId: "s-1", accountId: "acc", title: "Login work", lastModified: 10 }];
+  const reads: Array<string> = [];
+  const outside = {
+    indexList: () => Effect.succeed(sessions),
+    indexMessages: (_p: string, _a: string, sessionId: string) =>
+      Effect.sync(() => {
+        reads.push(sessionId);
+        return [user("how long is the login timeout?"), assistant([{ type: "text", text: "It is 30 seconds." }])];
+      }),
+  };
+  const layer = Layer.mergeAll(
+    Layer.succeed(SettingsService, settings as never),
+    Layer.succeed(OutsideSessionsService, outside as never),
+  );
+  const service = yield* makeSessionSearch({ pauseMs: 0 }).pipe(Effect.provide(layer));
+  const set = (enabled: boolean) => SubscriptionRef.set(prefs, { enabled, asked: true });
+  /** Waits until no refresh is running. */
+  const settle = Effect.gen(function* () {
+    for (let i = 0; i < 200; i += 1) {
+      yield* Effect.sleep("5 millis");
+      if (!(yield* service.status()).refreshing) return;
+    }
+  });
+  return { service, set, settle, sessions, reads, projectId: project.id };
+});
+
+test("nothing is indexed until enabled; refresh is incremental; disabling deletes the outside rows", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* serviceHarness;
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect(h.reads).toEqual([]);
+      expect((yield* h.service.search({ query: "login timeout", projectIds: null })).hits).toEqual([]);
+
+      yield* h.set(true);
+      yield* Effect.sleep("10 millis");
+      yield* h.settle;
+      expect(h.reads).toEqual(["s-1"]);
+      const found = yield* h.service.search({ query: "login timeout", projectIds: null });
+      expect(found.outsideEnabled).toBe(true);
+      expect(found.hits.map((x) => x.id)).toEqual(["claude-code:s-1"]);
+
+      // Unchanged transcript: not read again. A newer write: read again.
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect(h.reads).toEqual(["s-1"]);
+      h.sessions[0] = { ...h.sessions[0]!, lastModified: 20 };
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect(h.reads).toEqual(["s-1", "s-1"]);
+      // A session gone from the listing is dropped.
+      h.sessions.splice(0);
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect((yield* h.service.status()).claudeCodeSessions).toBe(0);
+
+      h.sessions.push({ sessionId: "s-2", accountId: "acc", title: "Again", lastModified: 30 });
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect((yield* h.service.status()).claudeCodeSessions).toBe(1);
+      yield* h.set(false);
+      yield* Effect.sleep("20 millis");
+      const status = yield* h.service.status();
+      expect(status).toMatchObject({ enabled: false, claudeCodeSessions: 0 });
+      expect((yield* h.service.search({ query: "login timeout", projectIds: null })).hits).toEqual([]);
+    }),
+  ));

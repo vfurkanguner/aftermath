@@ -139,6 +139,8 @@ import { makeEnvironmentsService } from "./environments/service.js";
 import { AgentCredentials, agentCredentialHandlersLayer } from "./agent-credentials/handlers.js";
 import { makeAgentCredentialsService, makeKeyTester } from "./agent-credentials/service.js";
 import { searchHandlersLayer } from "./search/handlers.js";
+import { sessionSearchHandlersLayer } from "./session-search/handlers.js";
+import { SessionSearchService, sessionSearchLayer } from "./session-search/service.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
 import { SettingsService, settingsServiceLayer } from "./settings/settings-service.js";
@@ -644,6 +646,21 @@ export const startServer = (
     // first drain (the migration's back-fill) starts once the listener is up.
     const search = yield* Layer.buildWithScope(
       searchServiceLayer({ testSearchDelayMs: opts.testSearchDelayMs }).pipe(
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
+    // Agent import ("From terminal") and agent session search share one reader service.
+    const outsideSessions = yield* Layer.buildWithScope(
+      outsideSessionsLayer().pipe(Layer.provide(Layer.succeedContext(engine)), Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    // Agent session search: outside sessions are indexed only once the owner opts in.
+    const sessionSearch = yield* Layer.buildWithScope(
+      sessionSearchLayer().pipe(
+        Layer.provide(Layer.succeedContext(outsideSessions)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
       ),
@@ -1216,11 +1233,8 @@ export const startServer = (
       ),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
-      outsideSessionsHandlersLayer.pipe(
-        Layer.provide(outsideSessionsLayer()),
-        Layer.provide(Layer.succeedContext(engine)),
-        Layer.provide(Layer.succeedContext(db)),
-      ),
+      outsideSessionsHandlersLayer.pipe(Layer.provide(Layer.succeedContext(outsideSessions))),
+      sessionSearchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(sessionSearch))),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
@@ -1349,6 +1363,7 @@ export const startServer = (
     );
     const server = Context.get(context, HttpServer.HttpServer);
     yield* Context.get(search, SearchService).start;
+    yield* Context.get(sessionSearch, SessionSearchService).start;
     {
       // C1 §5: runs a restart interrupted go again (background: never holds the boot), and the
       // desktop's sleep and wake reach the board (`power` over the shell port).

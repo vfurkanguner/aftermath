@@ -34,6 +34,9 @@ import {
   SELF_UPDATE_DEFAULTS,
   SELF_UPDATE_SETTINGS_KEY,
   SelfUpdatePrefs,
+  SESSION_SEARCH_DEFAULTS,
+  SESSION_SEARCH_SETTINGS_KEY,
+  SessionSearchPrefs,
   SettingsInvalid,
   parseAllowlistEntry,
   lockedSettingChanged,
@@ -71,6 +74,7 @@ export interface SettingsPatch {
   readonly selfUpdate?: SelfUpdatePrefs;
   readonly attachments?: AttachmentPrefs;
   readonly onboarding?: OnboardingPrefs;
+  readonly sessionSearch?: SessionSearchPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -152,6 +156,7 @@ const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs)
 const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
+const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
@@ -284,6 +289,7 @@ export const settingsServiceLayer = (
         selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
+        sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
         keepingAwake: false,
         ...(opts.buildSha === undefined ? {} : { buildSha: opts.buildSha }),
       };
@@ -370,6 +376,7 @@ export const settingsServiceLayer = (
               selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
+              sessionSearch: patch.sessionSearch ?? current.sessionSearch,
               keepingAwake: current.keepingAwake ?? false,
               ...(current.buildSha === undefined ? {} : { buildSha: current.buildSha }),
               ...(current.selfUpdateStatus === undefined ? {} : { selfUpdateStatus: current.selfUpdateStatus }),
@@ -417,6 +424,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.onboarding !== undefined) {
                       yield* Settings.set(ONBOARDING_SETTINGS_KEY, encodeJson(next.onboarding));
+                    }
+                    if (patch.sessionSearch !== undefined) {
+                      yield* Settings.set(SESSION_SEARCH_SETTINGS_KEY, encodeJson(next.sessionSearch));
                     }
                   }),
                 )

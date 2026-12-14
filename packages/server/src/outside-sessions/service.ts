@@ -21,7 +21,7 @@ import * as Threads from "../db/threads.js";
 import type { ImportedTurn } from "../db/threads.js";
 import { maskSecrets } from "../kanban/diff-gates.js";
 import { mapHistory } from "./history.js";
-import { type ReaderAccount, type SessionInfo, type SessionReader, workerSessionReader } from "./worker.js";
+import { type ReaderAccount, type SessionInfo, type SessionMessage, type SessionReader, workerSessionReader } from "./worker.js";
 
 /*
  * Agent import (spec 2026-12-06-agent-import-design.md §4): the "From terminal" list, its
@@ -82,7 +82,30 @@ export interface OutsideSessionsShape {
   ) => Effect.Effect<{ readonly threadId: string; readonly forked: boolean }, NotFound | OutsideSessionRefused | OutsideSessionsUnavailable>;
 }
 
-export class OutsideSessionsService extends Context.Service<OutsideSessionsService, OutsideSessionsShape>()(
+/** One outside session as the session-search indexer sees it. */
+export interface IndexableSession {
+  readonly sessionId: string;
+  readonly accountId: string;
+  readonly title: string;
+  readonly lastModified: number;
+}
+
+export interface OutsideSessionsIndexShape {
+  /**
+   * Every outside session of the project over every live Claude account (no cap, no cache), the
+   * same ones `list` shows: unsafe ids, sessions a chat holds and Aftermath's own worktrees left out.
+   */
+  readonly indexList: (projectId: string) => Effect.Effect<ReadonlyArray<IndexableSession>, NotFound | OutsideSessionsUnavailable>;
+  /** The newest `max` messages of one session (read in the worker, through the SDK). */
+  readonly indexMessages: (
+    projectId: string,
+    accountId: string,
+    sessionId: string,
+    max: number,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage>, NotFound | OutsideSessionsUnavailable>;
+}
+
+export class OutsideSessionsService extends Context.Service<OutsideSessionsService, OutsideSessionsShape & OutsideSessionsIndexShape>()(
   "aftermath/OutsideSessionsService",
 ) {}
 
@@ -320,7 +343,53 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         return { threadId: thread.id, forked: live };
       });
 
-    return { list, preview, importSession } satisfies OutsideSessionsShape;
+    const indexList: OutsideSessionsIndexShape["indexList"] = (projectId) =>
+      Effect.gen(function* () {
+        const root = yield* projectRoot(projectId);
+        const all = yield* claudeAccounts;
+        const results = yield* Effect.forEach(
+          all,
+          (a) =>
+            Effect.promise(() =>
+              reader.list(a.reader, root).then(
+                (infos) => ({ ok: true as const, accountId: a.id, infos }),
+                (cause: unknown) => (logFailure("index list", cause), { ok: false as const }),
+              ),
+            ),
+          { concurrency: 2 },
+        );
+        // Any account that could not be listed: the whole list is unknown (nothing is dropped).
+        if (results.some((r) => !r.ok)) return yield* Effect.fail(unavailable());
+        const linked = yield* Threads.linkedSessionIds().pipe(withDb);
+        const byId = new Map<string, IndexableSession>();
+        for (const r of results) {
+          if (!r.ok) continue;
+          for (const info of r.infos) {
+            if (!SAFE_SESSION_ID.test(info.sessionId) || linked.has(info.sessionId)) continue;
+            if (underAftermathWorktree(root, info.cwd)) continue;
+            const prev = byId.get(info.sessionId);
+            if (prev !== undefined && prev.lastModified >= info.lastModified) continue;
+            byId.set(info.sessionId, {
+              sessionId: info.sessionId,
+              accountId: r.accountId,
+              title: sessionTitle(info) || "Terminal session",
+              lastModified: Math.max(0, Math.floor(info.lastModified)),
+            });
+          }
+        }
+        return [...byId.values()];
+      });
+
+    const indexMessages: OutsideSessionsIndexShape["indexMessages"] = (projectId, accountId, sessionId, max) =>
+      Effect.gen(function* () {
+        if (!SAFE_SESSION_ID.test(sessionId)) return yield* Effect.fail(new NotFound({ what: "session", id: sessionId }));
+        const root = yield* projectRoot(projectId);
+        const account = yield* accountReader(accountId);
+        const tail = yield* read("index tail", () => reader.tail(account, root, sessionId, max));
+        return tail.messages;
+      });
+
+    return { list, preview, importSession, indexList, indexMessages } satisfies OutsideSessionsShape & OutsideSessionsIndexShape;
   });
 
 export const outsideSessionsLayer = (opts: OutsideSessionsOptions = {}) => Layer.effect(OutsideSessionsService, makeOutsideSessions(opts));
