@@ -20,7 +20,7 @@ import {
  */
 
 /** Equals `AgentId`'s literals. */
-export const ACCOUNT_KINDS = ["claude", "codex"] as const;
+export const ACCOUNT_KINDS = ["claude", "codex", "antigravity"] as const;
 export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
 export type AccountKind = typeof AccountKind.Type;
 /** Compile-time guard: the kinds and the agent ids never drift apart. */
@@ -46,6 +46,8 @@ export interface AccountKindInfo {
 export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> = {
   claude: { label: "Claude", homeDir: ".claude", configDirEnv: "CLAUDE_CONFIG_DIR" },
   codex: { label: "Codex", homeDir: ".codex", configDirEnv: "CODEX_HOME" },
+  // agy keeps its Google login in the OS keyring: an account has no config dir of its own.
+  antigravity: { label: "Antigravity", homeDir: ".gemini", configDirEnv: "" },
 };
 
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
@@ -55,6 +57,12 @@ export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
 /** The seeded default Codex account (migration `0074_codex_default`): `~/.codex` and the CLI's own login. */
 export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 
+/** The seeded default Antigravity account (migration `0076_antigravity_default`): agy's own login. */
+export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "antigravity-default";
+
+/** The accounts an update seeded (never one an owner made): they take no `ACCOUNTS_MAX` place. */
+export const SEEDED_AGENT_ACCOUNT_IDS: ReadonlyArray<string> = [DEFAULT_CODEX_ACCOUNT_ID, DEFAULT_ANTIGRAVITY_ACCOUNT_ID];
+
 export const ACCOUNT_NAME_MAX = 40;
 /**
  * Non-removed accounts the owner keeps, all kinds. The seeded default Codex account is not
@@ -62,8 +70,8 @@ export const ACCOUNT_NAME_MAX = 40;
  */
 export const ACCOUNTS_MAX = 8;
 
-/** Whether an account takes one of the `ACCOUNTS_MAX` places (every account but `codex-default`). */
-export const countsTowardAccountsMax = (account: { readonly id: string }): boolean => account.id !== DEFAULT_CODEX_ACCOUNT_ID;
+/** Whether an account takes one of the `ACCOUNTS_MAX` places (every account but the seeded `codex-default` and `antigravity-default`). */
+export const countsTowardAccountsMax = (account: { readonly id: string }): boolean => !SEEDED_AGENT_ACCOUNT_IDS.includes(account.id);
 
 export const ACCOUNT_STATUSES = ["unknown", "ok", "needs-login"] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];

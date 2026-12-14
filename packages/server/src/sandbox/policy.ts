@@ -45,6 +45,13 @@ const CLAUDE_STATE_FILE = ".claude.json";
  * the command sandbox.
  */
 const CODEX_DIR = ".codex";
+/**
+ * Google's agents' home: the Gemini CLI keeps its OAuth login in `oauth_creds.json` there, and
+ * Antigravity's settings may name projects and keys. Read denied and write protected as a whole,
+ * as Codex's; only a sandboxed Antigravity turn's own `agy` child reads and writes it
+ * (`confineAntigravity`), never the commands it runs under its own sandbox.
+ */
+export const GEMINI_DIR = ".gemini";
 const ROOT = "/";
 const SEP = "/";
 /**
@@ -111,7 +118,7 @@ const missing = (path: string): boolean => {
   }
 };
 
-const realpathOrSelf = (path: string, hops = 0): string => {
+export const realpathOrSelf = (path: string, hops = 0): string => {
   // A bad entry stays as given, so the shape checks still see (and refuse) it.
   const shape = sandboxPathShapeIssue(path);
   if (shape !== null && shape !== "too-long") return path;
@@ -294,7 +301,7 @@ const protectedHomes = (home: string): string[] => {
 };
 
 /**
- * The credential roots, both spellings each: `~/.claude`, `~/.claude.json` and `~/.codex` of
+ * The credential roots, both spellings each: `~/.claude`, `~/.claude.json`, `~/.codex` and `~/.gemini` of
  * `home` and of the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
  */
 const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] => {
@@ -302,7 +309,7 @@ const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): s
   const homes = account === null || account === home ? [home] : [home, account];
   return dedupe(
     withRealpaths([
-      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE), join(h, CODEX_DIR)]),
+      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE), join(h, CODEX_DIR), join(h, GEMINI_DIR)]),
       ...forbiddenRoots,
     ]),
   );
@@ -357,6 +364,7 @@ export const READ_DENIED_HOME_PATHS = [
   "Library/Keychains",
   CLAUDE_STATE_FILE,
   CODEX_DIR,
+  GEMINI_DIR,
 ] as const;
 
 /**

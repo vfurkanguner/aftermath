@@ -1,0 +1,154 @@
+import { fakeAcpAgent, type FakeAgent } from "@aftermath/agent-acp";
+import type { AccountContext, AgentEvent, TurnContext } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { describe, expect, test } from "vite-plus/test";
+import { type AntigravitySignIn, antigravityAccountRecipe, antigravityEnv, makeAntigravityAdapter, usageWindows } from "./index.js";
+
+const account: AccountContext = { id: "antigravity-default", kind: "antigravity", configDir: null };
+
+const ctxOf = (over: Partial<TurnContext> = {}): TurnContext => ({
+  threadId: "t1",
+  turnId: "turn-a",
+  cwd: "/repo",
+  model: "default",
+  resumeSessionId: null,
+  usageBaseline: null,
+  input: { text: "hello", attachments: [] },
+  approve: () => Effect.succeed("allow" as const),
+  isOutsideCwd: () => false,
+  account,
+  sandbox: null,
+  agentEnv: { E2E_TELEMETRY: "off" },
+  ...over,
+});
+
+const inherited = {
+  PATH: "/bin",
+  HOME: "/home/me",
+  GEMINI_API_KEY: "inherited-key",
+  GOOGLE_CLOUD_PROJECT: "other-project",
+  GOOGLE_APPLICATION_CREDENTIALS: "/home/me/sa.json",
+  AFTERMATH_SECRET: "x",
+  ANTHROPIC_API_KEY: "sk-ant",
+  GIT_DIR: "/elsewhere",
+  EDITOR: "vim",
+};
+
+describe("Antigravity env", () => {
+  test("inherited Google credentials, Aftermath settings and other agents' keys never reach agy", () => {
+    const env = antigravityEnv({ agentEnv: { E2E_TELEMETRY: "off" } }, inherited, { method: "google" });
+    expect(env).toEqual({ PATH: "/bin", HOME: "/home/me", EDITOR: "vim", E2E_TELEMETRY: "off" });
+  });
+
+  test("a Gemini API key account gets its own key; a project env cannot override it", () => {
+    const env = antigravityEnv({ agentEnv: {}, projectEnv: { GEMINI_API_KEY: "project-key", FOO: "bar" } }, inherited, {
+      method: "gemini-api-key",
+      apiKey: "account-key",
+    });
+    expect(env["GEMINI_API_KEY"]).toBe("account-key");
+    expect(env["FOO"]).toBe("bar");
+  });
+
+  test("Vertex AI: project and location with ADC, or with a key", () => {
+    const adc = antigravityEnv({ agentEnv: {} }, {}, { method: "vertex", project: "p", location: "us-central1", apiKey: null });
+    expect(adc).toEqual({ GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us-central1", AGY_ADC_AUTH: "true" });
+    const keyed = antigravityEnv({ agentEnv: {} }, {}, { method: "vertex", project: "p", location: "global", apiKey: "k" });
+    expect(keyed).toEqual({ GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "global", GOOGLE_API_KEY: "k", GOOGLE_GENAI_USE_VERTEXAI: "true" });
+  });
+
+  test("a sandboxed card turn's env is an allowlist", () => {
+    const env = antigravityEnv({ agentEnv: {}, agentEnvAllow: ["EDITOR"] }, { ...inherited, SECRET_TOKEN: "t" }, { method: "google" });
+    expect(env).toEqual({ PATH: "/bin", HOME: "/home/me", EDITOR: "vim" });
+  });
+
+  test("the account terminal runs agy's own login, logout and status", () => {
+    expect(antigravityAccountRecipe.authArgv("login")).toEqual(["login"]);
+    expect(antigravityAccountRecipe.authArgv("logout")).toEqual(["logout"]);
+    expect(antigravityAccountRecipe.authArgv("status")).toEqual(["login", "--status"]);
+    expect(antigravityAccountRecipe.env(account)).toEqual({});
+  });
+});
+
+const run = (signIn: AntigravitySignIn, requireAuth: string[]) => {
+  const agents: FakeAgent[] = [];
+  const spawned: Array<{ file: string; args: ReadonlyArray<string>; env: Readonly<Record<string, string>> }> = [];
+  const adapter = makeAntigravityAdapter({
+    baseEnv: { PATH: "/bin" },
+    signIn: async () => signIn,
+    spawnAgent: (req) => {
+      spawned.push(req);
+      const agent = fakeAcpAgent({
+        authMethods: [
+          { id: "oauth-personal", name: "Google" },
+          { id: "gemini-api-key", name: "Gemini API key" },
+          { id: "agent-platform", name: "Agent Platform" },
+        ],
+        requireAuth,
+        prompts: [{ steps: [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } }] }],
+      });
+      agents.push(agent);
+      return { transport: agent.transport };
+    },
+  });
+  return { adapter, agents, spawned };
+};
+
+const collect = (stream: Stream.Stream<AgentEvent, unknown>) => Effect.runPromise(Stream.runCollect(stream)).then((e) => Array.from(e));
+
+describe("Antigravity over ACP (fake agent)", () => {
+  test("runs `agy acp` and signs a key account in with gemini-api-key", async () => {
+    const { adapter, agents, spawned } = run({ method: "gemini-api-key", apiKey: "k1" }, ["gemini-api-key"]);
+    const events = await collect(adapter.startTurn(ctxOf()));
+    expect(spawned[0]).toMatchObject({ file: "agy", args: ["acp"], cwd: "/repo" });
+    expect(spawned[0]!.env["GEMINI_API_KEY"]).toBe("k1");
+    expect(agents[0]!.received.filter((r) => r.method === "authenticate").map((r) => r.params)).toEqual([{ methodId: "gemini-api-key" }]);
+    expect(events.at(-1)).toEqual({ type: "turn-completed" });
+    expect(adapter.info.id).toBe("antigravity");
+  });
+
+  test("a Vertex account signs in with agent-platform", async () => {
+    const { adapter, agents } = run({ method: "vertex", project: "p", location: "l", apiKey: null }, ["agent-platform"]);
+    await collect(adapter.startTurn(ctxOf()));
+    expect(agents[0]!.received.find((r) => r.method === "authenticate")?.params).toEqual({ methodId: "agent-platform" });
+  });
+
+  test("a Google account never starts a sign-in through ACP: it asks the owner to sign in", async () => {
+    const { adapter, agents } = run({ method: "google" }, ["oauth-personal"]);
+    const error = await Effect.runPromise(Effect.flip(Stream.runCollect(adapter.startTurn(ctxOf()))));
+    expect((error as { message: string }).message).toMatch(/not signed in/);
+    expect(agents[0]!.received.some((r) => r.method === "authenticate")).toBe(false);
+  });
+});
+
+describe("Antigravity usage", () => {
+  test("reads `agy usage --json` windows tolerantly", () => {
+    expect(
+      usageWindows({
+        quotas: [
+          { model: "Gemini 3 Pro", remainingFraction: 0.25, resetTime: "2026-12-15T00:00:00Z" },
+          { model: "Claude", usedPercent: 10 },
+        ],
+      }),
+    ).toEqual([
+      { window: "Gemini 3 Pro", usedPct: 75, resetsAt: "2026-12-15T00:00:00Z" },
+      { window: "Claude", usedPct: 10, resetsAt: null },
+    ]);
+  });
+
+  test("a Google account's usage comes from agy; a key account has no plan", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const google = makeAntigravityAdapter({
+      baseEnv: { PATH: "/bin", GEMINI_API_KEY: "x" },
+      runUsage: async (env) => {
+        seen.push(env);
+        return JSON.stringify([{ name: "Gemini", usedPercent: 40 }]);
+      },
+    });
+    const report = await Effect.runPromise(google.planUsage!(account));
+    expect(report).toEqual({ available: true, windows: [{ window: "Gemini", usedPct: 40, resetsAt: null }], extraUsage: null });
+    expect(seen[0]).toEqual({ PATH: "/bin" });
+
+    const keyed = makeAntigravityAdapter({ signIn: async () => ({ method: "gemini-api-key", apiKey: "k" }), runUsage: async () => "{}" });
+    expect(await Effect.runPromise(keyed.planUsage!(account))).toEqual({ available: false, windows: [], extraUsage: null });
+  });
+});

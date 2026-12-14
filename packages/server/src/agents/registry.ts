@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   buildMcpOption,
   claudeAccountRecipe,
@@ -8,6 +9,12 @@ import {
   type CredentialSource,
   type TestApi,
 } from "@aftermath/agent-claude";
+import {
+  ANTIGRAVITY_INFO,
+  antigravityAccountRecipe,
+  type AntigravitySignIn,
+  makeAntigravityAdapter,
+} from "@aftermath/agent-antigravity";
 import { CODEX_INFO, codexAccountRecipe, makeCodexAdapter } from "@aftermath/agent-codex";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
 import type {
@@ -16,10 +23,57 @@ import type {
   AgentAdapter,
   AgentId,
   AgentInfo,
+  SandboxPolicy,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer } from "effect";
 import { ownMcpNames, resolveSharedMcp } from "../accounts/mcp-share.js";
+import { suiteSandboxFor } from "../kanban/test-run.js";
+import { GEMINI_DIR, realpathOrSelf } from "../sandbox/policy.js";
+import { atOrUnder, sandboxedArgv } from "../sandbox/suite-sandbox.js";
 import { agentChildHooks, endThreadTree } from "./agent-pids.js";
+
+/**
+ * A sandboxed Antigravity turn: the whole `agy acp` child under the turn's policy (seatbelt on
+ * macOS, bubblewrap on Linux), as a sandboxed suite runs. agy's own state dir (`~/.gemini`: its
+ * logs, conversations and settings; its login is in the keyring) is the one credential root it
+ * may read and write: every other agent's sandbox denies it. Null elsewhere: refused.
+ */
+export const confineAntigravity = (
+  policy: SandboxPolicy,
+  file: string,
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): readonly [string, ReadonlyArray<string>] | null => {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  const state = [...new Set([join(home, GEMINI_DIR), realpathOrSelf(join(home, GEMINI_DIR))])];
+  const outside = (path: string) => !state.some((dir) => atOrUnder(path, dir));
+  const withState: SandboxPolicy = {
+    allowWrite: [...policy.allowWrite, ...state],
+    denyWrite: policy.denyWrite.filter(outside),
+    denyRead: policy.denyRead.filter(outside),
+    allowRead: policy.allowRead,
+  };
+  return sandboxedArgv(suiteSandboxFor(withState, platform), file, args);
+};
+
+/**
+ * An Antigravity account's sign-in as its sealed value holds it (`AgentKeys`): JSON of a Gemini
+ * API key or a Vertex AI project; absent or unreadable: agy's own Google login.
+ */
+export const antigravitySignInOf = (opened: string | null): AntigravitySignIn => {
+  if (opened === null) return { method: "google" };
+  try {
+    const value = JSON.parse(opened) as Record<string, unknown>;
+    if (value["method"] === "gemini-api-key" && typeof value["apiKey"] === "string") return { method: "gemini-api-key", apiKey: value["apiKey"] };
+    if (value["method"] === "vertex" && typeof value["project"] === "string" && typeof value["location"] === "string") {
+      return { method: "vertex", project: value["project"], location: value["location"], apiKey: typeof value["apiKey"] === "string" ? value["apiKey"] : null };
+    }
+  } catch {
+    // Not a sign-in: agy's own login.
+  }
+  return { method: "google" };
+};
 
 /** At most this many turns' credential sources wait to be taken (oldest dropped first). */
 const CREDENTIAL_SOURCES_MAX = 256;
@@ -50,7 +104,8 @@ export class AgentRegistry extends Context.Service<
     /**
      * Codex as a second agent: where the Codex adapter gets an account's API key (sealed by
      * `CodexKeys`, opened at each app-server start); `null`: the CLI's own login. One source; a
-     * later call replaces it. Absent: every Codex account uses its CLI login.
+     * later call replaces it. Absent: every Codex account uses its CLI login. Antigravity reads
+     * its accounts' sign-in (sealed JSON, `antigravitySignInOf`) from the same source.
      */
     readonly setApiKeySource: (source: (account: AccountContext) => Promise<string | null>) => void;
   }
@@ -138,7 +193,21 @@ export const agentRegistryLayer = (
               info: { ...CODEX_INFO, scripted: true },
               accountRecipe: codexAccountRecipe,
             });
-      const adapters: Record<AgentId, AgentAdapter> = { claude, codex };
+      // Antigravity: Google's own `agy acp` through the generic ACP client, or (E2E) the scripted
+      // agent under Antigravity's name. Its children go into `agent-pids` as Claude's.
+      const antigravity =
+        scriptedAgentDir === undefined
+          ? makeAntigravityAdapter({
+              ...agentChildHooks,
+              endProcessTree: endThreadTree,
+              signIn: async (account) => antigravitySignInOf((await apiKeySource?.(account)) ?? null),
+              confine: (policy, file, args) => confineAntigravity(policy, file, args),
+            })
+          : makeScriptedAdapter(scriptedAgentDir, {
+              info: { ...ANTIGRAVITY_INFO, scripted: true },
+              accountRecipe: antigravityAccountRecipe,
+            });
+      const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity };
       return AgentRegistry.of({
         get: (id) => adapters[id],
         list: () => Object.values(adapters).map((adapter) => adapter.info),

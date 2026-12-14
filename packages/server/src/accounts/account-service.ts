@@ -22,6 +22,7 @@ import {
   canonicalDir,
   DEFAULT_CLAUDE_ACCOUNT_ID,
   DEFAULT_CODEX_ACCOUNT_ID,
+  DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
   defaultAccountKey,
   SANDBOX_PATH_MAX,
   SANDBOX_SETTINGS_KEY,
@@ -65,6 +66,7 @@ const ACCOUNT_ID_PREFIX = "acc-";
 const SEEDED_DEFAULT: Record<AccountKind, string> = {
   claude: DEFAULT_CLAUDE_ACCOUNT_ID,
   codex: DEFAULT_CODEX_ACCOUNT_ID,
+  antigravity: DEFAULT_ANTIGRAVITY_ACCOUNT_ID,
 };
 const ROOT = "/";
 
