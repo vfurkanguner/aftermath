@@ -40,6 +40,7 @@ import { useNow } from "@/lib/use-now";
 import { openCardTarget } from "@/spotlight/openers";
 import { useScheduledLists } from "./global-lists";
 import { runStatusLabel, runStatusWord, whenLine } from "./global-list-words";
+import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md §1): a project's saved prompts run
@@ -139,6 +140,24 @@ function RunPill({ run }: { readonly run: ScheduledRun }) {
   );
 }
 
+/**
+ * What the task does, at a glance (design sync 2026-12-14): a 32 px tile, 9 px corners, the
+ * canvas's hover wash (`--sb-hover`) with the glyph in the muted text colour, in every theme.
+ */
+function TaskKindTile({ task }: { readonly task: ScheduledTask }) {
+  const kind = scheduledTaskKind(task);
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="scheduled-row-kind"
+      data-kind={kind}
+      className="inline-flex size-8 shrink-0 items-center justify-center rounded-tile bg-sidebar-hover text-text-muted"
+    >
+      <Icon name={SCHEDULED_KIND_ICON[kind]} size="md" />
+    </span>
+  );
+}
+
 function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly now: number; readonly onEdit: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const run = task.activeRun ?? task.lastRun;
@@ -154,6 +173,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       data-project-id={task.projectId}
       className="flex min-h-15 items-center gap-3 py-2 pr-3 pl-4"
     >
+      <TaskKindTile task={task} />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <button
           type="button"
