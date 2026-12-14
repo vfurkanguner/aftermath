@@ -501,6 +501,8 @@ test("subchat-pinned-parent", async () => {
   await expect(tree.locator(rowSel(other.id))).toHaveCount(1, { timeout: UI_MS });
   await openRowMenu(e, chat.id);
   await e.page.getByTestId("thread-menu-pin").click();
+  // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
+  await e.page.mouse.move(2, 2);
   await expect.poll(() => treeOrder(tree), { timeout: UI_MS }).toEqual([chat.id, childThread, other.id]);
   await expect(tree.locator('[data-testid="thread-row"][data-pinned="true"]').first()).toHaveAttribute(
     "data-thread-id",
