@@ -197,6 +197,8 @@ export interface StartServerOptions {
   readonly testOnboarding?: "off" | undefined;
   /** E2E only: a team policy in force from boot (see `ServerConfig.testTeamPolicy`). */
   readonly testTeamPolicy?: TeamPolicy | undefined;
+  /** E2E only: a managed host with Claude sign-in off, for Settings › Agent account (`ServerConfig.testManagedHost`). */
+  readonly testManagedHost?: boolean | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -733,7 +735,8 @@ export const startServer = (
     const agentCredentials = makeAgentCredentialsService({
       sql: Context.get(db, SqlClient.SqlClient),
       sealer: opts.secrets?.sealer,
-      managed: controlToken() !== undefined,
+      // E2E (`testManagedHost`): managed, with no control answer, so the switch reads off.
+      managed: controlToken() !== undefined || opts.testManagedHost === true,
       subscriptionSwitch: () => controlAnswer()?.subscriptionSignIn === true,
       subscriptionStatus: () => Effect.map(defaultClaude, (a) => a.status),
       checkSubscription: () =>

@@ -234,6 +234,12 @@ export interface ServerConfig {
    */
   readonly testTeamPolicy: TeamPolicy | undefined;
   /**
+   * E2E only (`AFTERMATH_TEST_MANAGED_HOST=1`): Settings › Agent account treats this machine as a
+   * managed cloud host whose control plane has Claude sign-in off (no control token, no
+   * heartbeat), so the sign-in refusal and the turn hold can be seen. Always `false` when packaged.
+   */
+  readonly testManagedHost: boolean;
+  /**
    * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
    * service lists, boots and streams instead of the default one, so fixtures never sit among the
    * owner's simulators (ruling D-R1). Always `undefined` when packaged.
@@ -393,6 +399,7 @@ export const readConfig = (
       testNewChatSandbox: undefined,
       testOnboarding: undefined,
       testTeamPolicy: undefined,
+      testManagedHost: false,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
       testComputerHelper: undefined,
@@ -452,6 +459,7 @@ export const readConfig = (
     testNewChatSandbox: env.AFTERMATH_TEST_NEW_CHAT_SANDBOX === "on" ? "on" : undefined,
     testOnboarding: env.AFTERMATH_TEST_ONBOARDING === "off" ? "off" : undefined,
     testTeamPolicy: testTeamPolicyOf(env.AFTERMATH_TEST_TEAM_POLICY),
+    testManagedHost: env.AFTERMATH_TEST_MANAGED_HOST === "1",
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testComputerHelper: testAbsolutePath(env.AFTERMATH_TEST_COMPUTER_HELPER),

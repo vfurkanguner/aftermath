@@ -137,6 +137,7 @@ export const boot = (
       testNewChatSandbox: config.testNewChatSandbox,
       testOnboarding: config.testOnboarding,
       testTeamPolicy: config.testTeamPolicy,
+      testManagedHost: config.testManagedHost,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,

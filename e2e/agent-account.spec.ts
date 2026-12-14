@@ -15,15 +15,32 @@
 // - the sign-in opens a form of Aftermath's own, or a terminal that is not the CLI's `auth login`;
 // - the status does not follow the CLI's own `auth status` exit code;
 // - Bedrock or Vertex credentials are reported as working without AWS or Google being asked, a
-//   refused one turns "ready", or a secret (the AWS secret, the private key) is sent to the provider.
+//   refused one turns "ready", or a secret (the AWS secret, the private key) is sent to the provider;
+// - on a managed host with Claude sign-in off, a default-account Claude turn with no API key runs
+//   (on the CLI's own login, the owner's subscription) instead of being held with the fix.
 import { createVerify, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
-import { connected, launchP9, openSettings, rpcValue, type ScratchHome, seedHome } from "./helpers/phase9";
+import { openThreadById } from "./helpers/audit";
+import {
+  addProjectRpc,
+  connected,
+  createThread,
+  DEFAULT_ACCOUNT_ID,
+  launchP9,
+  openSettings,
+  rpcValue,
+  type ScratchHome,
+  seedHome,
+  sendRpc,
+  storedEvents,
+  waitTurnEnd,
+} from "./helpers/phase9";
+import { makeGitRepo } from "./helpers/project";
 import { termLines } from "./helpers/terminal";
 
 const UI_MS = 20_000;
@@ -33,11 +50,14 @@ const BAD_KEY = "e2e-refused-key-9876543210";
 let apps: Launched[] = [];
 let homes: ScratchHome[] = [];
 let servers: Server[] = [];
+let repos: string[] = [];
 
 test.afterEach(async () => {
   for (const a of apps) await a.app.close().catch(() => undefined);
   for (const h of homes) h.cleanup();
   for (const s of servers) s.close();
+  for (const r of repos) rmSync(join(r, ".."), { recursive: true, force: true });
+  repos = [];
   apps = [];
   homes = [];
   servers = [];
@@ -264,6 +284,58 @@ test("agent-account-bedrock-and-vertex-test-asks-the-provider", async () => {
   expect(providers.seen).toEqual(["sts refused", "sts good", "google good"]);
   expect(providers.leaked).toEqual([]);
   expect(await page.content()).not.toContain(AWS_SECRET);
+});
+
+const HELD_TEXT = "Claude sign-in is not offered on this managed host: add an API key in Settings › Agent account";
+
+test("agent-account-managed-host-sign-in-off-holds-turns-until-an-api-key", async () => {
+  test.setTimeout(180_000);
+  const anthropic = await startAnthropic();
+  // A managed cloud host whose control plane has Claude sign-in off (the default there).
+  const { page, dataDir } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: anthropic.url, AFTERMATH_TEST_MANAGED_HOST: "1" });
+  const repo = makeGitRepo();
+  repos.push(repo);
+  const projectId = await addProjectRpc(page, repo);
+
+  // No API key: a Claude chat on the host's default account is held with the fix, never run on
+  // the CLI's own login (the owner's subscription).
+  const thread = await createThread(page, projectId, "Managed host chat", { accountId: DEFAULT_ACCOUNT_ID });
+  const held = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(held.type).toBe("turn-failed");
+  expect(held.body.message).toBe(HELD_TEXT);
+  expect(storedEvents(dataDir, thread.id).some((e) => e.type === "turn-completed")).toBe(false);
+  const panel = await openThreadById(page, thread.id);
+  await expect(panel.getByTestId("turn-error").last()).toContainText(HELD_TEXT, { timeout: UI_MS });
+
+  // Settings says the same: sign-in is not offered here, agents need an API key.
+  const settings = await openSettings(page, "agent");
+  const section = settings.getByTestId("settings-agent-account");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  const sub = section.getByTestId("agent-account-subscription");
+  await expect(sub).toHaveAttribute("data-allowed", "false");
+  await expect(sub.getByTestId("agent-subscription-off")).toBeVisible();
+  await expect(sub.getByTestId("agent-subscription-sign-in")).toHaveCount(0);
+  const status = section.getByTestId("agent-account-status");
+  await expect(status).toHaveAttribute("data-state", "needed");
+  await expect(status).toContainText("add an API key in Settings › Agent account");
+  expect(await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", {})).toMatchObject({ managed: true, subscriptionAllowed: false });
+
+  // With the host's API key the same chat runs.
+  const key = section.getByTestId("agent-account-key");
+  await key.getByTestId("agent-key-provider-anthropic").click();
+  await key.getByTestId("agent-key-field-apiKey").fill(GOOD_KEY);
+  await key.getByTestId("agent-key-save").click();
+  await expect(key.getByTestId("agent-key-stored")).toContainText("Anthropic API key saved", { timeout: UI_MS });
+  await expect(status).toHaveAttribute("data-state", "ready", { timeout: UI_MS });
+  const ran = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(ran.type).toBe("turn-completed");
+
+  // Removed again: held again.
+  await key.getByTestId("agent-key-remove").click();
+  await expect(key.getByTestId("agent-key-form")).toBeVisible({ timeout: UI_MS });
+  const heldAgain = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(heldAgain.type).toBe("turn-failed");
+  expect(heldAgain.body.message).toBe(HELD_TEXT);
 });
 
 test("agent-account-claude-sign-in-runs-the-cli-own-login", async () => {
