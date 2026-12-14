@@ -42,6 +42,12 @@ describe("ui v2 detail pass: tokens", () => {
     expect(px("--radius-frame")).toBe(20);
     expect(px("--radius-card")).toBe(12);
     expect(px("--radius-tile")).toBe(9);
+    // Dialogs get 14 px corners from an unlayered rule, over any `rounded-*` utility: the frame
+    // needs its own rule after it (e2e caught 14 on the onboarding dialog).
+    const dialogs = css.indexOf('[data-slot="dialog-content"]:not(.border-0) {');
+    const frame = css.search(/\[data-slot="dialog-content"\]\.rounded-frame \{\s*border-radius: var\(--radius-frame\);/);
+    expect(dialogs).toBeGreaterThan(-1);
+    expect(frame).toBeGreaterThan(dialogs);
   });
 
   test("a headline is 22 px (onboarding Done, the drawer's test count); reading is 14/23 (Docs)", () => {
