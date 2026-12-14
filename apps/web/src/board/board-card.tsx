@@ -165,7 +165,7 @@ export const BoardCard = memo(function BoardCard({
   const actions = useBoardActions();
   const mergeAuto = useBoardMergeAuto(projectId);
   // UI 7: the toolbar's filter hides a card whose title does not hold it; a hidden card takes no drop.
-  const matches = useCardMatches(projectId, card?.title ?? "", card?.parentId);
+  const matches = useCardMatches(projectId, card?.title ?? "", card?.parentId, card);
   const [element, setElement] = useState<Element | null>(null);
   const [nearView, setNearView] = useState(() => index < NEAR_VIEW_FIRST_SLOTS);
   useEffect(() => (element === null ? undefined : observeNear(element, setNearView)), [element]);

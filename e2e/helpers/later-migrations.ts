@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0071_card_source: the index `cards_source_key`, then `cards.source`, `cards.source_key`,
+ *   `cards.source_url`;
  * - 0070_test_quarantine: `test_quarantine`;
  * - 0069_main_test_results: `main_test_results`;
  * - 0068_card_comments: `card_comments` (its index goes with it);
@@ -90,8 +92,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0070_test_quarantine`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 70;
+/** The newest migration this helper undoes (`0071_card_source`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 71;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -114,6 +116,14 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0071: the index, then three columns of `cards`.
+  db.exec("DROP INDEX IF EXISTS cards_source_key");
+  for (const column of ["source", "source_key", "source_url"]) {
+    if (hasColumn(db, "cards", column)) {
+      db.exec(`ALTER TABLE cards DROP COLUMN "${column}"`);
+      dropped.push(`cards.${column}`);
+    }
+  }
   // 0070, 0069: their tables (the board's test quarantine and main's test baseline).
   for (const table of ["test_quarantine", "main_test_results"]) {
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
