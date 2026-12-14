@@ -557,7 +557,7 @@ test("four-chats-narrow", async () => {
       "attach-button",
       "agent-picker",
       "agent-scripted-badge",
-      "model-picker",
+      // The model is part of the agent and model pill (`agent-picker`, UI v2), measured with it.
       "permission-toggle",
       "composer-send",
       "composer-stop",
@@ -576,7 +576,7 @@ test("four-chats-narrow", async () => {
               ...clippedBy(el, panel),
             ],
             // Its own content overflows it (a label cut off, not an ellipsis by design).
-            contentCut: id === "agent-picker" || id === "model-picker" ? false : el.scrollWidth > el.clientWidth + 1,
+            contentCut: id === "agent-picker" ? false : el.scrollWidth > el.clientWidth + 1,
           },
         ];
       });

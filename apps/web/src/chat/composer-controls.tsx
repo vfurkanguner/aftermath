@@ -1,5 +1,5 @@
 import type { AgentInfo, AgentModel } from "@aftermath/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import {
@@ -140,6 +140,9 @@ export const groupModels = (
 export const modelLabelOf = (agent: AgentInfo | undefined, model: string): string =>
   agent?.models.find((m) => m.id === model)?.label ?? model;
 
+const MENU_CONTENT_SELECTOR = '[data-slot="dropdown-menu-content"]';
+const AGENT_OPTION_SELECTOR = '[data-testid="agent-option"]';
+
 const PILL_CLASS =
   "flex h-6.5 min-w-0 shrink items-center rounded-md text-ui-sm text-text ring-1 ring-border ring-inset";
 
@@ -206,6 +209,11 @@ export function AgentModelPill({
   const [open, setOpen] = useState(false);
   /** The agent whose models show beside the agent list. */
   const [openAgent, setOpenAgent] = useState<string | null>(null);
+  // After the menu's own effects (a sub closes itself as it mounts or loses focus): the current
+  // agent's models show beside the list each time the menu opens.
+  useEffect(() => {
+    if (open) setOpenAgent(agent);
+  }, [open, agent]);
   if (onChange === undefined) {
     return (
       <span
@@ -269,6 +277,12 @@ export function AgentModelPill({
                 <DropdownMenuSubContent
                   sideOffset={4}
                   data-testid="model-menu"
+                  // The root list takes focus as the menu opens: that must not close the models
+                  // shown beside it. Only another agent's row taking focus does.
+                  onFocusOutside={(event) => {
+                    const to = event.target instanceof Element ? event.target : null;
+                    if (to?.closest(MENU_CONTENT_SELECTOR) != null && to.closest(AGENT_OPTION_SELECTOR) === null) event.preventDefault();
+                  }}
                   aria-label={`${a.label} models`}
                   className="w-46"
                 >
