@@ -352,7 +352,7 @@ function RowMeta({ thread, parent, menuOpen }: { thread: Thread; parent: ParentP
  */
 function ScheduledRow({ task, tree }: { task: ScheduledTask & { nextRunAt: number }; tree: TreeItemProps }) {
   return (
-    <div className="group/thread relative ml-3 w-[calc(100%-0.75rem)]">
+    <div className="group/thread relative ml-3">
       <button
         type="button"
         data-testid="recent-scheduled-row"
@@ -367,7 +367,7 @@ function ScheduledRow({ task, tree }: { task: ScheduledTask & { nextRunAt: numbe
         onFocus={tree.onFocus}
         onClick={openScheduled}
         className={cn(
-          "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
+          "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-ui-base text-text hover:bg-surface",
           ROW_FOCUS,
         )}
       >
