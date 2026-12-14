@@ -444,7 +444,20 @@ const accept = async (ctx: Ctx, row: InviteRow, accountId: string): Promise<Resp
     await db.prepare("UPDATE team_invites SET status = 'accepted', account_id = ?, decided_at = ? WHERE id = ?").bind(accountId, ctx.nowS, row.id).run();
     return json(409, { error: "already_member", member: { teamId: row.team_id, accountId, role: roleOf(current), permissions: current } });
   }
-  const permissions = decodePermissions(row.permissions);
+  // An invite gives only what its inviter may give now, not what they could when they sent it: a
+  // manager since lowered or removed, a project since taken from them, or a host no longer the
+  // team's gives nothing. Whatever is left (never more than the invitee saw and consented to) is
+  // given; an invite with nothing left to give is withdrawn.
+  const inviter = await permissionsIn(db, row.invited_by, { kind: "team", id: row.team_id });
+  const { results: hostRows } = await db.prepare("SELECT id FROM cloud_hosts WHERE owner_kind = 'team' AND owner_id = ?").bind(row.team_id).all<{ id: string }>();
+  const hosts = new Set(hostRows.map((r) => r.id));
+  const theirs = inviter !== null && allows(inviter, "members") ? await ownProjects(db, row.team_id, { sub: row.invited_by, mine: inviter }) : undefined;
+  const permissions = theirs === undefined ? [] : decodePermissions(row.permissions).filter((p) => inviter!.includes(p));
+  if (permissions.length === 0) {
+    await db.prepare("UPDATE team_invites SET status = 'withdrawn', decided_at = ? WHERE id = ?").bind(ctx.nowS, row.id).run();
+    return json(409, { error: "invite_stale", error_description: "Whoever invited you can no longer give this access. Ask the team for a new invite." });
+  }
+  const projects = projectsOf(row).filter((p) => hosts.has(p.hostId) && (theirs === null || theirs!.has(`${p.hostId}\u0000${p.projectId}`)));
   await db.batch([
     db
       .prepare(
@@ -452,10 +465,10 @@ const accept = async (ctx: Ctx, row: InviteRow, accountId: string): Promise<Resp
          ON CONFLICT (team_id, account_id) DO UPDATE SET permissions = excluded.permissions`,
       )
       .bind(row.team_id, accountId, encodePermissions(permissions), ctx.nowS),
-    ...grantStatements(db, row.team_id, accountId, projectsOf(row), ctx.nowS),
+    ...grantStatements(db, row.team_id, accountId, projects, ctx.nowS),
     db.prepare("UPDATE team_invites SET status = 'accepted', account_id = ?, decided_at = ? WHERE id = ?").bind(accountId, ctx.nowS, row.id),
   ]);
-  return json(200, { member: { teamId: row.team_id, accountId, role: roleOf(permissions), permissions, projects: projectsOf(row) } });
+  return json(200, { member: { teamId: row.team_id, accountId, role: roleOf(permissions), permissions, projects } });
 };
 
 /** `POST /cloud/invites/<id>/accept` and `/decline`: the invitee decides. */
@@ -559,7 +572,11 @@ export const memberRoute = async (ctx: Ctx): Promise<Response | null> => {
         .bind(`i-${randomToken(12)}`, teamId, normalizeEmail(account.email ?? ""), accountId, encodePermissions(permissions), JSON.stringify(projects ?? []), auth.sub, ctx.nowS)
         .run();
     } else {
-      await db.prepare("UPDATE team_invites SET permissions = ?, projects_json = COALESCE(?, projects_json) WHERE id = ?").bind(encodePermissions(permissions), projects === undefined ? null : JSON.stringify(projects), pending.id).run();
+      // The invite is now this manager's (accepting checks it against what they hold).
+      await db
+        .prepare("UPDATE team_invites SET permissions = ?, projects_json = COALESCE(?, projects_json), invited_by = ? WHERE id = ?")
+        .bind(encodePermissions(permissions), projects === undefined ? null : JSON.stringify(projects), auth.sub, pending.id)
+        .run();
     }
     return json(202, { invited: { accountId, role: roleOf(permissions), permissions } });
   }

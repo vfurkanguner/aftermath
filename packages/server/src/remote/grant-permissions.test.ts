@@ -120,7 +120,8 @@ describe("grant checks by permission", () => {
         const registry = yield* RemoteAccessRegistry;
         yield* registry.setGrants("bob", ["web"], ["project.write"]);
         const change = yield* registry.setGrants("bob", ["web"], ["project.read"]);
-        expect(change).toEqual({ granted: [], removed: [] });
+        // No project granted or taken away; the kept one allows something else now.
+        expect(change).toEqual({ granted: [], removed: [], changed: ["web"] });
         expect(yield* grantPermissionsOf("bob", "web")).toEqual(["project.read"]);
 
         // Omitted: the kept grant keeps its own; a new one gets what grants always allowed.

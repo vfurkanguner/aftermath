@@ -196,13 +196,6 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const now = new Date().toISOString();
-        // The owner's Remove sticks (spec: "Remove on the Mac revokes the phone key"): a Noise static or
-        // a signing key of a device that was removed, or of an account that was revoked, is never
-        // admitted again by its account. Checked inside the transaction that would register it.
-        const removed = yield* sql<{ id: string }>`SELECT d.id FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
-          WHERE (d.noise_pub = ${noisePub} OR d.device_pub = ${request.devicePub}) AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) LIMIT 1`;
-        if (removed.length > 0) return { refused: "removed" as const };
-        // The owner's account holding this Worker `sub` (as a QR pairing of the owner finds it), else a new one.
         // Cloud 4: membership is read again here, inside the transaction that would register it, so a
         // roster that dropped the member since the request was read admits nobody.
         let member = teamMember;
@@ -211,6 +204,20 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
           if (still === undefined) return { refused: "removed" as const };
           member = still;
         }
+        // The owner's Remove sticks (spec: "Remove on the Mac revokes the phone key"): a Noise static or
+        // a signing key of a device that was removed, or of an account that was revoked, is never
+        // admitted again by its account. Checked inside the transaction that would register it.
+        // Cloud 4: a team account revoked because its member left the team (the roster's revocation,
+        // which revokes its devices with it, at the same moment) does not bar that device for good:
+        // the member, back in the roster now, is admitted again. A device removed on its own (before
+        // its account was) still is.
+        const rejoining = member === undefined ? 0 : 1;
+        const removed = yield* sql<{ id: string }>`SELECT d.id FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+          WHERE (d.noise_pub = ${noisePub} OR d.device_pub = ${request.devicePub}) AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL)
+            AND NOT (${rejoining} = 1 AND a.team_member = 1 AND a.revoked_at IS NOT NULL AND (d.revoked_at IS NULL OR d.revoked_at = a.revoked_at))
+          LIMIT 1`;
+        if (removed.length > 0) return { refused: "removed" as const };
+        // The owner's account holding this Worker `sub` (as a QR pairing of the owner finds it), else a new one.
         // Cloud 4: the host's own account once a team roster governed it (`team_member = 1`), admitted
         // while no roster is loaded yet (the first heartbeat after a start or a wake): the access
         // table the last roster left is the authority. Its live row is used as it is (its kind, its
