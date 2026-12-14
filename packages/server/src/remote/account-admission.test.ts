@@ -79,6 +79,8 @@ const admitOnce = async (opts: {
   rosterOn?: boolean;
   /** Rows written before the admission (after the projects). */
   seed?: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, unknown>;
+  /** Cloud 4d: the team policy's minimum app version. */
+  minAppVersion?: string;
 }) => {
   const worker = await startWorker();
   const notified: string[] = [];
@@ -105,6 +107,7 @@ const admitOnce = async (opts: {
               ? undefined
               : (accountId) => opts.team!.find((m) => m.accountId === accountId),
         rosterActive: opts.rosterOn === undefined ? undefined : () => opts.rosterOn!,
+        minAppVersion: opts.minAppVersion === undefined ? undefined : () => opts.minAppVersion!,
       });
       for (const id of ["web", "api"]) yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${id}, ${`/tmp/${id}`}, '2026-01-01T00:00:00Z')`;
       if (opts.seed !== undefined) yield* opts.seed(sql).pipe(Effect.orDie);
@@ -337,4 +340,16 @@ test("before the roster loads, the host's own account that a roster removed is r
   });
   expect(admitted).toBeUndefined();
   expect(accounts).toEqual([{ id: "r-ada", kind: "person", sub: SUB, team: 1 }]);
+});
+
+test("Cloud 4d: an app below the team's minimum version, or one that does not say its version, is refused", async () => {
+  const payload = (appVersion?: string) => (token: string) => ({ v: 1, idToken: token, deviceName: "Deniz's iPhone", devicePub: p256Point(), ...(appVersion === undefined ? {} : { appVersion }) });
+  const old = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0", payload: payload("1.3.9") });
+  expect(old.admitted).toBeUndefined();
+  expect(old.rows.devices).toEqual([]);
+  expect(old.rows.audit.map((r) => JSON.parse(r.detail).reason)).toEqual(["account-update-required"]);
+  const silent = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0" });
+  expect(silent.admitted).toBeUndefined();
+  const current = await admitOnce({ token: (issuer) => jwt(claims(issuer)), minAppVersion: "1.4.0", payload: payload("1.4.2") });
+  expect(current.admitted).toBeDefined();
 });
