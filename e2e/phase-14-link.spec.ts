@@ -2244,4 +2244,3 @@ test("mac-name-guard-survives-worker-restart", () => {
 
   evidence(t, { workers: 4, checks: macNameGuard(out, spec, run).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed(), nextRunFlagged: next.renamed() });
 });
-});
