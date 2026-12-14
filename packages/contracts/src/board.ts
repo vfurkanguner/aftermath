@@ -1278,6 +1278,12 @@ export const BoardCard = Schema.Struct({
   /** The label of the agent (e.g. "Claude") that created this card with the board tools; null for the owner's. */
   createdBy: Schema.NullOr(Schema.String),
   /**
+   * Cloud 4b (attribution): the paired account that made the card over a remote link, as this
+   * host stored its name ("by {name}"). Absent: this Mac's own window (the host owner), an agent
+   * (`createdBy`) or a scheduled task.
+   */
+  createdByAccount: Schema.optionalKey(Actor),
+  /**
    * C1 dispatcher: the ids of the cards of this board this card waits on (at most 10, no loops);
    * the dispatcher starts it from Todo only once each is satisfied. A deleted card leaves the list.
    */
@@ -1418,6 +1424,12 @@ export const CardRunSummary = Schema.Struct({
   requestedAt: Schema.String,
   startedAt: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
+  /**
+   * Cloud 4b (attribution): the paired account that started the run (`card_runs.starter_account_id`),
+   * named as this host stores it. Absent: this Mac's own window (the host owner), or the run is the
+   * dispatcher's or an agent's for the owner.
+   */
+  startedBy: Schema.optionalKey(Actor),
 });
 export type CardRunSummary = typeof CardRunSummary.Type;
 

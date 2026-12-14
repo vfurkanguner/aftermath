@@ -14,7 +14,7 @@ import {
 import { Context, Deferred, Duration, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
-import { projectOfThread, projectsOfThreads } from "../db/remote-grants.js";
+import { projectOfThread, projectsOfCards, projectsOfThreads } from "../db/remote-grants.js";
 import { ServerStartError } from "../config.js";
 import { currentRemote, ProjectScope } from "./caller.js";
 import { RemoteAccessRegistry, type RemoteAccessRegistryShape } from "./registry.js";
@@ -222,7 +222,21 @@ const makeFilters = (deps: FilterDeps) => {
             const p = projects.get(id);
             return p !== undefined && g.has(p);
           });
-          return yield* (original({ ...payload, visibleThreadIds }, options) as Effect.Effect<unknown, unknown, unknown>);
+          // Cloud 4b: card drawers and boards too, granted projects only (a person's presence never
+          // lands on, nor reveals itself in, a project it may not see).
+          const narrowed: Record<string, unknown> = { ...payload, visibleThreadIds };
+          if (Array.isArray(payload.visibleCardIds)) {
+            const cardIds = payload.visibleCardIds as string[];
+            const cardProjects = yield* withSql(projectsOfCards(cardIds));
+            narrowed.visibleCardIds = cardIds.filter((id) => {
+              const p = cardProjects.get(id);
+              return p !== undefined && g.has(p);
+            });
+          }
+          if (Array.isArray(payload.visibleBoardProjectIds)) {
+            narrowed.visibleBoardProjectIds = (payload.visibleBoardProjectIds as string[]).filter((id) => g.has(id));
+          }
+          return yield* (original(narrowed, options) as Effect.Effect<unknown, unknown, unknown>);
         });
       case "devices":
         // Task 12: the device handler narrows the list itself (it knows which chat holds each device,
