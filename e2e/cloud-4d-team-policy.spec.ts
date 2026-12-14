@@ -18,7 +18,7 @@ const SHOTS = join(import.meta.dirname, "artifacts", "cloud-4d-team-policy");
 const POLICY = {
   teamId: "t-e2e-team",
   version: 1,
-  locked: { "device.claudeUsesDevice": false },
+  locked: { "device.claudeUsesDevice": false, "power.keepAwake": "off" },
   allowedModels: null,
   minAppVersion: null,
 };
@@ -50,6 +50,17 @@ test("cloud-4d-locked-setting-badge", async () => {
   await toggle.click({ force: true });
   await expect(toggle).toHaveAttribute("data-checked", "false");
   await page.screenshot({ path: join(SHOTS, "device-locked.png") });
+
+  // A locked select (General › Power) is marked and disabled too, showing the locked value.
+  await panel.locator('[data-testid="settings-tab"][data-tab="general"]').click();
+  await expect(panel).toHaveAttribute("data-tab", "general");
+  const power = panel.getByTestId("settings-power");
+  await expect(power.getByTestId("managed-by-team")).toHaveAttribute("data-setting", "power.keepAwake");
+  const keepAwake = power.getByTestId("keep-awake-mode");
+  await expect(keepAwake).toBeDisabled();
+  await expect(keepAwake).toHaveText("Never");
+  // Notifications are not locked: no marker there.
+  await expect(panel.getByTestId("settings-notifications").getByTestId("managed-by-team")).toHaveCount(0);
 
   // A setting the team did not lock has no marker and still changes.
   await panel.locator('[data-testid="settings-tab"][data-tab="sandbox"]').click();
