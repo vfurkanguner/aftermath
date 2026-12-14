@@ -55,3 +55,15 @@ test("a plan's or a question's request is never answered here, even by the owner
   expect(calls).toEqual([]);
   expect((await run("r1", "deny")).status).toBe(200);
 });
+
+test("a viewer (read-only grant) cannot approve from a notification: NotFound, nothing answered", async () => {
+  const calls: unknown[] = [];
+  const needs: string[] = [];
+  const readOnly: RpcOnceDeps = {
+    ...deps(calls),
+    granted: (_accountId, isOwner, projectId, need) => Effect.sync(() => (needs.push(need), isOwner || (projectId === "p1" && need === "project.read"))),
+  };
+  expect(await Effect.runPromise(handleRpcOnce(readOnly, PERSON, ok))).toEqual({ status: 404, body: { error: "NotFound" } });
+  expect(needs).toEqual(["project.write"]);
+  expect(calls).toEqual([]);
+});

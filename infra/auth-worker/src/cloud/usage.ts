@@ -2,7 +2,7 @@ import type { Ctx } from "../context.js";
 import type { D1Database } from "../env.js";
 import { json } from "../http.js";
 import { bearer, unauthorized } from "../oidc.js";
-import { allows, badRequest, forbidden, ownerFor, readBody, roleIn, type Owner } from "./access.js";
+import { allows, badRequest, forbidden, ownerFor, permissionsIn, readBody, type Owner } from "./access.js";
 import { dayOf, microToUsd, periodOf, PERIODS, type Period } from "./periods.js";
 
 /*
@@ -63,7 +63,7 @@ export const usage = async (ctx: Ctx): Promise<Response> => {
   if (who === null) return unauthorized();
   const owner = ownerFor(who.sub, ctx.url.searchParams.get("teamId"));
   if (owner === null) return badRequest("teamId is malformed");
-  if (!allows(await roleIn(ctx.env.DB, who.sub, owner), "view")) return forbidden();
+  if (!allows(await permissionsIn(ctx.env.DB, who.sub, owner), "view")) return forbidden();
   const fromParam = ctx.url.searchParams.get("from");
   if (fromParam !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) return badRequest("from must be YYYY-MM-DD");
   const from = fromParam ?? periodOf("monthly", ctx.nowS).from;
@@ -133,13 +133,13 @@ export const putLimit = async (ctx: Ctx): Promise<Response> => {
   const owner = ownerFor(who.sub, body.teamId);
   if (owner === null) return badRequest("teamId is malformed");
   const db = ctx.env.DB;
-  if (!allows(await roleIn(db, who.sub, owner), "manage")) return forbidden("only the team's owners and admins set its limits");
+  if (!allows(await permissionsIn(db, who.sub, owner), "billing")) return forbidden("setting the team's spend limits needs the billing permission");
   if (!PERIODS.includes(body.period as Period)) return badRequest("period is daily, weekly or monthly");
   const period = body.period as Period;
   let accountId = "";
   if (body.accountId !== undefined && body.accountId !== null && body.accountId !== "") {
     if (owner.kind !== "team") return badRequest("a member limit needs teamId");
-    if (typeof body.accountId !== "string" || (await roleIn(db, body.accountId, owner)) === null) return badRequest("accountId is not a member of this team");
+    if (typeof body.accountId !== "string" || (await permissionsIn(db, body.accountId, owner)) === null) return badRequest("accountId is not a member of this team");
     accountId = body.accountId;
   }
   if (body.usd === null) {
