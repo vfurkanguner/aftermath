@@ -150,7 +150,10 @@ describe("Cloud 3: a sleeping cloud host is never dialed", () => {
       state: "asleep",
       detail: null,
       limitsReached: [{ accountId: null, period: "daily", limitUsd: 5, spentUsd: 6, resetsAt: 1 }],
+      teamId: null,
     });
+    // Cloud 4d: a team's host names its team (its policy is read when the host refuses this Mac).
+    expect(cloudHostOf({ hostId: HOST_ID, state: "running", owner: { kind: "team", id: "t-lab00000" } })?.teamId).toBe("t-lab00000");
     expect(cloudHostOf({ hostId: HOST_ID, state: "hibernating" })).toBeUndefined();
     expect(cloudHostOf({ hostId: HOST_ID, state: "running", limitsReached: [{ period: "hourly" }] })?.limitsReached).toEqual([]);
   });

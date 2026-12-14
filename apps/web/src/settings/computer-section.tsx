@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { call, onConnected } from "@/data/connection";
 import { useThreadMeta } from "@/data/store";
 import { RowNote } from "./row-note";
+import { ManagedLabel, useLocked } from "./managed";
 
 /** Card 2026-12-11 copy. */
 const LABEL = "Let Claude use other apps";
@@ -38,6 +39,7 @@ const permissionsOf = async (ask: boolean): Promise<ComputerPermissions | null> 
 
 /** Settings › Computer use: the switch (asks macOS when turned on), each chat's grants with Revoke, the latest actions. */
 export function ComputerSection({ computer }: { readonly computer: ComputerPrefs }) {
+  const computerLocked = useLocked("computer.claudeUsesApps");
   const [error, setError] = useState<string | null>(null);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
   const [state, setState] = useState<ComputerUseState | null>(null);
@@ -71,8 +73,9 @@ export function ComputerSection({ computer }: { readonly computer: ComputerPrefs
   return (
     <>
       <Section data-testid="settings-computer" title="Computer use">
-        <SettingRow label={LABEL} hint={HINT}>
+        <SettingRow label={<ManagedLabel setting="computer.claudeUsesApps">{LABEL}</ManagedLabel>} hint={HINT}>
           <Switch
+            disabled={computerLocked}
             data-testid="computer-toggle"
             data-checked={computer.claudeUsesApps ? "true" : "false"}
             checked={computer.claudeUsesApps}
