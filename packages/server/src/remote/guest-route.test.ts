@@ -13,7 +13,7 @@ import { guardGuest } from "./access-guard.js";
 import { Caller, LOCAL_CALLER } from "./caller.js";
 import { guestHandlersLayer } from "./guest-handlers.js";
 import { AuthService, type AuthServiceShape } from "../auth/auth-service.js";
-import { createLink, guestLinkUrls } from "./guest-links.js";
+import { createLink, type GuestReach, guestLinkUrls, guestReach } from "./guest-links.js";
 import { RemoteService, type RemoteServiceShape } from "./remote-service.js";
 import { guestCookieName, guestRoutes } from "./guest-route.js";
 
@@ -217,12 +217,27 @@ describe("the link a guest on another device opens", () => {
     expect(guestLinkUrls(["no-port", "host:abc"], token)).toEqual([]);
   });
 
-  const created = async (routes: ReadonlyArray<string> | undefined, ownerName?: string) => {
+  test("guestReach: tailnet routes are left out while the same-user check is on (it refuses a guest at accept)", () => {
+    const lan = ["192.168.1.20:5123"];
+    const tailnet = ["100.64.0.2:5123", "mac.tail1.ts.net:5123"];
+    expect(guestReach({ direct: false, sameUserCheck: true, lan, tailnet })).toEqual({ routes: lan, unreachable: null });
+    expect(guestReach({ direct: false, sameUserCheck: false, lan, tailnet })).toEqual({ routes: [...lan, ...tailnet], unreachable: null });
+    // Tailscale only, check on: nothing a guest opens, and the owner is told why.
+    expect(guestReach({ direct: false, sameUserCheck: true, lan: [], tailnet })).toEqual({ routes: [], unreachable: "same-user-only" });
+    expect(guestReach({ direct: false, sameUserCheck: true, lan: [], tailnet: [] })).toEqual({ routes: [], unreachable: "remote-off" });
+  });
+
+  test("guestReach: a direct (cloud/server) host has no guest route, and says it is the host", () => {
+    expect(guestReach({ direct: true, sameUserCheck: false, lan: ["127.0.0.1:5123"], tailnet: [] })).toEqual({ routes: [], unreachable: "host" });
+  });
+
+  const created = async (routes: ReadonlyArray<string> | GuestReach | undefined, ownerName?: string) => {
     const { dbL } = await setUp();
     const sent: Sent[] = [];
     let handlers = guestHandlersLayer.pipe(Layer.provide(stubChat(sent)));
     if (routes !== undefined) {
-      handlers = handlers.pipe(Layer.provide(Layer.succeed(RemoteService, { guestRoutes: Effect.succeed(routes) } as unknown as RemoteServiceShape)));
+      const reach: GuestReach = "routes" in routes ? routes : { routes, unreachable: routes.length === 0 ? "remote-off" : null };
+      handlers = handlers.pipe(Layer.provide(Layer.succeed(RemoteService, { guestReach: Effect.succeed(reach) } as unknown as RemoteServiceShape)));
     }
     if (ownerName !== undefined) {
       const owner = Option.some({ userId: "u1", name: ownerName, email: "owner@example.test", accountSub: null });
@@ -246,9 +261,16 @@ describe("the link a guest on another device opens", () => {
     for (const url of link.urls) expect(new URL(url).hostname).not.toMatch(/^(127\.|localhost$|\[::1\]$)/);
   });
 
-  test("no reachable route (remote access off): no URL", async () => {
-    expect((await created([])).link.urls).toEqual([]);
-    expect((await created(undefined)).link.urls).toEqual([]);
+  test("no reachable route (remote access off): no URL, and why", async () => {
+    expect((await created([])).link).toMatchObject({ urls: [], unreachable: "remote-off" });
+    expect((await created(undefined)).link).toMatchObject({ urls: [], unreachable: "remote-off" });
+    expect((await created(["127.0.0.1:5123"])).link).toMatchObject({ urls: [], unreachable: "remote-off" });
+    expect((await created(["192.168.1.20:5123"])).link.unreachable).toBeNull();
+  });
+
+  test("a direct host's link says guest links are not on this host, not to turn on Remote access", async () => {
+    expect((await created({ routes: [], unreachable: "host" })).link).toMatchObject({ urls: [], unreachable: "host" });
+    expect((await created({ routes: [], unreachable: "same-user-only" })).link).toMatchObject({ urls: [], unreachable: "same-user-only" });
   });
 
   test("Send by this Mac's owner is attributed guest via the signed-in owner's name", async () => {
