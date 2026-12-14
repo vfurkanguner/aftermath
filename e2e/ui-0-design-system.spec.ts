@@ -24,7 +24,7 @@
 import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_PRIMITIVES, DS_THEMES, DS_TONES, openGallery } from "./helpers/design-system";
 import { p10 } from "./helpers/phase10";
-import { expect, test, type SharedApp } from "./helpers/shared-app";
+import { expect, teardownRecords, test, type SharedApp } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
 
@@ -228,10 +228,12 @@ test("ds-keyboard-context-menu", async ({ shared }) => {
 test.describe("shared-app-reset", () => {
   test.describe.configure({ mode: "serial" });
   let dirtyPid: number | undefined;
+  let dirtyWorker: number | undefined;
 
-  test("shared-reset-leaves-the-app-dirty", async ({ shared }) => {
+  test("shared-reset-leaves-the-app-dirty", async ({ shared }, info) => {
     const page = await launchGallery(shared);
     dirtyPid = shared.app.process().pid;
+    dirtyWorker = info.workerIndex;
     const sw = page.getByTestId("ds-switch");
     await sw.focus();
     await page.keyboard.press("Space");
@@ -250,9 +252,14 @@ test.describe("shared-app-reset", () => {
     evidence("shared-reset-leaves-the-app-dirty", { theme: other.id, menuOpen: true, galleryOpen: true });
   });
 
-  test("shared-reset-next-test-starts-clean", async ({ shared }) => {
+  test("shared-reset-next-test-starts-clean", async ({ shared }, info) => {
     const { page, start } = shared;
+    expect(info.workerIndex, "the pair runs on one worker").toBe(dirtyWorker);
     expect(shared.app.process().pid, "the same app, not a new launch").toBe(dirtyPid);
+    // Every shared app closed so far in this run (workers that ended before this one) left no
+    // process: test-results/shared-app-teardowns.jsonl. This worker's own close is checked by its
+    // teardown, which fails the run when anything is left.
+    for (const t of teardownRecords()) expect(t.left, `worker ${t.workerIndex}: no process left after its shared app closed`).toEqual([]);
     // Nothing the test before left is here: no gallery, menu or dialog, the launch theme, scheme,
     // motion and route.
     await expect(page.getByTestId("design-gallery")).toHaveCount(0);
@@ -266,7 +273,7 @@ test.describe("shared-app-reset", () => {
     await expect(page.getByTestId("ds-switch")).toHaveAttribute("aria-checked", "true");
     await expect(page.getByTestId("ds-segmented-value")).toHaveText("board");
     await expect(page.getByTestId("ds-context-last")).toHaveText("Last action: none");
-    evidence("shared-reset-next-test-starts-clean", { samePid: true });
+    evidence("shared-reset-next-test-starts-clean", { samePid: true, sameWorker: true, earlierTeardowns: teardownRecords().length });
     await closeGallery(page);
   });
 });

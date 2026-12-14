@@ -168,10 +168,12 @@ test("shared-app-close-leaves-no-process", async () => {
       await closeAndVerify(launched);
       throw error;
     }
-    const { pids, left } = await closeAndVerify(launched);
+    const { pids, left, forced } = await closeAndVerify(launched);
     expect(pids.length, "the app runs more than its main process").toBeGreaterThan(1);
+    // Nothing killed: the app quit on its own in time, and none of its processes outlived it.
+    expect(forced, "the app quit by itself, its main process was not killed").toBe(false);
     expect(left, "no process of the app is left after its close").toEqual([]);
-    evidence("shared-app-close-leaves-no-process", { processes: pids.length, left: left.length });
+    evidence("shared-app-close-leaves-no-process", { processes: pids.length, left: left.length, forced });
   } finally {
     home.cleanup();
   }

@@ -36,7 +36,7 @@
 // ends: every process the fixture started is gone with it (owner rule: finished tests close
 // everything).
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
@@ -125,12 +125,22 @@ function processTreeOf(pid: number): number[] {
 /**
  * Closes the app (killed after CLEANUP_MS) and waits for every process it had to be gone. What is
  * still running after GONE_MS is killed and returned in `left`: the caller fails on it (owner rule:
- * a finished test closes everything it started).
+ * a finished test closes everything it started). `forced`: the app did not quit within CLEANUP_MS
+ * and its main process was killed.
  */
-export async function closeAndVerify(launched: Launched): Promise<{ pids: number[]; left: number[] }> {
+export async function closeAndVerify(launched: Launched): Promise<{ pids: number[]; left: number[]; forced: boolean }> {
   const main = launched.app.process().pid;
   const pids = main === undefined ? [] : processTreeOf(main);
-  await closeWithin(launched.app, CLEANUP_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const quit = launched.app.close().then(
+    () => true,
+    () => true,
+  );
+  const quitInTime = await Promise.race([quit, new Promise<false>((r) => (timer = setTimeout(() => r(false), CLEANUP_MS)))]);
+  clearTimeout(timer);
+  const forced = !quitInTime;
+  // Late: kill it (closeWithin with no grace kills at once and waits out Playwright's close).
+  if (forced) await closeWithin(launched.app, 0);
   const deadline = Date.now() + GONE_MS;
   let left = aliveOf(pids);
   while (left.length > 0 && Date.now() < deadline) {
@@ -144,7 +154,19 @@ export async function closeAndVerify(launched: Launched): Promise<{ pids: number
       // Gone meanwhile.
     }
   }
-  return { pids, left };
+  return { pids, left, forced };
+}
+
+/** One worker teardown's close, as `test-results/shared-app-teardowns.jsonl` records it. */
+export type TeardownRecord = { workerIndex: number; pids: number; left: number[]; forced: boolean };
+
+/** Every shared-app close of this run so far (a full run starts from an empty test-results/). */
+export function teardownRecords(): TeardownRecord[] {
+  if (!existsSync(TEARDOWNS_FILE)) return [];
+  return readFileSync(TEARDOWNS_FILE, "utf8")
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => JSON.parse(l) as TeardownRecord);
 }
 
 /** Puts the page back as it was at launch: no gallery, dialog or menu, the launch theme and route. */
@@ -188,7 +210,8 @@ export const test = base.extend<{ shared: SharedApp }, { workerApp: WorkerApp }>
           const closed = await closeAndVerify(launched);
           left = closed.left;
           mkdirSync(dirname(TEARDOWNS_FILE), { recursive: true });
-          appendFileSync(TEARDOWNS_FILE, `${JSON.stringify({ workerIndex: workerInfo.workerIndex, pids: closed.pids.length, left })}\n`);
+          const rec: TeardownRecord = { workerIndex: workerInfo.workerIndex, pids: closed.pids.length, left, forced: closed.forced };
+          appendFileSync(TEARDOWNS_FILE, `${JSON.stringify(rec)}\n`);
         }
         home.cleanup();
         // A worker teardown error fails the run: a shared app must leave nothing running.
