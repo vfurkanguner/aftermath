@@ -9,6 +9,11 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0075_account_api_keys: `account_api_keys`;
+ * - 0074_codex_default: nothing (its `codex-default` account row and setting are inserted with
+ *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);
+ * - 0073_grant_permissions: `remote_grants.permissions`, `remote_accounts.team_member` (they go
+ *   with those remote tables, below; its re-run adds a column only where it is missing);
  * - 0072_problem_report_stale: `problem_reports.stale` (it goes with 0064's table, below, when
  *   that is dropped too);
  * - 0071_card_source: the index `cards_source_key`, then `cards.source`, `cards.source_key`,
@@ -94,8 +99,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0072_problem_report_stale`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 72;
+/** The newest migration this helper undoes (`0075_account_api_keys`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 75;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -118,6 +123,13 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0075: its table.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
+    db.exec("DROP TABLE account_api_keys");
+    dropped.push("account_api_keys");
+  }
+  // 0074: nothing (idempotent inserts).
+  // 0073: nothing of its own (two columns of remote tables; they go with those tables below).
   // 0072: a column of `problem_reports`.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'problem_reports'").get() !== undefined && hasColumn(db, "problem_reports", "stale")) {
     db.exec('ALTER TABLE problem_reports DROP COLUMN "stale"');

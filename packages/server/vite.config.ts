@@ -102,6 +102,7 @@ export default defineConfig({
       "@effect/platform-node",
       "@effect/platform-node-shared",
       "@aftermath/agent-claude",
+      "@aftermath/agent-codex",
       "@aftermath/agent-scripted",
       "@effect/sql-sqlite-node",
       // Pure JS: bundled, so the packaged app's runtime externals stay the four in

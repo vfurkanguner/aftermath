@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { dbBoundary, dbBoundaryStream } from "../handlers/chat.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { AccountService } from "./account-service.js";
+import { CodexKeys } from "./codex-keys.js";
 import { detectInstalledAgents } from "./detect-agents.js";
 
 /**
@@ -13,6 +14,7 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
   Effect.gen(function* () {
     const accounts = yield* AccountService;
     const terminals = yield* TerminalService;
+    const codexKeys = yield* CodexKeys;
     return {
       DetectAgents: () => Effect.promise(detectInstalledAgents),
       WatchAccounts: () => accounts.changes.pipe(dbBoundaryStream("WatchAccounts")),
@@ -25,6 +27,8 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
       RelinkAccountSetup: ({ accountId, entry }) =>
         accounts.relink(accountId, entry).pipe(dbBoundary("RelinkAccountSetup")),
       CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
+      SetAccountApiKey: ({ accountId, apiKey }) => codexKeys.set(accountId, apiKey).pipe(dbBoundary("SetAccountApiKey")),
+      GetAccountApiKey: ({ accountId }) => codexKeys.state(accountId).pipe(dbBoundary("GetAccountApiKey")),
       OpenAccountTerminal: ({ accountId, action, cols, rows }) =>
         Effect.gen(function* () {
           const { account, command } = yield* accounts.terminalCommand(accountId, action);

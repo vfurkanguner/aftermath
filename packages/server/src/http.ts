@@ -12,6 +12,7 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
+import { codexKeysLayer } from "./accounts/codex-keys.js";
 import { accountHandlersLayer } from "./accounts/handlers.js";
 import { agentRegistryLayer } from "./agents/registry.js";
 import { authRoute, isAuthPath } from "./auth/auth-route.js";
@@ -1124,6 +1125,7 @@ export const startServer = (
       ),
       accessParts.handlers,
       accountHandlersLayer.pipe(
+        Layer.provide(codexKeysLayer(opts.secrets?.sealer)),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
       ),

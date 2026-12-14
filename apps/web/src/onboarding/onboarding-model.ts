@@ -98,7 +98,7 @@ export const pickedWorkspace = (stored: OnboardingWorkspaceChoice | undefined, m
  */
 
 /** Agents Aftermath can run (and so make the default). */
-export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude"]);
+export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude", "codex"]);
 
 /**
  * `ready`: installed and logged in. `needs-login`: runnable, but no account is logged in.

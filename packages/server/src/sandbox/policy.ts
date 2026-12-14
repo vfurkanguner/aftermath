@@ -38,6 +38,13 @@ export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.p
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
 const CLAUDE_STATE_FILE = ".claude.json";
+/**
+ * Codex's own home (the seeded `codex-default` account's `CODEX_HOME`): `auth.json` holds its
+ * ChatGPT or API-key login in plain text, `config.toml` may hold MCP secrets. Read denied and
+ * write protected as a whole, like an account config dir; the Codex app-server reads it outside
+ * the command sandbox.
+ */
+const CODEX_DIR = ".codex";
 const ROOT = "/";
 const SEP = "/";
 /**
@@ -287,15 +294,15 @@ const protectedHomes = (home: string): string[] => {
 };
 
 /**
- * The credential roots, both spellings each: `~/.claude` and `~/.claude.json` of `home` and of
- * the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
+ * The credential roots, both spellings each: `~/.claude`, `~/.claude.json` and `~/.codex` of
+ * `home` and of the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
  */
 const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] => {
   const account = accountHome();
   const homes = account === null || account === home ? [home] : [home, account];
   return dedupe(
     withRealpaths([
-      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE)]),
+      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE), join(h, CODEX_DIR)]),
       ...forbiddenRoots,
     ]),
   );
@@ -349,6 +356,7 @@ export const READ_DENIED_HOME_PATHS = [
   ".docker/config.json",
   "Library/Keychains",
   CLAUDE_STATE_FILE,
+  CODEX_DIR,
 ] as const;
 
 /**

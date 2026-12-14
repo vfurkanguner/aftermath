@@ -14,6 +14,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { accountApiKeysMigration } from "./account-api-keys.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
 import { pushMigration } from "./push.js";
 import { attachmentAccountMigration } from "./attachments.js";
@@ -262,6 +263,20 @@ const accounts = Effect.gen(function* () {
     ORDER BY observed_at`;
   yield* sql`DROP TABLE rate_limits`;
   yield* sql`ALTER TABLE rate_limits_new RENAME TO rate_limits`;
+});
+
+/**
+ * Codex as a second agent: the seeded default Codex account, as `claude-default` is Claude's.
+ * Config dir `NULL`: the CLI's own home (`~/.codex`) and the owner's own `codex login`, which
+ * Aftermath only runs and never reads.
+ */
+const codexDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('codex-default', 'codex', 'Codex (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.codex', 'codex-default')
+    ON CONFLICT(key) DO NOTHING`;
 });
 
 /**
@@ -1375,4 +1390,6 @@ export const migrations = {
   "0071_card_source": cardSourceMigration,
   "0072_problem_report_stale": problemReportStaleMigration,
   "0073_grant_permissions": grantPermissionsMigration,
+  "0074_codex_default": codexDefaultAccountMigration,
+  "0075_account_api_keys": accountApiKeysMigration,
 };
