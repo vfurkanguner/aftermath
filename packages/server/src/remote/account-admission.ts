@@ -152,8 +152,9 @@ export interface AdmissionDeps {
    */
   readonly rosterActive?: (() => boolean) | undefined;
   /**
-   * Cloud 4d: the minimum app version the team's policy sets (null: none). An app below it, or one
-   * that does not say its version, is refused (`update-required`): the app tells its person to update.
+   * Cloud 4d: the minimum app version the team's policy sets (null: none). A Mac below it, or one
+   * that does not say its version, is refused (`update-required`): it reads the team's signed policy
+   * and tells its person to update. Phones are not checked (the iPhone app sends no version yet).
    */
   readonly minAppVersion?: (() => string | null) | undefined;
   /** Tests: the token check (the Worker's JWKS otherwise). */
@@ -283,8 +284,10 @@ export const makeAccountAdmission = (deps: AdmissionDeps) => {
     Effect.gen(function* () {
       const request = parseAdmission(payload);
       if (request === undefined) return undefined;
-      // Cloud 4d: the team's minimum app version.
-      const min = deps.minAppVersion?.() ?? null;
+      // Cloud 4d: the team's minimum app version, for Macs (which say their version). The iPhone
+      // app does not send its version yet: refusing it would refuse every phone, so phones are
+      // not checked until it does.
+      const min = request.keyAlg === "ed25519" ? (deps.minAppVersion?.() ?? null) : null;
       if (min !== null && belowMinimumVersion({ minAppVersion: min }, request.appVersion ?? "")) return yield* deny("update-required", request.deviceName);
       // A Mac is admitted only where the host can tell it who it is (Cloud 2: the direct endpoint).
       const facts = request.keyAlg === "ed25519" ? yield* (deps.hostFacts?.() ?? Effect.succeed(undefined)) : undefined;

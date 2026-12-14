@@ -584,9 +584,10 @@ export const startServer = (
     // The notifier hears the chat service's approval and turn-end signals, the main's window
     // state and clicks (the shell port) and panel presence; it reads names from memory only.
     const chatService = Context.get(engine, ChatService);
-    // E2E only: a team policy from boot also gates the models (as a checked control-plane policy does).
-    const bootPolicy = opts.testTeamPolicy;
-    if (bootPolicy !== undefined && bootPolicy.allowedModels !== null) chatService.setModelPolicy((model) => modelAllowed(bootPolicy, model));
+    // Cloud 4d: the policy in force at boot (the last checked one, kept in the database; or the e2e
+    // one) gates the models from the first turn, before any heartbeat answers.
+    const bootPolicy = settingsService.currentPolicy();
+    if (bootPolicy !== null && bootPolicy.allowedModels !== null) chatService.setModelPolicy((model) => modelAllowed(bootPolicy, model));
     const accountService = Context.get(engine, AccountService);
     const notify = yield* Layer.buildWithScope(
       notifierLayer({
@@ -766,7 +767,7 @@ export const startServer = (
     const teamRoster = makeTeamRoster();
     // Cloud 4d: the team policy in force here (checked against the Worker's keys before it is taken).
     const policyStore = makeTeamPolicyStore();
-    if (opts.testTeamPolicy !== undefined) policyStore.set(opts.testTeamPolicy);
+    policyStore.set(settingsService.currentPolicy());
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -942,6 +943,17 @@ export const startServer = (
         create: (name) => Context.get(auth, AuthService).createCloudHost(name),
         remove: (hostId) => Context.get(auth, AuthService).removeCloudHost(hostId),
         usage: Context.get(auth, AuthService).cloudUsage,
+        // Cloud 4d: the team's policy as the Worker signed it, checked against its keys here.
+        teamPolicy: (teamId) =>
+          Context.get(auth, AuthService)
+            .teamPolicyToken(teamId)
+            .pipe(
+              Effect.flatMap((token) =>
+                typeof token !== "string" || opts.authUrl === undefined
+                  ? Effect.succeed(null)
+                  : Effect.promise(() => workerPolicyCheck(opts.authUrl!, teamId).then((check) => verifyTeamPolicy(token, check)).catch(() => null)),
+              ),
+            ),
         setLimit: (period, usd) => Context.get(auth, AuthService).setCloudLimit(period, usd),
       },
     });

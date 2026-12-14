@@ -37,6 +37,8 @@ import {
   SettingsInvalid,
   parseAllowlistEntry,
   lockedSettingChanged,
+  type LockableSetting,
+  parsePolicyFields,
   type TeamPolicy,
   type TeamPolicyView,
   withLockedValues,
@@ -96,7 +98,12 @@ export interface SettingsServiceShape {
    * the policy's view for the apps. Lifting a lock brings back the stored value.
    */
   readonly setPolicy: (policy: TeamPolicy | null) => Effect.Effect<void>;
+  /** Cloud 4d: the policy in force (the one restored at boot until the control plane sends one). */
+  readonly currentPolicy: () => TeamPolicy | null;
 }
+
+/** Cloud 4d: where the last checked team policy is kept (`TeamPolicy` as JSON). */
+export const TEAM_POLICY_SETTINGS_KEY = "teamPolicy";
 
 /** What the apps see of a policy. */
 export const policyView = (policy: TeamPolicy): TeamPolicyView => ({
@@ -106,6 +113,21 @@ export const policyView = (policy: TeamPolicy): TeamPolicyView => ({
   allowedModels: policy.allowedModels,
   minAppVersion: policy.minAppVersion,
 });
+
+/** `next` with each field `policy` locks set back to its value in `stored` (never the locked value). */
+export const keepStoredLocked = (next: AppSettings, stored: AppSettings, policy: TeamPolicy | null): AppSettings => {
+  if (policy === null) return next;
+  const out: Record<string, unknown> = { ...next };
+  for (const key of Object.keys(policy.locked) as LockableSetting[]) {
+    const [section, field] = key.split(".") as [string, string];
+    const was = stored[section as keyof AppSettings] as Record<string, unknown> | undefined;
+    const now = out[section] as Record<string, unknown> | undefined;
+    if (was === undefined || now === undefined || was === now) continue;
+    const { [field]: _locked, ...rest } = now;
+    out[section] = field in was ? { ...rest, [field]: was[field] } : rest;
+  }
+  return out as AppSettings;
+};
 
 /** `base` (the stored settings) as in force under `policy`: locked values in place, the view added. */
 export const effectiveSettings = (base: AppSettings, policy: TeamPolicy | null): AppSettings => {
@@ -224,6 +246,20 @@ export const settingsServiceLayer = (
           return fallback;
         });
 
+      const loadPolicy = Effect.gen(function* () {
+        const raw = yield* Settings.get(TEAM_POLICY_SETTINGS_KEY).pipe(withDb);
+        if (Option.isNone(raw)) return null;
+        try {
+          const v = JSON.parse(raw.value) as Record<string, unknown>;
+          const fields = parsePolicyFields(v);
+          if (typeof v.teamId !== "string" || typeof v.version !== "number" || typeof fields === "string") throw new Error("unreadable");
+          return { teamId: v.teamId, version: v.version, ...fields } satisfies TeamPolicy;
+        } catch {
+          yield* log("settings: stored team policy unreadable, none in force");
+          return null;
+        }
+      });
+
       const initial: AppSettings = {
         notify: yield* load(NOTIFY_SETTINGS_KEY, decodeNotify, NOTIFY_DEFAULTS),
         sandbox: yield* load(SANDBOX_SETTINGS_KEY, decodeSandbox, SANDBOX_DEFAULTS).pipe(
@@ -247,7 +283,9 @@ export const settingsServiceLayer = (
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
       /** The stored settings (and the not-stored lines); `ref` holds them as in force under `policy`. */
       let base: AppSettings = initial;
-      let policy: TeamPolicy | null = opts.policy ?? null;
+      // Cloud 4d: the last policy whose signature checked out, kept in the host's own database so a
+      // restart (or a control plane that does not answer) keeps it in force until a newer one comes.
+      let policy: TeamPolicy | null = opts.policy ?? (yield* loadPolicy);
       const ref = yield* SubscriptionRef.make(effectiveSettings(initial, policy));
       const writes = yield* Semaphore.make(1);
       /** Sets `base` and publishes it as in force. */
@@ -303,7 +341,7 @@ export const settingsServiceLayer = (
               return yield* Effect.fail(new SettingsInvalid({ reason: "relative" }));
             }
             const current = base;
-            const next: AppSettings = {
+            const patched: AppSettings = {
               notify: patch.notify ?? current.notify,
               // A sandbox patch without `newChats` or `newChatMode` (a client from before it) keeps
               // the current choice.
@@ -334,6 +372,9 @@ export const settingsServiceLayer = (
                   ? {}
                   : { sandboxPathIssues: current.sandboxPathIssues }),
             };
+            // A locked field keeps the person's own stored value (the patch carries the locked one,
+            // read off the effective settings): lifting the lock brings it back.
+            const next = keepStoredLocked(patched, current, policy);
             // Both rows in one transaction, and memory set only after it committed; the pair is
             // uninterruptible, so a client leaving mid-write never splits memory from disk. A
             // failed write (a defect) leaves the old settings in force.
@@ -398,11 +439,15 @@ export const settingsServiceLayer = (
         setPolicy: (next) =>
           Semaphore.withPermit(
             writes,
-            Effect.suspend(() => {
+            Effect.gen(function* () {
+              if (JSON.stringify(next) !== JSON.stringify(policy)) {
+                yield* (next === null ? Settings.remove(TEAM_POLICY_SETTINGS_KEY) : Settings.set(TEAM_POLICY_SETTINGS_KEY, encodeJson(next))).pipe(withDb);
+              }
               policy = next;
-              return publish(base);
+              yield* publish(base);
             }),
           ),
+        currentPolicy: () => policy,
       };
     }),
   );

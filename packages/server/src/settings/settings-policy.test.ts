@@ -90,3 +90,37 @@ test(
   },
   UPDATE_MS,
 );
+
+test(
+  "saving a locked section keeps the person's own value of the locked field: lifting the lock brings it back",
+  async () => {
+    const dir = scratch();
+    await withSettings(dir, (s) =>
+      Effect.gen(function* () {
+        expect(s.get().notify.enabled).toBe(true);
+        yield* s.setPolicy({ ...POLICY, locked: { "notify.enabled": false } });
+        // The app sends the section whole, built from the effective settings (enabled: false).
+        const saved = yield* s.update({ notify: { ...s.get().notify, sound: false } });
+        expect(saved.notify).toMatchObject({ enabled: false, sound: false });
+        yield* s.setPolicy(null);
+        expect(s.get().notify).toMatchObject({ enabled: true, sound: false });
+      }),
+    );
+    // And on disk: a restart without the policy reads the person's own value.
+    expect(await withSettings(dir, (s) => Effect.succeed(s.get().notify.enabled))).toBe(true);
+  },
+  UPDATE_MS,
+);
+
+test(
+  "the last checked policy survives a restart (in force before any heartbeat), and clearing it removes it",
+  async () => {
+    const dir = scratch();
+    await withSettings(dir, (s) => s.setPolicy(POLICY));
+    const restored = await withSettings(dir, (s) => Effect.succeed({ policy: s.currentPolicy(), device: s.get().device.claudeUsesDevice }));
+    expect(restored).toEqual({ policy: POLICY, device: false });
+    await withSettings(dir, (s) => s.setPolicy(null));
+    expect(await withSettings(dir, (s) => Effect.succeed(s.currentPolicy()))).toBeNull();
+  },
+  UPDATE_MS,
+);
