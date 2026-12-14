@@ -5,14 +5,22 @@ import { type BrandLogoId, logoFor } from "./brand-logo-map";
 
 /*
  * The coding agents' own logos (UI v2: real app logos, never letter tiles), from the shared logo
- * set (brand-logo.tsx): Claude, OpenAI for Codex, Gemini, Antigravity.
+ * set (brand-logo.tsx): Claude, OpenAI for Codex, and the Google AI mark for Gemini and Antigravity.
  */
 
 /** The logo an agent or account kind draws ("codex" → OpenAI). */
 export const agentLogoId = (agent: string): BrandLogoId => logoFor(agent) ?? "claude";
 
-/** An agent's logo alone, at an icon size (`sm` 14 px, `lg` 20 px); decorative. */
-export function AgentLogoMark({ agent, size = "lg", className }: { readonly agent: DetectableAgent; readonly size?: "sm" | "lg"; readonly className?: string }) {
+/** An agent's logo alone, at an icon size (`sm` 14 px, `md` 16 px, `lg` 20 px); decorative. */
+export function AgentLogoMark({
+  agent,
+  size = "lg",
+  className,
+}: {
+  readonly agent: DetectableAgent;
+  readonly size?: "sm" | "md" | "lg";
+  readonly className?: string;
+}) {
   return <BrandLogo id={agentLogoId(agent)} size={size} className={className} />;
 }
 
