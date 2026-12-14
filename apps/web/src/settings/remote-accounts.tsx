@@ -1,5 +1,6 @@
 import {
   ACCOUNTS_COPY,
+  ADD_DEVICE_COPY,
   PAIRING_COPY,
   pairingCopy,
   type RemoteAccountView,
@@ -10,9 +11,9 @@ import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
+import { TintedIcon } from "@/components/ui/tinted-icon";
 import { StatusBadge, StatusDot } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
@@ -65,7 +66,7 @@ function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][n
       data-device-id={device.deviceId}
       data-online={device.online ? "true" : "false"}
       className="rounded-none px-0 py-2"
-      icon={<Icon name="devices" size="md" />}
+      icon={<TintedIcon name={device.kind === "phone" ? "phone" : "computer"} hue={device.kind === "phone" ? "teal" : "violet"} size="md" />}
       title={
         <span className="flex items-center gap-2">
           <StatusDot tone={device.online ? "success" : "neutral"} />
@@ -79,7 +80,11 @@ function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][n
             <span data-testid="remote-device-via" className="text-ui-sm text-text-muted">
               {TAILNET_COPY.viaTailnet}
             </span>
-          ) : null}
+          ) : device.via === null ? null : (
+            <span data-testid="remote-device-route" className="text-ui-sm text-text-muted">
+              {ADD_DEVICE_COPY.route[device.via]}
+            </span>
+          )}
         </span>
       }
       meta={
