@@ -1,8 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
-import { DeviceManager, type DeviceOpener } from "./device-service.js";
+import { DeviceManager, type DeviceOpener, visibleDeviceList } from "./device-service.js";
 import { setXcrun } from "./discovery.js";
 import { findSimslim, LightweightPrefs, parseMeasure, SIMSLIM_KEEP, simslimOffArgs, simslimOnArgs, slimPersistsBeforeBoot } from "./simslim.js";
 
@@ -80,12 +81,15 @@ test("the choices persist per simulator", () => {
  * A stand-in set with one shut-down simulator of `runtime`, a stand-in helper, and a fake simslim
  * (`fail`: exits 1; a `--preserve-boot-state` run leaves a failed boot up when `leaveUp`).
  */
-const standIn = (opts: { runtime?: string; fail?: boolean; leaveUp?: boolean; installed?: boolean; card?: boolean } = {}) => {
+const standIn = (opts: { runtime?: string; fail?: boolean; leaveUp?: boolean; hang?: boolean; installed?: boolean; card?: boolean } = {}) => {
   const dir = tempDir();
   const set = join(dir, "set");
   const calls = join(dir, "calls.log");
   const slimCalls = join(dir, "simslim.log");
   const state = join(dir, "state");
+  /** Whether the boot marker existed each time simslim ran (`on`/`off`). */
+  const markerSeen = join(dir, "marker-seen.log");
+  writeFileSync(markerSeen, "");
   writeFileSync(calls, "");
   writeFileSync(slimCalls, "");
   writeFileSync(state, "Shutdown");
@@ -115,8 +119,10 @@ process.exit(0);
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(slimCalls)}, args.join(" ") + "\\n");
+if (!args.includes("measure")) fs.appendFileSync(${JSON.stringify(markerSeen)}, String(fs.existsSync(${JSON.stringify(join(dir, "markers", "U1.booted"))})) + "\\n");
 if (args.includes("measure")) { process.stdout.write("Sim: 70 processes, 912 MB memory footprint (phys_footprint)\\n"); process.exit(0); }
 ${opts.leaveUp === true ? `if (args.includes("--preserve-boot-state")) fs.writeFileSync(${JSON.stringify(state)}, "Booted");` : ""}
+${opts.hang === true ? "setInterval(() => undefined, 1000); return;" : ""}
 if (${opts.fail === true}) { process.stderr.write("simslim: boom\\n"); process.exit(1); }
 process.exit(0);
 `,
@@ -155,7 +161,8 @@ process.stdin.on("end", () => process.exit(0));
   const slimLines = (): string[] => readFileSync(slimCalls, "utf8").split("\n").filter((l) => l !== "");
   const simctlLines = (): string[] => readFileSync(calls, "utf8").split("\n").filter((l) => l !== "");
   const open = (chatKey: string, opener: DeviceOpener = "panel") => manager.open("ios", "U1", chatKey, undefined, false, opener);
-  return { set, manager, slimLines, simctlLines, open, prefsFile };
+  const markerLines = (): string[] => readFileSync(markerSeen, "utf8").split("\n").filter((l) => l !== "");
+  return { set, manager, slimLines, simctlLines, open, prefsFile, markerLines };
 };
 
 const until = async (check: () => boolean): Promise<void> => {
@@ -164,9 +171,14 @@ const until = async (check: () => boolean): Promise<void> => {
 };
 
 test("an agent's boot slims the simulator before boot, in Aftermath's set, and remembers it", async () => {
-  const { set, manager, slimLines, simctlLines, open, prefsFile } = standIn();
+  const { set, manager, slimLines, simctlLines, open, prefsFile, markerLines } = standIn();
   try {
     await open("thread-1", "agent");
+    // Review finding 2: simslim ran with the boot marker in place (its shutdown guard armed), and
+    // the guard was cancelled after, not run: no shutdown before Aftermath's own boot.
+    expect(markerLines()).toEqual(["true"]);
+    const lines = simctlLines();
+    expect(lines.slice(0, lines.indexOf(`simctl --set ${set} boot U1`)).filter((l) => l.includes(" shutdown "))).toEqual([]);
     const [first] = slimLines();
     expect(first).toBe(`--set ${set} --boot-timeout 4m on U1 --keep ${SIMSLIM_KEEP.join(",")} --preserve-boot-state`);
     // simslim ran before Aftermath's own boot.
@@ -253,6 +265,39 @@ test("an older runtime is slimmed after boot, for that boot only", async () => {
     expect(simctlLines().includes(`simctl --set ${set} boot U1`)).toBe(true);
   } finally {
     await manager.stop();
+  }
+}, 30_000);
+
+test("ListDevices' filtered list keeps the simslim flag (review finding 1)", async () => {
+  const all = {
+    ios: [
+      { udid: "U1", name: "A", runtime: "iOS 26.5", state: "booted" as const, lightweight: true },
+      { udid: "U2", name: "B", runtime: "iOS 26.5", state: "shutdown" as const },
+    ],
+    android: [],
+    simslim: true,
+  };
+  const seen = await Effect.runPromise(visibleDeviceList(all, (_platform, id) => Effect.succeed(id !== "U2")));
+  expect(seen).toEqual({ ios: [all.ios[0]], android: [], simslim: true });
+  const notInstalled = await Effect.runPromise(visibleDeviceList({ ...all, simslim: false }, () => Effect.succeed(true)));
+  expect(notInstalled.simslim).toBe(false);
+});
+
+test("a server that dies while simslim has the simulator up shuts it down (the guard runs)", async () => {
+  // A simslim that hangs with the simulator booted, as a long `--preserve-boot-state` run does.
+  const { set, manager, simctlLines } = standIn({ leaveUp: true, hang: true });
+  const opening = manager.open("ios", "U1", "thread-1", undefined, false, "agent").catch(() => undefined);
+  try {
+    await until(() => simctlLines().length > 0 && existsSync(join(set, "..", "markers", "U1.booted")));
+    expect(existsSync(join(set, "..", "markers", "U1.booted"))).toBe(true);
+  } finally {
+    // The stop releases nothing of ours here; the guard is what's left. Its stdin closing (the
+    // server gone) is what `release` does.
+    (manager as unknown as { simslimGuards: Map<string, { release: () => void }> }).simslimGuards.get("U1")?.release();
+    await until(() => simctlLines().includes(`simctl --set ${set} shutdown U1`));
+    expect(simctlLines()).toContain(`simctl --set ${set} shutdown U1`);
+    await manager.stop();
+    await opening;
   }
 }, 30_000);
 

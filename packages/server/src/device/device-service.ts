@@ -368,6 +368,8 @@ export class DeviceManager {
   private readonly lightweightFailed = new Set<string>();
   /** simslim's measured footprint of a simulator booted slim (dropped once it is down). */
   private readonly measured = new Map<string, string>();
+  /** The shutdown guard of each simulator a simslim run may hold booted now (review finding 2). */
+  private readonly simslimGuards = new Map<string, Guard>();
 
   /**
    * Review round 3 (owner rule: a finished test closes everything it started): `chatKey`'s test
@@ -785,15 +787,34 @@ export class DeviceManager {
     else if (!pref.on && pref.applied) args = simslimOffArgs(simSet, udid);
     let state: IosDevice["state"] | "missing" = "shutdown";
     if (args !== null) {
-      const out = await run(simslim, args, SIMSLIM_PRE_BOOT_MS, signal);
-      if (out.ok) {
-        this.lightweight.set(udid, { on: pref.on, applied: pref.on });
-        this.lightweightFailed.delete(udid);
-      } else {
-        log(`device: simslim ${pref.on ? "on" : "off"} failed; booting the simulator stock (${firstLine(out.stderr)})`);
-        this.lightweightFailed.add(udid);
+      // Review finding 2: `--preserve-boot-state` boots the simulator itself for up to minutes. A
+      // server that dies meanwhile must not leave it up, so it runs under a shutdown guard whose
+      // marker is written first (the simulator was shut down and it is simslim's boot, on our
+      // behalf); both go once it is down again, before Aftermath's own boot makes its own.
+      const marker = this.bootMarker(udid);
+      writeFileSync(marker, `${udid}\n`, { mode: 0o600 });
+      const guard = guardShutdown([xcrun(), ...simctlArgs(simSet, ["shutdown", udid])], process.env, marker);
+      this.simslimGuards.set(udid, guard);
+      const guardPid = guard.child.pid;
+      if (guardPid !== undefined) void this.recordProcess(guardPid);
+      void guard.exited.then(() => {
+        if (guardPid !== undefined) this.opts.record.remove(guardPid);
+      });
+      try {
+        const out = await run(simslim, args, SIMSLIM_PRE_BOOT_MS, signal);
+        if (out.ok) {
+          this.lightweight.set(udid, { on: pref.on, applied: pref.on });
+          this.lightweightFailed.delete(udid);
+        } else {
+          log(`device: simslim ${pref.on ? "on" : "off"} failed; booting the simulator stock (${firstLine(out.stderr)})`);
+          this.lightweightFailed.add(udid);
+        }
+        state = await this.downAfterSimslim(udid);
+      } finally {
+        if (this.simslimGuards.get(udid) === guard) this.simslimGuards.delete(udid);
+        guard.cancel();
+        rmSync(marker, { force: true });
       }
-      state = await this.downAfterSimslim(udid);
       if (signal.aborted) throw new DeviceUnavailable({ reason: this.stopping ? "server-stopping" : "cancelled" });
     } else if (!pref.on) {
       this.lightweightFailed.delete(udid);
@@ -1578,6 +1599,21 @@ export const DEVICE_TAKEN_OVER_LINE = "Took over the device";
 const PERSON_CANNOT_OPEN = new DeviceUnavailable({ reason: "owner-only" });
 
 /**
+ * The list a caller sees: only the devices `visible` keeps. Everything else on the list carries over
+ * as it is: card 2026-12-11 review, the `simslim` flag was dropped here, so the Lightweight switch
+ * never showed and the install hint showed with simslim installed.
+ */
+export const visibleDeviceList = <E, R>(
+  all: DeviceList,
+  visible: (platform: DevicePlatform, id: string) => Effect.Effect<boolean, E, R>,
+): Effect.Effect<DeviceList, E, R> =>
+  Effect.gen(function* () {
+    const ios = yield* Effect.filter(all.ios, (d) => visible("ios", d.udid));
+    const android = yield* Effect.filter(all.android, (d) => visible("android", d.avd));
+    return { ...all, ios, android };
+  });
+
+/**
  * The device panel's RPCs. Task 12: the access guard has already admitted the call by its chat or
  * session (`chat-key`, `device-session`, `device-take-over`); here a person (a paired non-owner)
  * also never learns of a device a chat outside its projects holds: the list leaves it out, and
@@ -1594,13 +1630,7 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
       return holder === undefined ? Effect.succeed(true) : access.seesChat(holder);
     };
     return {
-      ListDevices: () =>
-        Effect.gen(function* () {
-          const all = yield* Effect.promise(() => devices.list());
-          const ios = yield* Effect.filter(all.ios, (d) => visible("ios", d.udid));
-          const android = yield* Effect.filter(all.android, (d) => visible("android", d.avd));
-          return { ios, android };
-        }),
+      ListDevices: () => Effect.flatMap(Effect.promise(() => devices.list()), (all) => visibleDeviceList(all, visible)),
       OpenDevice: ({ platform, id, chatKey }) =>
         Effect.flatMap(currentRemote, (remote) =>
           Effect.tryPromise({ try: () => devices.open(platform, id, chatKey, remote?.accountId, remote !== undefined && !remote.isOwner), catch: typed }),
