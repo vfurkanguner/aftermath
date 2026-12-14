@@ -40,7 +40,8 @@ import { boardTabs, card as boardCard, createCard, dragCard, drawerTab, git as b
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
-import { type MacNames, macNameGuard, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { type MacNames, macNameGuard, macNameGuardFile, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc, rpcSession } from "./helpers/observe";
@@ -2205,34 +2206,50 @@ test("mac-name-guard-survives-worker-restart", () => {
   const out = mkdtempSync(join(tmpdir(), "aftermath-e2e-name-guard-"));
   scratch.push(out);
   const spec = "guard-probe";
+  const run = "run-1";
   const real = macNames();
 
   // Worker 1: stores the baseline (the Mac's names now), records a clean check, sees no rename.
-  const w1 = macNameGuard(out, spec);
+  const w1 = macNameGuard(out, spec, run);
   const b1 = w1.baseline();
   expect(b1, "the first worker's baseline is this Mac's names").toEqual(real);
   w1.check("probe-1", b1, real);
   expect(w1.renamed(), "an unchanged check sets no flag").toBe(false);
 
   // Worker 2 (after a restart): reads the stored baseline back instead of the Mac.
-  const w2 = macNameGuard(out, spec);
+  const w2 = macNameGuard(out, spec, run);
   expect(w2.baseline(), "a later worker reads the stored baseline").toEqual(real);
   expect(w2.renamed()).toBe(false);
   w2.check("probe-2", real, real);
 
   // A rename no afterEach caught: the stored baseline no longer matches the Mac's names.
   const stale = { ...real, localHostName: `${real.localHostName}-before` };
-  writeFileSync(join(out, `${spec}.mac-names-before.json`), JSON.stringify(stale));
-  const w3 = macNameGuard(out, spec);
+  writeFileSync(join(out, macNameGuardFile(spec, run, "names-before.json")), JSON.stringify(stale));
+  const w3 = macNameGuard(out, spec, run);
   expect(w3.baseline(), "the stored baseline wins, not the renamed names").toEqual(stale);
   expect(w3.renamed(), "the next worker flags the rename, so the spec's remaining tests skip").toBe(true);
 
   // A check that differs also flags, and every worker's checks survive for the evidence.
-  const w4 = macNameGuard(out, `${spec}-check`);
+  const w4 = macNameGuard(out, `${spec}-check`, run);
   const b4 = w4.baseline();
   w4.check("probe-renamed", b4, { ...b4, computerName: `${b4.computerName} (2)` });
   expect(w4.renamed(), "a differing afterEach check flags the rename").toBe(true);
-  expect(macNameGuard(out, spec).checks().map((c) => c.test), "checks from every worker, in order").toEqual(["probe-1", "probe-2"]);
+  expect(macNameGuard(out, spec, run).checks().map((c) => c.test), "checks from every worker, in order").toEqual(["probe-1", "probe-2"]);
 
-  evidence(t, { workers: 4, checks: macNameGuard(out, spec).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed() });
+  // The next run in the same output dir (UI mode keeps it): none of run-1's files reach it. Its
+  // baseline is the Mac's names now, not run-1's stale one; no flag; no checks of run-1's.
+  const next = macNameGuard(out, spec, "run-2");
+  expect(next.baseline(), "a new run reads its own baseline from the Mac").toEqual(real);
+  expect(next.renamed(), "an earlier run's flag does not skip a new run").toBe(false);
+  expect(next.checks(), "an earlier run's checks are not in a new run's evidence").toEqual([]);
+
+  // This very run: the run-id reporter (playwright.config.ts) gave it an id before this worker
+  // started, and a guard made without an explicit id (as the specs make theirs) names its files with it.
+  const runId = process.env[RUN_ID_ENV];
+  expect(runId, "the run-id reporter set this run's id, and the worker inherited it").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  expect(currentRunId(), "the guard's default id is the reporter's").toBe(runId);
+  macNameGuard(out, `${spec}-default`).baseline();
+  expect(existsSync(join(out, macNameGuardFile(`${spec}-default`, runId!, "names-before.json"))), "a default guard keys its files on this run's id").toBe(true);
+
+  evidence(t, { workers: 4, checks: macNameGuard(out, spec, run).checks().length, flaggedAfterStaleBaseline: w3.renamed(), flaggedAfterDifferingCheck: w4.renamed(), nextRunFlagged: next.renamed(), runId });
 });

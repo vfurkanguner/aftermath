@@ -2,6 +2,7 @@ import {
   type CardRunKind,
   type CardType,
   PRECHECK_BUG_RUNS_PER_ROUND,
+  PRECHECK_ERRORED_RUNS_PER_ROUND,
   PRECHECK_RUNS_PER_ROUND,
   type TestReport,
 } from "@aftermath/contracts";
@@ -29,6 +30,8 @@ export const PRECHECK_NOT_A_CARD_RUN =
 export const PRECHECK_BUSY = "This card's e2e tests are already running; wait for that result.";
 export const precheckCapCopy = (cap: number): string =>
   `This round already ran its e2e tests ${cap} ${cap === 1 ? "time" : "times"}, the most per round. Fix what they found and hand the card in: the Test stage runs them after review.`;
+export const precheckErroredCapCopy = (cap: number): string =>
+  `This round's e2e runs already errored ${cap} ${cap === 1 ? "time" : "times"} without judging the change, the most per round. Read the errors: if your change causes them (the app does not start, the command fails), fix that and hand the card in; if they are not your change's, report them with board_report_problem. The Test stage runs the tests after review.`;
 export const PRECHECK_SANDBOXED =
   "Pre-review e2e runs need “Run the test suite outside the sandbox” on for this project (Board → Tests): the owner's choice. The Test stage runs the tests after review.";
 export const PRECHECK_NO_WORKTREE = "This card has no worktree yet, so there is nothing to test.";
@@ -58,6 +61,32 @@ export const precheckCapOf = (cardType: CardType | null): number =>
 export const precheckDeadlineMs = (turnLeftMs: number | null, marginMs: number = PRECHECK_TURN_MARGIN_MS): number | null =>
   turnLeftMs === null ? null : Math.max(0, turnLeftMs - marginMs);
 
+/**
+ * The calling turn's time left before its watchdog limit, as the watchdog counts it (from the
+ * turn's start). `limitMs`: the watchdog's total limit for the run's kind (null: none, so no
+ * deadline). `turn`: the chat's activity for the thread. When that lookup misses (no activity, or
+ * another turn's), the whole limit counts from now: a run with a limit is never left without a
+ * deadline, which is how `board_run_e2e` used to hang until the watchdog cut the turn.
+ */
+export const precheckTurnLeftMs = (p: {
+  readonly limitMs: number | null;
+  readonly turn: { readonly turnId: string; readonly startedAtMs: number } | null;
+  readonly turnId: string;
+  readonly nowMs: number;
+}): number | null => {
+  if (p.limitMs === null) return null;
+  if (p.turn === null || p.turn.turnId !== p.turnId) return p.limitMs;
+  return p.limitMs - (p.nowMs - p.turn.startedAtMs);
+};
+
+/** This round's runs still allowed: none once its errored runs reached their own cap. */
+export const precheckRunsLeft = (p: {
+  readonly used: number;
+  readonly errored: number;
+  readonly cap: number;
+  readonly erroredCap?: number;
+}): number => (p.errored >= (p.erroredCap ?? PRECHECK_ERRORED_RUNS_PER_ROUND) ? 0 : Math.max(0, p.cap - p.used));
+
 const minutesOf = (ms: number): number => Math.max(0, Math.floor(ms / 60_000));
 
 export const precheckNoTimeCopy = (deadlineMs: number, minRunMs: number = PRECHECK_MIN_RUN_MS): string =>
@@ -79,6 +108,9 @@ export const precheckRefusal = (p: {
   /** Pre-review runs this round (the card run) already started. */
   readonly used: number;
   readonly cap?: number;
+  /** Pre-review runs this round that errored (not in `used`; capped on their own). */
+  readonly errored?: number;
+  readonly erroredCap?: number;
   /** `precheckDeadlineMs` of the calling turn (null or absent: no deadline). */
   readonly deadlineMs?: number | null;
   /** Replaces `PRECHECK_MIN_RUN_MS` (tests). */
@@ -90,6 +122,8 @@ export const precheckRefusal = (p: {
   if (p.busy) return PRECHECK_BUSY;
   const cap = p.cap ?? PRECHECK_RUNS_PER_ROUND;
   if (p.used >= cap) return precheckCapCopy(cap);
+  const erroredCap = p.erroredCap ?? PRECHECK_ERRORED_RUNS_PER_ROUND;
+  if ((p.errored ?? 0) >= erroredCap) return precheckErroredCapCopy(erroredCap);
   const minRunMs = p.minRunMs ?? PRECHECK_MIN_RUN_MS;
   if (p.deadlineMs !== undefined && p.deadlineMs !== null && p.deadlineMs < minRunMs) return precheckNoTimeCopy(p.deadlineMs, minRunMs);
   if (!p.unsandboxed) return PRECHECK_SANDBOXED;

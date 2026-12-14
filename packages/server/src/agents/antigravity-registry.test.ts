@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import { READ_DENIED_HOME_PATHS } from "../sandbox/policy.js";
-import { atOrUnder } from "../sandbox/suite-sandbox.js";
+import { atOrUnder, bwrapArgs } from "../sandbox/suite-sandbox.js";
 import { antigravityPolicy, antigravitySignInOf, confineAntigravity } from "./registry.js";
 
 const policy = {
@@ -59,6 +59,26 @@ describe("Antigravity in the registry", () => {
     ]) {
       expect(canWrite(path), path).toBe(false);
     }
+  });
+
+  test("under bubblewrap agy's log and history stay writable, and the rest of ~/.gemini read-only or hidden", () => {
+    const args = bwrapArgs(antigravityPolicy(policy, "/home/me"), () => "dir", () => undefined);
+    // bubblewrap's semantics: the last mount at or above a path decides what it is.
+    const mounts: Array<[flag: string, target: string]> = [];
+    for (let i = 0; i < args.length; i++) {
+      const flag = args[i]!;
+      if (flag === "--tmpfs") mounts.push([flag, args[i + 1]!]);
+      else if (flag === "--bind-try" || flag === "--ro-bind-try" || flag === "--ro-bind") mounts.push([flag, args[i + 2]!]);
+    }
+    const mountOf = (path: string) => mounts.filter(([, target]) => atOrUnder(path, target)).at(-1)?.[0];
+    const g = "/home/me/.gemini";
+    for (const path of [`${g}/antigravity-cli/log/acp-1.log`, `${g}/antigravity-cli/conversations/c.json`, "/repo/src/a.ts"]) {
+      expect(mountOf(path), path).toBe("--bind-try");
+    }
+    for (const path of [`${g}/antigravity-cli/settings.json`, `${g}/config/mcp_config.json`]) {
+      expect(mountOf(path), path).toBe("--ro-bind-try");
+    }
+    expect(mountOf(`${g}/oauth_creds.json`)).toBe("--tmpfs");
   });
 
   test("Linux confines with bubblewrap; other platforms cannot (the turn is refused)", () => {
