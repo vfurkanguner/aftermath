@@ -3167,8 +3167,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Harness 2026-12-14 (step 3): a failure red on main (main's check failed it too) that another
      * card's test run hit the same way within `SAME_FAILURE_WINDOW_HOURS`: the project's one "main
      * is red" card is opened or updated, naming the tests and the cards. The cards themselves pass
-     * (red on main is not theirs). Best effort, forked in the engine's scope beside the run's own
-     * write (it reads only the other cards' stored reports, so the order does not matter).
+     * (red on main is not theirs). Best effort, forked in the engine's scope once the run's own
+     * report is stored (review 2026-12-14: forked before it, two cards' runs ending together could
+     * each read before the other's report was written, and neither would open the card).
      */
     const reportRedOnCards = (
       run: LiveRun,
@@ -3212,7 +3213,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   model: self.model,
                   permissionMode: self.permissionMode,
                   accountId: self.accountId,
-                  createdByTask: { label: `the board (red on main on ${cards.size} cards)`, runId: run.id },
+                  label: `the board (red on main on ${cards.size} cards)`,
                 }),
               )
               .pipe(Effect.orDie);
@@ -3483,10 +3484,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
             const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
-            // Harness 2026-12-14: red on main on two or more cards → one "main is red" card.
-            // In the engine's scope (review 2026-12-14): a shutdown interrupts it with the rest.
-            if (suiteOutcome.kind === "failed" || suiteOutcome.kind === "passed")
-              yield* Effect.forkIn(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])), scope);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
             // is the worktree's missing install: the harness's, never a round.
@@ -3528,6 +3525,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 );
               }),
             );
+            // Harness 2026-12-14: red on main on two or more cards → one "main is red" card. Only
+            // now (review 2026-12-14), after this run's own report is stored: a card whose run
+            // ends at the same time then finds this one, whichever reads second. In the engine's
+            // scope: a shutdown interrupts it with the rest.
+            if (suiteOutcome.kind === "failed" || suiteOutcome.kind === "passed")
+              yield* Effect.forkIn(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])), scope);
             yield* changed(run.projectId);
             yield* promote;
           }).pipe(

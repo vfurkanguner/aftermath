@@ -22,7 +22,6 @@ import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import {
   mainRedHoldLine,
-  NIGHTLY_WHY,
   makeMergeQueue,
   type MergeCard,
   type MergeQueue,
@@ -30,6 +29,7 @@ import {
   parseMergeChecks,
   parseMergePaused,
   type RevertCard,
+  whyIsOpenCard,
 } from "./merge-queue.js";
 
 /*
@@ -148,7 +148,7 @@ export const startMergeQueue = (
           yield* recordStewardStall(cardId, "merge", MAIN_RED_STALL);
           // 2026-12-12 (outcome metrics): a merge check that fails on main alone found main red
           // after a merge: traced to the card whose merge is main's commit, when one is.
-          if (!why.startsWith(NIGHTLY_WHY)) {
+          if (!whyIsOpenCard(why)) {
             const card = yield* Cards.get(cardId);
             if (Option.isSome(card)) {
               const projectId = card.value.projectId;

@@ -17,7 +17,9 @@ import {
   mainRedFromCardsWrite,
   type MainRedInput,
   mainRedWrite,
+  openMainRedTitle,
 } from "./main-red.js";
+import { BOARD_WHY, heldByNightly, mainRedHoldReason } from "./merge-queue.js";
 
 /*
  * Review of 2026-12-10: the nightly's "main is red" card is found by who made it (a scheduled run,
@@ -131,24 +133,26 @@ test("the same failure on other cards within the window: found once per card, sa
   ]);
 });
 
+const fromCards = (projectId: string, name = "phase-10-audit.spec.ts › ui-audit"): MainRedFromCardsInput => ({
+  projectId,
+  sha: "b".repeat(40),
+  failures: [{ name, message: "content clipped (1227 > 1124)" }],
+  cards: [
+    { id: "card-machine-picker", title: "Machine picker" },
+    { id: "card-ui-14", title: "UI 14" },
+  ],
+  at: "2026-12-14T07:00:00Z",
+  agent: "claude",
+  model: "m",
+  permissionMode: "auto",
+  accountId: "claude-default",
+  label: "the board (red on main on 2 cards)",
+});
+
 test("red on main on two cards: one main is red card naming the test and the cards; a later sighting updates it", async () => {
   const got = await boot((projectId) =>
     Effect.gen(function* () {
-      const input = (runId: string): MainRedFromCardsInput => ({
-        projectId,
-        sha: "b".repeat(40),
-        failures: [{ name: "phase-10-audit.spec.ts › ui-audit", message: "content clipped (1227 > 1124)" }],
-        cards: [
-          { id: "card-machine-picker", title: "Machine picker" },
-          { id: "card-ui-14", title: "UI 14" },
-        ],
-        at: "2026-12-14T07:00:00Z",
-        agent: "claude",
-        model: "m",
-        permissionMode: "auto",
-        accountId: "claude-default",
-        createdByTask: { label: "the board (red on main on 2 cards)", runId },
-      });
+      const input = (_runId: string) => fromCards(projectId);
       const first = yield* mainRedFromCardsWrite(input("run-1"));
       const second = yield* mainRedFromCardsWrite(input("run-2"));
       const cards = (yield* Cards.listByProject(projectId)).filter((c) => c.title.startsWith(MAIN_RED_PREFIX));
@@ -164,4 +168,72 @@ test("red on main on two cards: one main is red card naming the test and the car
   expect(got.cards[0]!.description).toContain("- UI 14");
   expect(got.cards[0]!.attention).toBe("tests-failed");
   expect(got.lines).toContain(mainRedCardsLine(1, "b".repeat(40), 2));
+});
+
+// Review 2026-12-14 (follow-ups): the board's card stores no scheduled run, and a merge held for it
+// says the board saw main red, never the nightly.
+test("the board's main is red card: no scheduled run id, and a hold names the board", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const made = yield* mainRedFromCardsWrite(fromCards(projectId));
+      const row = Option.getOrThrow(yield* Cards.get(made!.id));
+      return { row, title: yield* openMainRedTitle(projectId, "another-card"), own: yield* openMainRedTitle(projectId, made!.id) };
+    }),
+  );
+  expect(got.row.createdByTaskRun).toBeNull();
+  expect(got.row.createdByLabel).toBe("the board (red on main on 2 cards)");
+  expect(got.title).toBe(`${BOARD_WHY}${MAIN_RED_PREFIX}phase-10-audit.spec.ts`);
+  expect(heldByNightly(mainRedHoldReason("c".repeat(40), got.title!))).toBe(true);
+  expect(got.own).toBeNull();
+});
+
+test("an open nightly card is never rewritten by a sighting on cards: only an activity line", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const nightly = yield* mainRedWrite({
+        ...night(projectId, "run-1", "phase-10-audit.spec.ts"),
+        failures: [
+          { name: "phase-10-audit.spec.ts › ui-audit", message: "boom" },
+          { name: "b.spec.ts › fails", message: "boom" },
+        ],
+      });
+      const before = Option.getOrThrow(yield* Cards.get(nightly!.id));
+      const seen = yield* mainRedFromCardsWrite(fromCards(projectId));
+      const after = Option.getOrThrow(yield* Cards.get(nightly!.id));
+      const lines = (yield* CardActivity.list(nightly!.id, 50)).map((a) => a.text);
+      return { nightly, seen, before, after, lines, count: (yield* Cards.listByProject(projectId)).length };
+    }),
+  );
+  expect(got.seen).toEqual({ id: got.nightly!.id, opened: false });
+  expect(got.after.title).toBe(got.before.title);
+  expect(got.after.title).toContain("b.spec.ts");
+  expect(got.after.description).toBe(got.before.description);
+  expect(got.lines.some((l) => l.startsWith("Also failing on main at bbbbbbbbbb"))).toBe(true);
+  expect(got.count).toBe(1);
+});
+
+test("an owner's open card whose title names the failing spec is the one: no second card opened", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      yield* Cards.insert({
+        id: "owner-red",
+        projectId,
+        column: "in_progress",
+        rank: "a0",
+        title: "Main is red: phase-10-audit ui-audit",
+        description: "mine",
+        agent: "claude",
+        model: "m",
+        permissionMode: "auto",
+        accountId: "claude-default",
+      });
+      const seen = yield* mainRedFromCardsWrite(fromCards(projectId, "e2e/phase-10-audit.spec.ts › ui-audit"));
+      const lines = (yield* CardActivity.list("owner-red", 50)).map((a) => a.text);
+      return { seen, lines, cards: yield* Cards.listByProject(projectId) };
+    }),
+  );
+  expect(got.seen).toEqual({ id: "owner-red", opened: false });
+  expect(got.cards).toHaveLength(1);
+  expect(got.cards[0]).toMatchObject({ title: "Main is red: phase-10-audit ui-audit", description: "mine" });
+  expect(got.lines.some((l) => l.startsWith("Also failing on main"))).toBe(true);
 });
