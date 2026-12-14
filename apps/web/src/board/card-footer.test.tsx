@@ -2,12 +2,15 @@ import type { BoardCard } from "@aftermath/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { CardFooter } from "./card-footer";
-import { agentName, assigneeText, cardRefText, ownerFirstName, pullRequestLabel } from "./card-footer-view";
+import { agentName, assigneeText, cardRefText, ownerFirstName, ownerNameOf, pullRequestLabel } from "./card-footer-view";
 
 /* Shared board (UI v2, `docs/design/ui-v2/BoardCard.dc.html`): the card's footer. */
 
 vi.mock("@/data/accounts", () => ({
-  useAccounts: () => [{ id: "acc-1", name: "Claude (default)", identity: { name: "Furkan Güner", email: "f@example.com" } }],
+  useAccounts: () => [
+    { id: "acc-1", name: "Claude (default)", identity: { name: "Furkan Güner", email: "f@example.com" } },
+    { id: "acc-anon", name: "Claude (default)", identity: null },
+  ],
 }));
 
 const card = (over: Partial<BoardCard> = {}): BoardCard =>
@@ -51,6 +54,14 @@ describe("footer text", () => {
     expect(ownerFirstName("Furkan Güner")).toBe("Furkan");
     expect(ownerFirstName("mert@example.com")).toBe("mert");
     expect(ownerFirstName("Kerem")).toBe("Kerem");
+  });
+
+  test("the owner is who is logged in on the account, never the account's own name", () => {
+    expect(ownerNameOf({ identity: { name: "Furkan Güner", email: "f@example.com" } })).toBe("Furkan Güner");
+    expect(ownerNameOf({ identity: { name: null, email: "mert@example.com" } })).toBe("mert@example.com");
+    expect(ownerNameOf({ identity: { name: "  ", email: "" } })).toBeNull();
+    expect(ownerNameOf({ identity: null })).toBeNull();
+    expect(ownerNameOf(undefined)).toBeNull();
   });
 
   test("the pull request's label", () => {
@@ -101,5 +112,12 @@ describe("CardFooter", () => {
 test("an account the app does not know: the agent alone", () => {
   const html = renderToStaticMarkup(<CardFooter card={card({ accountId: "acc-gone" })} />);
   expect(html).toContain('aria-label="Assigned to Claude"');
+  expect(html).not.toContain('data-testid="card-owner"');
+});
+
+test("an account with no identity yet: the agent alone, not the account's name", () => {
+  const html = renderToStaticMarkup(<CardFooter card={card({ accountId: "acc-anon" })} />);
+  expect(html).toContain('aria-label="Assigned to Claude"');
+  expect(html).not.toContain("Claude for Claude");
   expect(html).not.toContain('data-testid="card-owner"');
 });

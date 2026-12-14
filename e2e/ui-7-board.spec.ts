@@ -200,5 +200,12 @@ test("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme"
   await expect(plainCard.getByTestId("card-status-row")).toHaveCount(0);
   await expect(plainCard.getByTestId("card-footer").getByTestId("card-agent")).toHaveCount(1);
   await expect(plainCard.getByTestId("card-source")).toHaveAttribute("data-source", "aftermath");
+  // Shared board follow-up (f7f681138): the scratch home's default account ("Claude (default)") has
+  // no login, so its owner is unknown: the agent alone, never the account's name as a person
+  // ("Assigned to Claude for Claude" with a "C" avatar).
+  const assignee = plainCard.getByTestId("card-footer").getByTestId("card-agent");
+  await expect(assignee).toHaveAttribute("aria-label", "Assigned to Claude");
+  await expect(assignee).toHaveAttribute("title", "Claude");
+  await expect(assignee.getByTestId("card-owner")).toHaveCount(0);
   evidence("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme", seen);
 });
