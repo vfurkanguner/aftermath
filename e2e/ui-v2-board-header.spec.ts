@@ -80,16 +80,25 @@ test(FITS, async () => {
   for (const width of FIT_WIDTHS) {
     await setWindowSize(e, { width, height: 900 });
     await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_MS }).toBe(width);
-    // Two frames: the container queries settle on the new width.
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    const m = await row.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const ends = Array.from(el.querySelectorAll<HTMLElement>("[data-testid]"))
-        .filter((c) => c.offsetParent !== null && !c.closest(".sr-only"))
-        .map((c) => ({ id: c.dataset.testid ?? "", right: c.getBoundingClientRect().right }));
-      const over = ends.filter((c) => c.right > box.right + 1).map((c) => c.id);
-      return { row: el.clientWidth, content: el.scrollWidth, over };
-    });
+    const measure = () =>
+      row.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const ends = Array.from(el.querySelectorAll<HTMLElement>("[data-testid]"))
+          .filter((c) => c.offsetParent !== null && !c.closest(".sr-only"))
+          .map((c) => ({ id: c.dataset.testid ?? "", right: c.getBoundingClientRect().right }));
+        const over = ends.filter((c) => c.right > box.right + 1).map((c) => c.id);
+        return { row: el.clientWidth, content: el.scrollWidth, over };
+      });
+    // Polled: the row may take a frame or two to settle on the new width (container queries,
+    // the window's own resize steps); an overflow that stays is what fails.
+    let m = await measure();
+    await expect
+      .poll(async () => {
+        m = await measure();
+        return m.content <= m.row + 1 && m.over.length === 0;
+      }, { timeout: 3_000 })
+      .toBe(true)
+      .catch(() => undefined);
     seen.push({ window: width, row: m.row, content: m.content });
     expect(m.content, `toolbar row at a ${width} px window: ${m.content} px of controls in ${m.row} px`).toBeLessThanOrEqual(m.row + 1);
     expect(m.over, `controls past the row's end at a ${width} px window`).toEqual([]);
