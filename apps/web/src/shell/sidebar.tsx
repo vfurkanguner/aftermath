@@ -1231,14 +1231,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       className="h-full shrink-0 overflow-hidden transition-[width] duration-(--motion-base) ease-(--motion-easing)"
     >
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
-      {/* The rail's colour around an inset card (Sidebar.dc.html: radius 14, 8 px margin, a hairline). */}
-      <div className="flex h-full w-(--sidebar-width) flex-col bg-sidebar">
+      {/*
+        Merged with the rail (Sidebar.dc.html `merged`): no inner box, the panel lies on the sidebar
+        card's one fill (app.tsx).
+      */}
+      <div className="flex h-full w-(--sidebar-width) flex-col">
       <div className="drag-region h-7 shrink-0" />
       <section
         data-testid="sidebar-panel"
         data-view={all ? "all" : "project"}
         aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
-        className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-sidebar ring-1 ring-border ring-inset"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
       {/* UI v2: the project (or All projects), the Board card and New chat on top. */}
       <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">

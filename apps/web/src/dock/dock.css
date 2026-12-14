@@ -1,6 +1,7 @@
 /* The dock's theme: dockview's own variables mapped onto the §7.8 tokens (styles.css), so it follows every theme. */
 .dockview-theme-aftermath {
-  --dv-group-view-background-color: var(--bg);
+  /* A group lies on the window chrome: its strip on it, its panels in the content card below. */
+  --dv-group-view-background-color: var(--shell-chrome);
   /* UI v2: the strip sits on the window chrome; the shown tab takes the page it opens onto. */
   --dv-tabs-and-actions-container-background-color: var(--shell-chrome);
   --dv-tabs-and-actions-container-height: var(--tabs-strip-height);
@@ -20,6 +21,41 @@
   --dv-drag-over-border-color: var(--text-muted);
   --dv-icon-hover-background-color: var(--sidebar-hover);
   --dv-tabs-container-scrollbar-color: var(--border);
+}
+
+/*
+ * The content card (README "The window layout"): under the tab strip, the panels sit in a card
+ * on the chrome, 22 px corners, 8 px from the sidebar card, the window's right edge and the status
+ * bar's row, with a faint ring and a soft shadow. The ring is drawn over the panels (`::after`),
+ * since every panel paints its own fill over the card's. The empty dock (the watermark) is the
+ * same card, under the strip's height.
+ */
+.dockview-theme-aftermath .dv-groupview > .dv-content-container,
+.dockview-theme-aftermath .dv-watermark-container {
+  position: relative;
+  isolation: isolate;
+  margin: 0 var(--shell-card-gap) var(--shell-card-gap);
+  border-radius: var(--shell-card-radius);
+  overflow: hidden;
+  /* The content surface's top light (UI v2), from the theme's tokens, in every theme. */
+  background: var(--content-top-light);
+  box-shadow: var(--shell-content-shadow);
+}
+.dockview-theme-aftermath .dv-groupview > .dv-content-container::after,
+.dockview-theme-aftermath .dv-watermark-container::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2147483647;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--shell-card-ring);
+  pointer-events: none;
+}
+.dockview-theme-aftermath .dv-watermark-container {
+  position: absolute;
+  inset: var(--tabs-strip-height) 0 0 0;
+  width: auto;
+  height: auto;
 }
 
 /* A group's newly activated panel fades in: opacity only, once per mount. Tabs change colour at once. */

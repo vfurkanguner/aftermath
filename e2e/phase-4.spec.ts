@@ -390,7 +390,8 @@ test("dock-empty-shell", async () => {
     probe.remove();
     return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
   });
-  expect(colours.groupView).toBe(PALETTE.bg);
+  // The window frame: a group lies on the chrome; its panels sit in the content card below the strip.
+  expect(colours.groupView).toBe(colours.chrome);
   expect(colours.tabStrip).toBe(colours.chrome);
   // Darker than the page on the default (dark) theme.
   expect(colours.tabStrip).not.toBe(PALETTE.bg);
