@@ -287,7 +287,8 @@ const closeCard = (e: P13Env, cardId: string) => {
   const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
   try {
     db.exec("PRAGMA busy_timeout = 5000");
-    db.prepare("UPDATE cards SET column_id = 'done' WHERE id = ?").run(cardId);
+    // Its own rank in Done: ranks are unique per column, and the Done cards above hold the low ones.
+    db.prepare("UPDATE cards SET column_id = 'done', rank = ? WHERE id = ?").run(`zzzz-${cardId}`, cardId);
   } finally {
     db.close();
   }
