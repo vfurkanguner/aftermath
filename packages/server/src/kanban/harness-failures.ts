@@ -43,7 +43,7 @@ export const HARNESS_REASON_COPY: Readonly<Record<HarnessReason, string>> = {
   "deps-install": "the harness could not install the dependencies",
   "gate-on-generated-output": "the secret gate tripped on generated output",
   "time-budget": "the run ran out of its time budget",
-  hung: "the test runner hung (no output, no test process)",
+  hung: "the test runner hung (no output, no CPU use)",
 };
 
 export type Classified =
