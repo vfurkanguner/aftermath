@@ -6570,7 +6570,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return yield* sql.withTransaction(mainRedWrite(p)).pipe(Effect.orDie);
           }).pipe(withDb),
         );
-        if (made !== null) yield* changed(p.projectId);
+        if (made !== null) {
+          yield* changed(p.projectId);
+          // Harness 2026-12-14: the card has no attention, so it starts now (Urgent: the next slot).
+          yield* requestDispatch();
+        }
         return made;
       });
 

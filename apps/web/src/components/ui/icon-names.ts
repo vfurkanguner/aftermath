@@ -200,6 +200,8 @@ export const ICON_NAMES = [
   "plugins",
   // Plugins (UI v2): the real marks of the plugins that have one (GitHub's is above).
   "figma",
+  // The status bar (UI v2): keyboard shortcuts.
+  "keyboard",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
