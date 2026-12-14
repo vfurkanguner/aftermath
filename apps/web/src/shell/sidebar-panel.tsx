@@ -229,7 +229,8 @@ function BoardRowCounts({ projectId, threads }: { readonly projectId: string; re
       ? boardCountsText({ cards: shown + meta.followUps.length, inProgress, needsYou: meta.needsYou.length })
       : inProgressText(inProgressCount(threads));
   return (
-    <span data-testid="sidebar-board-option-meta" className="truncate text-ui-sm text-text-muted tabular-nums">
+    // The whole line on hover: a narrow sidebar cuts "· 6 need you" short.
+    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-sm text-text-muted tabular-nums">
       {text}
     </span>
   );
@@ -267,7 +268,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
           <SourceFan />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-ui-md font-semibold">Board</span>
-            <span data-testid="sidebar-board-name" className="truncate text-ui-sm text-text-muted">
+            <span data-testid="sidebar-board-name" title={name} className="truncate text-ui-sm text-text-muted">
               {name}
             </span>
           </span>
@@ -294,7 +295,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
             className={cn("h-11 gap-2.5 rounded-lg px-2 py-0 text-text", row.checked && "bg-sidebar-current")}
           >
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="truncate text-ui-base">{row.name}</span>
+              <span title={row.name} className="truncate text-ui-base">{row.name}</span>
               <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
             </span>
             <Icon name="check" size="sm" className={cn("shrink-0 text-text", !row.checked && "opacity-0")} />
