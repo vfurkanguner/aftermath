@@ -65,21 +65,36 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
     expect(mid, `${id} sits in the toolbar row`).toBeLessThan(rowBox.y + rowBox.height);
   }
   // UI v2 (Shared board card 1): the sources row sits under the toolbar, and nothing else while no
-  // card needs the owner. Both cards are the board's own: one Aftermath chip, counting them.
+  // card needs the owner. Since the 2026-12-14 design sync it holds one Import button (Jira's and
+  // Linear's logos, "Import", a caret) and no source chips.
   const sources = await box(e.page, "board-sources");
   expect(bar.height, "only the sources row under the toolbar while no card needs the owner").toBeLessThanOrEqual(
     rowBox.height + sources.height + 1,
   );
-  const aftermath = e.page.getByTestId("board-source").and(e.page.locator('[data-source="aftermath"]'));
-  await expect(aftermath).toHaveAttribute("data-count", "2");
-  await expect(aftermath).toHaveAttribute("aria-pressed", "true");
-  await expect(e.page.getByTestId("board-source")).toHaveCount(1);
-  // Turning the chip off hides its cards; on again shows them.
-  await aftermath.click();
-  await expect(aftermath).toHaveAttribute("aria-pressed", "false");
-  await expect(card(e.page, "alpha toolbar card")).toBeHidden({ timeout: UI_MS });
-  await aftermath.click();
-  await expect(card(e.page, "alpha toolbar card")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("board-source")).toHaveCount(0);
+  await expect(e.page.getByTestId("board-source-add")).toHaveCount(0);
+  const importButton = e.page.getByTestId("board-import");
+  await expect(importButton).toHaveAccessibleName("Import from Jira or Linear");
+  await expect(importButton).toHaveText("Import");
+  await expect(importButton.locator("[data-source-logo]")).toHaveCount(2);
+  const logos = await importButton.locator("[data-source-logo]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()));
+  expect(logos.map((r) => Math.round(r.width)), "two 18 px logo tiles").toEqual([18, 18]);
+  expect(Math.round(logos[1]!.left - logos[0]!.right), "the Linear tile overlaps the Jira one by 5 px").toBe(-5);
+  expect(Math.round((await box(e.page, "board-import")).height), "a 28 px button").toBe(28);
+  // In every theme: the hairline outline, the text colour, and each tile ringed in the surface.
+  for (const theme of DS_THEMES) {
+    await applyTheme(e.page, theme);
+    const look = await importButton.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const tile = getComputedStyle(el.querySelector("[data-source-logo]") as Element);
+      return { shadow: cs.boxShadow, color: cs.color, tileShadow: tile.boxShadow, tileBg: tile.backgroundColor };
+    });
+    expect(look.shadow, `${theme.id}: the button's hairline`).toContain("inset");
+    expect(look.tileShadow, `${theme.id}: each tile ringed in the surface`).not.toBe("none");
+    expect(look.tileBg, `${theme.id}: the tile's fill`).not.toBe("rgba(0, 0, 0, 0)");
+    if (theme.id === "graphite" || theme.id === "daylight") await screenshot(e.page, "board-import-button-in-every-theme", theme.id);
+  }
+  await applyTheme(e.page, DS_THEMES[0]);
   await expect(e.page.getByTestId("needs-you-strip")).toHaveCount(0);
   // Source Control and the git line live in the sidebar (UI 2); the settings in `…`.
   const board = e.page.getByTestId("board-panel");

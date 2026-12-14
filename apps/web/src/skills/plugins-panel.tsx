@@ -6,9 +6,9 @@ import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { SourceLogo } from "@/components/source-logos";
+import { PluginLogo } from "@/components/brand-logo";
 import { call } from "@/data/connection";
-import { DISCOVER_PREVIEW, filterPlugins, pluginMark, pluginTitle } from "./skills-view";
+import { DISCOVER_PREVIEW, filterPlugins, pluginTitle } from "./skills-view";
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
@@ -68,7 +68,7 @@ export function PluginsPanel() {
       <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
         <header className="flex items-center gap-2">
           <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="text-ui-title font-semibold text-text">Plugins</h2>
+            <h2 className="screen-title font-semibold text-text">Plugins</h2>
             <span className="text-ui-sm text-text-muted">Skills, commands and MCP servers, added in one install</span>
           </div>
           <SegmentedControl aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
@@ -162,16 +162,11 @@ function Grid({ testId, children }: { readonly testId: string; readonly children
   );
 }
 
-/** A plugin's real mark when it has one, else the plugin glyph, on a 36 px tile. */
-function PluginMarkTile({ name }: { readonly name: string }) {
-  const mark = pluginMark(name);
+/** A plugin's mark (its own icon, else its brand's logo, else the neutral fallback), on a 36 px tile. */
+function PluginMarkTile({ name, icon }: { readonly name: string; readonly icon?: string | undefined }) {
   return (
-    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-sidebar-line bg-surface-2 text-text">
-      {mark === "linear" ? (
-        <SourceLogo source="linear" className="size-5 bg-transparent [&_svg]:size-4" />
-      ) : (
-        <Icon name={mark ?? "plugins"} />
-      )}
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-card border border-sidebar-line bg-surface-2 text-text">
+      <PluginLogo name={name} icon={icon} />
     </span>
   );
 }
@@ -196,7 +191,7 @@ function PluginCard({
       className="flex flex-col gap-3 rounded-2xl border border-sidebar-line bg-surface p-4"
     >
       <div className="flex items-center gap-3">
-        <PluginMarkTile name={plugin.name} />
+        <PluginMarkTile name={plugin.name} icon={plugin.icon} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-ui-md font-medium text-text">{title}</span>
           <span className="truncate text-ui-sm text-text-muted">{plugin.author}</span>

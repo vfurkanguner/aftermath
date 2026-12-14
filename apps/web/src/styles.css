@@ -86,6 +86,8 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+  /* The rail's self-update tile: the signal, light (design Sidebar.dc.html, `bg-signal-soft`). */
+  --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*
    * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
    * outlines quiet controls and closes the chat header, a hover wash, and the window chrome the
@@ -140,6 +142,9 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2: a page's title (Skills, Plugins, Usage…; design h2 20/26). */
+  --font-size-ui-page: 20px;
+  --line-height-ui-page: 26px;
   /* UI v2: a full-screen moment's headline (sign-in). */
   --font-size-ui-display: 26px;
   --line-height-ui-display: 32px;
@@ -247,6 +252,19 @@
   /* Board sources (UI v2): Jira's and Linear's logos keep their brand colours in every theme. */
   --brand-jira: #2684ff;
   --brand-linear: #5e6ad2;
+  /* The shared logo set's colour marks (components/brand-logo.tsx), the same on every theme. */
+  --brand-gemini-1: #1c7dff;
+  --brand-gemini-2: #4c8df6;
+  --brand-gemini-3: #a07ad8;
+  --brand-figma-red: #f24e1e;
+  --brand-figma-coral: #ff7262;
+  --brand-figma-purple: #a259ff;
+  --brand-figma-blue: #1abcfe;
+  --brand-figma-green: #0acf83;
+  --brand-slack-red: #e01e5a;
+  --brand-slack-blue: #36c5f0;
+  --brand-slack-green: #2eb67d;
+  --brand-slack-yellow: #ecb22e;
   /* UI v2: the sidebar's New chat, Vercel blue in every theme, white text (4.6:1). */
   --new-chat: #0070f3;
   --new-chat-hover: #0761d1;
@@ -548,6 +566,7 @@
   --color-sidebar-line: var(--sidebar-line);
   --color-sidebar-hover: var(--sidebar-hover);
   --color-shell-chrome: var(--shell-chrome);
+  --color-signal-soft: var(--signal-soft);
   --color-primary-lit: var(--primary-lit);
   --color-primary-lit-foreground: var(--primary-lit-foreground);
   --shadow-control: var(--control-shadow);
@@ -560,6 +579,8 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
+  --radius-card: calc(var(--radius) + 2px);
 
   /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
   --spacing: var(--space-1);
@@ -578,6 +599,8 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-page: var(--font-size-ui-page);
+  --text-ui-page--line-height: var(--line-height-ui-page);
   --text-ui-display: var(--font-size-ui-display);
   --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
@@ -630,6 +653,15 @@
   --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);
   --color-brand-linear: var(--brand-linear);
+  --color-brand-figma-red: var(--brand-figma-red);
+  --color-brand-figma-coral: var(--brand-figma-coral);
+  --color-brand-figma-purple: var(--brand-figma-purple);
+  --color-brand-figma-blue: var(--brand-figma-blue);
+  --color-brand-figma-green: var(--brand-figma-green);
+  --color-brand-slack-red: var(--brand-slack-red);
+  --color-brand-slack-blue: var(--brand-slack-blue);
+  --color-brand-slack-green: var(--brand-slack-green);
+  --color-brand-slack-yellow: var(--brand-slack-yellow);
   --color-new-chat: var(--new-chat);
   --color-new-chat-hover: var(--new-chat-hover);
   --color-new-chat-fg: var(--new-chat-fg);
@@ -1334,8 +1366,8 @@
 /* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
 .usage-title,
 .screen-title {
-  font-size: 20px;
-  line-height: 26px;
+  font-size: var(--font-size-ui-page);
+  line-height: var(--line-height-ui-page);
   letter-spacing: -0.01em;
 }
 .usage-figure {

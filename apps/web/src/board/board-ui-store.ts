@@ -1,4 +1,4 @@
-import { type CardSourceId, sourceOf } from "@aftermath/contracts";
+import type { CardSourceId, TrackerSource } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 
 /*
@@ -68,16 +68,15 @@ export const matchesGoal = (parentId: string | undefined, goal: string | null): 
 
 /*
  * UI v2 "One board for Aftermath, Jira and Linear cards" (`docs/design/ui-v2/Board.dc.html`): the
- * board shows every source's cards at once. Under the header, each source is a chip the owner
- * turns off to hide its cards, and a shared board adds whose cards show: Everyone, Mine (the cards
- * whose account is one of mine) or My agents (those of mine an agent has taken up: it has a thread).
+ * board shows every source's cards at once (the 2026-12-14 design sync took the source chips out:
+ * Jira and Linear tickets come in through one Import button). A shared board chooses whose cards
+ * show: Everyone, Mine (the cards whose account is one of mine) or My agents (those of mine an
+ * agent has taken up: it has a thread).
  */
 
 export type Whose = "everyone" | "mine" | "agents";
 
 export interface CardFacets {
-  /** The sources turned off: their cards are hidden. */
-  readonly hidden: ReadonlySet<CardSourceId>;
   readonly whose: Whose;
   /** My accounts (what "Mine" and "My agents" match a card's `accountId` against). */
   readonly mine: ReadonlySet<string>;
@@ -90,24 +89,15 @@ export interface FacetCard {
   readonly threadId: string | null;
 }
 
-export const NO_FACETS: CardFacets = { hidden: new Set(), whose: "everyone", mine: new Set() };
+export const NO_FACETS: CardFacets = { whose: "everyone", mine: new Set() };
 const facetsByProject = new Map<string, CardFacets>();
 
 export const getCardFacets = (projectId: string): CardFacets => facetsByProject.get(projectId) ?? NO_FACETS;
 
 const putFacets = (projectId: string, next: CardFacets): void => {
-  if (next.hidden.size === 0 && next.whose === "everyone") facetsByProject.delete(projectId);
+  if (next.whose === "everyone") facetsByProject.delete(projectId);
   else facetsByProject.set(projectId, next);
   notify(filterListeners, projectId);
-};
-
-/** A source chip's click: hides that source's cards, or shows them again. */
-export const toggleSource = (projectId: string, source: CardSourceId): void => {
-  const f = getCardFacets(projectId);
-  const hidden = new Set(f.hidden);
-  if (hidden.has(source)) hidden.delete(source);
-  else hidden.add(source);
-  putFacets(projectId, { ...f, hidden });
 };
 
 /** Everyone / Mine / My agents; `mine`: my account ids, read when the owner chooses. */
@@ -123,29 +113,15 @@ export const useCardFacets = (projectId: string): CardFacets => {
   return useSyncExternalStore(sub, snap, snap);
 };
 
-/** Whether a card passes the source chips and Everyone / Mine / My agents (a missing card: no). */
+/** Whether a card passes Everyone / Mine / My agents (a missing card: only under Everyone). */
 export const passesFacets = (card: FacetCard | undefined, f: CardFacets): boolean => {
-  if (card === undefined) return f.hidden.size === 0 && f.whose === "everyone";
-  if (f.hidden.has(sourceOf(card))) return false;
   if (f.whose === "everyone") return true;
+  if (card === undefined) return false;
   if (!f.mine.has(card.accountId)) return false;
   return f.whose === "mine" || card.threadId !== null;
 };
 
-/** How many of the board's cards come from each source (the chips' counts; the filters left out). */
-export const sourceCounts = (
-  ids: readonly string[],
-  card: (id: string) => { readonly source?: CardSourceId } | undefined,
-): Record<CardSourceId, number> => {
-  const counts: Record<CardSourceId, number> = { aftermath: 0, jira: 0, linear: 0 };
-  for (const id of ids) {
-    const c = card(id);
-    if (c !== undefined) counts[sourceOf(c)] += 1;
-  }
-  return counts;
-};
-
-/** Shows every source's cards again, and everyone's. */
+/** Shows everyone's cards again. */
 export const clearCardFacets = (projectId: string): void => {
   if (facetsByProject.has(projectId)) putFacets(projectId, NO_FACETS);
 };
@@ -184,7 +160,7 @@ export const shownCount = (
   facets: CardFacets = NO_FACETS,
   cardOf: (id: string) => FacetCard | undefined = () => undefined,
 ): number => {
-  const noFacets = facets.hidden.size === 0 && facets.whose === "everyone";
+  const noFacets = facets.whose === "everyone";
   if (query.trim() === "" && goal === null && noFacets) return ids.length;
   return ids.filter(
     (id) =>
@@ -209,7 +185,7 @@ export const revealPlan = (title: string, query: string, asked: boolean, goalOk 
 
 /**
  * Clears the filters when they hide this card (`parentId`: its goal; `card`: its source and
- * account, for the source chips and Everyone / Mine / My agents); true when it did.
+ * account, for Everyone / Mine / My agents); true when it did.
  */
 export const unfilterFor = (projectId: string, title: string, parentId?: string, card?: FacetCard): boolean => {
   const ok = matchesGoal(parentId, getGoalFilter(projectId)) && (card === undefined || passesFacets(card, getCardFacets(projectId)));
@@ -220,7 +196,7 @@ export const unfilterFor = (projectId: string, title: string, parentId?: string,
 
 /**
  * Whether this card passes the board's filter (its title), the goal filter (its goal) and, given
- * `card`, the source chips and Everyone / Mine / My agents.
+ * `card`, Everyone / Mine / My agents.
  */
 export const useCardMatches = (projectId: string, title: string, parentId?: string, card?: FacetCard): boolean => {
   const sub = useCallback((cb: Listener) => listen(filterListeners, projectId, cb), [projectId]);
@@ -344,15 +320,21 @@ export const useCollapsedLanes = (projectId: string): ReadonlySet<string> => {
 };
 
 /*
- * Ticket import (2026-12-14): the Import dialog's open state per project, asked by "+ Source" and
- * the board menu's "Import tickets…".
+ * Ticket import (2026-12-14): the Import dialog per project, open or not, and the tracker the
+ * board's Import button was asked for (Jira or Linear; `null` from the board menu's "Import
+ * tickets…", where the CSV's header row tells which).
  */
-const importOpen = new Set<string>();
+export interface TicketImportState {
+  readonly open: boolean;
+  readonly tracker: TrackerSource | null;
+}
+const IMPORT_CLOSED: TicketImportState = { open: false, tracker: null };
+const importOpen = new Map<string, TicketImportState>();
 const importListeners = new Map<string, Set<Listener>>();
 
-export const openTicketImport = (projectId: string): void => {
-  if (importOpen.has(projectId)) return;
-  importOpen.add(projectId);
+export const openTicketImport = (projectId: string, tracker: TrackerSource | null = null): void => {
+  if (importOpen.get(projectId)?.tracker === tracker) return;
+  importOpen.set(projectId, { open: true, tracker });
   notify(importListeners, projectId);
 };
 
@@ -361,8 +343,8 @@ export const closeTicketImport = (projectId: string): void => {
   notify(importListeners, projectId);
 };
 
-export const useTicketImportOpen = (projectId: string): boolean => {
+export const useTicketImport = (projectId: string): TicketImportState => {
   const sub = useCallback((cb: Listener) => listen(importListeners, projectId, cb), [projectId]);
-  const snap = () => importOpen.has(projectId);
+  const snap = () => importOpen.get(projectId) ?? IMPORT_CLOSED;
   return useSyncExternalStore(sub, snap, snap);
 };

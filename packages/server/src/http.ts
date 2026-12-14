@@ -79,6 +79,7 @@ import { setComputerUseBundle } from "./sandbox/policy.js";
 import { setComputerAuditFile, setComputerEnabled } from "./computer/grants.js";
 import { computerHandlersLayer } from "./handlers/computer.js";
 import { deviceAuditPath } from "./device/audit.js";
+import { simslimOverride } from "./device/simslim.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
@@ -656,6 +657,8 @@ export const startServer = (
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
         testSimReapMs: opts.testSimReapMs,
+        // Lightweight mode: E2E's simslim (a fake, or `none`; never in the packaged profile).
+        testSimslim: simslimOverride(opts.profile, process.env),
         testPsFailFile: opts.testPsFailFile,
         testNoAdbFile: opts.testNoAdbFile,
         testAdbSourceProperties: opts.testAdbSourceProperties,
