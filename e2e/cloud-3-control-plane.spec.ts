@@ -478,23 +478,15 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(row.getByTestId("machine-limit")).toHaveCount(0);
   expect(hostPort.connections()).toBe(0);
 
-<<<<<<< HEAD
-  // Add a machine → Server or cloud (UI 14's Add a device) → a name → Create; it shows at once, waking.
-=======
   // Add a device → Server or cloud → a name → Create (UI 14: the cloud host lives in that step);
   // the dialog says it is done, Done closes it, and the host shows at once, waking.
->>>>>>> 8df01f8c8753d4b5be5df5f50ac1c8447ff2a3f6
   await section.getByTestId("machines-add").click();
   const dialog = a.page.getByTestId("add-device-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   await dialog.getByTestId("add-device-server").click();
   await dialog.getByTestId("add-cloud-name").fill("Night builds");
   await dialog.getByTestId("add-cloud-create").click();
-<<<<<<< HEAD
-  await expect(dialog.getByTestId("add-device-done")).toBeVisible({ timeout: UI_MS });
-=======
   await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
->>>>>>> 8df01f8c8753d4b5be5df5f50ac1c8447ff2a3f6
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });
   const made = issuer.cloudHosts().find((h) => h.name === "Night builds");
