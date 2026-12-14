@@ -44,17 +44,11 @@ import { UPDATE_HINT, UPDATE_LABEL, idleHint, updateAvailable } from "./rail-upd
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
  * docs/design/ui-v2/Sidebar.dc.html, shown by V2HomeWorkspaces and V2HomeBell). The 56 px column
-<<<<<<< HEAD
  * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
- * the "+" that creates an organization, All, a tile per project, Add project; at the bottom Search, Skills, Plugins, then Scheduled,
- * Machines, the needs-you bell (its popover grows upward from the bell) and Settings. It stays on
- * screen while the panel is folded away.
-=======
- * left of the sidebar panel, top to bottom: the Aftermath mark, the workspace tile and its menu,
- * All, a tile per project, Add project; at the bottom Machines, Search, Skills, Plugins, then
- * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the
- * self-update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
->>>>>>> 13340a4bb724aab65ce684a49a67e547f2647e32
+ * the "+" that creates an organization, All, a tile per project, Add project; at the bottom
+ * Machines, Search, Skills, Plugins, then Scheduled, the needs-you bell (its popover grows upward
+ * from the bell), Settings and the self-update tile (design sync 2026-12-14). It stays on screen
+ * while the panel is folded away.
  */
 
 /** Every rail entry: a 36 px square with the same radius, so the column lines up. */
