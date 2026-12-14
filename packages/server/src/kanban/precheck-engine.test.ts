@@ -286,6 +286,19 @@ gitTest(
           ["affected", false, true],
           ["whole", true, true],
         ]);
+
+        // The tool call itself cut off while its suite runs (the card run still live): the suite
+        // stops with it, so the card's next call is not refused as busy and runs alone.
+        git(repo, "rm", "-q", "CLAUDE.md");
+        git(repo, "commit", "-q", "-m", "no rules");
+        const cut = yield* Effect.forkChild(engine2.runPrecheckFor({ runId: "run-3", cardId: "card-1", projectId: card.id, kind: "fix", agentLabel: "Claude" }));
+        yield* until(() => precheckIds().length === 3 && has(precheckIds()[2]!, "go"), "the cut-off run's go");
+        yield* Fiber.interrupt(cut);
+        yield* until(() => engine2.testRunsRunning() === 0 && engine2.wholeSuiteRunning() === 0, "the cut-off suite stopped");
+        const again = yield* Effect.forkChild(engine2.runPrecheckFor({ runId: "run-3", cardId: "card-1", projectId: card.id, kind: "fix", agentLabel: "Claude" }));
+        yield* until(() => precheckIds().length === 4 && has(precheckIds()[3]!, "go"), "the next call's go");
+        writeFileSync(join(gate, precheckIds()[3]!), "");
+        expect(resultOf(yield* Fiber.join(again))).toMatchObject({ result: "passed" });
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );
   },

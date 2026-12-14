@@ -6693,7 +6693,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (refusal !== null) return { refused: refusal };
         // Taken with no yield since the check above: a second call of the same card is refused.
         if (prechecks.has(run.cardId)) return { refused: PRECHECK_BUSY };
-        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> } = { runId: run.id };
+        const entry: { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome>; id?: string; finished?: boolean } = { runId: run.id };
         prechecks.set(run.cardId, entry);
         return yield* Effect.gen(function* () {
           const w = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
@@ -6737,6 +6737,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }),
           );
           entry.fiber = fiber;
+          entry.id = id;
           // The card's run ended while the suite was being set up: it never runs.
           if (!alive()) yield* Fiber.interrupt(fiber);
           // Harness 2026-12-14: never past the turn's deadline (its wait for a slot included):
@@ -6748,6 +6749,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
           const exit = Option.getOrNull(waited);
           const outcome = exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          entry.finished = true;
           yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
           const runsLeft = cap - (yield* CardPrechecks.countForRun(run.id).pipe(withDb));
           const result =
@@ -6760,9 +6762,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* changed(run.projectId);
           return { result };
         }).pipe(
-          // The card may ask again once this run (and its suite's tree) is over.
+          // The card may ask again once this run (and its suite's tree) is over. This call cut off
+          // (the tool call aborted, the card run still live): its suite is stopped and its row closed
+          // first, so a second call never runs beside it in the same report folder.
           Effect.ensuring(
-            Effect.sync(() => {
+            Effect.gen(function* () {
+              if (entry.fiber !== undefined && entry.finished !== true) {
+                entry.finished = true;
+                yield* Fiber.interrupt(entry.fiber);
+                if (entry.id !== undefined) yield* CardPrechecks.finish(entry.id, { at: now(), ...precheckRowOf(null) }).pipe(withDb, Effect.ignore);
+              }
               if (prechecks.get(run.cardId) === entry) prechecks.delete(run.cardId);
             }),
           ),
