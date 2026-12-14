@@ -76,12 +76,13 @@ export type RpcSession = {
  * that must share a connection (an upload lives as long as its socket). The token stays in
  * this process only.
  */
-export async function rpcSession(page: Page): Promise<RpcSession> {
+export async function rpcSession(page: Page, path = "/rpc"): Promise<RpcSession> {
   const { serverUrl, token } = await page.evaluate(() => {
     const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
     return { serverUrl: a.serverUrl, token: a.token };
   });
-  const url = new URL("/rpc", serverUrl);
+  // `path`: another RPC server on the same origin (a host window's own `/remote/<hostId>/local`).
+  const url = new URL(path, serverUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", token);
   const ws = new WebSocket(url.toString());

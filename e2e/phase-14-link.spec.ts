@@ -43,7 +43,7 @@ import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { type MacNames, macNameGuard, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
   disposeInstances,
@@ -1929,6 +1929,40 @@ test("link-test-report-viewer", async () => {
     }) as never;
   });
   const openedUrls = () => r.b.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+  // The host itself hands out the seeded report and serves it (A's own window): a failure past this
+  // point is this Mac's copy through the link.
+  const hostAnswer = await rawRpc(r.a.page, "OpenTestReport", { cardId: reportCard.id });
+  expect(hostAnswer, `the host's OpenTestReport: ${JSON.stringify(hostAnswer)}`).toMatchObject({ ok: true });
+  const hostUrl = new URL((hostAnswer as { value: { url: string } }).value.url, new URL((await windowConfig(r.a.page)).serverUrl).origin.replace(/^ws/, "http"));
+  const hostServed = await fetch(hostUrl);
+  expect(hostServed.status, `the host serves ${hostUrl.pathname}`).toBe(HTTP_OK);
+  // The same capability as B's copy fetches it: B's device key, signed, inside Noise, on the LAN port.
+  const bDevice = deviceOf(r.a, r.b, r.host.hostId);
+  const capPath = `${hostUrl.pathname}${hostUrl.search}`;
+  const viaLink = await noiseRequest(
+    { port: r.host.port, hostId: r.host.hostId, device: { deviceId: bDevice.deviceId, deviceKey: bDevice.deviceKey } },
+    capPath,
+    signedHeaders({ deviceKey: bDevice.deviceKey, deviceId: bDevice.deviceId, hostId: r.host.hostId, method: "GET", path: capPath }),
+  );
+  expect(viaLink.status, `the host serves the report to B's device over Noise: ${viaLink.body.toString("utf8").slice(0, 120)}`).toBe(HTTP_OK);
+  // The window's two steps, each on its own socket with the window's token: the host's answer through
+  // this Mac's proxy (`/remote/<hostId>/rpc`), then this Mac's copy (`/remote/<hostId>/local`).
+  const viaProxy = await rpcSession(remote, `/remote/${r.host.hostId}/rpc`);
+  let proxied: Awaited<ReturnType<typeof viaProxy.call>>;
+  try {
+    proxied = await viaProxy.call("OpenTestReport", { cardId: reportCard.id });
+  } finally {
+    viaProxy.close();
+  }
+  expect(proxied, `the host's OpenTestReport through the window: ${JSON.stringify(proxied)}`).toMatchObject({ ok: true });
+  const windowLocal = await rpcSession(remote, `/remote/${r.host.hostId}/local`);
+  let copied: Awaited<ReturnType<typeof windowLocal.call>>;
+  try {
+    copied = await windowLocal.call("OpenHostTestReport", { path: (proxied as { value: { url: string } }).value.url });
+  } finally {
+    windowLocal.close();
+  }
+  expect(copied, `this Mac's copy of the host's report: ${JSON.stringify(copied)}`).toMatchObject({ ok: true });
   const board = await openBoardViaKey(remote, r.alpha.id);
   await boardCard(remote, "report card").getByTestId("board-card-handle").click();
   const drawer = remote.getByTestId("card-drawer");
@@ -1936,6 +1970,11 @@ test("link-test-report-viewer", async () => {
   // UI 5: a Backlog card's drawer opens on Overview; its report is under Tests.
   await drawerTab(remote, "tests");
   await drawer.getByTestId("drawer-open-report").click();
+  // Nothing opened: say what the drawer said (the host's OpenTestReport or this Mac's copy failed).
+  const actionError = remote.getByTestId("drawer-action-error");
+  await expect
+    .poll(async () => ((await openedUrls()).length > 0 ? "opened" : (await actionError.count()) > 0 ? `drawer error: ${await actionError.first().textContent()}` : "waiting"), { timeout: UI_MS })
+    .toBe("opened");
   await expect.poll(openedUrls, { timeout: UI_MS }).toHaveLength(1);
   const url = new URL((await openedUrls())[0]!);
   const { serverUrl, token } = await windowConfig(remote);
