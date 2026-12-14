@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 
 /*
- * UI v2 sidebar panel, pure: what the Board button counts, how Recent is ordered (running chats
+ * UI v2 sidebar panel, pure: what the Board card and its Boards menu count, how Recent is ordered (running chats
  * on top), and how the 5-hour bar reads. No React, so each rule is tested on its own.
  */
 
@@ -18,6 +18,54 @@ export const inProgressCount = (threads: ReadonlyArray<Thread>): number => {
 
 /** "3 in progress"; empty when none, so the button shows only its name. */
 export const inProgressText = (n: number): string => (n > 0 ? `${n} in progress` : "");
+
+/*
+ * The Board card and its Boards menu (Sidebar.dc.html, design sync 2026-12-14): one board per
+ * project of the workspace; the card names the selected one and the menu ticks it.
+ */
+
+/** One row of the Boards menu: a project's board, ticked when it is the selected one. */
+export interface BoardMenuRow {
+  readonly projectId: string;
+  readonly name: string;
+  readonly checked: boolean;
+}
+
+/**
+ * The selected board: the active dock panel's project when it is one of the workspace's (its chat,
+ * terminal or board is in front), else the panel's own project (`fallbackId`), else the first.
+ * `null` with no project.
+ */
+export const selectedBoardId = (
+  projectIds: ReadonlyArray<string>,
+  activeId: string | null | undefined,
+  fallbackId: string | null | undefined,
+): string | null => {
+  if (activeId != null && projectIds.includes(activeId)) return activeId;
+  if (fallbackId != null && projectIds.includes(fallbackId)) return fallbackId;
+  return projectIds[0] ?? null;
+};
+
+/** The Boards menu's rows: every project's board in the workspace's order, the selected one ticked. */
+export const boardMenuRows = (
+  projects: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  selectedId: string | null,
+): BoardMenuRow[] => projects.map(({ id, name }) => ({ projectId: id, name, checked: id === selectedId }));
+
+/**
+ * A Boards menu row's counts: "15 cards · 3 in progress · 2 need you"; the in-progress and
+ * needs-you parts only when non-zero. "No cards" on an empty board.
+ */
+export const boardCountsText = (counts: { readonly cards: number; readonly inProgress: number; readonly needsYou: number }): string => {
+  if (counts.cards === 0) return "No cards";
+  return [
+    `${counts.cards} ${counts.cards === 1 ? "card" : "cards"}`,
+    inProgressText(counts.inProgress),
+    counts.needsYou > 0 ? `${counts.needsYou} need${counts.needsYou === 1 ? "s" : ""} you` : "",
+  ]
+    .filter((s) => s !== "")
+    .join(" · ");
+};
 
 /**
  * Every shown chat that runs or waits for the owner, across projects (the All projects header's
