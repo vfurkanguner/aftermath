@@ -1,13 +1,13 @@
 // Ticket import (owner request 2026-12-14): Jira and Linear tickets come onto the board from a CSV
-// export, one way and one shot, and the board shows every source's cards with source chips. On the
-// real built app.
+// export, one way and one shot, and the board shows every source's cards. Since the 2026-12-14
+// design sync they come in through one Import button that asks which tracker first (no source
+// chips). On the real built app.
 //
 // How this can fail (written before the code):
-// - "+ Source" opens nothing, or the dialog does not tell Jira from Linear;
+// - Import opens nothing, does not ask which tracker, or the dialog takes the other tracker's CSV;
 // - the preview misses a row (a quoted multiline description splits it), or Import sends nothing;
 // - the cards come without their key or their source, or land outside Backlog / To do;
 // - a re-import of the same file duplicates the cards instead of updating them;
-// - the chips do not count the new sources, or turning one off does not hide its cards;
 // - an imported description is rendered as HTML instead of plain text.
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -30,16 +30,26 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(() => writeReport());
 
-test("ticket-import-csv-cards-chips-and-reimport-without-duplicates", async () => {
+test("ticket-import-from-the-import-button-and-reimport-without-duplicates", async () => {
   test.setTimeout(150_000);
   const e = await setupP13(tr);
   const page = e.page;
-  const chip = (source: string) => page.getByTestId("board-source").and(page.locator(`[data-source="${source}"]`));
   const dialog = page.getByTestId("ticket-import");
+  const backlogCards = page.getByTestId("board-column").and(page.locator('[data-column="backlog"]')).locator('[data-testid="board-card"]');
 
-  const importFile = async (name: string, expectFormat: string, expectRows: number) => {
-    await page.getByTestId("board-source-add").click();
+  // Import asks which tracker: Jira or Linear, each with its logo.
+  const openImport = async (tracker: "jira" | "linear") => {
+    await page.getByTestId("board-import").click();
+    const menu = page.getByTestId("board-import-menu");
+    await expect(menu).toBeVisible({ timeout: UI_MS });
+    await expect(menu.getByTestId("board-import-source")).toHaveText(["Jira", "Linear"]);
+    await menu.getByTestId("board-import-source").and(page.locator(`[data-source="${tracker}"]`)).click();
     await expect(dialog).toBeVisible({ timeout: UI_MS });
+    await expect(dialog).toHaveAttribute("data-tracker", tracker);
+  };
+
+  const importFile = async (tracker: "jira" | "linear", name: string, expectFormat: string, expectRows: number) => {
+    await openImport(tracker);
     await dialog.getByTestId("ticket-import-file").setInputFiles(fixture(name));
     await expect(dialog.getByTestId("ticket-import-format")).toHaveText(expectFormat, { timeout: UI_MS });
     await expect(dialog.getByTestId("ticket-import-row")).toHaveCount(expectRows);
@@ -53,30 +63,37 @@ test("ticket-import-csv-cards-chips-and-reimport-without-duplicates", async () =
   };
 
   // Jira: four tickets, one with a quoted multiline description, all checked, into Backlog.
-  expect(await importFile("jira-export.csv", "Jira · 4 tickets", 4)).toBe("4 added, 0 updated, 0 skipped");
+  // No source chips on the board: one Import button.
+  await expect(page.getByTestId("board-source")).toHaveCount(0);
+  await screenshot(page, "ticket-import-from-the-import-button-and-reimport-without-duplicates", "import-button");
+
+  // Jira chosen, a Linear CSV dropped: refused, saying which tracker the file is from.
+  await openImport("jira");
+  await expect(dialog.getByRole("heading")).toHaveText("Import from Jira");
+  await dialog.getByTestId("ticket-import-file").setInputFiles(fixture("linear-export.csv"));
+  await expect(dialog.getByTestId("ticket-import-error")).toContainText("This is a Linear export, not a Jira one", { timeout: UI_MS });
+  await expect(dialog.getByTestId("ticket-import-submit")).toBeDisabled();
+  await dialog.getByTestId("ticket-import-cancel").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+
+  expect(await importFile("jira", "jira-export.csv", "Jira · 4 tickets", 4)).toBe("4 added, 0 updated, 0 skipped");
   const login = card(page, "Login button does nothing on Safari");
   await expect(login).toBeVisible({ timeout: UI_MS });
   await expect(login.getByTestId("card-ref")).toHaveText("ATT-101");
   await expect(login.getByTestId("card-source")).toHaveAttribute("data-source", "jira");
-  await expect(page.getByTestId("board-column").and(page.locator('[data-column="backlog"]')).locator('[data-testid="board-card"]')).toHaveCount(4);
-  await expect(chip("jira")).toHaveAttribute("data-count", "4");
+  await expect(backlogCards).toHaveCount(4);
 
-  // Linear: three more; its chip appears with its count.
-  expect(await importFile("linear-export.csv", "Linear · 3 tickets", 3)).toBe("3 added, 0 updated, 0 skipped");
-  await expect(card(page, "Crash when opening an empty board").getByTestId("card-ref")).toHaveText("ENG-42");
-  await expect(chip("linear")).toHaveAttribute("data-count", "3");
+  // Linear: three more, with their logo and key.
+  expect(await importFile("linear", "linear-export.csv", "Linear · 3 tickets", 3)).toBe("3 added, 0 updated, 0 skipped");
+  const crash = card(page, "Crash when opening an empty board");
+  await expect(crash.getByTestId("card-ref")).toHaveText("ENG-42");
+  await expect(crash.getByTestId("card-source")).toHaveAttribute("data-source", "linear");
+  await expect(backlogCards).toHaveCount(7);
 
   // The same Jira file again: updated, never duplicated.
-  expect(await importFile("jira-export.csv", "Jira · 4 tickets", 4)).toBe("0 added, 4 updated, 0 skipped");
-  await expect(chip("jira")).toHaveAttribute("data-count", "4");
+  expect(await importFile("jira", "jira-export.csv", "Jira · 4 tickets", 4)).toBe("0 added, 4 updated, 0 skipped");
+  await expect(backlogCards).toHaveCount(7);
   await expect(page.locator('[data-testid="board-card"]').filter({ hasText: "ATT-101" })).toHaveCount(1);
-
-  // A chip turned off hides its source's cards; on again shows them.
-  await chip("jira").click();
-  await expect(login).toBeHidden({ timeout: UI_MS });
-  await expect(card(page, "Crash when opening an empty board")).toBeVisible();
-  await chip("jira").click();
-  await expect(login).toBeVisible({ timeout: UI_MS });
 
   // The drawer: the ticket's key, and its description as plain text (the export's <b> is no tag).
   await login.click();

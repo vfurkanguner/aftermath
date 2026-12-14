@@ -527,6 +527,8 @@ export const boardServiceLayer = (
       mergePositions: ReadonlyMap<string, number>,
       /** C2 §5: per card, how far behind the checkout its base is. */
       baseBehind: ReadonlyMap<string, number> | undefined,
+      /** Owner 2026-12-14: per Done card, when it last moved into Done (`Cards.doneSince`). */
+      finished: ReadonlyMap<string, string> = new Map(),
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const state = cardState(card, live, queuePosition);
@@ -597,6 +599,7 @@ export const boardServiceLayer = (
         ...riskField(card),
         ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
         ...ticketFieldsOf(card),
+        ...(card.column === "done" ? { finishedAt: finished.get(card.id) ?? card.updatedAt } : {}),
         updatedAt: card.updatedAt,
       };
     };
@@ -715,6 +718,8 @@ export const boardServiceLayer = (
         const flakyTests = yield* flakyCount(projectId).pipe(withDb);
         // Goals 3: each planned goal's plan state (the drawer re-reads the plan when it moves).
         const plans = cards.some((c) => c.kind === "goal") ? yield* goalPlanSummaries(projectId) : new Map<string, GoalPlanSummary>();
+        // Owner 2026-12-14: when each Done card finished (the Done column sorts by it).
+        const finished = yield* Cards.doneSince(cards.filter((c) => c.column === "done").map((c) => c.id)).pipe(withDb);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
@@ -737,6 +742,7 @@ export const boardServiceLayer = (
               autoPull,
               mergePositions,
               git?.baseBehind,
+              finished,
             ),
           ), plans),
         };
@@ -875,6 +881,7 @@ export const boardServiceLayer = (
         const passed = card.column === "done" || card.column === "merge" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
         const baseBehind = engine.gitOf(card.projectId)?.baseBehind;
+        const finished = card.column === "done" ? yield* Cards.doneSince([cardId]).pipe(withDb) : new Map<string, string>();
         return toBoardCard(
           card,
           Option.getOrUndefined(worktree),
@@ -886,6 +893,7 @@ export const boardServiceLayer = (
           autoPull,
           mergeQueuePositions(cards),
           baseBehind,
+          finished,
         );
       });
 

@@ -108,6 +108,29 @@ test("a runner that keeps printing is never hung: it ends on its own exit", asyn
   expect(suiteStopOf(outcome)).toBeNull();
 }, 30_000);
 
+/*
+ * Harness 2026-12-14 (the dock-tabs card's board_run_e2e: "the runner hung after the tests ended,
+ * no output, no CPU for 10 min", its report.json written): the runner exited, but a process it left
+ * behind (an app or server it started) still held its stdout, so the child's `close` never came and
+ * the run waited for the hung watch. The runner's own exit ends the run; what it left is killed.
+ */
+test("a runner that exits while a leftover process still holds its output ends on its exit, the leftover gone", async () => {
+  const root = runs.root("suite-hung-");
+  const leftover = join(root, "leftover.cjs");
+  writeFileSync(leftover, `${runs.guard({ watchParent: false })}\nsetInterval(() => {}, 1_000);\n`);
+  const spec = fakeRunner(
+    root,
+    `require("node:child_process").spawn(process.execPath, [${JSON.stringify(leftover)}], { stdio: "inherit" }).unref();
+console.log("Tests: 1 passed"); writeReport(); setTimeout(() => process.exit(0), 300);`,
+  );
+  const started = Date.now();
+  const outcome = await runs.run(runSuite({ ...spec, timeoutMs: 60_000, idleMs: 8_000 }));
+  expect(outcome.kind).toBe("passed");
+  expect(suiteStopOf(outcome)).toBeNull();
+  expect(Date.now() - started).toBeLessThan(7_000);
+  expect(livePids(runs.pidsDir)).toEqual([]);
+}, 30_000);
+
 test.skipIf(!PS_WORKS)("a silent runner with a working child process (a test worker) is never hung", async () => {
   const root = runs.root("suite-hung-");
   const worker = join(root, "worker.cjs");

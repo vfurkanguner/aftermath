@@ -6,6 +6,8 @@ import { Meter } from "@/components/ui/progress";
 import { StatusBadge } from "@/components/ui/status";
 import { useBoardAutoRounds, useBoardCard, useBoardSelect, useGoalChildIds } from "@/data/board";
 import { cn } from "@/lib/utils";
+import { BrandLogo } from "@/components/brand-logo";
+import { agentLogoId } from "@/components/agent-logo";
 import { badgeText } from "./badge-view";
 import { useBoardActions } from "./board-context";
 import { useBoardFilter, useGoalFilter } from "./board-ui-store";
@@ -110,10 +112,10 @@ const SubtaskRow = memo(function SubtaskRow({ projectId, cardId }: { projectId: 
           title={COPY.agent(agent)}
           className={cn(
             "inline-flex size-4 shrink-0 items-center justify-center rounded-full",
-            card.agent === "claude" ? "bg-brand-claude-bg text-brand-claude" : "bg-surface-2 text-text-muted",
+            card.agent === "claude" ? "bg-brand-claude-bg" : "bg-surface-2 text-text",
           )}
         >
-          <Icon name={card.agent === "claude" ? "claude" : "agent"} size="auto" className="size-2.5" aria-hidden="true" />
+          <BrandLogo id={agentLogoId(card.agent)} size="auto" className="size-2.5" />
         </span>
       </button>
     </li>
@@ -236,7 +238,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
       hidden={!matches}
       className="board-parent-card shrink-0"
     >
-      <div data-testid="parent-card-face" className="board-parent-face relative z-2 overflow-hidden rounded-xl bg-surface">
+      <div data-testid="parent-card-face" className="board-parent-face relative z-2 overflow-hidden rounded-card bg-surface">
         {/* The tinted head: the goal's button (icon, "Goal", title and needs-you), then its progress
             outside the button (a meter inside a button is a nested target, as the goal lanes keep
             theirs apart). */}

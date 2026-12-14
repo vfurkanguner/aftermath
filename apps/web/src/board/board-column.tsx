@@ -21,7 +21,7 @@ import {
   useFollowUpIds,
   useGoalIds,
 } from "@/data/board";
-import { goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
+import { type DoneEntry, doneColumnOrder, goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
 import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
@@ -59,6 +59,9 @@ const COLUMN_ACCEPT = "card";
  * seven columns stepping together.
  */
 const FIRST_MOUNT = 24;
+/** The Done column's order key: each entry is this mark and its id. */
+const GOAL_MARK = "g";
+const CARD_MARK = "c";
 const MOUNT_STEP = 32;
 
 /** How many of a column's cards are mounted: all of them, for good, once the steps caught up. */
@@ -112,7 +115,6 @@ export const BoardColumn = memo(function BoardColumn({
   column: BoardColumnId;
 }) {
   const ids = useColumnIds(projectId, column);
-  const mounted = useMountedCount(ids.length);
   const indicator = useDropIndicator(projectId, column);
   const { ref } = useDroppable({
     id: column,
@@ -131,8 +133,8 @@ export const BoardColumn = memo(function BoardColumn({
     shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId, facets, card),
   );
   // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
-  // (left out of its count: a goal is no card of its own column). One string, so the column
-  // re-renders only when that set changes.
+  // (in Done, between them by finish time: see below), left out of its count (a goal is no card of
+  // its own column). One string, so the column re-renders only when that set changes.
   const goals = useGoalIds(projectId);
   const parentKey = useBoardSelect(projectId, (_lists, card) => goalsInColumn(goals, column, card).join("\n"));
   const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
@@ -147,6 +149,25 @@ export const BoardColumn = memo(function BoardColumn({
     }),
   );
   const anyShown = shown > 0 || parentShown;
+  // Owner 2026-12-14: Done is one list, newest finish first, goals between the cards; every other
+  // column keeps its goals above its cards, in rank order (Board.dc.html). One string, as above.
+  const doneKey = useBoardSelect(projectId, (lists, card) =>
+    column === "done"
+      ? doneColumnOrder(lists.done, parents, card)
+          .map((e) => `${e.goal ? GOAL_MARK : CARD_MARK}${e.id}`)
+          .join("\n")
+      : "",
+  );
+  const entries = useMemo<readonly DoneEntry[]>(
+    () =>
+      column === "done"
+        ? doneKey === ""
+          ? []
+          : doneKey.split("\n").map((k) => ({ id: k.slice(1), goal: k.startsWith(GOAL_MARK) }))
+        : [...parents.map((id) => ({ id, goal: true })), ...ids.map((id) => ({ id, goal: false }))],
+    [column, doneKey, parents, ids],
+  );
+  const mounted = useMountedCount(entries.length);
   // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
   const loaded = useBoard(projectId, false).state === "ready";
   const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
@@ -220,10 +241,8 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           </div>
         ) : null}
-        {parents.map((id) => (
-          <ParentCard key={id} projectId={projectId} goalId={id} />
-        ))}
-        {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {
+        {(mounted < entries.length ? entries.slice(0, mounted) : entries).map(({ id, goal: isGoal }) => {
+          if (isGoal) return <ParentCard key={id} projectId={projectId} goalId={id} />;
           const isSource = indicator !== null && id === indicator.cardId;
           const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
           if (line) lineShown = true;

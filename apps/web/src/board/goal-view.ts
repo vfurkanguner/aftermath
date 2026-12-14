@@ -114,7 +114,8 @@ export const goalOfText = (title: string): string => `Goal: ${title}`;
 
 /*
  * UI 12 (2026-12-12): parent cards on the board. A goal shows as a card at the top of its derived
- * column, in its own hue, with its subtasks listed under it; its child cards carry the same hue.
+ * column (in Done, where its last card finished: `doneColumnOrder`), in its own hue, with its
+ * subtasks listed under it; its child cards carry the same hue.
  */
 
 /** A goal's colour: fixed by its id (`hueOf`), so a rename keeps it, and its children reuse it. */
@@ -187,6 +188,53 @@ export const goalsInColumn = (
   column: BoardColumn,
   card: (id: string) => BoardCard | undefined,
 ): string[] => goals.filter((id) => card(id)?.column === column);
+
+/** One entry of the Done column's merged list: a goal (its parent card) or an ordinary card. */
+export interface DoneEntry {
+  readonly id: string;
+  readonly goal: boolean;
+}
+
+/**
+ * When a Done card finished (epoch ms). A card with no time yet (it has just been moved there and
+ * the server has not said) counts as finishing now, so it lands at the top without a jump.
+ */
+const finishedMs = (card: BoardCard | undefined): number => {
+  const ms = card?.finishedAt === undefined ? Number.NaN : Date.parse(card.finishedAt);
+  return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
+};
+
+/**
+ * Owner 2026-12-14: the Done column is one list, newest finish first, whatever the kind. A card
+ * finished when it last moved into Done; a goal when its last card did (the newest finish among its
+ * cards in Done; archived cards are not in the column's list, so they never count). At the same
+ * time a goal comes first (just above its last card), then ties break by id, so the order is stable.
+ */
+export const doneColumnOrder = (
+  cardIds: readonly string[],
+  goalIds: readonly string[],
+  card: (id: string) => BoardCard | undefined,
+): DoneEntry[] => {
+  const goalFinish = new Map<string, number>();
+  const entries: { readonly id: string; readonly goal: boolean; readonly at: number }[] = [];
+  for (const id of cardIds) {
+    const c = card(id);
+    const at = finishedMs(c);
+    entries.push({ id, goal: false, at });
+    const parent = c?.parentId;
+    if (parent !== undefined && !(c !== undefined && isArchived(c))) {
+      goalFinish.set(parent, Math.max(goalFinish.get(parent) ?? Number.NEGATIVE_INFINITY, at));
+    }
+  }
+  for (const id of goalIds) entries.push({ id, goal: true, at: goalFinish.get(id) ?? Number.NEGATIVE_INFINITY });
+  entries.sort((a, b) => {
+    if (a.at !== b.at) return b.at - a.at;
+    // A goal ties with its own last card: it sits right above it.
+    if (a.goal !== b.goal) return a.goal ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return entries.map(({ id, goal }) => ({ id, goal }));
+};
 
 /**
  * Whether a parent card passes the board's filters: the goal filter keeps only its own goal; the
