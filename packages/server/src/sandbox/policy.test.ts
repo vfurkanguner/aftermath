@@ -68,6 +68,17 @@ test("turn time: an entry saved before the check that points into .claude is ref
   expect(withoutProjectClaudeConfig([p("repo/.mcp.json")])).toEqual([]);
 });
 
+test("Codex: ~/.codex (its plain-file login, auth.json) is read denied, write denied and never a write root", () => {
+  const result = policyFor([]);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.denyRead).toContain(join(home, ".codex"));
+  expect(result.policy.denyWrite).toContain(join(home, ".codex"));
+  expect(result.policy.allowRead.some((path) => path.startsWith(join(home, ".codex")))).toBe(false);
+  const into = policyFor([join(home, ".codex/sessions")]);
+  expect(into.ok).toBe(false);
+});
+
 test("C0 §1: denyWrite holds the top-level rule files under the cwd and each project root", () => {
   const result = sandboxPolicyFor({
     cwd: p("repo/.aftermath/worktrees/a"),
@@ -121,6 +132,8 @@ test("C0 §2 Reads: denyRead holds every credential location, each account confi
     ".docker/config.json",
     "Library/Keychains",
     ".claude.json",
+    // Codex's home: its plain-file login (`auth.json`).
+    ".codex",
   ].map((rel) => join(home, rel));
   expect(result.policy.denyRead).toEqual(expect.arrayContaining([...expected, accountA, accountB, p("data")]));
   // Reads of the project itself stay open.

@@ -7,13 +7,14 @@ import type {
   LinkState,
   McpShareReason,
 } from "@aftermath/contracts";
-import { ACCOUNT_KIND_INFO, accountLabel, DEFAULT_CLAUDE_ACCOUNT_ID } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, accountLabel, API_KEY_MAX, DEFAULT_CLAUDE_ACCOUNT_ID, DEFAULT_CODEX_ACCOUNT_ID } from "@aftermath/contracts";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { Meter } from "@/components/ui/progress";
 import { StatusBadge, type StatusTone } from "@/components/ui/status";
 import { type CallResult, call } from "@/data/connection";
@@ -45,6 +46,7 @@ export const INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
   kind: "That account is not for this agent.",
   removed: "This account was removed.",
   "in-use": "This account is in use and cannot be changed that way.",
+  "api-key": "That API key cannot be stored (no spaces; it needs Aftermath's data key).",
 };
 /** Why the default account's MCP servers are not shared (spec §11.9), after "MCP servers not shared: ". */
 export const MCP_SHARE_REASON_COPY: Readonly<Record<McpShareReason, string>> = {
@@ -162,6 +164,92 @@ type Mode = "view" | "confirm-remove" | "confirm-login";
 const RELOGIN_NOTE =
   "Signing in again replaces this account's login. To use another login side by side, add another account and sign in there.";
 
+/** Shown while a Codex account is not logged in: the CLI may simply be missing. */
+const INSTALL_CLI_HINT = "Not installed yet? Runs `npm install -g @openai/codex` in a terminal; then Log in.";
+
+const API_KEY_COPY = {
+  title: "Sign in",
+  hint: "Use your own Codex CLI login (Log in runs `codex login`: browser or device code), or an OpenAI API key. Aftermath never reads the CLI's credential files; a key is stored sealed and never shown again.",
+  placeholder: "OpenAI API key (sk-…)",
+  set: "An API key is set: Codex uses it instead of the CLI login.",
+  save: "Save key",
+  clear: "Remove key",
+} as const;
+
+/** A Codex account's API-key sign-in: write-only (the server says only whether one is set). */
+function CodexApiKey({ accountId, onError }: { accountId: string; onError: (copy: string | null) => void }) {
+  const [set, setSet] = useState<boolean | null>(null);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetAccountApiKey({ accountId })).then((r) => {
+      if (live && r.ok) setSet(r.value.set);
+    });
+    return () => {
+      live = false;
+    };
+  }, [accountId]);
+  const save = async (apiKey: string): Promise<void> => {
+    setBusy(true);
+    onError(null);
+    const r = await call((c) => c.SetAccountApiKey({ accountId, apiKey }));
+    setBusy(false);
+    if (!r.ok) {
+      onError(failureCopy(r.error));
+      return;
+    }
+    setSet(r.value.set);
+    setValue("");
+  };
+  return (
+    <div data-testid={`account-api-key-${accountId}`} className="flex flex-col gap-1.5">
+      <span className="text-ui-sm text-text">{API_KEY_COPY.title}</span>
+      <span className="text-ui-xs text-text-muted">{API_KEY_COPY.hint}</span>
+      {set === true ? (
+        <span data-testid={`account-api-key-set-${accountId}`} className="text-ui-xs text-text-muted">
+          {API_KEY_COPY.set}
+        </span>
+      ) : null}
+      <div className="flex items-center gap-2">
+        <Input
+          type="password"
+          data-testid={`account-api-key-input-${accountId}`}
+          aria-label={API_KEY_COPY.placeholder}
+          placeholder={API_KEY_COPY.placeholder}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={API_KEY_MAX}
+          value={value}
+          disabled={busy}
+          onChange={(e) => setValue(e.target.value)}
+          className="h-7 flex-1 text-ui-sm"
+        />
+        <Button
+          data-testid={`account-api-key-save-${accountId}`}
+          variant="secondary"
+          size="sm"
+          disabled={busy || value.trim() === ""}
+          onClick={() => void save(value)}
+        >
+          {API_KEY_COPY.save}
+        </Button>
+        {set === true ? (
+          <Button
+            data-testid={`account-api-key-clear-${accountId}`}
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void save("")}
+          >
+            {API_KEY_COPY.clear}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /**
  * One agent account as a row of the Agent accounts group (UI v2): avatar, name and the default
  * marker, then the agent, how it signs in, its status and who the agent says is signed in; Check
@@ -213,8 +301,9 @@ export const AccountRow = memo(function AccountRow({
   const method = methodLabel(account.identity);
   const apiKey = method === "API key";
   const signedIn = account.status === "ok";
-  // The server never removes the seeded account (review finding on UI 13), nor the current default.
-  const removable = !account.isDefault && account.id !== DEFAULT_CLAUDE_ACCOUNT_ID;
+  // The server never removes a seeded account (Claude's or Codex's; review finding on UI 13), nor
+  // the current default.
+  const removable = !account.isDefault && account.id !== DEFAULT_CLAUDE_ACCOUNT_ID && account.id !== DEFAULT_CODEX_ACCOUNT_ID;
   const askRelogin = (): void => {
     // A signed-in account asks first: this would replace its login, not add one.
     setError(null);
@@ -281,6 +370,8 @@ export const AccountRow = memo(function AccountRow({
           ) : null}
         </ul>
       ) : null}
+
+      {account.kind === "codex" ? <CodexApiKey accountId={account.id} onError={setError} /> : null}
 
       {error === null ? null : (
         <p data-testid={`account-error-${account.id}`} role="alert" className="text-ui-sm text-status-danger">
@@ -383,6 +474,17 @@ export const AccountRow = memo(function AccountRow({
             Sign in
           </Button>
         )}
+        {account.kind === "codex" && !signedIn ? (
+          <Button
+            data-testid={`account-install-${account.id}`}
+            variant="secondary"
+            size="sm"
+            title={INSTALL_CLI_HINT}
+            onClick={() => openAccountTerminal(account.id, "install")}
+          >
+            Install Codex CLI
+          </Button>
+        ) : null}
         <Button
           data-testid={`account-check-${account.id}`}
           variant="ghost"

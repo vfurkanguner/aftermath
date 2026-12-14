@@ -13,11 +13,12 @@ import { clampCols, clampRows, closeTerminal } from "@/terminal/terminal-client"
 export const ACCOUNT_TERMINAL_TITLE: Readonly<Record<AccountTerminalAction, string>> = {
   login: "Log in",
   logout: "Log out",
+  install: "Install CLI",
 };
 
 /** The action a panel with this title runs. */
 export const actionOfTitle = (title: string | undefined): AccountTerminalAction =>
-  title === ACCOUNT_TERMINAL_TITLE.logout ? "logout" : "login";
+  title === ACCOUNT_TERMINAL_TITLE.logout ? "logout" : title === ACCOUNT_TERMINAL_TITLE.install ? "install" : "login";
 
 export type AccountOpenFailure =
   | "account-missing"

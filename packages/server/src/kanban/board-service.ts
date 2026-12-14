@@ -13,6 +13,8 @@ import {
   actorActivityLine,
   AttachmentRejected,
   type AgentId,
+  type BoardAgentSettings,
+  type ReviewAgentMode,
   BOARD_CARDS_MAX,
   MERGE_AUTO_KEY_PREFIX,
   MERGE_PAUSED_KEY_PREFIX,
@@ -71,6 +73,7 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
+import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
@@ -386,6 +389,14 @@ export interface BoardServiceShape {
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
+  /** Codex as a second agent: the project's default card agent and who reviews. */
+  readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
+  /** Writes the fields given; an unregistered agent fails `NotFound("agent")`. */
+  readonly setBoardAgents: (p: {
+    readonly projectId: string;
+    readonly defaultAgent?: AgentId;
+    readonly reviewAgent?: ReviewAgentMode;
+  }) => Effect.Effect<BoardAgentSettings, NotFound>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
 }
@@ -1013,7 +1024,8 @@ export const boardServiceLayer = (
           if ((yield* Cards.countByProject(p.projectId).pipe(withDb)) >= BOARD_CARDS_MAX) {
             return yield* Effect.fail(new CardInvalid({ reason: "too-many-cards" }));
           }
-          const agent = p.agent ?? registry.list()[0]?.id ?? "claude";
+          // The project's default card agent (`board.defaultAgent`), else the first registered.
+          const agent = p.agent ?? (yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb)).defaultAgent;
           const model = p.model ?? DEFAULT_MODEL_ID;
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
@@ -1130,10 +1142,12 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
             }
             const nextAgent = p.agent ?? card.agent;
-            // A new account, or a new agent under the kept one: the pair is checked again.
+            // A new account, or a new agent under the kept one: the pair is checked again. A new
+            // agent with no account named moves to that agent's default (the kept account is of
+            // the other kind: Claude → Codex).
             const accountId =
               accountChanges || nextAgent !== card.agent
-                ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
+                ? yield* cardAccount(nextAgent, p.accountId ?? (nextAgent === card.agent ? card.accountId : undefined))
                 : undefined;
             // The same list again (order aside) changes nothing: no write, no dispatch (as agent-tools).
             const dependsOn = p.dependsOn !== undefined && !sameIds(p.dependsOn, card.dependsOn) ? p.dependsOn : undefined;
@@ -1717,6 +1731,19 @@ export const boardServiceLayer = (
         yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
       });
 
+    const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);
+    const boardAgents: BoardServiceShape["boardAgents"] = (projectId) =>
+      requireProject(projectId).pipe(Effect.andThen(readBoardAgents(projectId, registeredAgents()).pipe(withDb)));
+    const setBoardAgents: BoardServiceShape["setBoardAgents"] = (p) =>
+      Effect.gen(function* () {
+        yield* requireProject(p.projectId);
+        if (p.defaultAgent !== undefined && !registeredAgents().includes(p.defaultAgent)) {
+          return yield* Effect.fail(new NotFound({ what: "agent", id: p.defaultAgent }));
+        }
+        yield* writeBoardAgents(p.projectId, p).pipe(withDb);
+        return yield* boardAgents(p.projectId);
+      });
+
     const testSettings: BoardServiceShape["testSettings"] = (projectId) =>
       Effect.gen(function* () {
         yield* requireProject(projectId);
@@ -1878,6 +1905,8 @@ export const boardServiceLayer = (
       recreateForThread,
       testSettings,
       setTestSettings,
+      boardAgents,
+      setBoardAgents,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });
   }),

@@ -144,9 +144,15 @@ describe("agentState", () => {
     expect(agentState("claude", null, [])).toBe("checking");
     expect(agentState("claude", true, null)).toBe("checking");
   });
+  it("reads Codex from its accounts too: Aftermath runs it", () => {
+    expect(agentState("codex", false, ["ok"])).toBe("ready");
+    expect(agentState("codex", true, ["unknown"])).toBe("needs-login");
+    expect(agentState("codex", false, ["unknown"])).toBe("missing");
+    expect(agentState("codex", true, null)).toBe("checking");
+  });
   it("shows the agents Aftermath can't run yet as found or not", () => {
-    expect(agentState("codex", true, null)).toBe("found");
     expect(agentState("gemini", false, null)).toBe("absent");
+    expect(agentState("gemini", true, null)).toBe("found");
     expect(agentState("antigravity", null, null)).toBe("checking");
   });
 });

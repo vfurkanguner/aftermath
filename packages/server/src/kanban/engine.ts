@@ -79,7 +79,9 @@ import {
   type TurnMcpServer,
   UndoExpired,
   WorktreeError,
+  DEFAULT_MODEL_ID,
 } from "@aftermath/contracts";
+import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
   Cause,
   Context,
@@ -4369,15 +4371,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const cardThread =
             card.value.threadId === null ? Option.none() : yield* Threads.get(card.value.threadId).pipe(withDb);
           const reviewParent = Option.isSome(cardThread) ? cardThread.value.parentThreadId : null;
-          // A fresh thread (never a self-review), on the card's agent, model, mode and account.
+          // A fresh thread (never a self-review), on the card's agent, model, mode and account; or,
+          // when the project reviews with the other agent (cross-model review), on that agent's
+          // default model and default account.
+          const reviewMode = (yield* readBoardAgents(card.value.projectId, []).pipe(withDb)).reviewAgent;
+          const reviewAgent =
+            reviewMode === "same" ? card.value.agent : reviewAgentFor(card.value.agent, reviewMode, chat.getAgents().map((a) => a.id));
+          const ownAgent = reviewAgent === card.value.agent;
+          const reviewAccountId = ownAgent
+            ? card.value.accountId
+            : yield* accounts.defaultFor(reviewAgent).pipe(
+                Effect.map((a) => a.id),
+                Effect.mapError((e) => accountStartFailure(e) ?? MODEL_UNAVAILABLE),
+              );
           const thread = yield* chat
             .createThreadInternal({
               projectId: card.value.projectId,
-              agent: card.value.agent,
-              model: card.value.model,
+              agent: reviewAgent,
+              model: ownAgent ? card.value.model : DEFAULT_MODEL_ID,
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
-              accountId: card.value.accountId,
+              accountId: reviewAccountId,
               parentThreadId: reviewParent,
               hidden: true,
             })
