@@ -10,6 +10,13 @@
 //    (vitest, per theme of THEMES).
 //  - shared-app-close-leaves-no-process (E2E speed 2): the shared app's close leaves none of the
 //    app's processes running, without killing any.
+//  - shared-app-after-test-failure-fails-teardown (E2E speed 2 follow-ups): the `shared.afterTest`
+//    cleanups all run, last registered first, even when one throws, and what they threw comes back
+//    as the error the fixture's teardown throws (so Playwright replaces the worker); none thrown,
+//    no error.
+//  - shared-app-records-this-run-only (E2E speed 2 follow-ups): the launch and teardown records hold
+//    this run's workers only. Worker indexes are unique within a run (one functional lane per run),
+//    so a line left over from an earlier run shows as a repeated index, or a teardown with no launch.
 //
 // Safety: scratch homes only, hidden windows, no agent turn.
 //
@@ -18,7 +25,7 @@
 import { type Page } from "@playwright/test";
 import { closeGallery, openGallery } from "./helpers/design-system";
 import { connected, launchP10, p10, seedP10Home } from "./helpers/phase10";
-import { closeAndVerify, expect, test } from "./helpers/shared-app";
+import { closeAndVerify, expect, launchRecords, runAfterTest, teardownRecords, test } from "./helpers/shared-app";
 
 const { evidence, record, writeReport, screenshot } = p10;
 
@@ -151,6 +158,45 @@ test("ui-v2-polish-smoke", async ({ shared }) => {
   evidence("ui-v2-polish-smoke", { lit: p.litBg.join(","), words: Math.round(contrast(p.litFg, p.litBg) * 10) / 10, missing });
   expect(missing).toEqual({});
   await closeGallery(page);
+});
+
+test("shared-app-after-test-failure-fails-teardown", async () => {
+  const ran: string[] = [];
+  const failure = await runAfterTest([
+    () => {
+      ran.push("first");
+    },
+    async () => {
+      ran.push("second");
+      throw new Error("remove timed out");
+    },
+    async () => {
+      ran.push("third");
+    },
+  ]);
+  expect(ran, "every cleanup runs, last registered first, past the one that threw").toEqual(["third", "second", "first"]);
+  expect(failure, "a cleanup that threw fails the teardown").toBeInstanceOf(AggregateError);
+  expect(failure!.message).toBe("shared.afterTest: 1 cleanup(s) failed");
+  expect(failure!.errors.map((e: unknown) => (e as Error).message)).toEqual(["remove timed out"]);
+  expect(await runAfterTest([() => undefined, async () => undefined]), "no cleanup threw: the teardown passes").toBeUndefined();
+  expect(await runAfterTest([]), "no cleanup registered: the teardown passes").toBeUndefined();
+  evidence("shared-app-after-test-failure-fails-teardown", { ran: ran.join(","), errors: failure!.errors.length });
+});
+
+test("shared-app-records-this-run-only", async ({ shared }, info) => {
+  // The worker's app is up (this test uses it), so its launch is on record.
+  await expect(shared.page.locator("body")).toBeVisible();
+  const launches = launchRecords().map((r) => r.workerIndex);
+  expect(launches.filter((w) => w === info.workerIndex), "this worker's launch is recorded once").toHaveLength(1);
+  expect(new Set(launches).size, `no worker index repeats in this run's launches (${launches.join(",")})`).toBe(launches.length);
+  const teardowns = teardownRecords().map((r) => r.workerIndex);
+  expect(new Set(teardowns).size, `no worker index repeats in this run's teardowns (${teardowns.join(",")})`).toBe(teardowns.length);
+  expect(
+    teardowns.filter((w) => !launches.includes(w)),
+    "every recorded close is of a worker launched in this run",
+  ).toEqual([]);
+  expect(teardowns, "this worker's app is still running: no close of it yet").not.toContain(info.workerIndex);
+  evidence("shared-app-records-this-run-only", { launches: launches.length, teardowns: teardowns.length });
 });
 
 // The shared app's close (helpers/shared-app.ts `closeAndVerify`, what every worker's teardown runs):
