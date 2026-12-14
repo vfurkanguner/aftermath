@@ -32,6 +32,8 @@ const MERGES_MAX = 30;
 export interface MainRedMerge {
   readonly sha: string;
   readonly subject: string;
+  /** Review 2026-12-14: its first parent (absent: not read). */
+  readonly parent?: string;
 }
 
 export interface MainRedInput {

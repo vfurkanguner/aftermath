@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { expect, test } from "vite-plus/test";
-import { batchDue, bisectMerges, MAIN_BATCH_INTERVAL_MS, type ProbeResult, probeResultOf } from "./main-batch.js";
+import { batchDue, bisectMerges, bisectScope, MAIN_BATCH_INTERVAL_MS, type ProbeResult, probeResultOf } from "./main-batch.js";
 
 const MIN = 60_000;
 const A = "a".repeat(40);
@@ -100,4 +100,72 @@ test("a probe is red only when one of the batch's failing specs fails in it", ()
   expect(probeResultOf(failed(["phase-2.spec.ts › sends"]), specs)).toBe("green");
   // Failures left out of the list: cannot tell.
   expect(probeResultOf(failed(["phase-2.spec.ts › sends"], 3), specs)).toBe("error");
+});
+
+// Review 2026-12-14: only merges are listed; a commit pushed straight to main between two of them
+// was never probed, so the merge after it was named (and its card blamed) though main broke before.
+test("bisection probes a named merge's first parent when it is not the commit known green", () => {
+  const GREEN = "a".repeat(40);
+  const D = "d".repeat(40);
+  const M0 = { sha: "1".repeat(40), subject: "Merge 0", parent: GREEN };
+  const M1 = { sha: "2".repeat(40), subject: "Merge 1", parent: D };
+  const bisect = (red: ReadonlySet<string>) => {
+    const probed: string[] = [];
+    const result = Effect.runSync(
+      bisectMerges(
+        [M0, M1],
+        (m) => Effect.sync((): ProbeResult => (probed.push(m.sha), red.has(m.sha) ? "red" : "green")),
+        { start: GREEN },
+      ),
+    );
+    return { result, probed };
+  };
+  // The direct commit D broke it: M1 is not named.
+  const direct = bisect(new Set([D, M1.sha]));
+  expect(direct.result.kind).toBe("unknown");
+  if (direct.result.kind === "unknown") expect(direct.result.reason).toMatch(/already red at d{10}, before the merge 2{10}/);
+  expect(direct.probed).toEqual([M1.sha, M0.sha, D]);
+  // D green: M1 broke it.
+  expect(bisect(new Set([M1.sha])).result).toMatchObject({ kind: "found", merge: M1, probes: 3 });
+  // Parents line up (no direct commit): no extra probe.
+  const lined = { ...M1, parent: M0.sha };
+  const probed: string[] = [];
+  const r = Effect.runSync(
+    bisectMerges([M0, lined], (m) => Effect.sync((): ProbeResult => (probed.push(m.sha), m.sha === lined.sha ? "red" : "green")), { start: GREEN }),
+  );
+  expect(r).toMatchObject({ kind: "found", merge: lined, probes: 2 });
+  // The oldest merge's parent is checked against the start.
+  expect(
+    Effect.runSync(bisectMerges([M1], (m) => Effect.succeed<ProbeResult>(m.sha === D || m.sha === M1.sha ? "red" : "green"), { start: GREEN })).kind,
+  ).toBe("unknown");
+});
+
+// Review 2026-12-14: main stayed red (spec X, broken at M1) and a later merge M5 broke spec Y: the
+// second bisection looked for X or Y over every merge since green and named M1 again.
+test("a red batch after an earlier red one bisects only its new failing specs, over the merges after it", () => {
+  const m = (c: string) => ({ sha: c.repeat(40), subject: `Merge ${c}` });
+  const [M1, M2, M4, M5] = [m("1"), m("2"), m("4"), m("5")];
+  const merges = [M5, M4, M2, M1]; // newest first
+  const green = "a".repeat(40);
+  const scope = bisectScope({
+    merges,
+    green,
+    head: M5.sha,
+    specs: ["e2e/x.spec.ts", "e2e/y.spec.ts"],
+    previousRed: { sha: M2.sha, specs: ["x.spec.ts"] },
+    max: 200,
+  });
+  expect(scope).toEqual({ merges: [M4, M5], start: M2.sha, specs: ["e2e/y.spec.ts"], truncated: false });
+  // No new spec: every merge since green, every spec (the same culprit).
+  const same = bisectScope({ merges, green, head: M5.sha, specs: ["x.spec.ts"], previousRed: { sha: M2.sha, specs: ["x.spec.ts"] }, max: 200 });
+  expect(same).toEqual({ merges: [M1, M2, M4, M5], start: green, specs: ["x.spec.ts"], truncated: false });
+  // The earlier red run is not among these merges (main was green since): every merge.
+  expect(bisectScope({ merges, green, head: M5.sha, specs: ["y.spec.ts"], previousRed: { sha: "9".repeat(40), specs: [] }, max: 200 }).start).toBe(green);
+  // A cut list.
+  expect(bisectScope({ merges, green, head: M5.sha, specs: ["y.spec.ts"], previousRed: null, max: 3 })).toMatchObject({ merges: [M2, M4, M5], truncated: true });
+});
+
+test("review 2026-12-14: a batch that could not finish is retried after the interval, not at once when idle", () => {
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - MIN, lastErrored: true })).toBe(false);
+  expect(batchDue({ ...base, lastAtMs: base.nowMs - 180 * MIN, lastErrored: true })).toBe(true);
 });

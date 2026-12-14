@@ -30,7 +30,7 @@ import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
 import { readTestSettings } from "../kanban/e2e-config.js";
 import { failingSpecs, type MainRedInput } from "../kanban/main-red.js";
-import { batchDue, type BisectResult, bisectMerges, type ProbeResult, probeResultOf } from "./main-batch.js";
+import { batchDue, type BisectResult, bisectMerges, bisectScope, type ProbeResult, probeResultOf } from "./main-batch.js";
 import { seedBoardReportTasks } from "./board-report-task.js";
 import { seedMainE2eTasks } from "./main-e2e-task.js";
 import { firstSlotAfter, upcomingSlots } from "./due.js";
@@ -371,9 +371,20 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         const nowMs = deps.now();
         yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
         yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
-        // 2026-12-13: every whole-suite run on main closes the batch of merges before it.
-        yield* Store.setMainBatch(task.projectId, sha, nowMs).pipe(withDb);
         yield* changed(task.projectId);
+        // 2026-12-13: every whole-suite run on main closes the batch of merges before it. Review
+        // 2026-12-14: once it passed or failed only. One that could not finish (or was cut by a
+        // restart) leaves the batch open: an error keeps its start, marked, so it is retried after
+        // the interval (never on every tick, as a suite that errors at once would be).
+        const batchStart = yield* Store.mainBatch(task.projectId).pipe(withDb);
+        let batchClosed = false;
+        const closeBatch = Store.setMainBatch(task.projectId, sha, nowMs).pipe(
+          withDb,
+          Effect.tap(() => Effect.sync(() => (batchClosed = true))),
+        );
+        const batchErrored = Effect.suspend(() =>
+          batchClosed || batchStart === null ? Effect.void : Store.setMainBatch(task.projectId, batchStart.sha, nowMs, true).pipe(withDb),
+        );
         const onWaiting = (waiting: boolean) =>
           Store.patchRun(run.id, waiting ? { status: "waiting", waitingFor: "slot" } : { status: "running", waitingFor: null }).pipe(
             withDb,
@@ -397,19 +408,28 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
               );
             }
             if (result.kind === "passed") {
+              yield* closeBatch;
               yield* Store.setMainGreen(task.projectId, sha).pipe(withDb);
               yield* finish(run.id, task.projectId, { status: "done", waitingFor: null, error: null });
               return;
             }
             if (result.kind === "error") {
+              yield* batchErrored;
               yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `The suite did not finish: ${result.message}` });
               return;
             }
+            yield* closeBatch;
             const merges = green === null ? [] : yield* deps.mainE2e.merges(task.projectId, green, sha);
             const count = result.failures.length + result.failuresOmitted;
             // 2026-12-13: the batch is bisected over the merges since main was last green (oldest
             // first): the failing specs, and each probed merge's own affected tests, at its commit.
-            const specs = failingSpecs(result.failures);
+            // Review 2026-12-14: main already red at an earlier batch among them: only the specs new
+            // since, over the merges after it (`bisectScope`).
+            const failing = failingSpecs(result.failures);
+            const previousRed = yield* Store.mainRed(task.projectId).pipe(withDb);
+            yield* Store.setMainRed(task.projectId, sha, failing).pipe(withDb);
+            const scope = bisectScope({ merges, green: green ?? sha, head: sha, specs: failing, previousRed, max: MERGES_MAX });
+            const specs = scope.specs;
             let probes = 0;
             const probe = (merge: { readonly sha: string }) =>
               deps.mainE2e
@@ -421,7 +441,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
                 : specs.length === 0
                   ? { kind: "unknown", reason: "the failures name no spec", probes: 0 }
                   : // A cut list (more than MERGES_MAX merges since green): its oldest is not known green.
-                    yield* bisectMerges([...merges.slice(0, MERGES_MAX)].reverse(), probe, { truncated: merges.length > MERGES_MAX });
+                    yield* bisectMerges(scope.merges, probe, { truncated: scope.truncated, start: scope.start });
             const card = yield* deps.board
               .reportMainRed({
                 projectId: task.projectId,
@@ -457,6 +477,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
               : deps.log(`nightly run ${run.id} failed: ${Cause.pretty(cause)}`).pipe(
+                  Effect.andThen(batchErrored.pipe(Effect.ignore)),
                   Effect.andThen(finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: "The nightly run failed internally." })),
                 ),
           ),
@@ -621,7 +642,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         let last = yield* Store.mainBatch(task.projectId).pipe(withDb);
         if (last === null) {
           const green = yield* Store.mainGreen(task.projectId).pipe(withDb);
-          last = { sha: green ?? head.success.sha, atMs: green === null ? nowMs : 0 };
+          last = { sha: green ?? head.success.sha, atMs: green === null ? nowMs : 0, errored: false };
           yield* Store.setMainBatch(task.projectId, last.sha, last.atMs).pipe(withDb);
         }
         if (last.sha === head.success.sha) continue;
@@ -637,6 +658,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           head: head.success.sha,
           lastSha: last.sha,
           lastAtMs: last.atMs,
+          lastErrored: last.errored,
           merges: merges.length,
           nowMs,
           testRunsQueued: deps.engine.testRunsQueued(),
