@@ -31,8 +31,16 @@ aftermath pair
 `~/.local/share/aftermath-cli/versions/<version>`, points `current` at it and puts an `aftermath`
 wrapper in `~/.local/bin`. It runs nothing as root and starts nothing. `AFTERMATH_CHANNEL`,
 `AFTERMATH_RELEASE_URL`, `AFTERMATH_INSTALL_ROOT` and `AFTERMATH_BIN_DIR` change its defaults. A
-release is made by `sh infra/cloud-host/package-release.sh <version> [channel]` (Linux x64 and
-arm64, from the Docker build stage).
+release is made by `sh infra/cloud-host/package-release.sh <version> [channel]`: Linux x64 and
+arm64 from the Docker build stage, and, run on a Mac, darwin for that Mac's CPU (built natively).
+A channel whose manifest has no asset for this machine (a Mac, before a darwin release is
+published) makes `install.sh` stop and say so. `PLATFORMS="linux darwin"` picks what is packed.
+
+To manage a **system** unit (`sudo aftermath service install --system --user NAME`) its settings
+live in `/etc/aftermath/server.json` (0644, no secret), which every later command reads when you
+have no settings file of your own. The token is NAME's alone (0600), so run `pair`, `status` and
+`doctor` as that user: `sudo -u NAME aftermath pair`. `service status|restart|uninstall` and
+`update` run with sudo.
 
 | Command | What it does |
 | --- | --- |

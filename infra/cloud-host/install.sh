@@ -50,7 +50,8 @@ curl -fsSL "$MANIFEST_URL" -o "$TMP/latest.json" || fail "could not read the $CH
   if (!a || typeof a.url !== "string" || !/^[0-9a-f]{64}$/.test(a.sha256)) process.exit(3);
   const url = /^[a-z]+:\/\//.test(a.url) ? a.url : new URL(a.url, process.argv[3]).toString();
   process.stdout.write([m.version, url, a.sha256].join("\n") + "\n");
-' "$TMP/latest.json" "$OS-$ARCH" "$MANIFEST_URL" > "$TMP/asset" || fail "no $CHANNEL release for $OS-$ARCH"
+' "$TMP/latest.json" "$OS-$ARCH" "$MANIFEST_URL" > "$TMP/asset" \
+  || fail "no $CHANNEL release for $OS-$ARCH yet (a darwin release is packed on a Mac: package-release.sh); on macOS you can run the Docker route instead"
 VERSION="$(sed -n 1p "$TMP/asset")"
 TARBALL_URL="$(sed -n 2p "$TMP/asset")"
 SHA256="$(sed -n 3p "$TMP/asset")"

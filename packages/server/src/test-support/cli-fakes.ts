@@ -56,6 +56,7 @@ export const fakeSystem = (o: {
   readonly fetch?: typeof fetch;
   readonly answer?: (file: string, args: ReadonlyArray<string>) => Partial<RunResult> | undefined;
   readonly confirm?: boolean | undefined;
+  readonly uid?: number;
 }): FakeSystem => {
   const calls: FakeCall[] = [];
   const interactive: FakeCall[] = [];
@@ -65,7 +66,7 @@ export const fakeSystem = (o: {
     platform: o.platform ?? "linux",
     env: o.env ?? {},
     home: o.home,
-    uid: typeof process.getuid === "function" ? process.getuid() : undefined,
+    uid: o.uid ?? (typeof process.getuid === "function" ? process.getuid() : undefined),
     run: (file, args, options) => {
       calls.push({ file, args, options });
       const a = o.answer?.(file, args);

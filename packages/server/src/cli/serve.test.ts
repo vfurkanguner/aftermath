@@ -73,7 +73,7 @@ describe("aftermath settings", () => {
     const path = saveSettings(env, s, root);
     expect(mode(path)).toBe(0o600);
     expect(mode(join(root, "cfg", "aftermath"))).toBe(0o700);
-    expect(loadSettings(env, root)).toEqual({ settings: s, saved: true });
+    expect(loadSettings(env, root)).toEqual({ settings: s, saved: true, path });
   });
 
   it("maps the direct endpoint to the entry's variables", () => {

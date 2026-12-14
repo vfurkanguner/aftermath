@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type CliSettings, CliError, checkSettings, configPath, type DirectSettings, IMAGE_CLI, loadSettings, saveSettings } from "./config.js";
+import { type CliSettings, CliError, checkSettings, configPath, defaultSettings, type DirectSettings, IMAGE_CLI, loadSettings, saveSettings, SYSTEM_CONFIG_PATH, userConfigPath } from "./config.js";
 import { doctorText, runDoctor, type Vacuum } from "./doctor.js";
 import { pairOffer, pairText } from "./pair.js";
 import { prepareServe, runServer } from "./serve.js";
@@ -112,7 +112,6 @@ export const applyFlags = (base: CliSettings, p: Parsed): CliSettings => {
   });
 };
 
-const SYSTEM_CONFIG = "/etc/aftermath/server.json";
 const SYSTEM_DATA_DIR = "/var/lib/aftermath";
 
 export interface Deps {
@@ -126,11 +125,13 @@ export interface Deps {
   readonly vacuum?: Vacuum;
   /** Injected by tests: `serve` without starting a server. */
   readonly runServer?: typeof runServer;
+  /** Injected by tests: the system unit's settings file (default /etc/aftermath/server.json). */
+  readonly systemConfig?: string;
 }
 
 const launchOf = (d: Deps, env: NodeJS.ProcessEnv): NativeLaunch => {
   const root = env.AFTERMATH_INSTALL_ROOT;
-  return { node: d.node, cli: root ? join(root, "current", "dist", "cli.js") : d.selfPath, configPath: configPath(env, d.sys.home) };
+  return { node: d.node, cli: root ? join(root, "current", "dist", "cli.js") : d.selfPath, configPath: configPath(env, d.sys.home, d.systemConfig ?? SYSTEM_CONFIG_PATH) };
 };
 
 const json = (sys: System, value: unknown) => sys.out(JSON.stringify(value, null, 2));
@@ -145,14 +146,22 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
       sys.out(HELP);
       return 0;
     }
-    const loaded = loadSettings(sys.env, sys.home);
+    const systemPath = d.systemConfig ?? SYSTEM_CONFIG_PATH;
+    const loaded = loadSettings(sys.env, sys.home, systemPath);
     const settings = applyFlags(loaded.settings, p);
     const ctx: Ctx = { sys, settings, secretsDir: secretsDirOf(settings, sys.env) };
     const asJson = p.bools.has("json");
     const user = p.values.get("user") ?? sys.env.SUDO_USER ?? sys.env.USER;
     const manager = (s: CliSettings, env: NodeJS.ProcessEnv = sys.env) =>
       (d.manager ?? ((x, l, u) => managerFor(sys, x, l, u)))(s, launchOf(d, env), u(s));
-    const u = (s: CliSettings) => (s.scope === "system" ? user : undefined);
+    const u = (s: CliSettings) => (s.scope === "system" ? (s.serviceUser ?? user) : undefined);
+    // A system unit's token is 0600 for its user: root is refused it like any other user (the
+    // secrets folder's owner check), so these commands run as that user.
+    const asServiceUser = (cmd: string): void => {
+      if (sys.uid === 0 && settings.scope === "system" && settings.mode === "native" && settings.serviceUser !== undefined) {
+        throw new CliError(`the server runs as ${settings.serviceUser}: sudo -u ${settings.serviceUser} aftermath ${cmd}`);
+      }
+    };
     // A Docker service: these commands run inside its container, against its loopback.
     const inContainer = (args: ReadonlyArray<string>): number => sys.runInteractive("docker", ["exec", settings.container, "node", IMAGE_CLI, ...args]);
     const delegate = settings.mode === "docker" && d.selfPath !== IMAGE_CLI;
@@ -186,20 +195,23 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
       }
       case "service": {
         if (sub === "install") {
-          let next = settings;
-          let saveEnv = sys.env;
-          if (settings.scope === "system" && settings.mode === "native") {
+          // A user-scope (or Docker) install never starts from, nor writes, the system unit's file.
+          const fromSystem = loaded.path === systemPath && !p.bools.has("system");
+          let next = fromSystem ? applyFlags(defaultSettings(sys.env, sys.home), p) : settings;
+          let saveEnv: NodeJS.ProcessEnv = { ...sys.env, AFTERMATH_CLI_CONFIG: userConfigPath(sys.env, sys.home) };
+          if (next.scope === "system" && next.mode === "native") {
             if (sys.uid !== 0) throw new CliError("--system writes a system unit: run it with sudo");
             if (user === undefined || user === "root") throw new CliError("--system needs the user the server runs as: --user NAME (never root)");
-            if (!p.values.has("data-dir") && !loaded.saved) next = { ...next, dataDir: SYSTEM_DATA_DIR };
+            next = checkSettings({ ...next, serviceUser: user });
+            if (!p.values.has("data-dir") && loaded.path !== systemPath) next = { ...next, dataDir: SYSTEM_DATA_DIR };
             const made = sys.run("install", ["-d", "-o", user, "-m", "700", next.dataDir]);
             if (made.status !== 0) throw new CliError(`could not make ${next.dataDir} for ${user}`);
-            saveEnv = { ...sys.env, AFTERMATH_CLI_CONFIG: sys.env.AFTERMATH_CLI_CONFIG ?? SYSTEM_CONFIG };
-          } else if (settings.mode === "native") {
+            saveEnv = { ...sys.env, AFTERMATH_CLI_CONFIG: sys.env.AFTERMATH_CLI_CONFIG ?? systemPath };
+          } else if (next.mode === "native") {
             // The first run's token and folders, made now so a broken setup fails here, not in the background.
             prepareServe(next, sys.env);
           }
-          const path = saveSettings(saveEnv, next, sys.home, settings.scope === "system" ? 0o644 : 0o600);
+          const path = saveSettings(saveEnv, next, sys.home, systemPath);
           const m = manager(next, saveEnv);
           m.install();
           sys.out(`installed the ${m.kind}; settings in ${path}`);
@@ -226,7 +238,8 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
             health: report?.server.health ?? (state.running ? "unknown" : "down"),
             version: report?.server.version ?? null,
             port: settings.port,
-            paired: report === undefined ? null : report.pairedAccount !== null,
+            // Unknown when the server could not be asked (stopped, or its token is another user's).
+            paired: report === undefined || report.server.version === null ? null : report.pairedAccount !== null,
           };
           if (asJson) json(sys, out);
           else {
@@ -235,7 +248,9 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
               sys.out(`health    ${out.health}`);
               sys.out(`version   ${out.version ?? "unknown"}`);
               sys.out(`port      ${out.port}`);
-              sys.out(`paired    ${report.pairedAccount === null ? "no" : `yes, ${report.pairedAccount.name} <${report.pairedAccount.email}>`}`);
+              sys.out(
+                `paired    ${out.paired === null ? "unknown" : report.pairedAccount === null ? "no" : `yes, ${report.pairedAccount.name} <${report.pairedAccount.email}>`}`,
+              );
             }
           }
           return state.running ? 0 : 3;
@@ -243,6 +258,7 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
         throw new CliError("service needs install, status, restart or uninstall");
       }
       case "status": {
+        asServiceUser("status");
         if (delegate) return inContainer(asJson ? ["status", "--json"] : ["status"]);
         const state = loaded.saved && settings.mode === "native" ? safeState(() => manager(settings)) : null;
         const report: StatusReport = await gatherStatus(ctx, state);
@@ -251,6 +267,7 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
         return report.server.health === "down" ? 3 : 0;
       }
       case "pair": {
+        asServiceUser("pair");
         if (delegate) return inContainer(["pair", ...(p.bools.has("new") ? ["--new"] : []), ...(asJson ? ["--json"] : []), ...(p.bools.has("no-qr") ? ["--no-qr"] : [])]);
         const offer = await pairOffer(ctx, p.bools.has("new"));
         if (asJson) json(sys, offer);
@@ -258,6 +275,7 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
         return 0;
       }
       case "doctor": {
+        asServiceUser("doctor");
         if (delegate) return inContainer(["doctor", ...(p.bools.has("fix") ? ["--fix"] : []), ...(asJson ? ["--json"] : [])]);
         const checks = await runDoctor(ctx, p.bools.has("fix"), d.vacuum);
         if (asJson) json(sys, checks);
@@ -268,7 +286,7 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
         const yes = p.bools.has("yes");
         if (settings.mode === "docker") {
           const r = await updateDocker(sys, settings, yes);
-          if (loaded.saved) saveSettings(sys.env, r.settings, sys.home);
+          if (loaded.saved) saveSettings(sys.env, r.settings, sys.home, systemPath);
           sys.out(r.text);
           return 0;
         }
@@ -281,7 +299,7 @@ export const runCli = async (argv: ReadonlyArray<string>, d: Deps): Promise<numb
           arch: d.arch,
           service,
         });
-        if (loaded.saved && p.values.has("channel")) saveSettings(sys.env, settings, sys.home);
+        if (loaded.saved && p.values.has("channel")) saveSettings(sys.env, settings, sys.home, systemPath);
         sys.out(text);
         return 0;
       }

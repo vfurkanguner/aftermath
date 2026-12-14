@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { HEADLESS_DEFAULT_PORT } from "../headless/launch.js";
@@ -30,6 +30,8 @@ export interface CliSettings {
   readonly direct?: DirectSettings | undefined;
   /** systemd: a user unit (default) or a system one. */
   readonly scope: "user" | "system";
+  /** A system unit's user (`--user`): the server runs as it, and its token is that user's alone. */
+  readonly serviceUser?: string | undefined;
   readonly channel: string;
   /** Docker mode: the image (`infra/cloud-host`) and the container's name and volume. */
   readonly image: string;
@@ -57,7 +59,21 @@ export const defaultSettings = (env: NodeJS.ProcessEnv, home: string = homedir()
   volume: DEFAULT_VOLUME,
 });
 
-export const configPath = (env: NodeJS.ProcessEnv, home: string = homedir()): string =>
+/** Where `service install --system` keeps the settings (0644: the service user reads them; no secret). */
+export const SYSTEM_CONFIG_PATH = "/etc/aftermath/server.json";
+
+/**
+ * The settings file: `AFTERMATH_CLI_CONFIG`, else the user's own file, else (no user file) the system
+ * unit's (`SYSTEM_CONFIG_PATH`), so every command after `service install --system` finds it.
+ */
+export const configPath = (env: NodeJS.ProcessEnv, home: string = homedir(), systemPath: string = SYSTEM_CONFIG_PATH): string => {
+  if (env.AFTERMATH_CLI_CONFIG) return env.AFTERMATH_CLI_CONFIG;
+  const user = userConfigPath(env, home);
+  return !existsSync(user) && existsSync(systemPath) ? systemPath : user;
+};
+
+/** The user's own settings file (where a user-scope or Docker `service install` writes). */
+export const userConfigPath = (env: NodeJS.ProcessEnv, home: string = homedir()): string =>
   env.AFTERMATH_CLI_CONFIG || join(env.XDG_CONFIG_HOME || join(home, ".config"), "aftermath", "server.json");
 
 export class CliError extends Error {
@@ -67,22 +83,27 @@ export class CliError extends Error {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The saved settings over the defaults; a missing file is the defaults. A broken one throws. */
-export const loadSettings = (env: NodeJS.ProcessEnv, home: string = homedir()): { readonly settings: CliSettings; readonly saved: boolean } => {
+export const loadSettings = (
+  env: NodeJS.ProcessEnv,
+  home: string = homedir(),
+  systemPath: string = SYSTEM_CONFIG_PATH,
+): { readonly settings: CliSettings; readonly saved: boolean; readonly path: string } => {
   const defaults = defaultSettings(env, home);
+  const path = configPath(env, home, systemPath);
   let text: string;
   try {
-    text = readFileSync(configPath(env, home), "utf8");
+    text = readFileSync(path, "utf8");
   } catch {
-    return { settings: defaults, saved: false };
+    return { settings: defaults, saved: false, path };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new CliError(`the settings file ${configPath(env, home)} is not JSON`);
+    throw new CliError(`the settings file ${path} is not JSON`);
   }
-  if (!isRecord(parsed)) throw new CliError(`the settings file ${configPath(env, home)} is not a JSON object`);
-  return { settings: checkSettings({ ...defaults, ...parsed } as CliSettings), saved: true };
+  if (!isRecord(parsed)) throw new CliError(`the settings file ${path} is not a JSON object`);
+  return { settings: checkSettings({ ...defaults, ...parsed } as CliSettings), saved: true, path };
 };
 
 const PORT_MAX = 65_535;
@@ -94,6 +115,7 @@ export const checkSettings = (s: CliSettings): CliSettings => {
   if (!isAbsolute(s.dataDir)) throw new CliError("the data dir must be an absolute path");
   if (!validPort(s.port)) throw new CliError("the port must be a port number (1-65535)");
   if (s.scope !== "user" && s.scope !== "system") throw new CliError("scope must be user or system");
+  if (s.serviceUser !== undefined && !/^[a-z_][a-z0-9_.-]{0,31}$/.test(s.serviceUser)) throw new CliError("--user must be a user name");
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(s.channel)) throw new CliError("the channel must be a name like stable or beta");
   if (s.authUrl !== undefined && !/^https?:\/\//.test(s.authUrl)) throw new CliError("the auth URL must be an http(s) URL");
   for (const name of [s.image, s.container, s.volume]) {
@@ -109,10 +131,11 @@ export const checkSettings = (s: CliSettings): CliSettings => {
   return s;
 };
 
-/** Writes the settings (0600 in a 0700 folder), atomically. */
-export const saveSettings = (env: NodeJS.ProcessEnv, settings: CliSettings, home: string = homedir(), mode: number = 0o600): string => {
-  const path = configPath(env, home);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+/** Writes the settings atomically: 0600 in a 0700 folder; the system file 0644 (its service user reads it). */
+export const saveSettings = (env: NodeJS.ProcessEnv, settings: CliSettings, home: string = homedir(), systemPath: string = SYSTEM_CONFIG_PATH): string => {
+  const path = configPath(env, home, systemPath);
+  const mode = path === systemPath ? 0o644 : 0o600;
+  mkdirSync(dirname(path), { recursive: true, mode: path === systemPath ? 0o755 : 0o700 });
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode });
   chmodSync(temp, mode);

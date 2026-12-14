@@ -183,6 +183,54 @@ describe("aftermath service", () => {
   });
 });
 
+describe("aftermath service --system", () => {
+  it("later commands find the system unit's settings, and send root to the service user for its token", async () => {
+    const systemConfig = join(home, "etc", "aftermath", "server.json");
+    const { m, log } = fakeManager({ installed: true, running: true, kind: "systemd system unit" });
+    let installedWith: { scope: string; dataDir: string; user: string | undefined } | undefined;
+    const manager: Deps["manager"] = (s, _l, u) => ((installedWith = { scope: s.scope, dataDir: s.dataDir, user: u }), m);
+    // Root (sudo): its own home has no settings file.
+    const rootEnv = { XDG_CONFIG_HOME: join(home, "root-cfg"), SUDO_USER: "svc" };
+    const root = fakeSystem({ home, env: rootEnv, uid: 0, fetch: fakeFetch(fakeServer(TOKEN)) });
+    const asRoot = deps(root, { manager, systemConfig });
+    expect(await runCli(["service", "install", "--system", "--data-dir", dataDir, "--direct-port", "8443", "--public", "box.example.com"], asRoot)).toBe(0);
+    expect(statSync(systemConfig).mode & 0o777).toBe(0o644);
+    expect(JSON.parse(readFileSync(systemConfig, "utf8"))).toMatchObject({ scope: "system", serviceUser: "svc", dataDir });
+    expect(root.calls.map((c) => [c.file, ...c.args].join(" "))).toContain(`install -d -o svc -m 700 ${dataDir}`);
+
+    // Every later command reads it back (no AFTERMATH_CLI_CONFIG by hand).
+    expect(await runCli(["service", "restart"], asRoot)).toBe(0);
+    expect(await runCli(["service", "status", "--json"], asRoot)).toBe(0);
+    expect(installedWith).toEqual({ scope: "system", dataDir, user: "svc" });
+    expect(await runCli(["service", "uninstall"], asRoot)).toBe(0);
+    expect(log).toEqual(["install", "restart", "uninstall"]);
+
+    // pair as root: the token is the service user's, so the CLI says how to run it.
+    expect(await runCli(["pair"], asRoot)).toBe(1);
+    expect(root.stderr.join("\n")).toContain("sudo -u svc aftermath pair");
+
+    // As the service user (no settings file of its own) pair and status work against the system settings.
+    const svc = fakeSystem({ home, env: { XDG_CONFIG_HOME: join(home, "svc-cfg") }, fetch: fakeFetch(fakeServer(TOKEN)) });
+    expect(await runCli(["pair", "--no-qr"], deps(svc, { systemConfig }))).toBe(0);
+    expect(svc.stdout.join("\n")).toContain("Claim code ABCD-EFGH");
+    expect(await runCli(["status", "--json"], deps(svc, { systemConfig, manager }))).toBe(0);
+    expect(JSON.parse(svc.stdout.at(-1)!).reach.loopback).toBe("127.0.0.1:4780");
+  });
+
+  it("a user's own settings file still wins over the system one", async () => {
+    const systemConfig = join(home, "etc", "server.json");
+    mkdirSync(join(home, "etc"));
+    writeFileSync(systemConfig, JSON.stringify({ port: 4999 }));
+    const sys = fakeSystem({ home, env: env(), fetch: fakeFetch(fakeServer(TOKEN)) });
+    await runCli(["status", "--json"], deps(sys, { systemConfig }));
+    expect(JSON.parse(sys.stdout.at(-1)!).server.port).toBe(4999);
+    sys.stdout.length = 0;
+    await runCli(["service", "install"], deps(sys, { systemConfig, manager: () => fakeManager().m }));
+    await runCli(["status", "--json"], deps(sys, { systemConfig }));
+    expect(JSON.parse(sys.stdout.at(-1)!).server.port).toBe(4780);
+  });
+});
+
 describe("aftermath flags", () => {
   it("never takes a token on the command line", async () => {
     const sys = fakeSystem({ home, env: env() });

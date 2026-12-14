@@ -360,7 +360,7 @@ const rawPathname = (url: string): string => {
 // straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
 // `TEST_REPORT_PATH` and `DEVICE_PATH`, and paths under `FRAME_PATH/`, pass without the token:
 // those routes check their own capability.
-const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
+export const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
