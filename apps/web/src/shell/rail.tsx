@@ -171,6 +171,12 @@ function WorkspaceTile({
   // The boards that can move into a new organization: the local ones, in Personal.
   const localBoards = useMemo(() => projects.filter((p) => boardWorkspaceOf(state, p.id).id === PERSONAL_WORKSPACE.id), [projects, state]);
   const closeTimer = useRef<number | null>(null);
+  /*
+   * The menu was opened by the pointer passing over the tile: it leaves the focus where it was
+   * (someone typing in the composer keeps typing there) and closes when the pointer leaves. A
+   * click on the tile then keeps it open; a click or a key that opens it works as any menu.
+   */
+  const byHover = useRef(false);
   const hold = () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
     closeTimer.current = null;
@@ -178,11 +184,19 @@ function WorkspaceTile({
   // Leaving the tile for the menu crosses a gap: the close waits a moment so the menu can be reached.
   const leave = () => {
     hold();
-    closeTimer.current = window.setTimeout(() => setOpen(false), 150);
+    if (byHover.current) closeTimer.current = window.setTimeout(() => setOpen(false), 150);
   };
   return (
     <>
-    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+    <DropdownMenu
+      modal={false}
+      open={open}
+      onOpenChange={(next) => {
+        // Radix opens it only from a click or a key: not a hover menu.
+        if (next) byHover.current = false;
+        setOpen(next);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -193,7 +207,16 @@ function WorkspaceTile({
           onPointerEnter={(e) => {
             if (e.pointerType !== "mouse") return;
             hold();
+            if (open) return;
+            byHover.current = true;
             setOpen(true);
+          }}
+          onPointerDown={(e) => {
+            // The hover opened it: the click that follows keeps it open (Radix would toggle it shut).
+            if (e.button !== 0 || !open || !byHover.current) return;
+            e.preventDefault();
+            byHover.current = false;
+            hold();
           }}
           onPointerLeave={(e) => {
             if (e.pointerType === "mouse") leave();
@@ -218,6 +241,13 @@ function WorkspaceTile({
         className="w-70 rounded-xl p-1.5"
         onPointerEnter={hold}
         onPointerLeave={leave}
+        // A hover menu takes no focus on open and gives none back on close.
+        onCloseAutoFocus={(e) => {
+          if (byHover.current) e.preventDefault();
+          byHover.current = false;
+        }}
+        // Radix's MenuContent takes `onOpenAutoFocus` (it reaches the FocusScope) but leaves it out of its type.
+        {...({ onOpenAutoFocus: (e: Event) => byHover.current && e.preventDefault() } as object)}
       >
         <DropdownMenuLabel className="text-ui-sm font-medium text-text">Workspaces</DropdownMenuLabel>
         {workspaces.map((w) => {
