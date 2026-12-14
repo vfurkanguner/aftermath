@@ -16,7 +16,7 @@
 // - the composer's agent pill does not list Antigravity, or picking it does not start the chat on
 //   Antigravity;
 // - an Antigravity tool call skips the approval gate: an ask-mode chat runs its command unasked,
-//   or a denied command still runs.
+//   or a denied edit still happens.
 import { expect, test } from "@playwright/test";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -81,7 +81,9 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
   const t = "antigravity-picked-in-the-composer-runs-a-chat";
   const e = await setup();
   await setWindowSize(e, WINDOW_WIDE);
-  // The draft the new project opened: its agent pill lists Antigravity beside Claude and Codex.
+  // A new chat's draft (the board covers the one the new project opened): its agent pill lists
+  // Antigravity beside Claude and Codex.
+  await e.page.getByTestId("new-chat").first().click();
   const draft = e.page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
   await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
   await draft.getByTestId("composer-controls").getByTestId("agent-picker").click();
@@ -115,7 +117,8 @@ test("antigravity-tool-calls-go-through-the-approval-gate", async () => {
   const t = "antigravity-tool-calls-go-through-the-approval-gate";
   const e = await setup();
   await setWindowSize(e, WINDOW_WIDE);
-  // An ask-mode Antigravity chat: its command (the `card-ask` fixture runs `ls`) waits for the owner.
+  // An ask-mode Antigravity chat: its file edit (the `edit-inside` fixture's Edit of src/app.ts)
+  // waits for the owner; ask mode asks for every write.
   const thread = await rpcValue<{ id: string; accountId: string }>(e.page, "CreateThread", {
     projectId: e.projectId,
     agent: "antigravity",
@@ -124,36 +127,39 @@ test("antigravity-tool-calls-go-through-the-approval-gate", async () => {
     title: "antigravity ask chat",
   });
   expect(thread.accountId).toBe(ACCOUNT);
-  await e.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).first().click();
-  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`);
-  await expect(panel).toBeVisible({ timeout: UI_MS });
   const results = () => storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "tool-result");
+  const asks = () => storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "approval-request");
 
-  // Denied in the approval card: the command does not run, the agent reads the refusal.
-  const denied = await sendRpc(e.page, thread.id, "card-ask now");
-  const card = panel.getByTestId("approval-card");
-  await expect(card).toBeVisible({ timeout: TURN_MS });
-  await expect(card.getByTestId("approval-title")).toHaveAttribute("data-tool", "Bash");
+  // Denied in the approval card: the edit does not happen, the agent reads the refusal.
+  const denied = await sendRpc(e.page, thread.id, "edit-inside now");
+  await expect.poll(() => asks().length, { timeout: TURN_MS, intervals: [250] }).toBe(1);
+  const row = e.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).first();
+  await row.scrollIntoViewIfNeeded();
+  await row.click();
+  const panel = e.page.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`);
+  const card = panel.getByTestId("approval-card").last();
+  await expect(card.getByTestId("approval-title")).toHaveAttribute("data-tool", "Edit", { timeout: UI_MS });
   await screenshot(e.page, t, "asked");
   await card.getByTestId("approval-deny").click();
   await waitTurnEnd(e.dataDir, thread.id, denied, TURN_MS);
-  await expect(card).toHaveCount(0, { timeout: UI_MS });
+  await expect(panel.getByTestId("approval-deny")).toHaveCount(0, { timeout: UI_MS });
   expect(results().map((r) => r.body.isError)).toEqual([true]);
-  expect(String(results()[0]!.body.output)).not.toContain("card.txt");
+  expect(String(results()[0]!.body.output)).not.toContain("Edited src/app.ts");
 
   // Approved: it runs, and its output reaches the agent.
-  const approved = await sendRpc(e.page, thread.id, "card-ask again");
-  await expect(card).toBeVisible({ timeout: TURN_MS });
-  await card.getByTestId("approval-approve").click();
+  const approved = await sendRpc(e.page, thread.id, "edit-inside again");
+  await expect.poll(() => asks().length, { timeout: TURN_MS, intervals: [250] }).toBe(2);
+  const approve = panel.getByTestId("approval-approve").last();
+  await expect(approve).toBeVisible({ timeout: UI_MS });
+  await approve.click();
   const end = await waitTurnEnd(e.dataDir, thread.id, approved, TURN_MS);
   expect(end.type).toBe("turn-completed");
   expect(results().map((r) => [r.body.isError, r.body.output])).toEqual([
     [true, results()[0]!.body.output],
-    [false, "card.txt"],
+    [false, "Edited src/app.ts"],
   ]);
   // Both asks were the gate's, recorded on the thread, on Antigravity's turns.
-  const asks = storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "approval-request");
-  expect(asks.map((a) => a.body.toolName)).toEqual(["Bash", "Bash"]);
+  expect(asks().map((a) => a.body.toolName)).toEqual(["Edit", "Edit"]);
   expect(storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "turn-started").map((ev) => ev.body.agent)).toEqual([
     "antigravity",
     "antigravity",
