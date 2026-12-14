@@ -30,7 +30,8 @@ import { type MacNames, macNameGuard, macNames, stopAll as stopDnsSd } from "./h
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
 import { DATA_KEY_FILE, disposeInstances, type Instance, type InstanceName, KEYCHAIN_DIR, launchInstance, openStandIn, p14, relaunchInstance, STAND_IN_KEY_FILE, UI_MS } from "./helpers/phase14";
-import { openSettings } from "./helpers/phase9";
+import { createThread, openSettings } from "./helpers/phase9";
+import { openThreadPanel } from "./helpers/phase10";
 import { hello, makeDevice, seedPairedDevice } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
@@ -405,4 +406,64 @@ test("tailnet-reach-modes: LAN only refuses tailnet connections; Tailscale only 
   await expect(panel.getByTestId("remote-path-lan")).toHaveCount(0);
   await screenshot(r.a.page, t, "a-tailscale-only-bound");
   evidence(t, { waiting, bound });
+});
+
+// Cloud 4c follow-up: a guest is another person, so "Only my Tailscale devices" refuses their
+// browser at accept. While the check is on, a guest link names no tailnet URL (and on Tailscale
+// only it names none, and says why); once the owner turns the check off, the tailnet URL is offered.
+const COPY_GUEST_SAME_USER = "Only my Tailscale devices";
+const COPY_GUEST_REMOTE_OFF = "Turn on Remote access";
+type CreatedLink = { token: string; urls: string[]; unreachable: string | null };
+const createGuestLink = async (page: Page, threadId: string): Promise<CreatedLink> => {
+  const exit = await rawRpc(page, "CreateGuestLink", { threadId });
+  if (!exit.ok) throw new Error(`CreateGuestLink failed: ${exit.tag}`);
+  return exit.value as CreatedLink;
+};
+
+test("guest-link-tailnet-same-user: no tailnet guest URL while the same-user check is on; the dialog says why; offered once it is off", async () => {
+  const t = test.info().title;
+  const r = await rig();
+  await hostState(r.a.page, (h) => h.tailnet !== null && h.tailnet.dnsName !== null);
+  await rpc(r.a.page, "SetRemoteReach", { reach: "tailscale-only", sameUserCheck: true });
+  await hostState(r.a.page, (h) => h.on && h.reach === "tailscale-only" && h.sameUserCheck && h.problem === null && h.tailnet !== null);
+
+  const projectId = String(sqlite<{ id: string }>(r.a.dataDir, "SELECT id FROM projects ORDER BY rowid")[0]!.id);
+  const thread = await createThread(r.a.page, projectId, "guest-link-tailnet");
+
+  // Check on, Tailscale only: no URL a guest opens, and the reason is the check, not remote access.
+  const refused = await createGuestLink(r.a.page, thread.id);
+  expect(refused.urls).toEqual([]);
+  expect(refused.unreachable).toBe("same-user-only");
+
+  // The owner's dialog says so.
+  const panel = await openThreadPanel(r.a.page, thread);
+  await panel.getByTestId("chat-menu").click();
+  await r.a.page.getByTestId("guest-link-open").click();
+  const dialog = r.a.page.getByTestId("guest-link-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("guest-link-create").click();
+  const why = dialog.getByTestId("guest-link-unreachable");
+  await expect(why).toContainText(COPY_GUEST_SAME_USER, { timeout: UI_MS });
+  await expect(why).not.toContainText(COPY_GUEST_REMOTE_OFF);
+  await expect(dialog.getByTestId("guest-link-url")).toHaveCount(0);
+  await screenshot(r.a.page, t, "a-guest-link-same-user-only");
+  await r.a.page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+
+  // Check off: the tailnet name is offered (the loopback "tailnet address" of this rig never is).
+  await rpc(r.a.page, "SetRemoteReach", { reach: "tailscale-only", sameUserCheck: false });
+  await hostState(r.a.page, (h) => h.reach === "tailscale-only" && !h.sameUserCheck && h.problem === null);
+  const offered = await createGuestLink(r.a.page, thread.id);
+  expect(offered.unreachable).toBeNull();
+  expect(offered.urls).toEqual([`http://${DNS_NAME}:${r.host.port}/guest/${offered.token}`]);
+
+  await panel.getByTestId("chat-menu").click();
+  await r.a.page.getByTestId("guest-link-open").click();
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("guest-link-create").click();
+  await expect(dialog.getByTestId("guest-link-url")).toHaveValue(new RegExp(`^http://${DNS_NAME.replaceAll(".", "\\.")}:${r.host.port}/guest/[A-Za-z0-9_-]{20,}$`), { timeout: UI_MS });
+  await expect(dialog.getByTestId("guest-link-unreachable")).toHaveCount(0);
+  await screenshot(r.a.page, t, "a-guest-link-tailnet-offered");
+  await r.a.page.keyboard.press("Escape");
+  evidence(t, { refused: { urls: refused.urls, unreachable: refused.unreachable }, offered: { urls: offered.urls.length, unreachable: offered.unreachable } });
 });
