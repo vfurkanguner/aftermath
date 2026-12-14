@@ -116,6 +116,24 @@ export const addInvites = (
   return { invites: next, invalid, full };
 };
 
+/**
+ * The invites to share with: the confirmed ones plus what is still pending (chips and typed text
+ * never confirmed with Invite), at the pending role. `blocked` when some of it cannot go (not an
+ * address, or past the limit): sharing waits rather than drop anyone.
+ */
+export const invitesToShare = (
+  invites: readonly ShareInvite[],
+  chips: readonly string[],
+  draft: string,
+  role: InviteRole,
+  self?: string,
+): { readonly invites: readonly ShareInvite[]; readonly invalid: readonly string[]; readonly full: boolean; readonly blocked: boolean } => {
+  const pending = [...chips, draft].join(" ").trim();
+  if (pending === "") return { invites, invalid: [], full: false, blocked: false };
+  const r = addInvites(invites, pending, role, self);
+  return { ...r, blocked: r.full || r.invalid.length > 0 };
+};
+
 export const setInviteRole = (invites: readonly ShareInvite[], email: string, role: InviteRole): readonly ShareInvite[] =>
   invites.map((i) => (i.email === email ? { email, role } : i));
 

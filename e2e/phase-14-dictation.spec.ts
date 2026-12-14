@@ -22,7 +22,8 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *    starts in it.
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
- *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer.
+ *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer,
+ *    whose button floats at the chat column's bottom right (not over the new-chat screen's title).
  *  - dictation-hotkey-tap-inserts: a tap of ⌥Space starts, the next tap inserts (unsent).
  *  - dictation-insert-button: the panel's Insert inserts, unsent; a send word is just text.
  *  - dictation-send-now-button: the panel's Send now inserts and sends.
@@ -401,7 +402,23 @@ test("composer-hide-in-input", async () => {
   // Focus moved to the floating button, not to the page.
   await expect(show).toBeFocused();
   // Folded, the rest of the Home v2 screen stays.
-  await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
+  const title = home.getByRole("heading", { name: "What should we build?" });
+  await expect(title).toBeVisible();
+  // The composer sits mid-screen here, but its folded button floats at the chat column's bottom
+  // right, as in a thread: not over the title (review finding f5ee163c9).
+  const column = await draft.getByTestId("chat-column").boundingBox();
+  const fab = await show.boundingBox();
+  const titleBox = await title.boundingBox();
+  expect(column !== null && fab !== null && titleBox !== null).toBe(true);
+  if (column !== null && fab !== null && titleBox !== null) {
+    const fromBottom = column.y + column.height - (fab.y + fab.height);
+    const fromRight = column.x + column.width - (fab.x + fab.width);
+    expect(fromBottom).toBeGreaterThanOrEqual(0);
+    expect(fromBottom).toBeLessThanOrEqual(48);
+    expect(fromRight).toBeGreaterThanOrEqual(0);
+    expect(fromRight).toBeLessThanOrEqual(48);
+    expect(fab.y).toBeGreaterThan(titleBox.y + titleBox.height);
+  }
   await screenshot(page, "composer-hide-in-input", "folded");
   await show.click();
   await expect(input).toBeVisible({ timeout: UI_MS });
