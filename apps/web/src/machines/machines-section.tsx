@@ -76,7 +76,7 @@ export function MachinesSection() {
       title={MACHINES_COPY.title}
       description={MACHINES_COPY.note}
       actions={
-        <Button data-testid="machines-add" variant="primary" size="sm" onClick={() => setAdding({ initial: null })}>
+        <Button data-testid="machines-add" variant="primary" size="compact" onClick={() => setAdding({ initial: null })}>
           <Icon name="add" size="sm" />
           {MACHINES_COPY.add}
         </Button>
@@ -110,7 +110,7 @@ export function MachinesSection() {
                   <span data-testid="machine-name" className="truncate">
                     {m.name}
                   </span>
-                  <StatusBadge data-testid="machine-state" tone={badge.tone} dot>
+                  <StatusBadge data-testid="machine-state" tone={badge.tone} dot className="rounded-sm">
                     {badge.text}
                   </StatusBadge>
                   {m.kind === "this-mac" ? null : (

@@ -134,7 +134,7 @@ export function ApprovalCard({
           {agentLabel} wants to run <span className="font-medium text-text">{part.toolName}</span>
         </div>
       </div>
-      <code className="flex min-w-0 items-center gap-2 rounded-lg bg-bg px-2.5 py-2 font-mono text-ui-sm text-text ring-1 ring-border ring-inset">
+      <code className="flex min-w-0 items-center gap-2 rounded-md bg-bg px-2.5 py-2 font-mono text-ui-sm text-text ring-1 ring-border ring-inset">
         {/* The call's kind before its text: a shell prompt for a command, the tool's icon otherwise. */}
         {command !== null ? (
           <>

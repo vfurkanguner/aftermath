@@ -77,7 +77,7 @@ export function PullRequestsPanel() {
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button data-testid="pull-requests-project" variant="outline" size="sm">
+              <Button data-testid="pull-requests-project" variant="outline" size="compact">
                 <span className="max-w-40 truncate">{picked?.name ?? "All projects"}</span>
                 <Icon name="chevronDown" size="sm" className="text-text-muted" />
               </Button>
@@ -94,7 +94,7 @@ export function PullRequestsPanel() {
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          <SegmentedControl aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
+          <SegmentedControl size="sm" aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
             {PR_STATES.map((s) => (
               <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-${s.value}`}>
                 {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${items.length}` : s.label}
@@ -106,7 +106,7 @@ export function PullRequestsPanel() {
         {state === "open" && (summary.needReview > 0 || trouble !== "") ? (
           <div data-testid="pull-requests-summary" className="flex items-center gap-2">
             {summary.needReview > 0 ? (
-              <span className="inline-flex h-8 items-center gap-2 rounded-lg bg-surface-2 px-2.5 text-ui-sm font-medium text-text">
+              <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
                 <StatusDot tone="waiting" />
                 {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
               </span>

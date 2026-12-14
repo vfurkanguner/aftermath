@@ -361,7 +361,7 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
       >
         <Illustration name="allDone" size="sm" />
         <div className="flex flex-col gap-2">
-          <DialogTitle className="text-ui-headline font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
+          <DialogTitle className="text-ui-headline leading-(--line-height-ui-headline) font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
           <DialogDescription className="text-ui-base text-text-muted">{firstName === null ? lead : `${firstName}, ${lead.charAt(0).toLowerCase()}${lead.slice(1)}`}</DialogDescription>
         </div>
         <div data-testid="onboarding-summary" className="flex flex-col items-start gap-2.5 rounded-card bg-surface px-5 py-4 text-left ring-1 ring-border">
@@ -375,7 +375,7 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
             <span className="text-ui-sm text-text-muted">{COPY_START_WITH}</span>
             <div className="flex flex-wrap justify-center gap-2">
               {STARTERS(first.name).map((text) => (
-                <Button key={text} data-testid="onboarding-starter" variant="outline" size="compact" className="rounded-full" onClick={() => chat(text)}>
+                <Button key={text} data-testid="onboarding-starter" variant="outline" size="compact" className="rounded-full px-3" onClick={() => chat(text)}>
                   {text}
                 </Button>
               ))}

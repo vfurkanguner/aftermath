@@ -107,7 +107,7 @@ export function DrawerHeader({
         maxLength={CARD_TITLE_MAX}
         onChange={(e) => onTitleChange(e.target.value)}
         onBlur={onTitleBlur}
-        className="-mx-1.5 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-ui-title font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="-mx-1.5 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-ui-page font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
       />
       {status !== null && column !== null ? (
         <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -121,7 +121,7 @@ export function DrawerHeader({
             tone={status.tone}
             dot
             title={status.state}
-            className="h-6 max-w-full min-w-0 px-2 text-ui-sm"
+            className="h-6 max-w-full min-w-0 rounded-md px-2 text-ui-sm"
           >
             <span data-testid="drawer-meta-status" className="min-w-0 truncate">
               {status.state}

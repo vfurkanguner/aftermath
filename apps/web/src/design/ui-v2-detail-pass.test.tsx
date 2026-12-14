@@ -75,12 +75,15 @@ describe("ui v2 detail pass: the type scale survives cn", () => {
   test("the onboarding Done title renders with text-ui-headline, not the dialog's text-lg", () => {
     const html = renderToStaticMarkup(
       <Dialog open>
-        <DialogTitle className="text-ui-headline font-semibold text-text">You are set</DialogTitle>
+        <DialogTitle className="text-ui-headline leading-(--line-height-ui-headline) font-semibold text-text">You are set</DialogTitle>
       </Dialog>,
     );
     const title = classesOf(html, "dialog-title");
     expect(title).toEqual(expect.arrayContaining(["text-ui-headline", "text-text"]));
     expect(title).not.toContain("text-lg");
+    // The dialog title's own `leading-none` would beat the size's line height (e2e measured 22, not 28).
+    expect(title).toContain("leading-(--line-height-ui-headline)");
+    expect(title).not.toContain("leading-none");
   });
 });
 
@@ -89,7 +92,7 @@ describe("ui v2 detail pass: shared pieces", () => {
     const row = classesOf(renderToStaticMarkup(<Button size="row">Open</Button>), "button");
     expect(row).toEqual(expect.arrayContaining(["h-7", "text-ui-sm", "px-2", "rounded-md"]));
     const compact = classesOf(renderToStaticMarkup(<Button size="compact">Merge</Button>), "button");
-    expect(compact).toEqual(expect.arrayContaining(["h-7.5", "text-ui-sm", "px-3", "rounded-md"]));
+    expect(compact).toEqual(expect.arrayContaining(["h-7.5", "text-ui-sm", "px-2.5", "rounded-md"]));
   });
 
   test("SelectTrigger `xs` is 30 high, padded 10, at 12 px (Usage account, Appearance fonts)", () => {

@@ -85,7 +85,7 @@ const TONE_FILL: Readonly<Record<StatusTone, string>> = {
 };
 
 /** One list box: rows on the surface, a hairline between them. */
-const LIST = "flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface";
+const LIST = "flex flex-col divide-y divide-border overflow-hidden rounded-card border border-border bg-surface";
 const ROW = "flex min-w-0 gap-2.5 px-3.5 py-3";
 
 const location = (finding: ReviewFinding): string | null =>
@@ -304,7 +304,7 @@ export function CardReview({
   ].filter((s): s is string => s !== null);
   return (
     <section data-testid="drawer-review" data-verdict={report?.verdict ?? shown} aria-label="Review" className="flex flex-col gap-6">
-      <div data-testid="drawer-review-verdict" className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5">
+      <div data-testid="drawer-review-verdict" className="flex flex-col gap-3 rounded-card border border-border bg-surface px-4 py-3.5">
         <div className="flex items-center gap-3">
           <span className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-lg", TONE_FILL[view.tone])} aria-hidden="true">
             <Icon name={view.icon} size="md" weight="fill" />

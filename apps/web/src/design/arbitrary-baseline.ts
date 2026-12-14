@@ -25,7 +25,7 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "chat/worktree-menu.tsx": 3,
   "components/agent-mark.tsx": 1,
   "components/ai-elements/reasoning.tsx": 2,
-  "components/ai-elements/tool.tsx": 5,
+  "components/ai-elements/tool.tsx": 4,
   "components/error-boundary.tsx": 5,
   "components/ui/badge.tsx": 1,
   "components/ui/button.tsx": 3,
