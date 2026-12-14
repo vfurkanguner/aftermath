@@ -3139,7 +3139,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Harness 2026-12-14 (step 3): a failure red on main (main's check failed it too) that another
      * card's test run hit the same way within `SAME_FAILURE_WINDOW_HOURS`: the project's one "main
      * is red" card is opened or updated, naming the tests and the cards. The cards themselves pass
-     * (red on main is not theirs). Best effort, after the run's own write.
+     * (red on main is not theirs). Best effort, forked in the engine's scope beside the run's own
+     * write (it reads only the other cards' stored reports, so the order does not matter).
      */
     const reportRedOnCards = (
       run: LiveRun,
@@ -3455,8 +3456,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
             // Harness 2026-12-14: red on main on two or more cards → one "main is red" card.
+            // In the engine's scope (review 2026-12-14): a shutdown interrupts it with the rest.
             if (suiteOutcome.kind === "failed" || suiteOutcome.kind === "passed")
-              Effect.runFork(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])));
+              yield* Effect.forkIn(reportRedOnCards(run, redOnMainFailures(suiteOutcome, baseline?.verdicts ?? [])), scope);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
             // is the worktree's missing install: the harness's, never a round.

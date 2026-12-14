@@ -336,7 +336,10 @@ export const resolveChecks = (
   const e2eTests = (note: string): ResolvedCheck => ({
     label: `e2e tests: affected${note}`,
     dir: "",
-    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --output ${MERGE_E2E_OUTPUT}`,
+    // `--no-main-check` (review 2026-12-14): the adapter's main check (fresh worktree, install,
+    // build, re-run: at least 15 min) cannot fit the merge check's limit, and the merge queue asks
+    // main itself (`mainRedWhy`). Without it a real failure timed out as a harness failure.
+    command: `node ${E2E_SELECTOR} --base ${base ?? "HEAD"} --no-main-check --output ${MERGE_E2E_OUTPUT}`,
   });
   /**
    * The configured command as written, under its own label: no affected form covers this merge
