@@ -90,6 +90,7 @@ import { frameRoute } from "./frames/frame-route.js";
 import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
+import { makeSkillsHandlers } from "./handlers/skills.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
@@ -1133,6 +1134,8 @@ export const startServer = (
       computerHandlersLayer(computerHelper),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
+      // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
+      makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
