@@ -32,6 +32,7 @@ import {
   type TurnTool,
   type TurnToolResult,
   type TurnToolServer,
+  ticketPlainText,
 } from "@aftermath/contracts";
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
@@ -94,6 +95,7 @@ import {
   URGENT_KEPT,
 } from "./card-fields.js";
 import { PLAN_NOT_A_GOAL, PLAN_OWNER_ONLY } from "./goal-plan.js";
+import { importOne, prepareTicket, TICKET_ARGS_COPY, type TicketArgs, ticketArgs } from "./ticket-import.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
@@ -543,6 +545,77 @@ export const agentToolsLayer = Layer.effectDiscard(
       Effect.orElseSucceed(() => parseGoalChildrenMax(null)),
     );
 
+    /**
+     * Ticket import: `board_create_card` with `source`/`sourceKey`(/`sourceUrl`) goes through the
+     * import core (`ticket-import.ts`), as the board's CSV import does: one card per ticket (a card
+     * already made for it is updated while in Backlog or To do, else reported "already on the
+     * board"), Backlog or To do only, the body kept as plain text.
+     */
+    const importTicketCard = (
+      turn: TurnState,
+      caller: Caller,
+      input: Readonly<Record<string, unknown>>,
+      args: Exclude<TicketArgs, undefined>,
+    ) =>
+      Effect.gen(function* () {
+        const name = "board_create_card";
+        if ("refused" in args) return refused(args.refused);
+        if (input.kind !== undefined && input.kind !== "") return refused(TICKET_ARGS_COPY.goal);
+        // The import never places the card: refused rather than dropped, so the agent never
+        // believes it filed the ticket under a goal or behind other cards.
+        const given = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
+        if (given(input.parentId) || given(input.dependsOn)) return refused(TICKET_ARGS_COPY.placement);
+        const asked = input.column === undefined ? "backlog" : columnArg(input);
+        if (asked !== "backlog" && asked !== "todo") return refused(TICKET_ARGS_COPY.column);
+        const title = stringArg(input, "title");
+        if (title === undefined) return refused(TITLE_INVALID);
+        const priority = priorityArg(input.priority);
+        if (typeof priority === "object") return refused(priority.refused);
+        const priorityRefused = agentPriorityRefusal(priority);
+        if (priorityRefused !== null) return refused(priorityRefused);
+        const cardType = typeArg(input.type);
+        if (typeof cardType === "object") return refused(cardType.refused);
+        const prepared = prepareTicket({
+          source: args.source,
+          key: args.key,
+          ...(args.url === null ? {} : { url: args.url }),
+          title,
+          description: stringArg(input, "body") ?? "",
+        });
+        if (!prepared.ok) return refused(TITLE_INVALID);
+        const by = caller.own !== null ? `by ${caller.label} (card “${caller.own.title}”)` : `by ${caller.label} (chat “${caller.thread.title}”)`;
+        const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
+        const out = yield* importOne(board, {
+          projectId: caller.thread.projectId,
+          ticket: { ...prepared, priority, type: cardType },
+          column: asked,
+          by,
+          // The trust rules `board_update_card` applies hold on a re-import's update too.
+          agent: { mayManageGoal: (goalId: string) => mayManage(turn, caller, goalId) },
+          createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
+          extra: {
+            agent: caller.thread.agent,
+            model: caller.thread.model,
+            permissionMode: turn.caller === "remote-non-owner" || caller.thread.permissionMode === "plan" ? "ask" : caller.thread.permissionMode,
+            accountId: caller.thread.accountId,
+            ...nonOwnerAuthorFor(turn),
+          },
+        }).pipe(withDb, Effect.catchTag("NotFound", () => Effect.succeed(null)));
+        if (out === null) return refused(TOOL_FAILED);
+        if (out.cardId === undefined) return refused(sentence(`${out.key}: ${out.kind === "skipped" ? out.reason : "not imported"}`));
+        const row = Option.getOrNull(yield* Cards.get(out.cardId).pipe(withDb));
+        if (row === null) return refused(TOOL_FAILED);
+        if (out.kind === "added") yield* addActivity(name, row.id, `Imported ${out.key} into ${BOARD_COLUMN_LABELS[row.column]} ${by}`);
+        if (out.kind === "updated") yield* addActivity(name, row.id, `Updated from ${out.key} ${by}`);
+        saw(turn, row);
+        return ok({
+          card: cardView(row, turn.threadId),
+          start: null,
+          import: out.kind,
+          ...(out.kind === "skipped" ? { note: `${out.key} is ${out.reason}: nothing was changed.` } : {}),
+        });
+      });
+
     const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) => {
       /** C1: the card staged in Todo, held from the dispatcher until this tool's own move is done. */
       let held: string | null = null;
@@ -550,6 +623,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
+        // Ticket import: a Jira or Linear ticket the agent read with the owner's own connector.
+        const ticket = ticketArgs(input);
+        if (ticket !== undefined) return yield* importTicketCard(turn, caller, input, ticket);
         const kindRaw = input.kind;
         if (kindRaw !== undefined && kindRaw !== "" && kindRaw !== "goal") return refused(KIND_INVALID);
         const kind = kindRaw === "goal" ? ("goal" as const) : null;
@@ -915,15 +991,24 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (caller === null) return refused(TOOL_FAILED);
         const target = yield* targetOf(caller, input);
         if (typeof target === "string") return refused(target);
+        // Ticket import: links the card to a Jira or Linear ticket (one card per ticket); its body
+        // is then kept as plain text, as an import's is.
+        const ticket = ticketArgs(input);
+        if (ticket !== undefined && "refused" in ticket) return refused(ticket.refused);
+        if (ticket !== undefined) {
+          const holder = yield* Cards.byTicket(caller.thread.projectId, ticket.source, ticket.key).pipe(withDb);
+          if (holder !== null && holder.id !== target.id) return refused(TICKET_ARGS_COPY.taken(ticket.key, holder.title));
+        }
         const title = stringArg(input, "title");
-        const body = typeof input.body === "string" ? input.body : undefined;
+        const rawBody = typeof input.body === "string" ? input.body : undefined;
+        const body = rawBody !== undefined && ticket !== undefined ? ticketPlainText(rawBody) : rawBody;
         const dependsOn = dependsOnArg(input);
         if (typeof dependsOn === "string") return refused(dependsOn);
         const priority = priorityArg(input.priority);
         if (typeof priority === "object") return refused(priority.refused);
         const cardType = typeArg(input.type);
         if (typeof cardType === "object") return refused(cardType.refused);
-        if (title === undefined && body === undefined && dependsOn === undefined && priority === undefined && cardType === undefined) {
+        if (title === undefined && body === undefined && dependsOn === undefined && priority === undefined && cardType === undefined && ticket === undefined) {
           return refused(NOTHING_TO_EDIT);
         }
         // Card fields: an agent never sets Urgent, nor lowers a card the owner or the harness made Urgent.
@@ -964,6 +1049,10 @@ export const agentToolsLayer = Layer.effectDiscard(
               );
         if ("refused" in updated) return refused(updated.refused);
         if (edits) yield* addActivity(name, target.id, `Edited ${byLine(caller, target)}`);
+        if (ticket !== undefined) {
+          yield* Cards.setTicket(target.id, ticket).pipe(withDb);
+          yield* addActivity(name, target.id, `Linked to ${ticket.key} ${byLine(caller, target)}`);
+        }
         // The same list again (order aside) changes nothing: no write, no activity line.
         if (dependsOn !== undefined && !sameIds(dependsOn, target.dependsOn)) {
           const depsRefused = yield* setDeps(name, target.id, dependsOn);
@@ -1392,7 +1481,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_create_card",
           description:
-            `Creates a card in any column; it shows \"Created by\" this agent. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
+            `Creates a card in any column; it shows \"Created by\" this agent. To bring a Jira or Linear ticket onto the board, read it with the owner's connector, then give source, sourceKey and sourceUrl: one card per ticket (a card already made for it is updated while it is in backlog or todo; otherwise the result says it is already on the board), in backlog (default) or todo only, the body kept as plain text; title, body, priority and type as the ticket says. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
@@ -1417,6 +1506,15 @@ export const agentToolsLayer = Layer.effectDiscard(
               values: CARD_TYPES,
               required: false,
             },
+            {
+              name: "source",
+              description:
+                "Ticket import: jira or linear, for a ticket you read with the owner's own Atlassian or Linear connector (Aftermath never calls those tools itself). Give it with sourceKey.",
+              values: ["jira", "linear"],
+              required: false,
+            },
+            { name: "sourceKey", description: "Ticket import: the ticket's key (ATT-123, ENG-42).", required: false },
+            { name: "sourceUrl", description: "Ticket import: the ticket's link (https).", required: false },
             {
               name: "parentId",
               description:
@@ -1446,7 +1544,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_update_card",
           description:
-            "Changes the title, the body, the dependencies, the priority or the type of any card of this project's board (omit cardId for this turn's own card).",
+            "Changes the title, the body, the dependencies, the priority, the type or the linked Jira/Linear ticket (source, sourceKey, sourceUrl) of any card of this project's board (omit cardId for this turn's own card).",
           params: [
             CARD_ID_PARAM,
             { name: "title", description: "The new title.", required: false },
@@ -1464,6 +1562,15 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
 
+            {
+              name: "source",
+              description:
+                "Ticket import: jira or linear, for a ticket you read with the owner's own Atlassian or Linear connector (Aftermath never calls those tools itself). Links this card to that ticket (one card per ticket). Give it with sourceKey.",
+              values: ["jira", "linear"],
+              required: false,
+            },
+            { name: "sourceKey", description: "Ticket import: the ticket's key (ATT-123, ENG-42).", required: false },
+            { name: "sourceUrl", description: "Ticket import: the ticket's link (https).", required: false },
             {
               ...DEPENDS_ON_PARAM,
               description: `${DEPENDS_ON_PARAM.description} Replaces the card's list; an empty string clears it. Omit it to leave the list alone.`,

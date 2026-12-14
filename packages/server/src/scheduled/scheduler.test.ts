@@ -654,11 +654,13 @@ test("main batch: due after merges (interval or idle), bisected when red, the cu
       const M1 = "1".repeat(40);
       const M2 = "2".repeat(40);
       const M3 = HEAD;
-      const task = yield* r.scheduler.save(r.input({ title: "Nightly", prompt: "", scheduleText: "every day at 03:00", action: "main-e2e" }));
-      // Monday 09:30 Istanbul: before the nightly's next 03:00 slot.
+      // Monday 09:30 Istanbul: before the nightly's next 03:00 slot. Set before the task is saved:
+      // the scheduler's own first tick (forked at start) may run at any point after the save, and
+      // must see this clock and main's green, not the rig's defaults.
       r.clock.now = Date.parse("2026-12-07T06:30:00Z");
       yield* Store.setMainGreen(r.project.id, A);
       r.main.sha = A;
+      const task = yield* r.scheduler.save(r.input({ title: "Nightly", prompt: "", scheduleText: "every day at 03:00", action: "main-e2e" }));
       // The first look records the batch's start (main's last green); main has not moved: nothing.
       yield* r.scheduler.tick;
       expect(yield* Store.mainBatch(r.project.id)).toEqual({ sha: A, atMs: 0 });

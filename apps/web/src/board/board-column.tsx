@@ -26,7 +26,7 @@ import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
-import { columnCountText, requestNewCard, shownCount, useBoardFilter, useGoalFilter } from "./board-ui-store";
+import { columnCountText, requestNewCard, shownCount, useBoardFilter, useCardFacets, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 
 /** UI 7: each column's icon in its header. */
@@ -126,8 +126,9 @@ export const BoardColumn = memo(function BoardColumn({
   // a card renamed into or out of the filter counts at once.
   const query = useBoardFilter(projectId);
   const goal = useGoalFilter(projectId);
+  const facets = useCardFacets(projectId);
   const shown = useBoardSelect(projectId, (lists, card) =>
-    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId),
+    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId, facets, card),
   );
   // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
   // (left out of its count: a goal is no card of its own column). One string, so the column

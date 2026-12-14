@@ -64,7 +64,22 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
     expect(mid, `${id} sits in the toolbar row`).toBeGreaterThan(rowBox.y);
     expect(mid, `${id} sits in the toolbar row`).toBeLessThan(rowBox.y + rowBox.height);
   }
-  expect(bar.height, "nothing under the toolbar while no card needs the owner").toBeLessThanOrEqual(rowBox.height + 1);
+  // UI v2 (Shared board card 1): the sources row sits under the toolbar, and nothing else while no
+  // card needs the owner. Both cards are the board's own: one Aftermath chip, counting them.
+  const sources = await box(e.page, "board-sources");
+  expect(bar.height, "only the sources row under the toolbar while no card needs the owner").toBeLessThanOrEqual(
+    rowBox.height + sources.height + 1,
+  );
+  const aftermath = e.page.getByTestId("board-source").and(e.page.locator('[data-source="aftermath"]'));
+  await expect(aftermath).toHaveAttribute("data-count", "2");
+  await expect(aftermath).toHaveAttribute("aria-pressed", "true");
+  await expect(e.page.getByTestId("board-source")).toHaveCount(1);
+  // Turning the chip off hides its cards; on again shows them.
+  await aftermath.click();
+  await expect(aftermath).toHaveAttribute("aria-pressed", "false");
+  await expect(card(e.page, "alpha toolbar card")).toBeHidden({ timeout: UI_MS });
+  await aftermath.click();
+  await expect(card(e.page, "alpha toolbar card")).toBeVisible({ timeout: UI_MS });
   await expect(e.page.getByTestId("needs-you-strip")).toHaveCount(0);
   // Source Control and the git line live in the sidebar (UI 2); the settings in `…`.
   const board = e.page.getByTestId("board-panel");
@@ -185,5 +200,12 @@ test("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme"
   await expect(plainCard.getByTestId("card-status-row")).toHaveCount(0);
   await expect(plainCard.getByTestId("card-footer").getByTestId("card-agent")).toHaveCount(1);
   await expect(plainCard.getByTestId("card-source")).toHaveAttribute("data-source", "aftermath");
+  // Shared board follow-up (f7f681138): the scratch home's default account ("Claude (default)") has
+  // no login, so its owner is unknown: the agent alone, never the account's name as a person
+  // ("Assigned to Claude for Claude" with a "C" avatar).
+  const assignee = plainCard.getByTestId("card-footer").getByTestId("card-agent");
+  await expect(assignee).toHaveAttribute("aria-label", "Assigned to Claude");
+  await expect(assignee).toHaveAttribute("title", "Claude");
+  await expect(assignee.getByTestId("card-owner")).toHaveCount(0);
   evidence("board-card-with-every-badge-state-stays-within-three-lines-in-every-theme", seen);
 });
