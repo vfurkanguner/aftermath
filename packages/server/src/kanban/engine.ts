@@ -2413,11 +2413,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Ends a run that failed before or at its start: `failed` with the fixed copy, attention
      * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
      * sends the full first prompt.
+     *
+     * `stillDue`, when given, is checked under the project lock: when it says no (the run moved
+     * on while the caller decided, e.g. its turn ended and its suite started), nothing is written
+     * and the run is kept. The result says whether the run was ended.
      */
-    const failRun = (run: LiveRun, message: string, reason: TurnFailureReason | WatchdogReason | null = null) =>
+    const failRun = (
+      run: LiveRun,
+      message: string,
+      reason: TurnFailureReason | WatchdogReason | null = null,
+      stillDue?: () => boolean,
+    ) =>
       withProject(
         run.projectId,
-        settle(
+        Effect.suspend(() =>
+          stillDue !== undefined && !stillDue() ? Effect.succeed(false) : settle(
           run,
           Effect.gen(function* () {
             const failureClass = yield* failureClassOf(run.accountId, message, reason).pipe(withDb);
@@ -2441,8 +2451,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* logRun(run.id, attention === null || attention === "failed" ? "failed" : `failed:${attention}`);
             }
           }),
+        ).pipe(Effect.as(true)),
         ),
-      ).pipe(Effect.andThen(changed(run.projectId)));
+      ).pipe(Effect.tap((ended) => (ended ? changed(run.projectId) : Effect.void)));
 
     /**
      * 2026-12-10: a run whose worktree's `node_modules` could not be brought in step with main's
@@ -7932,8 +7943,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.threadId !== null && run.turnId !== null) {
           yield* chat.interruptTurn(run.threadId, undefined, "watchdog-total", run.turnId);
         }
+        // Decided outside the lock: by the time it is held the turn may have ended and the run
+        // moved on to its suite (or been forgotten). Then nothing is stopped.
+        const stopped = yield* failRun(
+          run,
+          testRunStoppedMessage(limits),
+          "watchdog-total",
+          () => runs.get(run.id) === run && (run.phase === "starting" || run.phase === "running"),
+        );
+        if (!stopped) return;
         yield* logRun(run.id, "watchdog-total:stopped");
-        yield* failRun(run, testRunStoppedMessage(limits), "watchdog-total");
         yield* promote;
       });
     const watchdogTickMs =
