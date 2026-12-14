@@ -188,7 +188,7 @@ async function testRun(e: P13Env, title: string) {
   await rpcMove(e.page, c.id, "in_progress", 0);
   await expect
     .poll(async () => (await runsOf(e, c.id)).find((r) => r.startsWith("test:")) ?? "none", { timeout: TEST_RUN_MS * 2, ...POLL })
-    .toMatch(/^test:(?!running|queued)/);
+    .toMatch(/^test:(?!running|queued|pending)/);
   return c;
 }
 
