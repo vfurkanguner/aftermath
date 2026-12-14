@@ -112,7 +112,10 @@ const setup = async () => {
 
 const openBrowserPane = async (page: Page): Promise<void> => {
   await openColumn(page);
-  await page.locator('[data-testid="side-kind-card"][data-kind="browser"]').click();
+  // After a relaunch the chat's Browser tab is restored already: the launcher is not shown then.
+  const launcher = page.locator('[data-testid="side-kind-card"][data-kind="browser"]');
+  await expect(page.getByTestId("browser-tab").or(launcher).first()).toBeVisible({ timeout: UI_MS });
+  if ((await page.getByTestId("browser-tab").count()) === 0) await launcher.click();
   await expect(page.getByTestId("browser-tab")).toBeVisible({ timeout: UI_MS });
 };
 
@@ -140,10 +143,12 @@ const askedOnceThen = async (button: "chrome-ask-later" | "chrome-ask-never", ti
 };
 
 test("chrome-ask-not-now", async () => {
+  test.setTimeout(90_000); // two launches
   await askedOnceThen("chrome-ask-later", "chrome-ask-not-now");
 });
 
 test("chrome-ask-never", async () => {
+  test.setTimeout(90_000); // two launches
   await askedOnceThen("chrome-ask-never", "chrome-ask-never");
 });
 
