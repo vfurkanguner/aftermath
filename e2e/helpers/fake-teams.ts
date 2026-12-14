@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../../infra/auth-worker/src/app";
 import type { Env } from "../../infra/auth-worker/src/env";
-import { randomToken, signingKeys, signJwt } from "../../infra/auth-worker/src/jose";
+import { randomToken, sha256b64url, signingKeys, signJwt } from "../../infra/auth-worker/src/jose";
 import { DIRECTORY_SCOPE, TYP } from "../../infra/auth-worker/src/oidc";
 import { d1 } from "../../infra/auth-worker/test/harness";
 
@@ -20,14 +20,20 @@ const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql"
 );
 
 export type TeamsMail = { to: string; subject: string; text: string };
+export type RosterMember = { accountId: string; role: string; permissions: string[]; projects: string[] | null };
 
 export type FakeTeams = {
   /** Answers one of the app's `/cloud/teams…` or `/cloud/invites…` calls as `sub`. */
   forward(req: IncomingMessage, body: string, sub: string): Promise<Response>;
   /** Calls the Worker as `sub` from the test (to set up what the UI cannot, e.g. a team's host). */
   api(sub: string, path: string, method?: string, body?: unknown): Promise<Response>;
-  /** Adds a cloud host owned by the team (made by `createdBy`), so invites can give its projects. */
-  addTeamHost(teamId: string, hostId: string, createdBy: string): void;
+  /**
+   * Adds a cloud host owned by the team (made by `createdBy`), so invites can give its projects;
+   * answers its control token (what the host heartbeats with).
+   */
+  addTeamHost(teamId: string, hostId: string, createdBy: string): Promise<string>;
+  /** The roster the team's host is given with its heartbeat (as `control-client.ts` asks for it). */
+  roster(controlToken: string): Promise<RosterMember[]>;
   sqlite: DatabaseSync;
   mail: TeamsMail[];
 };
@@ -64,13 +70,28 @@ export async function startFakeTeams(origin: string, accounts: readonly { sub: s
   return {
     forward: (req, body, sub) => call(sub, (req.url ?? "").split("?")[0] ?? "", req.method ?? "GET", body),
     api: (sub, path, method = "GET", body) => call(sub, path, method, body === undefined ? undefined : JSON.stringify(body)),
-    addTeamHost: (teamId, hostId, createdBy) => {
+    addTeamHost: async (teamId, hostId, createdBy) => {
+      const token = randomToken(32);
       sqlite
         .prepare(
           `INSERT INTO cloud_hosts (id, owner_kind, owner_id, name, region, size, state, state_at, image, idle_minutes, last_active_at, control_hash, created_by, created_at)
            VALUES (?, 'team', ?, ?, 'fsn1', 'cx22', 'running', ?, 'e2e', 30, ?, ?, ?, ?)`,
         )
-        .run(hostId, teamId, "Team box", nowS(), nowS(), randomToken(16), createdBy, nowS());
+        .run(hostId, teamId, "Team box", nowS(), nowS(), await sha256b64url(token), createdBy, nowS());
+      return token;
+    },
+    roster: async (controlToken) => {
+      const res = await handle(
+        new Request(`${origin}/cloud/host/heartbeat`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${controlToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ active: false }),
+        }),
+        env,
+        { deferWork: (work) => void work() },
+      );
+      if (res.status !== 200) throw new Error(`heartbeat answered ${res.status}`);
+      return ((await res.json()) as { members: RosterMember[] }).members;
     },
     sqlite,
     mail,

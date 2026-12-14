@@ -63,6 +63,8 @@ export type FakeCloudHost = {
   state: "waking" | "running" | "asleep" | "wake_failed" | "failed" | "removing";
   stateDetail: string | null;
   limitsReached: { accountId: string | null; period: "daily" | "weekly" | "monthly"; limitUsd: number; spentUsd: number; resetsAt: number }[];
+  /** Cloud 4d: who owns it (a team's host names its team); absent: the account's own. */
+  owner?: { kind: "account" | "team"; id: string };
 };
 
 /** A team's shared board as the Worker lists it (`GET /cloud/boards`, `infra/auth-worker/src/cloud/boards.ts`). */
