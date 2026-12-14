@@ -7,7 +7,8 @@ import type { ServerClaim } from "../remote/account-admission.js";
 
 /*
  * An own server's claim (Cloud 2, "Add a machine → Own server"): the server never signs in. While
- * nobody owns it, it holds one one-time code (printed with its pair link and QR code); the first
+ * nobody owns it, it holds one one-time code (printed at start with its pair link, which the owner
+ * pastes under Add a machine → Own server; no QR code yet, and no field for the code alone); the first
  * signed-in Mac that presents the code together with a valid account token binds the server to that
  * account, for good. A code is good for `SERVER_CLAIM_TTL_MS`; a new one is made when asked after that.
  * The owner is kept in settings (`server.owner`): `{ sub, name, email }`.
@@ -46,6 +47,8 @@ export interface ServerClaimControl extends ServerClaim {
 export const makeServerClaim = (sql: SqlClient.SqlClient, now: () => number = Date.now): ServerClaimControl => {
   const withSql = <A, E>(e: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(e, SqlClient.SqlClient, sql);
   let code: { readonly value: string; readonly until: number } | undefined;
+  /** The code the last claim used: given back by `release` when that claim's admission failed. */
+  let spent: { readonly value: string; readonly until: number } | undefined;
 
   const owner: ServerClaim["owner"] = withSql(settingsDb.get(SERVER_OWNER_KEY)).pipe(
     Effect.map((o) => (Option.isSome(o) ? parseOwner(o.value) : undefined)),
@@ -63,12 +66,22 @@ export const makeServerClaim = (sql: SqlClient.SqlClient, now: () => number = Da
       const held = code;
       const normalized = given.replace(/[\s-]/g, "").toUpperCase();
       if (held === undefined || held.until <= now() || !same(normalized, held.value)) return false;
-      if ((yield* owner) !== undefined) return false;
-      // One use: gone before the owner is written, so a second presenter never races it in.
+      // One use: gone before anything yields, so a second presenter checking at the same time
+      // finds no code and never races its account in.
       code = undefined;
+      if ((yield* owner) !== undefined) return false;
+      spent = held;
       yield* withSql(settingsDb.set(SERVER_OWNER_KEY, JSON.stringify(account)));
       return true;
     }).pipe(Effect.orElseSucceed(() => false));
 
-  return { owner, redeem, currentCode };
+  const release: ServerClaim["release"] = (sub) =>
+    Effect.gen(function* () {
+      if ((yield* owner)?.sub !== sub) return;
+      yield* withSql(settingsDb.remove(SERVER_OWNER_KEY));
+      if (code === undefined && spent !== undefined) code = spent;
+      spent = undefined;
+    }).pipe(Effect.ignore);
+
+  return { owner, redeem, release, currentCode };
 };

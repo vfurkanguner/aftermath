@@ -256,6 +256,29 @@ describe("per-IP limits", () => {
     expect(await Effect.runPromise(claim.redeem(code!, { sub: "s", name: "n", email: "e" }))).toBe(false);
     expect(await Effect.runPromise(claim.currentCode)).not.toBe(code);
   });
+
+  test("a claim code is used once, even by two presenters at the same time; a released claim gives it back", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claim-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const claim = makeServerClaim(sql);
+    const code = (await Effect.runPromise(claim.currentCode))!;
+    const [a, b] = await Promise.all([
+      Effect.runPromise(claim.redeem(code, { sub: "a", name: "A", email: "a@x" })),
+      Effect.runPromise(claim.redeem(code, { sub: "b", name: "B", email: "b@x" })),
+    ]);
+    expect([a, b].filter(Boolean)).toHaveLength(1);
+    const winner = a ? "a" : "b";
+    expect((await Effect.runPromise(claim.owner))?.sub).toBe(winner);
+    // Another account cannot release it; the claimant's failed admission does.
+    await Effect.runPromise(claim.release(winner === "a" ? "b" : "a"));
+    expect((await Effect.runPromise(claim.owner))?.sub).toBe(winner);
+    await Effect.runPromise(claim.release(winner));
+    expect(await Effect.runPromise(claim.owner)).toBeUndefined();
+    expect(await Effect.runPromise(claim.currentCode)).toBe(code);
+  });
 });
 
 /** This Mac's side: its own database, a sealer, and a token for the owner's account. */

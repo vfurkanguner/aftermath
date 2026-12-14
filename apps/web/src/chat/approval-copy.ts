@@ -12,7 +12,7 @@ export const folderLine = (folder: string): string =>
  * the `.claude/worktrees` folder it remembers, worktrees made later included.
  */
 export const worktreesLine = (folder: string): string =>
-  `All worktrees remembers ${folder}, new ones included.`;
+  `All worktrees: remembers ${folder}, new worktrees included.`;
 
 /** The line under an approval card's title: why the request needs an answer. */
 export const reasonLine = (part: {

@@ -444,6 +444,11 @@ final class AdmissionTests: XCTestCase {
         let long = AdmissionRequest(idToken: "t", deviceName: String(repeating: "x", count: 300), devicePub: "d", pushKexPub: "p", clientNonce: "c")
         let n = try XCTUnwrap(try JSONSerialization.jsonObject(with: long.payload()) as? [String: Any])
         XCTAssertEqual((n["deviceName"] as? String)?.count, AdmissionRequest.nameMax)
+        // The Mac counts UTF-16 units: 60 two-unit emoji are cut to 50, whole.
+        let emoji = AdmissionRequest(idToken: "t", deviceName: String(repeating: "😀", count: 60), devicePub: "d", pushKexPub: "p", clientNonce: "c")
+        let e = try XCTUnwrap(try JSONSerialization.jsonObject(with: emoji.payload()) as? [String: Any])
+        XCTAssertEqual((e["deviceName"] as? String)?.utf16.count, AdmissionRequest.nameMax)
+        XCTAssertEqual((e["deviceName"] as? String)?.count, AdmissionRequest.nameMax / 2)
     }
 
     func testReplyParsing() throws {

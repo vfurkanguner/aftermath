@@ -41,7 +41,9 @@ public struct AdmissionRequest: Equatable, Sendable {
     public func payload() throws -> Data {
         var name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { name = "iPhone" }
-        if name.count > Self.nameMax { name = String(name.prefix(Self.nameMax)) }
+        // The Mac counts UTF-16 units (JavaScript's `length`), not characters: whole characters are
+        // dropped until the name fits, so an emoji is never cut in half.
+        while name.utf16.count > Self.nameMax { name.removeLast() }
         let m: [String: Any] = [
             "v": AdmissionWire.version,
             "idToken": idToken,
