@@ -1,16 +1,19 @@
 // UI 9: illustrations where they help (docs/superpowers/specs/2026-12-08-design-system.md, "Added by
 // UI 9"), on the real built app. Onboarding's steps are covered per theme by
 // sign-in-3-onboarding.spec.ts ("onboarding-every-theme": a PNG per step and theme).
-//  - ui-9-board-empty-every-theme: a board with no card says so once, in Backlog: the empty-board
+//  - ui-9-board-empty: a board with no card says so once, in Backlog: the empty-board
 //    illustration, a title, one line and a real "New card" button that opens Backlog's new-card
 //    form; the other columns stay text-only. At the window's minimum size the illustration fits its
-//    column (no overflow, nothing pushed out). A PNG per theme. The first card takes it away.
-//  - ui-9-empty-states-every-theme: no project and no chat (a fresh home): the no-chats illustration
+//    column (no overflow, nothing pushed out). Switching to a light theme moves nothing; a PNG of
+//    it. The first card takes it away.
+//  - ui-9-empty-states: no project and no chat (a fresh home): the no-chats illustration
 //    above "What should we build?", a line and the "Add a project" button, the composer still under
-//    it; at the minimum window size nothing overlaps and the layout does not move between themes.
+//    it; at the minimum window size nothing overlaps and switching to a light theme moves nothing.
 //    Spotlight with no results shows the no-results illustration; Settings → Machines with only
 //    this Mac shows the machines illustration and an "Add a machine" button that opens the dialog.
-//    A PNG per theme of each.
+//    A PNG of each in a dark and a light theme.
+//  That no theme moves the layout (each one only swaps colour tokens; `dark:` only recolours) is
+//  checked for every theme of THEMES by apps/web/src/design/theme-gallery.test.tsx (vitest).
 //
 // How this can fail (written before the code):
 // - the illustration shows in every empty column, or flashes in Backlog before the board loads;
@@ -28,6 +31,8 @@ import { openSettings } from "./helpers/phase9";
 import { openSpotlight, typeQuery } from "./helpers/spotlight";
 
 const tr10 = newTracker();
+/** The light theme a scheme switch goes to (the default, graphite, is dark). */
+const LIGHT = DS_THEMES.find((t) => t.id === "daylight")!;
 const tr13 = newP13Tracker();
 
 // Parallel: each test launches its own app through its tracker; the afterEach disposes it.
@@ -79,7 +84,7 @@ const layoutOf = (page: Page, testIds: readonly string[]) =>
     testIds,
   );
 
-test("ui-9-board-empty-every-theme", async () => {
+test("ui-9-board-empty", async () => {
   test.setTimeout(180_000);
   const e = await setupP13(tr13);
   const page = e.page;
@@ -109,11 +114,10 @@ test("ui-9-board-empty-every-theme", async () => {
   expect(overflow, "no sideways overflow in Backlog").toBeLessThanOrEqual(1);
 
   const before = await layoutOf(page, ["board-empty", "board-empty-new-card"]);
-  for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
-    expect(await layoutOf(page, ["board-empty", "board-empty-new-card"]), `${theme.id}: no layout shift`).toEqual(before);
-    await p13.screenshot(page, "ui-9-board-empty-every-theme", theme.id);
-  }
+  // One scheme switch on the real app (dark to light); every theme is the vitest component test's.
+  await applyTheme(page, LIGHT);
+  expect(await layoutOf(page, ["board-empty", "board-empty-new-card"]), `${LIGHT.id}: no layout shift`).toEqual(before);
+  await p13.screenshot(page, "ui-9-board-empty", LIGHT.id);
 
   // The first card takes the empty board away.
   await rpcCard(page, e.projectId, "first card", { column: "todo" });
@@ -121,7 +125,7 @@ test("ui-9-board-empty-every-theme", async () => {
   await expect(backlog.getByTestId("board-column-empty")).toHaveText("No cards");
 });
 
-test("ui-9-empty-states-every-theme", async () => {
+test("ui-9-empty-states", async () => {
   test.setTimeout(240_000);
   const { page, app } = await launchTracked(tr10, homeOf(tr10));
 
@@ -163,11 +167,11 @@ test("ui-9-empty-states-every-theme", async () => {
   expectInside(art, frame, "illustration in the window");
   expectInside(composer, frame, "composer in the window");
   const before = await layoutOf(page, ids);
-  for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
-    expect(await layoutOf(page, ids), `${theme.id}: no layout shift`).toEqual(before);
-    await p10.screenshot(page, "ui-9-empty-states-every-theme", `no-chats-${theme.id}`);
-  }
+  await p10.screenshot(page, "ui-9-empty-states", `no-chats-${DS_THEMES[0].id}`);
+  // One scheme switch on the real app (dark to light); every theme is the vitest component test's.
+  await applyTheme(page, LIGHT);
+  expect(await layoutOf(page, ids), `${LIGHT.id}: no layout shift`).toEqual(before);
+  await p10.screenshot(page, "ui-9-empty-states", `no-chats-${LIGHT.id}`);
 
   // Spotlight with nothing found.
   await openSpotlight(page);
@@ -176,7 +180,7 @@ test("ui-9-empty-states-every-theme", async () => {
   await expectIllustration(page.getByTestId("spotlight-empty-illustration"), "noResults", [96, 72]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
-    await p10.screenshot(page, "ui-9-empty-states-every-theme", `no-results-${theme.id}`);
+    await p10.screenshot(page, "ui-9-empty-states", `no-results-${theme.id}`);
   }
   await page.keyboard.press("Escape");
 
@@ -187,7 +191,7 @@ test("ui-9-empty-states-every-theme", async () => {
   await expectIllustration(machines.locator('svg[data-slot="illustration"]'), "machines", [96, 72]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
-    await p10.screenshot(page, "ui-9-empty-states-every-theme", `machines-${theme.id}`);
+    await p10.screenshot(page, "ui-9-empty-states", `machines-${theme.id}`);
   }
   await machines.getByTestId("machines-empty-add").click();
   await expect(page.getByTestId("add-device-dialog")).toBeVisible({ timeout: UI_MS });
