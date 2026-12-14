@@ -589,6 +589,16 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetApnsKey: HOST_ONLY,
   ClearApnsKey: HOST_ONLY,
   GetApnsStatus: HOST_ONLY,
+  // Cloud 4c, guest links: the chat owner's (their own Macs); the guest pair is never a paired
+  // device's: only a `Guest` caller (`guestMayCall`) reaches it, and the handler answers no other.
+  CreateGuestLink: OWNER_REMOTE,
+  ListGuestLinks: OWNER_REMOTE,
+  RevokeGuestLink: OWNER_REMOTE,
+  ListHeldGuestMessages: OWNER_REMOTE,
+  SendGuestMessage: OWNER_REMOTE,
+  DismissGuestMessage: OWNER_REMOTE,
+  GuestReadChat: HOST_ONLY,
+  GuestProposeMessage: HOST_ONLY,
 };
 
 /**

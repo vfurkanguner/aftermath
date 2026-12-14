@@ -20,6 +20,7 @@ export * from "./notify.js";
 export * from "./settings.js";
 export * from "./bookmarks.js";
 export * from "./notes.js";
+export * from "./guest.js";
 export * from "./device.js";
 export * from "./auth.js";
 export * from "./remote.js";

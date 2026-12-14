@@ -4,6 +4,9 @@ import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { setThreadSandbox, useThreadMeta } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
+import { GUEST_COPY } from "@aftermath/contracts";
+import { GuestLinkDialog } from "./guest-links";
+import { useIsHostOwner } from "@/remote/remote-config";
 
 const COPY = {
   menu: "Chat options",
@@ -50,6 +53,9 @@ export function SandboxControl({ threadId }: { threadId: string }) {
   const off = useThreadMeta(threadId)?.sandbox === "off";
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  // Guest links are the host owner's: hidden for a paired member, whose calls would be refused.
+  const isOwner = useIsHostOwner();
 
   useEffect(() => {
     const open = (id: string): void => {
@@ -100,8 +106,15 @@ export function SandboxControl({ threadId }: { threadId: string }) {
           >
             {off ? COPY.turnOn : COPY.turnOff}
           </DropdownMenu.Item>
+          {/* Cloud 4c: a guest link for this chat (read + propose, one browser, expiring). */}
+          {isOwner ? (
+            <DropdownMenu.Item data-testid="guest-link-open" className={ITEM_CLASS} onSelect={() => setSharing(true)}>
+              {GUEST_COPY.createLink}…
+            </DropdownMenu.Item>
+          ) : null}
         </DropdownMenu.Content>
       </DropdownMenu.Root>
+      {isOwner ? <GuestLinkDialog threadId={threadId} open={sharing} onClose={() => setSharing(false)} /> : null}
       <ConfirmDialog
         open={confirming}
         testId="sandbox-confirm"
