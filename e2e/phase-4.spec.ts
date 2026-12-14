@@ -635,8 +635,15 @@ test("four-chats-narrow", async () => {
   }, RECT_EPSILON_PX);
 
   expect(measured).toHaveLength(FOUR_PANELS);
+  // The window frame: a group is at least the dock's minimum (280 px), and its panels sit in the
+  // content card inside it, the card's gap in from each side (dock.css). The narrowest panel is
+  // that minimum less both gaps; every control below must still fit it.
+  const cardGap = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-card-gap")));
+  expect(cardGap, "the content card's gap (--shell-card-gap)").toBeGreaterThan(0);
+  const groupWidths = await page.locator('[data-testid="dock"] .dv-groupview').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().width)));
+  for (const w of groupWidths) expect(w, "a dock group is at least the dock's minimum").toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 1);
   for (const m of measured) {
-    expect(m.width).toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 1);
+    expect(m.width).toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 2 * cardGap - 1);
     for (const id of ["attach-button", "agent-picker", "permission-toggle"]) expect(m.shownControls).toContain(id);
     expect(m.shownControls.some((id) => id === "composer-send" || id === "composer-stop")).toBe(true);
     expect(m.overlaps, `overlapping controls in a ${m.width}px panel`).toEqual([]);
