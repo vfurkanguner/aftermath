@@ -1,4 +1,5 @@
 import { createWriteStream, type WriteStream } from "node:fs";
+import type { Duplex } from "node:stream";
 import { type IncomingMessage, request as httpRequest } from "node:http";
 import {
   NotFound,
@@ -80,7 +81,22 @@ const fetchInto = (link: HostLink, target: string, file: string): Promise<boolea
       }
     };
     const deadline = setTimeout(() => finish(false), REMOTE_TEST_REPORT_COPY_TIMEOUT_MS);
-    const req = httpRequest({ method: "GET", path: target, headers: link.signedHeaders("GET", target), agent: link.agent, host: "remote" });
+    // Its own verified (Noise) connection, closed after this one answer: never the link's small
+    // keep-alive pool, where a copy waited behind the window's proxied sockets (or a pooled socket
+    // the host had dropped) and never got an answer.
+    const req = httpRequest({
+      method: "GET",
+      path: target,
+      headers: { ...link.signedHeaders("GET", target), connection: "close" },
+      host: "remote",
+      createConnection: ((_options: unknown, ready: (err: Error | null, socket?: Duplex) => void) => {
+        link.verifiedSocket().then(
+          ({ socket }) => ready(null, socket),
+          (e: unknown) => ready(e instanceof Error ? e : new Error(String(e))),
+        );
+        return undefined;
+      }) as never,
+    });
     req.once("error", () => finish(false));
     req.once("response", (res: IncomingMessage) => {
       const type = (res.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
@@ -125,24 +141,28 @@ export const copyHostReport = (
   copying: Set<string>,
 ): Effect.Effect<{ url: string }, NotFound> =>
   Effect.gen(function* () {
-    const refused = new NotFound({ what: REPORT_WHAT, id: "" });
+    // Each refusal says which check it was (`id`), for diagnostics; the window shows one message for all.
+    const refused = (why: string) => new NotFound({ what: REPORT_WHAT, id: why });
     const target = reportTarget(path);
     // A copy never starts a link: only a window holding it may ask; one copy per host at a time.
-    if (link === undefined || !link.held() || target === null || copying.has(link.hostId)) return yield* refused;
+    if (link === undefined) return yield* refused("no-link");
+    if (!link.held()) return yield* refused("not-held");
+    if (target === null) return yield* refused("bad-path");
+    if (copying.has(link.hostId)) return yield* refused("busy");
     copying.add(link.hostId);
     const release = link.acquire();
     let file: string | null = null;
     let granted = false;
     return yield* Effect.gen(function* () {
       const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
-      if (state !== ONLINE) return yield* refused;
+      if (state !== ONLINE) return yield* refused(`link-${state}`);
       file = caps.newCopyPath(link.hostId);
-      if (file === null) return yield* refused;
+      if (file === null) return yield* refused("no-copy-path");
       const into = file;
       const ok = yield* Effect.promise(() => fetchInto(link, target, into));
-      if (!ok) return yield* refused;
+      if (!ok) return yield* refused("fetch");
       const url = yield* caps.grantCopy(into);
-      if (Option.isNone(url)) return yield* refused;
+      if (Option.isNone(url)) return yield* refused("grant");
       granted = true;
       return { url: url.value };
     }).pipe(

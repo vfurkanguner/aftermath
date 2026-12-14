@@ -7,14 +7,23 @@
 //    the approvals choice, notifications on and computer use off; the phone step offers the app and
 //    a pairing code ("Later" skips it); Finish closes it for good and shows the summary, whose
 //    "Start a chat" closes it.
-//  - onboarding-skip-all: "Skip setup" closes it at once and a relaunch does not bring it back.
+//  - onboarding-skip-all: Escape steps it aside, the paused card's "Skip setup" closes it for good
+//    and a relaunch does not bring it back.
+//  - onboarding-default-launch-leaves-nothing-over-the-window: a launch that does not ask for
+//    onboarding (every other spec's) ends with nothing over the window; packaged, the launch helper
+//    presses Escape, then the paused card's Skip setup, and the setup is stored done.
 //  - onboarding-existing-user-offer: an upgrade (projects already there, nothing stored) is only
 //    offered it, once: no dialog, a card; "Not now" and a relaunch show nothing.
 //  - onboarding-sign-in-fake-worker: with the fake OIDC Worker as `AFTERMATH_AUTH_URL`, Settings →
 //    "Run setup again" reopens it at Welcome with a Sign in step; signing in there goes through the
 //    Worker; the phone step then offers the same account, turns remote access on and shows the QR.
-//  - onboarding-every-theme: each step in all ten themes: title, description, the current step's
-//    label and the rows read (4.5:1), the frame's insets are equal; a PNG per theme and step.
+//  - onboarding-every-theme: each step in every theme: title, description, the current step's
+//    label, the progress and the rows read (4.5:1), the body and footer share one inset; a PNG per
+//    theme and step.
+//
+// The frame (UI v2, docs/design/ui-v2/Onboarding.dc.html): a step list on the left (Sign in at its
+// head once the build has a Worker, then a row per step; Welcome has none), "Step N of M" · Skip ·
+// Continue under the step. The projects step's repositories are checkboxes Continue adds.
 //
 // How this can fail (written before the code):
 // - existing specs find a modal over the window (the e2e default must keep it away);
@@ -44,7 +53,9 @@ const SHOTS = join(import.meta.dirname, "artifacts", "sign-in-3-onboarding");
 /** Asks for onboarding as a real launch has it (every other spec's launch counts it as done). */
 const ONBOARDING_ON = { AFTERMATH_TEST_ONBOARDING: "" } as const;
 const STEPS_WITHOUT_WORKER = ["welcome", "workspace", "agents", "machines", "project", "prefs", "phone"];
-const STEPS_WITH_WORKER = ["welcome", "sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"];
+/** The step list's rows: every step but Welcome; Sign in heads it when the build has a Worker. */
+const ROWS_WITHOUT_WORKER = ["workspace", "agents", "machines", "project", "prefs", "phone"];
+const ROWS_WITH_WORKER = ["sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"];
 /** The agents the Agents step looks for, in its order (`DETECTABLE_AGENTS`). */
 const AGENTS = ["claude", "codex", "gemini", "antigravity"];
 
@@ -73,7 +84,7 @@ const shot = async (page: Page, name: string): Promise<void> => {
 
 const dialog = (page: Page): Locator => page.getByTestId("onboarding");
 
-/** The stepper's steps, in order. */
+/** The step list's rows, in order. */
 const stepIds = (page: Page): Promise<string[]> =>
   dialog(page).locator('[data-slot="stepper-step"]').evaluateAll((els) => els.map((el) => el.getAttribute("data-step") ?? ""));
 
@@ -105,11 +116,37 @@ test("onboarding-first-launch", async () => {
   const first = await launchFresh(h);
   const page = first.page;
 
-  // First launch: open at Welcome, no Sign in step (no Worker in this run), the stepper at 1.
+  // First launch: open at Welcome, no Sign in row (no Worker in this run), no row current yet and
+  // no Skip (Get started moves on); the list says every step can be skipped.
   await atStep(page, "welcome");
-  expect(await stepIds(page)).toEqual(STEPS_WITHOUT_WORKER);
-  await expect(dialog(page).locator('[aria-current="step"]')).toHaveAttribute("data-step", "welcome");
-  await expect(page.getByTestId("onboarding-skip-all")).toBeVisible();
+  expect(await stepIds(page)).toEqual(ROWS_WITHOUT_WORKER);
+  await expect(dialog(page).locator('[aria-current="step"]')).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-skip")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-progress")).toHaveText("");
+  await expect(page.getByTestId("onboarding-stepper")).toContainText("Every step can be skipped");
+  // The frame (design: a 1000 × 640 card, a 232 px step list on its left), shrunk only to fit a
+  // smaller window; the list sits at the card's left edge, the step's body beside it.
+  // Layout sizes (offsetWidth/Height), not the bounding box: the dialog opens with a short scale-in,
+  // and a box read mid-animation is a pixel or two short.
+  const layout = await dialog(page).evaluate((frame) => {
+    const el = (id: string) => frame.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const list = el("onboarding-stepper");
+    const body = el("onboarding-body");
+    const left = (node: HTMLElement) => node.getBoundingClientRect().left - frame.getBoundingClientRect().left;
+    return {
+      w: frame.offsetWidth,
+      h: frame.offsetHeight,
+      listW: list.offsetWidth,
+      listLeft: list.offsetLeft,
+      bodyAfterList: left(body) >= left(list) + list.getBoundingClientRect().width - 1,
+      view: { w: window.innerWidth, h: window.innerHeight },
+    };
+  });
+  expect(Math.abs(layout.w - Math.min(1000, layout.view.w * 0.94)), `frame width ${layout.w} in ${layout.view.w}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.h - Math.min(640, layout.view.h * 0.9)), `frame height ${layout.h} in ${layout.view.h}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.listW - 232), `list width ${layout.listW}`).toBeLessThanOrEqual(1);
+  expect(layout.listLeft, "the list starts at the card's left edge").toBeLessThanOrEqual(1);
+  expect(layout.bodyAfterList, "the step's body sits beside the list").toBe(true);
   await shot(page, "first-launch-welcome");
   await storedOnboarding(page, (o) => o.status === "open");
 
@@ -117,6 +154,8 @@ test("onboarding-first-launch", async () => {
   // note asks for a work email. A pick is stored at once; Continue records the step.
   await page.getByTestId("onboarding-continue").click();
   await atStep(page, "workspace");
+  await expect(dialog(page).locator('[aria-current="step"]')).toHaveAttribute("data-step", "workspace");
+  await expect(page.getByTestId("onboarding-progress")).toHaveText("Step 1 of 6");
   await expect(page.getByTestId("onboarding-workspace-join")).toHaveCount(0);
   await expect(page.getByTestId("onboarding-workspace-personal")).toHaveAttribute("data-picked", "true");
   await expect(page.getByTestId("onboarding-workspace-note")).toBeVisible();
@@ -157,35 +196,56 @@ test("onboarding-first-launch", async () => {
   await shot(page, "first-launch-agents");
   await page.getByTestId("onboarding-skip").click();
 
-  // Machines: this Mac ready; no other Macs; Aftermath Cloud needs an account (none in this run).
+  // Machines: one card of rows: this Mac ready; no other Macs; Aftermath Cloud needs an account
+  // (none in this run), so its switch is off and can't be turned on, and there is no limit card.
   await atStep(page, "machines");
-  await expect(page.getByTestId("onboarding-machine-this-mac")).toBeVisible({ timeout: UI_MS });
+  await expect(dialog(page).getByRole("heading").first()).toHaveText("Where agents run");
+  await expect(page.getByTestId("onboarding-progress")).toHaveText("Step 3 of 6");
+  await expect(page.getByTestId("onboarding-machine-this-mac")).toContainText("Ready", { timeout: UI_MS });
   await expect(page.getByTestId("onboarding-machines-none")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("onboarding-cloud-unavailable")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-cloud-switch")).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("onboarding-cloud-switch")).toBeDisabled();
+  await expect(page.getByTestId("onboarding-cloud-limit")).toHaveCount(0);
   await shot(page, "first-launch-machines");
   await page.getByTestId("onboarding-skip").click();
 
-  // Projects: the repo found in ~/Developer (its origin shown as host/owner/repo) is added with one
-  // click; another through the folder picker (stubbed); both listed as added.
+  // Projects: the repo found in ~/Developer (its origin read as host/owner/repo) is a checkbox with
+  // its path and "Local board" (no organization shares it); picking it adds nothing yet. A folder
+  // chosen through the picker (stubbed) is added at once and listed checked. Clone from GitHub is
+  // offered. Continue adds the picked repository, then moves on.
   await atStep(page, "project");
+  await expect(dialog(page).getByRole("heading").first()).toHaveText("Add your projects");
   const found = page.locator(`[data-testid="onboarding-repo-row"][data-path="${foundRepo}"]`);
   await expect(found).toBeVisible({ timeout: UI_MS });
-  await expect(found).toContainText("github.com/acme/found-api");
-  await found.getByTestId("onboarding-repo-add").click();
-  await expect(page.locator(`[data-testid="onboarding-project-row"][data-path="${foundRepo}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(found).toHaveAttribute("data-remote", "github.com/acme/found-api");
+  await expect(found).toContainText(foundRepo);
+  await expect(found).toContainText("Local board");
+  await expect(found).toHaveAttribute("aria-checked", "false");
+  await found.click();
+  await expect(found).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("onboarding-repo-board")).toHaveCount(0);
   const repo = repoOf(tr);
   await stubFolderDialog(first.app, repo);
   await page.getByTestId("onboarding-project-add").click();
-  await expect(page.getByTestId("onboarding-project-row")).toHaveCount(2, { timeout: UI_MS });
+  const chosen = page.getByTestId("onboarding-project-row");
+  await expect(chosen).toHaveCount(1, { timeout: UI_MS });
+  await expect(chosen).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("onboarding-project-clone").click();
+  await expect(page.getByTestId("onboarding-clone-input")).toBeVisible();
   await shot(page, "first-launch-project");
   const stored = await storedOnboarding(page, (o) => o.step === "project");
   expect(stored.finished).toEqual(["welcome", "workspace"]);
+  await page.getByTestId("onboarding-continue").click();
+  await atStep(page, "prefs");
+  await expect(page.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await storedOnboarding(page, (o) => o.step === "prefs");
 
-  // A relaunch mid-way reopens it at the same step, though a project is there now.
+  // A relaunch mid-way reopens it at the same step, though projects are there now.
   await first.app.close();
   tr.apps.splice(tr.apps.indexOf(first), 1);
   const again = await launchFresh(h);
-  await atStep(again.page, "project");
+  await atStep(again.page, "prefs");
   await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
   // The workspace pick survives the relaunch with the progress.
   expect((stored as { workspace?: string }).workspace).toBe("personal");
@@ -193,8 +253,6 @@ test("onboarding-first-launch", async () => {
 
   // Preferences: a theme applies at once; Approvals is stored for new chats; notifications on and
   // computer use off (its default) as Settings has them.
-  await again.page.getByTestId("onboarding-continue").click();
-  await atStep(again.page, "prefs");
   const html = again.page.locator("html");
   await again.page.getByTestId("onboarding-theme-midnight").click();
   await expect(html).toHaveAttribute("data-theme", "midnight");
@@ -247,6 +305,9 @@ test("onboarding-skip-all", async () => {
   const h = homeOf(tr);
   const first = await launchFresh(h);
   await atStep(first.page, "welcome");
+  // Escape steps aside; the paused card's Skip setup ends it.
+  await first.page.keyboard.press("Escape");
+  await expect(first.page.getByTestId("onboarding-paused")).toBeVisible({ timeout: UI_MS });
   await first.page.getByTestId("onboarding-skip-all").click();
   await expect(dialog(first.page)).toHaveCount(0, { timeout: UI_MS });
   await storedOnboarding(first.page, (o) => o.status === "done");
@@ -259,6 +320,30 @@ test("onboarding-skip-all", async () => {
   await storedOnboarding(again.page, (o) => o.status === "done");
   await expect(dialog(again.page)).toHaveCount(0);
   await expect(again.page.getByTestId("onboarding-offer")).toHaveCount(0);
+});
+
+test("onboarding-default-launch-leaves-nothing-over-the-window", async () => {
+  // Every other spec launches without asking for onboarding. In the dev build that counts it as
+  // done; the packaged build ignores test switches and shows it for real, so the launch helper
+  // steps it aside (Escape: the dialog has no Skip setup of its own) and ends it from the paused
+  // card. Either way nothing is left over the window: no dialog, no paused card, no offer.
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const { page } = await launchTracked(tr, h);
+  await expect(page.getByTestId("add-project")).toBeVisible({ timeout: UI_MS });
+  // Packaged: the skip runs in the background once the dialog shows; wait until it is stored done
+  // (Skip setup clicked on the paused card), so the checks below are not made before it showed.
+  if (target() === "packaged") {
+    type O = { status: string };
+    await streamValues(page, "WatchSettings", {}, { until: (v) => v.some((x) => (x as { onboarding: O }).onboarding.status === "done"), ms: 70_000 });
+  }
+  await expect(dialog(page)).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-paused")).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("onboarding-offer")).toHaveCount(0);
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  // The window takes input: Add project is reachable, not under an overlay.
+  await page.getByTestId("add-project").hover();
+  await shot(page, "default-launch-clear");
 });
 
 test("onboarding-existing-user-offer", async () => {
@@ -304,7 +389,7 @@ test("onboarding-sign-in-fake-worker", async () => {
   const panel = await openSettings(page, "general");
   await panel.getByTestId("settings-run-setup").click();
   await atStep(page, "welcome");
-  expect(await stepIds(page)).toEqual(STEPS_WITH_WORKER);
+  expect(await stepIds(page)).toEqual(ROWS_WITH_WORKER);
   await page.getByTestId("onboarding-continue").click();
   await atStep(page, "sign-in");
 
@@ -323,6 +408,10 @@ test("onboarding-sign-in-fake-worker", async () => {
   const owner = FAKE_ACCOUNTS.owner;
   await expect(page.getByTestId("onboarding-sign-in-state")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
   await expect(page.getByTestId("onboarding-sign-in-state")).toHaveText(`${owner.name} · ${owner.email}`);
+  // The list's head now reads "Signed in" with the email.
+  const signedInRow = dialog(page).locator('[data-slot="stepper-step"][data-step="sign-in"]');
+  await expect(signedInRow).toContainText("Signed in");
+  await expect(signedInRow).toContainText(owner.email);
   expect(issuer.requests().some((p) => p === "/auth" || p === "/authorize"), "the browser went to the Worker").toBe(true);
   await shot(page, "sign-in-step-signed-in");
 
@@ -407,21 +496,20 @@ test("onboarding-every-theme", async () => {
   const { page } = await launchFresh(h);
   await atStep(page, "welcome");
   const frame = dialog(page);
-  // The frame's three bands share one inset (header, body, footer), and the footer's buttons one gap.
-  const insets = await frame.evaluate((el) =>
-    [...el.children].map((band) => {
-      const s = getComputedStyle(band);
-      return { left: s.paddingLeft, right: s.paddingRight };
-    }),
-  );
-  expect(new Set(insets.map((i) => `${i.left}/${i.right}`)).size, `one inset: ${JSON.stringify(insets)}`).toBe(1);
+  // The step's body and the footer under it start at one inset (design: 40 px).
+  const insets = await Promise.all(["onboarding-body", "onboarding-footer"].map((id) => page.getByTestId(id).evaluate((el) => getComputedStyle(el).paddingLeft)));
+  expect(new Set(insets).size, `one inset: ${JSON.stringify(insets)}`).toBe(1);
   const worst: Record<string, number> = {};
   for (const step of STEPS_WITHOUT_WORKER) {
     await atStep(page, step);
     const texts = [
       frame.getByRole("heading").first(),
       frame.locator('[data-slot="dialog-description"]'),
-      frame.locator('[aria-current="step"] span').last(),
+      // The current step's label (Welcome has none current: the first row's), and the progress.
+      (step === "welcome" ? frame.locator('[data-slot="stepper-step"]').first() : frame.locator('[aria-current="step"]')).locator("span").last(),
+      ...(step === "welcome" ? [] : [page.getByTestId("onboarding-progress")]),
+      // The list's foot note, muted on the card's surface.
+      page.getByTestId("onboarding-stepper").getByText("Every step can be skipped"),
       // A step's first row (the workspace step's first choice card, by its title); the projects
       // step on a fresh home has none, only its "none found" note.
       // Preferences and Phone: a theme's name, a phone line.
