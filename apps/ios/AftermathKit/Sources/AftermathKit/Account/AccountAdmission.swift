@@ -128,12 +128,16 @@ public struct AccountAdmission: Sendable {
             let tcp: ByteStream
             do { tcp = try await dialer.connect(host: host, port: port, timeout: Self.connectTimeout) } catch { continue }
             let reply: Data
+            let started = Date()
             do {
                 let (stream, answer) = try await NoiseStream.initiate(tcp, prologue: Noise.prologue(hostId: mac.hostId), s: s, rs: rs, payload: payload, timeout: Self.handshakeTimeout)
                 stream.close()
                 reply = answer
             } catch {
-                refused = true
+                // A Mac that will not let this iPhone in drops the handshake at once; one that ran
+                // out the whole timeout never answered (another service on a stale route, a Mac
+                // asleep): that is unreachable, not a refusal.
+                if Date().timeIntervalSince(started) < Self.handshakeTimeout * 0.9 { refused = true }
                 continue
             }
             let answer = try AdmissionReply.parse(reply)
