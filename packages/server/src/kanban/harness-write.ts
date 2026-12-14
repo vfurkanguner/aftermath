@@ -162,16 +162,16 @@ export const problemReportWrite = (
     yield* CardActivity.add(card.id, problemActivityLine(p.kind, p.message));
     if (title === null || stale) return null;
     const recent = yield* ProblemReports.listKindSince(card.projectId, p.kind, problemCountSince(p.nowMs, lastDoneAt));
-    if (!problemRepeated(p.kind, recent.length)) return null;
     // Each reporting card once, with its latest report (this one last).
     const latest = new Map(recent.map((r) => [r.cardId, r]));
+    if (!problemRepeated(p.kind, latest.size)) return null;
     const evidenceOf = (r: (typeof recent)[number]) =>
       problemEvidence({ cardTitle: r.cardTitle, cardId: r.cardId, kind: r.kind, message: r.message, at: r.at });
     const opened = yield* openHarnessCard(card, {
       title,
       description: problemHarnessDescription(p.kind, [...latest.values()].map(evidenceOf).join("\n")),
       evidence: evidenceOf(latest.get(card.id)!),
-      openedLine: `Opened by the harness: card agents reported “${p.kind}” problems ${recent.length} times`,
+      openedLine: `Opened by the harness: card agents reported “${p.kind}” problems from ${latest.size} cards`,
     });
     return opened === null ? null : title;
   });
