@@ -1,0 +1,64 @@
+import { expandRole, type Team } from "@aftermath/contracts";
+import { describe, expect, it } from "vitest";
+import { canManageMembers, memberName, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
+
+const web = { hostId: "c-1", projectId: "web", name: "Web app" };
+const api = { hostId: "c-1", projectId: "api", name: "API" };
+
+const team = (permissions: string[], extra: Partial<Team> = {}): Team => ({
+  teamId: "t-1",
+  name: "Acme",
+  role: "owner",
+  permissions,
+  members: [
+    { accountId: "a", email: "ada@acme.dev", role: "owner", permissions: expandRole("owner"), projects: [] },
+    { accountId: "b", email: "bob@acme.dev", role: "viewer", permissions: ["project.read"], projects: [web] },
+  ],
+  invites: [
+    { inviteId: "i-1", email: "cy@acme.dev", accountId: null, role: "member", permissions: ["project.read", "project.write"], projects: [api, web], status: "pending", sentAt: 1, sends: 1 },
+  ],
+  ...extra,
+});
+
+describe("organization words", () => {
+  it("offers only the presets the caller holds", () => {
+    expect(roleChoices(team(expandRole("owner")))).toEqual(["owner", "admin", "member", "viewer"]);
+    expect(roleChoices(team(expandRole("admin"), { role: "admin" }))).toEqual(["admin", "member", "viewer"]);
+    expect(roleChoices(team(expandRole("viewer"), { role: "viewer" }))).toEqual(["viewer"]);
+  });
+
+  it("lets only members.manage invite and change people", () => {
+    expect(canManageMembers(team(expandRole("admin")))).toBe(true);
+    expect(canManageMembers(team(expandRole("member")))).toBe(false);
+  });
+
+  it("says who is here and what the caller is", () => {
+    expect(teamLine(team(expandRole("owner")))).toBe("2 members · 1 invited · you are an owner");
+    expect(teamLine(team(expandRole("viewer"), { role: "viewer", invites: [] }))).toBe("2 members · you are a viewer");
+  });
+
+  it("offers each project the team knows once, by name", () => {
+    expect(teamProjectsOf(team(expandRole("owner")))).toEqual([api, web]);
+  });
+
+  it("names what a member may reach", () => {
+    expect(projectsLine(expandRole("owner"), [])).toBe("Every project");
+    expect(projectsLine(["project.read"], [web])).toBe("Web app");
+    expect(projectsLine(["project.read"], [])).toBe("No projects yet");
+  });
+
+  it("marks the signed-in account", () => {
+    const t = team(expandRole("owner"));
+    expect(memberName(t.members[0]!, "ADA@acme.dev")).toBe("ada@acme.dev (you)");
+    expect(memberName(t.members[1]!, "ada@acme.dev")).toBe("bob@acme.dev");
+  });
+
+  it("reads the team policy as agent rules", () => {
+    expect(policyRows(undefined)).toEqual([]);
+    expect(policyRows({ teamId: "t-1", version: 1, locked: ["power.keepAwake"], allowedModels: ["claude-sonnet-*"], minAppVersion: "1.2" })).toEqual([
+      { label: "Models agents may run", value: "claude-sonnet-*" },
+      { label: "Oldest Aftermath allowed", value: "1.2" },
+      { label: "Settings the organization fixes", value: "Keep the Mac awake" },
+    ]);
+  });
+});

@@ -10,6 +10,7 @@ export const SETTINGS_TABS = [
   "browser",
   "computer",
   "mcp",
+  "org",
   "accounts",
   "machines",
   "remote",

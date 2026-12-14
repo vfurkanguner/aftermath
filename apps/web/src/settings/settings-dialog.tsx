@@ -28,6 +28,7 @@ import {
   useSettingsTab,
 } from "./settings-store";
 import { SignInSection } from "./sign-in-section";
+import { OrganizationSection } from "./organization-section";
 import { TeamPolicyProvider, UpdateRequiredNote } from "./managed";
 
 type TabMeta = {
@@ -48,6 +49,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   computer: { label: "Computer use", icon: "monitor", localOnly: true },
   // Commands that run on this Mac and their Keychain secrets: the owner's own window only.
   mcp: { label: "MCP servers", icon: "mcp", localOnly: true },
+  // Settings › Organization: this Mac's Aftermath account in its organizations.
+  org: { label: "Organization", icon: "organization", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
   // Cloud 2: every machine this Mac can use (its own list and connections).
   machines: { label: "Machines", icon: "computer", localOnly: true },
@@ -141,6 +144,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         <AccountsSection accounts={accounts} />
       </>
     ),
+    org: () => <OrganizationSection policy={settings?.policy} />,
     machines: () => <MachinesSection />,
     remote: () => (
       <>
