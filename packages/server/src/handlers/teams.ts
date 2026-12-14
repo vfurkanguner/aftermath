@@ -1,6 +1,8 @@
 import { TEAM_ERROR_WORDS, TeamRequestFailed, TeamRpcs, TeamsView } from "@aftermath/contracts";
 import { Effect, Schema, Stream } from "effect";
 import { AuthService } from "../auth/auth-service.js";
+import { readHostProjects } from "../remote/host-projects.js";
+import { LinkManager } from "../remote/link-manager.js";
 import { dbBoundary } from "./chat.js";
 
 /*
@@ -34,6 +36,7 @@ const decodeTeams = Schema.decodeUnknownOption(Schema.Struct({ teams: TeamsView.
 export const teamHandlersLayer = TeamRpcs.toLayer(
   Effect.gen(function* () {
     const auth = yield* AuthService;
+    const links = yield* LinkManager;
     const signedIn = Stream.runHead(auth.state).pipe(Effect.map((s) => (s._tag === "Some" ? s.value : null)));
     const request = (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) =>
       Effect.gen(function* () {
@@ -51,6 +54,28 @@ export const teamHandlersLayer = TeamRpcs.toLayer(
           if (decoded._tag === "None") return yield* Effect.fail(unavailable);
           return { email: state.email, ...decoded.value };
         }).pipe(dbBoundary("GetTeams")),
+      ListTeamProjects: ({ teamId }) =>
+        Effect.gen(function* () {
+          const state = yield* signedIn;
+          if (state?.signedIn !== true) return yield* Effect.fail(notSignedIn);
+          const hosts = yield* auth.cloudHosts;
+          if (hosts === undefined) return yield* Effect.fail(unavailable);
+          const mine = hosts.filter((h) => h.teamId === teamId);
+          const read = yield* Effect.forEach(
+            mine,
+            (h) =>
+              links.link(h.hostId).pipe(
+                Effect.flatMap((link) => Effect.promise(() => readHostProjects(link))),
+                Effect.orElseSucceed(() => undefined),
+                Effect.map((projects) => ({ host: h, projects })),
+              ),
+            { concurrency: 4 },
+          );
+          return {
+            projects: read.flatMap(({ host, projects }) => (projects ?? []).map((p) => ({ hostId: host.hostId, hostName: host.name, ...p }))),
+            unreachable: read.filter((r) => r.projects === undefined).map((r) => r.host.name),
+          };
+        }).pipe(dbBoundary("ListTeamProjects")),
       InviteToTeam: ({ teamId, email, role, projects }) =>
         request("POST", `/cloud/teams/${seg(teamId)}/invites`, { email, role, projects }).pipe(
           Effect.map((a) => ({ sent: (a.body as { sent?: unknown } | null)?.sent === true })),

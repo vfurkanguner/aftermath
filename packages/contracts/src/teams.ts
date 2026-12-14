@@ -92,7 +92,7 @@ export class TeamRequestFailed extends Schema.TaggedError<TeamRequestFailed>()("
 export const TEAM_ERROR_WORDS: Readonly<Record<string, string>> = {
   already_member: "They are already a member.",
   too_many_members: "The organization has as many members as it can hold.",
-  too_many_emails: "Too many invite emails were sent today. Try again tomorrow.",
+  too_many_invite_emails: "Too many invite emails were sent today. Try again tomorrow.",
   too_many_sends: "This invite was sent too often or too recently. Wait a minute.",
   email_not_set_up: "Invite emails are not set up for this organization.",
   email_not_sent: "The invite email could not be sent.",
@@ -102,9 +102,22 @@ export const TEAM_ERROR_WORDS: Readonly<Record<string, string>> = {
   not_found: "It no longer exists.",
 };
 
+/**
+ * What an invite can give: the projects of the team's hosts this Mac can reach (its paired links),
+ * read from each host; `unreachable` names the team's hosts it could not read (not paired from this
+ * Mac, asleep, or offline).
+ */
+export const TeamProjects = Schema.Struct({
+  projects: Schema.Array(Schema.Struct({ hostId: Schema.String, hostName: Schema.String, projectId: Schema.String, name: Schema.String })),
+  unreachable: Schema.Array(Schema.String),
+});
+export type TeamProjects = typeof TeamProjects.Type;
+
 export const TeamRpcs = RpcGroup.make(
   /** The account's teams and the invites waiting for it; null when this Mac is not signed in. */
   Rpc.make("GetTeams", { payload: {}, success: Schema.NullOr(TeamsView), error: Schema.Union([TeamRequestFailed, DbError]) }),
+  /** The projects an invite to the team can give (its hosts' projects, read over this Mac's links). */
+  Rpc.make("ListTeamProjects", { payload: { teamId: Schema.String }, success: TeamProjects, error: Schema.Union([TeamRequestFailed, DbError]) }),
   /** Invites a person by email with a role preset and the projects chosen. */
   Rpc.make("InviteToTeam", {
     payload: { teamId: Schema.String, email: Schema.String, role: Schema.Literals(ROLE_PRESETS), projects: Schema.Array(TeamProject) },

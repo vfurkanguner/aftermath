@@ -7,6 +7,7 @@ import {
   type TeamMember,
   type TeamPolicyView,
   type TeamProject,
+  type TeamProjects,
   type TeamRequestFailed,
   type TeamsView,
 } from "@aftermath/contracts";
@@ -29,6 +30,7 @@ import {
   canManageMembers,
   isMe,
   looksLikeEmail,
+  offerableProjects,
   memberName,
   policyRows,
   projectsLine,
@@ -391,7 +393,13 @@ function InvitedRow({ team, invite, manage, act }: { readonly team: Team; readon
 /** Invite by email: a role preset and the projects the person may reach. */
 function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly onClose: () => void; readonly onSent: () => void }) {
   const choices = roleChoices(team);
-  const offered = teamProjectsOf(team);
+  // What an invite can give: the projects read from the team's hosts this Mac reaches, and any the
+  // team's grants and invites already name (a host asleep now still lists its known projects).
+  const [listed, setListed] = useState<TeamProjects | null | undefined>(undefined);
+  useEffect(() => {
+    void call((c) => c.ListTeamProjects({ teamId: team.teamId })).then((r) => setListed(r.ok ? r.value : null));
+  }, [team.teamId]);
+  const offered = offerableProjects(listed?.projects ?? [], teamProjectsOf(team));
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<RolePreset>(choices.includes("member") ? "member" : (choices.at(-1) ?? "viewer"));
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -442,8 +450,12 @@ function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly
             </SelectContent>
           </Select>
           <div className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface">
-            {offered.length === 0 ? (
-              <RowNote>No projects in {team.name} yet: they can be given projects once a board is shared.</RowNote>
+            {listed === undefined && offered.length === 0 ? (
+              <RowNote data-testid="org-invite-projects-loading">Reading the projects of {team.name}'s machines…</RowNote>
+            ) : offered.length === 0 ? (
+              <RowNote data-testid="org-invite-no-projects">
+                No projects found on {team.name}'s machines. Add a project on one of them (Settings › Machines › Open), or invite now and give projects later.
+              </RowNote>
             ) : (
               offered.map((p) => (
                 <SettingRow key={keyOf(p)} label={p.name} data-testid="org-invite-project" data-project={p.projectId}>
@@ -462,6 +474,11 @@ function InviteDialog({ team, onClose, onSent }: { readonly team: Team; readonly
               ))
             )}
           </div>
+          {listed !== undefined && listed !== null && listed.unreachable.length > 0 ? (
+            <span data-testid="org-invite-unreachable" className="text-ui-sm text-text-muted">
+              Could not read the projects of {listed.unreachable.join(", ")}. Connect from Settings › Machines to offer them.
+            </span>
+          ) : null}
           {error === null ? null : (
             <span data-testid="org-invite-dialog-error" role="alert" className="text-ui-sm text-status-danger">
               {error}

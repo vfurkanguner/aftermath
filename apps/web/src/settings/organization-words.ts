@@ -45,6 +45,20 @@ export const teamProjectsOf = (team: Team): TeamProject[] => {
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 };
 
+/**
+ * What an invite can offer: the projects read from the team's hosts first (their current names),
+ * then any the team already names that no host listed (a host asleep or not reachable now), each
+ * once, by name.
+ */
+export const offerableProjects = (fromHosts: readonly TeamProject[], known: readonly TeamProject[]): TeamProject[] => {
+  const seen = new Map<string, TeamProject>();
+  for (const p of [...fromHosts, ...known]) {
+    const key = `${p.hostId}\u0000${p.projectId}`;
+    if (!seen.has(key)) seen.set(key, { hostId: p.hostId, projectId: p.projectId, name: p.name });
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+};
+
 /** What a member may reach: every project (a full owner), the projects given, or none yet. */
 export const projectsLine = (permissions: readonly string[], projects: readonly TeamProject[]): string =>
   isFullOwner(permissions) ? "Every project" : projects.length === 0 ? "No projects yet" : projects.map((p) => p.name).join(", ");

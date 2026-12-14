@@ -1,6 +1,6 @@
 import { expandRole, type Team } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { canManageMembers, memberName, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
+import { canManageMembers, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
 
 const web = { hostId: "c-1", projectId: "web", name: "Web app" };
 const api = { hostId: "c-1", projectId: "api", name: "API" };
@@ -60,5 +60,11 @@ describe("organization words", () => {
       { label: "Oldest Aftermath allowed", value: "1.2" },
       { label: "Settings the organization fixes", value: "Keep the Mac awake" },
     ]);
+  });
+
+  it("offers the hosts' projects, then the ones only the team knows, once each", () => {
+    const renamed = { ...web, name: "Web" };
+    expect(offerableProjects([renamed], [web, api])).toEqual([api, renamed]);
+    expect(offerableProjects([], [])).toEqual([]);
   });
 });

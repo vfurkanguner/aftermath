@@ -1181,7 +1181,7 @@ export const startServer = (
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
-      teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
+      teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       machineHandlersLayer(opts.dataDir).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       remoteHandlersLayer.pipe(

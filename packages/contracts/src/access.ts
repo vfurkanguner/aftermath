@@ -526,6 +526,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   GetHostHealth: OPEN,
   // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
   GetTeams: HOST_ONLY,
+  ListTeamProjects: HOST_ONLY,
   InviteToTeam: HOST_ONLY,
   ResendTeamInvite: HOST_ONLY,
   WithdrawTeamInvite: HOST_ONLY,
