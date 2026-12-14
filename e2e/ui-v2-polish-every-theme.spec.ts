@@ -1,5 +1,6 @@
 // UI v2 polish works in every theme (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1),
 // on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
+<<<<<<< HEAD
 //  - ui-v2-polish-every-theme: in each of the ten themes the lit primary button is white on a dark
 //    scheme and near-black on a light one, its words read (4.5:1); the selected row draws the
 //    gradient and its hairline; the content surface (`<main>`) has its top light; running wears the
@@ -18,6 +19,21 @@ import { type Page } from "@playwright/test";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./helpers/design-system";
 import { connected, launchP10, p10, seedP10Home } from "./helpers/phase10";
 import { closeAndVerify, expect, test, type SharedApp } from "./helpers/shared-app";
+=======
+//  - ui-v2-polish-smoke: in one theme (graphite, the default) on the real app, one launch: the lit
+//    primary button is white, its words read (4.5:1); the selected row draws the gradient and its
+//    hairline; the content surface (`<main>`) has its top light; running wears the signal (the
+//    theme's tint toward its text), as docs/design/ui-v2/ui.css draws them. Then every custom
+//    property the app's compiled stylesheets read with no fallback resolves on the root (the
+//    `--fail` case), apart from the ones set at run time, and the polish's own tokens are set.
+//    Every theme is measured by apps/web/src/design/theme-gallery.test.tsx and token-check.test.ts
+//    (vitest, per theme of THEMES).
+//
+// Safety: scratch homes only (`homeOf`), hidden windows, no agent turn.
+import { expect, test, type Page } from "@playwright/test";
+import { closeGallery, openGallery } from "./helpers/design-system";
+import { disposeTracker, homeOf, launchTracked, newTracker, p10 } from "./helpers/phase10";
+>>>>>>> cdf5be8d46baba6fb0a9c8c4b645c831059244a7
 
 const { evidence, record, writeReport, screenshot } = p10;
 
@@ -27,6 +43,7 @@ test.afterEach(async ({ shared }, info) => {
 });
 test.afterAll(() => writeReport());
 
+<<<<<<< HEAD
 const launchGallery = async (shared: SharedApp): Promise<Page> => {
   await openGallery(shared.page);
   return shared.page;
@@ -48,6 +65,8 @@ const switchTheme = async (page: Page, theme: (typeof DS_THEMES)[number]): Promi
   );
 };
 
+=======
+>>>>>>> cdf5be8d46baba6fb0a9c8c4b645c831059244a7
 const contrast = (a: readonly number[], b: readonly number[]): number => {
   const lum = (c: readonly number[]) => {
     const [r, g, b2] = c.map((v) => {
@@ -98,6 +117,7 @@ const polish = (page: Page) =>
     };
   });
 
+<<<<<<< HEAD
 test("ui-v2-polish-every-theme", async ({ shared }) => {
   const page = await launchGallery(shared);
   const gallery = page.getByTestId("design-gallery");
@@ -124,17 +144,42 @@ test("ui-v2-polish-every-theme", async ({ shared }) => {
   await closeGallery(page);
 });
 
+=======
+>>>>>>> cdf5be8d46baba6fb0a9c8c4b645c831059244a7
 /*
  * Properties set outside the theme, at run time: Radix's positioning, Tailwind's internals, Shiki,
  * dockview, Streamdown, and the app's own inline ones (`--spread`, `--side-dock-inset`).
  */
 const RUNTIME = String.raw`^--(?:radix-|tw-|tw$|shiki-|dv-|sdm-|streamdown-|spread$|side-dock-inset$)`;
 
+<<<<<<< HEAD
 test("ui-v2-no-undefined-token", async ({ shared }) => {
   const page = await launchGallery(shared);
+=======
+test("ui-v2-polish-smoke", async () => {
+  const { page } = await launchTracked(tr, homeOf(tr));
+  await openGallery(page);
+  const gallery = page.getByTestId("design-gallery");
+  const lit = gallery.getByTestId("ds-primary-lit");
+  await expect(lit).toHaveText("Ship");
+  // The default theme, as launched (a dark scheme): the other nine are the vitest component test's.
+  const theme = { id: "graphite" };
+  const p = await polish(page);
+  expect(p.litBg, `${theme.id}: the lit primary is white`).toEqual([255, 255, 255]);
+  expect(p.litFill, `${theme.id}: the lit primary is lit from the top`).toContain("linear-gradient");
+  expect(contrast(p.litFg, p.litBg), `${theme.id}: the primary's words read`).toBeGreaterThanOrEqual(4.5);
+  expect(p.selectedRow, `${theme.id}: the selected row draws the gradient`).toContain("linear-gradient");
+  expect(p.mainLight, `${theme.id}: the content surface has its top light`).toContain("linear-gradient");
+  expect(p.selectedEdge, `${theme.id}: the selected row's hairline`).toContain("inset");
+  expect(p.running, `${theme.id}: running wears the signal`).toEqual(p.signal);
+  expect(p.running, `${theme.id}: running is apart from info`).not.toEqual(p.info);
+  await screenshot(page, "ui-v2-polish-smoke", theme.id);
+
+  // No token the compiled stylesheets read is undefined (in this theme; token-check.test.ts reads
+  // the sources against every theme).
+>>>>>>> cdf5be8d46baba6fb0a9c8c4b645c831059244a7
   const missing: Record<string, string[]> = {};
-  for (const theme of DS_THEMES) {
-    await switchTheme(page, theme);
+  {
     const gone = await page.evaluate((runtime) => {
       const skip = new RegExp(runtime);
       const declared = new Set<string>();
@@ -167,7 +212,7 @@ test("ui-v2-no-undefined-token", async ({ shared }) => {
       return [...refs].filter((name) => !skip.test(name) && root.getPropertyValue(name).trim() === "" && !declared.has(name));
     }, RUNTIME);
     if (gone.length > 0) missing[theme.id] = gone;
-    // The polish's own tokens are set in every theme.
+    // The polish's own tokens are set.
     const set = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
       return ["--danger", "--selected-row", "--content-top-light", "--primary-lit-fill", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
@@ -176,7 +221,7 @@ test("ui-v2-no-undefined-token", async ({ shared }) => {
     });
     expect(set, `${theme.id}: polish tokens set`).toEqual([]);
   }
-  evidence("ui-v2-no-undefined-token", { missing });
+  evidence("ui-v2-polish-smoke", { lit: p.litBg.join(","), words: Math.round(contrast(p.litFg, p.litBg) * 10) / 10, missing });
   expect(missing).toEqual({});
   await closeGallery(page);
 });

@@ -15,7 +15,7 @@ import { Data, Effect, Queue, type Scope, Stream } from "effect";
  * addresses, the ones a tapped connection's loopback pair would hide.
  *
  * E2E only (`AFTERMATH_TEST_LAN_TAP=<file>`): every byte each way is appended to `file` as a JSON line
- * `{dir:"in"|"out", conn, b64}` (the sniffer's view). The tapped connection is relayed through a
+ * `{dir:"in"|"out", conn, at, b64}` (the sniffer's view). The tapped connection is relayed through a
  * loopback pair, so the app still gets a real socket.
  */
 
@@ -56,10 +56,13 @@ const closeServer = (server: Server, sockets: Set<Socket>): Effect.Effect<void> 
 const tapConns = new WeakMap<object, number>();
 export const tapConnOf = (socket: object): number | undefined => tapConns.get(socket);
 
-/** Appends one tap line per chunk; a failed write never touches the connection. */
+/**
+ * Appends one tap line per chunk, stamped with when it crossed (`at`, epoch ms): a test reads the
+ * timing off the tap, not off when it happened to poll it. A failed write never touches the connection.
+ */
 export const tapWriter = (file: string) => (dir: "in" | "out", conn: number, chunk: Buffer) => {
   try {
-    appendFileSync(file, `${JSON.stringify({ dir, conn, b64: chunk.toString("base64") })}\n`);
+    appendFileSync(file, `${JSON.stringify({ dir, conn, at: Date.now(), b64: chunk.toString("base64") })}\n`);
   } catch {
     // the tap is test evidence; losing a line never breaks the app
   }
