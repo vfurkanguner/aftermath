@@ -7,7 +7,7 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   PRECHECK_BUG_RUNS_PER_ROUND,
 } from "@aftermath/contracts";
-import { Context, Duration, Effect, Fiber, Layer, Option } from "effect";
+import { Context, Effect, Fiber, Layer } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService } from "../chat/chat-service.js";
@@ -377,9 +377,6 @@ gitTest(
         const precheck = (runId: string, turnLeftMs: number | null) =>
           engine.runPrecheckFor({ runId, cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs });
 
-        // Too little of the turn left (less the margin, under the least a run needs): refused up front.
-        expect(yield* precheck("run-1", 350)).toEqual({ refused: precheckNoTimeCopy(250, 300) });
-
         // The only test slot is held by the nightly. The tool used to wait for it until the turn's
         // watchdog cut the turn, so the agent never got an answer; now it answers by its deadline.
         const mdir = join(root, "main-m1");
@@ -387,15 +384,27 @@ gitTest(
         const m1 = yield* Effect.forkChild(engine.runMainSuite({ projectId: nightly.id, id: "m1", dir: mdir, onWaiting: () => Effect.void }));
         yield* until(() => has("m1", "go"), "the nightly's go");
         const startedAt = Date.now();
-        const answered = yield* precheck("run-1", 1_100).pipe(Effect.timeoutOption(Duration.millis(8_000)));
-        expect(Option.isSome(answered), "board_run_e2e returned before its turn's time limit").toBe(true);
-        const timedOut = Option.getOrThrow(answered);
+        let answered: { readonly refused: string } | { readonly result: PrecheckResult } | undefined;
+        yield* Effect.forkChild(precheck("run-1", 1_100).pipe(Effect.tap((out) => Effect.sync(() => (answered = out)))));
+        for (let i = 0; i < 400 && answered === undefined; i++) yield* Effect.sleep(20);
+        // Without a deadline it waited for the slot until the turn's watchdog cut the turn.
+        if (answered === undefined) {
+          // Let both suites end, so the failure is reported rather than hanging the test.
+          writeFileSync(join(gate, "m1"), "");
+          yield* until(() => precheckIds().length === 1 && has(precheckIds()[0]!, "go"), "the late pre-review run's go");
+          writeFileSync(join(gate, precheckIds()[0]!), "");
+          yield* until(() => answered !== undefined, "the late answer");
+          return yield* Effect.die(new Error("board_run_e2e did not return within 8 s of a 1.1 s turn deadline (the slot was busy)"));
+        }
+        const timedOut = answered;
         expect(timedOut).toEqual({ result: { result: "timed-out", summary: precheckTimedOutCopy(1_000), runsLeftThisRound: 3, note: expect.any(String) } });
         expect(Date.now() - startedAt).toBeLessThan(5_000);
         // Stopped before it ran anything; the nightly keeps its slot; the stopped run is not counted.
         expect(precheckIds()).toEqual([]);
         expect(engine.testRunsRunning()).toBe(1);
         expect(yield* CardPrechecks.countForRun("run-1")).toBe(0);
+        // Too little of the turn left (less the margin, under the least a run needs): refused up front.
+        expect(yield* precheck("run-1", 350)).toEqual({ refused: precheckNoTimeCopy(250, 300) });
         writeFileSync(join(gate, "m1"), "");
         expect((yield* Fiber.join(m1)).kind).toBe("passed");
 
