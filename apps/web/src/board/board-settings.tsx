@@ -22,6 +22,7 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   MAIN_BATCH_COPY,
+  MAIN_BATCH_OFF_COPY,
   MAIN_BATCH_HOURS_MAX,
   MAIN_BATCH_HOURS_MIN,
   MAX_TEST_RUNS_DEFAULT,
@@ -344,9 +345,10 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
               </div>
               <span className="text-[11px] text-text-muted">{TEST_COPY.testRunsHint}</span>
             </div>
-            {/* 2026-12-13: the whole suite runs on main per batch of merges, never on a card. */}
+            {/* 2026-12-13: the whole suite runs on main per batch of merges, never on a card; review
+                2026-12-14: only with an enabled nightly task and the suite outside the sandbox. */}
             <p data-testid="test-settings-main-batch" className="text-ui-xs text-text-muted">
-              {MAIN_BATCH_COPY}
+              {settings?.mainBatchOn === false ? MAIN_BATCH_OFF_COPY : MAIN_BATCH_COPY}
             </p>
             {field("mainBatchHours", TEST_COPY.mainBatchHours, "test-settings-main-batch-hours", TEST_COPY.mainBatchHoursHint)}
             <label className="flex items-start gap-2">
