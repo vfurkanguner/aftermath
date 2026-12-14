@@ -166,7 +166,7 @@ test("harness 2026-12-13: a hung runner is tried once more, then the card stops 
   expect(first.card.autoRounds).toBe(1);
   expect(first.card.column).toBe("test");
   expect(first.card.lastError).toContain("the test runner hung");
-  expect(first.card.lastError).toContain("no output and no test process for 10 min");
+  expect(first.card.lastError).toContain("no output and no CPU use for 10 min");
   // Second hang in a row: stopped, a "Harness: …" card opened for the owner.
   expect(second.out.stopped).toBe(true);
   expect(second.out.harnessCardId).not.toBeNull();
