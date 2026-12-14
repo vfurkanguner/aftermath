@@ -273,6 +273,22 @@ describe("cloud hosts: lifecycle", () => {
     expect((await t.beat(token)).status).toBe(401);
   });
 
+  it("keeps the newest 3 snapshots per host: a fourth deletes the oldest at the provider", async () => {
+    const t = await world();
+    const { host } = await t.create();
+    let listed: { snapshots: unknown[] } = { snapshots: [] };
+    for (let i = 0; i < 4; i++) {
+      t.w.advance(60);
+      listed = (await (await t.api(t.ada, `/cloud/hosts/${host.hostId}/snapshot`, "POST")).json()) as { snapshots: unknown[] };
+    }
+    expect(listed.snapshots).toHaveLength(3);
+    const deleted = t.fake.calls.filter((c) => c.op === "deleteSnapshot");
+    expect(deleted).toHaveLength(1);
+    // The first snapshot's id (the fake names it after the call count at the time).
+    const first = t.fake.calls.findIndex((c) => c.op === "snapshot") + 1;
+    expect(deleted[0]!.id).toBe(`snap-${first}`);
+  });
+
   it("at most 3 hosts per owner; regions are the provider's", async () => {
     const t = await world();
     expect((await t.create(t.ada, { name: "x", region: "mars" })).res.status).toBe(400);

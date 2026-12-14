@@ -346,6 +346,19 @@ export const hostRoute = async (ctx: Ctx): Promise<Response | null> => {
     } catch (error) {
       return json(502, { error: "provider_error", error_description: providerMessage(error) });
     }
+    // Each snapshot is billed while kept: only the newest few are, the oldest deleted (a delete the
+    // provider refuses keeps its row, so it is tried again with the next snapshot).
+    const { results: kept } = await db
+      .prepare("SELECT id, provider_id FROM cloud_snapshots WHERE host_id = ? ORDER BY created_at DESC, rowid DESC")
+      .bind(id)
+      .all<{ id: string; provider_id: string }>();
+    for (const old of kept.slice(SNAPSHOTS_PER_HOST)) {
+      const gone = await provider.deleteSnapshot(old.provider_id).then(
+        () => true,
+        () => false,
+      );
+      if (gone) await db.prepare("DELETE FROM cloud_snapshots WHERE id = ?").bind(old.id).run();
+    }
     const { results } = await db.prepare("SELECT id, created_at FROM cloud_snapshots WHERE host_id = ? ORDER BY created_at DESC").bind(id).all<{ id: string; created_at: number }>();
     return json(200, { snapshots: results.map((s) => ({ id: s.id, createdAt: s.created_at })) });
   }
@@ -466,6 +479,9 @@ export const heartbeat = async (ctx: Ctx): Promise<Response> => {
     limitsReached: await reachedLimits(db, owner, ctx.nowS),
   });
 };
+
+/** Snapshots kept per host: a new one beyond this deletes the oldest (each is billed while kept). */
+export const SNAPSHOTS_PER_HOST = 3;
 
 /** A creation cut off this long ago (no volume stored) is finished or undone by the tick. */
 export const CREATE_GRACE_S = 5 * 60;

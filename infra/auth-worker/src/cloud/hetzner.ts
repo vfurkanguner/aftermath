@@ -395,6 +395,13 @@ export const hetznerProvider = (opts: HetznerOptions): CloudProvider => {
         return { snapshotId: String(made.image.id) };
       }),
 
+    deleteSnapshot: (snapshotId: string): Promise<void> =>
+      wrap(async () => {
+        if (!/^\d+$/.test(snapshotId)) return;
+        // A 404 on DELETE is "already gone" (`api`).
+        await api("DELETE", `/images/${snapshotId}`);
+      }),
+
     serverHostIds: () =>
       wrap(async () => {
         // Servers only (never volumes, addresses or snapshots), and only this deployment's.
