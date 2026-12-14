@@ -289,6 +289,22 @@ test("the main check's note tells 'passes at main' from 'fails there differently
   assert.match(mainCheckNote(mixed.doc, "main", "7dbaccd786"), /1 failure\(s\) pass there; 1 fail there too, but differently/);
   // None fails at main.
   assert.match(mainCheckNote(card(result("t1", assertion)), "main", "7dbaccd786"), /none of the failures fails there/);
+  // Review: one fails there differently, the other never ran there (its spec is not on main): it
+  // is not said to pass there.
+  const atMain = [lane([["a.spec.ts", "t1", false, "Test timeout of 30000ms exceeded."]])];
+  const unrun = markPreExisting(card(result("t1", assertion), result("t2", assertion)), failedKeys(atMain), "7dbaccd7865ed0ab");
+  const note2 = mainCheckNote(unrun.doc, "main", "7dbaccd786", passedKeys(atMain));
+  assert.match(note2, /: 1 fail there too, but differently; 1 did not run there\. All count against this change\.$/);
+  assert.doesNotMatch(note2, /pass there/);
+  // Nothing ran there: never "none of the failures fails there".
+  const note3 = mainCheckNote(card(result("t1", assertion)), "main", "7dbaccd786", new Set());
+  assert.match(note3, /: 1 did not run there\. All count against this change\.$/);
+  // One passes, one never ran.
+  const passedT1 = [lane([["a.spec.ts", "t1", true]])];
+  assert.match(
+    mainCheckNote(card(result("t1", assertion), result("t2", assertion)), "main", "7dbaccd786", passedKeys(passedT1)),
+    /: 1 failure\(s\) pass there; 1 did not run there\./,
+  );
 });
 
 test("a failure's signature ignores worktree paths and ids that differ between the card's run and main's (follow-ups E)", () => {

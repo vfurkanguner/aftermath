@@ -165,6 +165,10 @@ test("fails twice and never runs at main: still this change's, said to have not 
   assert.match(unseen, /\[checked against main fedcba9876: did not run there, so this change's\]/);
   assert.doesNotMatch(unseen, /passes there/);
   assert.deepEqual(doc.run.mainCheck, { sha: MAIN_SHA, passed: [`${SPEC} › broken`], failed: [] });
+  assert.ok(
+    doc.notes.includes("Checked against main (fedcba9876): 1 failure(s) pass there; 1 did not run there. All count against this change."),
+    doc.notes.join("\n"),
+  );
   assert.equal(doc.run.summary.failed, 2);
 });
 

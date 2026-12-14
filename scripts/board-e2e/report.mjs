@@ -311,17 +311,26 @@ const normalizeSignature = (s) =>
 /**
  * The note the main check adds when no failure was marked pre-existing (`markPreExisting` adds its
  * own otherwise): it tells the failures that pass at main from those that fail there differently
- * (follow-ups E), never "none fails there" when some do.
+ * (follow-ups E), never "none fails there" when some do. `passedOnMain` (`passedKeys` of main's
+ * lanes): a failure that neither failed nor passed there did not run there (a spec main lacks, a
+ * title the --grep missed) and is never said to pass there. null: every one ran there.
  */
-export function mainCheckNote(doc, base, short) {
+export function mainCheckNote(doc, base, short, passedOnMain = null) {
   const counted = doc.run.results.filter((r) => rerunnable(r) && r.preExistingOnMain !== true);
   const differently = counted.filter((r) => r.mainChecked === true).length;
-  const passes = counted.length - differently;
-  if (differently === 0) return `Checked against ${base} (${short}): none of the failures fails there.`;
-  if (passes === 0) {
+  const rest = counted.filter((r) => r.mainChecked !== true);
+  const passes = passedOnMain === null ? rest.length : rest.filter((r) => passedOnMain.has(keyOf(r.file, r.titlePath))).length;
+  const notRun = rest.length - passes;
+  if (differently === 0 && notRun === 0) return `Checked against ${base} (${short}): none of the failures fails there.`;
+  if (passes === 0 && notRun === 0) {
     return `Checked against ${base} (${short}): every failure fails there too, but differently, so each still counts against this change.`;
   }
-  return `Checked against ${base} (${short}): ${passes} failure(s) pass there; ${differently} fail there too, but differently. All count against this change.`;
+  const parts = [
+    ...(passes > 0 ? [`${passes} failure(s) pass there`] : []),
+    ...(differently > 0 ? [`${differently} fail there too, but differently`] : []),
+    ...(notRun > 0 ? [`${notRun} did not run there`] : []),
+  ];
+  return `Checked against ${base} (${short}): ${parts.join("; ")}. All count against this change.`;
 }
 
 const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);

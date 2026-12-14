@@ -80,7 +80,7 @@ export async function judgeFailures(doc, { retry, mainCheck, base, sha, remainin
       doc = { ...marked.doc, run: { ...marked.doc.run, mainCheck: checked } };
       const short = atMain.sha.slice(0, 10);
       log(`checked against ${base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);
-      if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, base, short), ...(doc.notes ?? [])] };
+      if (marked.marked.length === 0) doc = { ...doc, notes: [mainCheckNote(doc, base, short, passedOnMain), ...(doc.notes ?? [])] };
       // A failure that never ran at main (a spec main lacks, a title the --grep missed) still counts,
       // but is not said to pass there.
       doc = annotateFailures(doc, (r) =>
