@@ -130,3 +130,29 @@ test("precheck-bug-card-gets-a-third-run", async () => {
   expect(d.card.column).not.toBe("test");
   evidence("precheck-bug-card-gets-a-third-run", { result: result.result, runsLeftThisRound: result.runsLeftThisRound });
 });
+
+/** `kanban/precheck.ts` `precheckNoTimeCopy(0)`: a turn with under the 5 min margin left. */
+const COPY_NO_TIME =
+  "This turn has too little time left for an e2e run (0 min before it must end; a run needs at least 10). Hand the card in: the Test stage runs them after review.";
+
+// The real tool path reads the turn's time left from the live turn and the watchdog's limit. With
+// a 1 min implement limit there is less than the margin left, so the call answers at once with
+// why, instead of waiting for a slot past the turn's end (the reported hang). Were the turn's time
+// not found, the suite (outside the sandbox here) would run and pass instead.
+test("precheck-refused-when-the-turn-has-too-little-time", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setTestSettings(e, { suiteUnsandboxed: true });
+  const set = await rawRpc(e.page, "SetBoardSettings", {
+    watchdog: { idleMin: 20, implementMin: 1, reviewMin: 30, testMin: 45, suiteIdleMin: 10 },
+  });
+  expect(set.ok, `SetBoardSettings ${JSON.stringify(set)}`).toBe(true);
+  const ran = await runCard(e, "precheck with a short turn");
+  expect([ran.isError, ran.output]).toEqual([true, COPY_NO_TIME]);
+  // Nothing ran: no pre-review run in the card's test time.
+  const metrics = await rpcDetailed(e.page, "BoardMetrics", { projectId: e.projectId });
+  expect(metrics.ok).toBe(true);
+  const cards = metrics.ok ? (metrics.value as { cards: { cardId: string; testRuns: unknown[] }[] }).cards : [];
+  expect(cards.find((c) => c.cardId === ran.cardId)?.testRuns ?? []).toEqual([]);
+  evidence("precheck-refused-when-the-turn-has-too-little-time", { refused: true });
+});
