@@ -77,7 +77,7 @@ export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hide
   const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
-      <div data-testid="card-title" className="board-card-title text-ui-base text-text">
+      <div data-testid="card-title" className="board-card-title text-ui-md text-text">
         {card.title}
       </div>
       <CardChips card={card} hideGoal={hideGoal} />
