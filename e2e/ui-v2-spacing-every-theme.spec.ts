@@ -131,6 +131,10 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
   await page.getByTestId("rail").getByTestId("rail-create-organization").click();
   const dialog = page.getByTestId("create-org-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
+  // 560 px, or the window less the sheet's 16 px margins when the window is narrower (the shared
+  // app's window can be).
+  const viewport = await page.evaluate(() => document.documentElement.clientWidth);
+  const width = Math.min(560, viewport - 32);
   const seen: Record<string, unknown> = {};
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
@@ -145,14 +149,14 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
     const { sheet, title, label, input, tile, next } = m;
     expect(sheet && title && label && input && tile && next, `${theme.id}: the dialog is drawn`).toBeTruthy();
     expect(sheet!.radius, `${theme.id}: an 18 px sheet`).toBe("18px");
-    expect(sheet!.width, `${theme.id}: 560 px wide`).toBe(560);
+    expect(sheet!.width, `${theme.id}: 560 px wide (window ${viewport})`).toBe(width);
     expect(title!.font, `${theme.id}: a 16 px title`).toBe("16px");
     expect(label!.font, `${theme.id}: 12 px labels`).toBe("12px");
     expect(input!.height, `${theme.id}: 34 px inputs`).toBe(34);
     expect(tile!.font, `${theme.id}: a 22 px logo letter`).toBe("22px");
     expect([next!.radius, next!.height], `${theme.id}: footer buttons r 8, h 32`).toEqual(["8px", 32]);
     expect(contrast(title!.color, title!.bg), `${theme.id}: the title reads`).toBeGreaterThanOrEqual(4.5);
-    seen[theme.id] = { radius: sheet!.radius, width: sheet!.width, words: Math.round(contrast(title!.color, title!.bg) * 10) / 10 };
+    seen[theme.id] = { radius: sheet!.radius, width: sheet!.width, viewport, words: Math.round(contrast(title!.color, title!.bg) * 10) / 10 };
   }
   await screenshot(page, "ui-v2-dialogs-create-org-every-theme", "last-theme");
   evidence("ui-v2-dialogs-create-org-every-theme", seen);
