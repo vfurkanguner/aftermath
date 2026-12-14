@@ -176,5 +176,7 @@ describe("urgent stalls", () => {
     expect(urgentStallOf(card({}))).toBeNull();
     expect(urgentStallOf(card({ column: "in_progress", badge: "running" }))).toBeNull();
     expect(urgentStallOf(card({ todoWaiting: { kind: "attention" } }))).toBeNull();
+    // Auto-pull off is the owner's setting: setting a To do card Urgent there notifies nothing.
+    expect(urgentStallOf(card({ todoWaiting: { kind: "auto-pull-off" } }))).toBeNull();
   });
 });

@@ -90,9 +90,10 @@ function Numbers({ m, open, onOpen }: { m: BoardMetrics; open: string | null; on
             type="button"
             data-testid="metrics-number"
             data-metric={n.id}
-            aria-pressed={open === n.link}
-            onClick={() => toggle(n.link)}
-            className="flex flex-col items-start gap-0.5 rounded-lg border border-border px-3 py-2 text-left hover:bg-surface-2 aria-pressed:border-accent aria-pressed:bg-surface-2"
+            aria-pressed={n.link !== null && open === n.link}
+            disabled={n.link === null}
+            onClick={() => (n.link === null ? undefined : toggle(n.link))}
+            className="flex flex-col items-start gap-0.5 rounded-lg border border-border px-3 py-2 text-left hover:bg-surface-2 disabled:cursor-default disabled:hover:bg-transparent aria-pressed:border-accent aria-pressed:bg-surface-2"
           >
             <span className="text-ui-xs text-text-muted">{n.label}</span>
             <span data-testid="metrics-value" className="text-ui-lg font-medium tabular-nums text-text">

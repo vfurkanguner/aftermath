@@ -1443,9 +1443,24 @@ export const landingStillHolds = (
  * C3 §1 (2026-12-07: on entering Merge): a card that just entered Merge joins its project's merge
  * queue (`placeCard`/`Cards.move` already cleared any older merge state on the way in). `by`:
  * `owner` for the owner's own move (skips the approval check later), else `pipeline`.
+ * Risk policy: a strict change the policy holds for the owner is never queued by anyone else (an
+ * agent's move, an Undo back into Merge): it waits in Merge for the owner's Merge, as
+ * `placeHeadedDone`'s hold does.
  */
 export const enqueueOnMerge = (card: Pick<CardRow, "id" | "projectId">, by: MergeQueuedBy) =>
-  Cards.enqueueMerge(card.id, by).pipe(Effect.asVoid);
+  Effect.gen(function* () {
+    if (by !== "owner") {
+      const row = yield* Cards.get(card.id);
+      if (Option.isSome(row) && strictHeldForOwner(row.value)) return;
+    }
+    yield* Cards.enqueueMerge(card.id, by);
+  });
+
+/** A strict change the risk policy holds for the owner's Approve & merge. */
+export const strictHeldForOwner = (row: Pick<CardRow, "risk" | "riskRaised">): boolean => {
+  const risk = cardRiskOfRow(row);
+  return risk !== null && risk.level === "strict" && risk.ownerApproval;
+};
 
 /**
  * The pipeline's own route into Done (a passed suite): the card goes to Merge and joins the queue
@@ -3701,8 +3716,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 } else if (outcome.kind === "passed") {
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
                   // Risk policy: a strict change the policy holds waits in Merge for the owner.
-                  const risk = cardRiskOfRow(card);
-                  const hold = risk !== null && risk.level === "strict" && risk.ownerApproval;
+                  const hold = strictHeldForOwner(card);
                   const into = yield* placeHeadedDone(card, "pipeline", mergeHooks !== null, hold);
                   if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_LINE);
                   decided.done = true;

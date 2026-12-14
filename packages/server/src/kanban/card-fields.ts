@@ -267,11 +267,17 @@ const RUN_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, st
 /**
  * Why an Urgent card is stalled (not moving, and not because it needs the owner: that is a
  * needs-you notice of its own), or null: it waits in To do for a reason the dispatcher gives, or its
- * queued run waits on a login, a rate limit, a retry or a slot.
+ * queued run waits on a login, a rate limit, a retry or a slot. Auto-pull off is the owner's own
+ * setting (the card waits for the owner's start), so it is no stall either.
  */
 export const urgentStallOf = (card: BoardCard): string | null => {
   if (card.priority !== "urgent" || card.kind === "goal") return null;
-  if (card.column === "todo" && card.todoWaiting !== null && card.todoWaiting.kind !== "attention") {
+  if (
+    card.column === "todo" &&
+    card.todoWaiting !== null &&
+    card.todoWaiting.kind !== "attention" &&
+    card.todoWaiting.kind !== "auto-pull-off"
+  ) {
     return `Urgent: ${TODO_WAITING_COPY[card.todoWaiting.kind]}`;
   }
   if (card.badge === "queued" && card.waitingFor !== null) return `Urgent: ${RUN_WAITING_COPY[card.waitingFor]}`;

@@ -88,7 +88,8 @@ const tracedBy = (e: MainRedEvent): string =>
 /**
  * The outcomes in the window (since, until] (epoch ms; null: open). A red event counts when it
  * happened in it; a revert when the card was reverted in it; a finding when the approve left it
- * open in it (whenever its outcome was recorded). A card both reverted and traced is "reverted".
+ * open in it (whenever its outcome was recorded). A card both reverted and traced is "reverted";
+ * a red event's card is a fix-forward only when the event has that one culprit.
  */
 export const outcomeMetrics = (p: {
   readonly findings: ReadonlyArray<FindingRow>;
@@ -105,6 +106,9 @@ export const outcomeMetrics = (p: {
     if (c.reverted && inPeriod(c.revertedAt, p.since, p.until)) broke.set(c.cardId, { cardId: c.cardId, title: c.title, why: "reverted" });
   }
   for (const e of events) {
+    // Only an event with one culprit (bisected, or one merge since green) names who broke main:
+    // several merges since the last green run are suspects, not fix-forwards.
+    if (e.culprits.length !== 1) continue;
     for (const c of e.culprits) {
       if (!broke.has(c.cardId)) broke.set(c.cardId, { cardId: c.cardId, title: c.title, why: "fix-forward", by: tracedBy(e) });
     }
@@ -120,12 +124,18 @@ export const outcomeMetrics = (p: {
   };
 };
 
+/** The fix card a revert opens (`merge-queue.ts` `fixCardTitle`): "Fix: " and the reverted card's title. */
+const REVERT_FIX_PREFIX = "Fix: ";
+
 /**
  * Card fields: the bug cards made in the window, each traced to the merged cards that caused it
- * when known: a "main is red" card to the merges main went red after (its red events' culprits).
+ * when known: a "main is red" card to the merges main went red after (its red events' culprits);
+ * a revert's fix card ("Fix: <title>", made at or after the revert) to the reverted card.
  */
 export const bugsAfterMerge = (
-  cards: ReadonlyArray<Pick<CardMetrics, "cardId" | "title"> & Partial<Pick<CardMetrics, "type" | "createdAt">>>,
+  cards: ReadonlyArray<
+    Pick<CardMetrics, "cardId" | "title"> & Partial<Pick<CardMetrics, "type" | "createdAt" | "reverted" | "revertedAt">>
+  >,
   events: ReadonlyArray<MainRedEvent>,
   since: number | null,
   until: number | null,
@@ -137,6 +147,12 @@ export const bugsAfterMerge = (
       for (const e of events) {
         if ((e.mainRedCardId ?? null) !== c.cardId) continue;
         for (const culprit of e.culprits) if (culprit.cardId !== c.cardId) causedBy.set(culprit.cardId, culprit);
+      }
+      const made = ms(c.createdAt ?? null);
+      for (const r of cards) {
+        if (r.cardId === c.cardId || r.reverted !== true || `${REVERT_FIX_PREFIX}${r.title}` !== c.title) continue;
+        const reverted = ms(r.revertedAt ?? null);
+        if (made !== null && reverted !== null && made >= reverted) causedBy.set(r.cardId, { cardId: r.cardId, title: r.title });
       }
       return { cardId: c.cardId, title: c.title, causedBy: [...causedBy.values()] };
     });
