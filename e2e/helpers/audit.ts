@@ -674,6 +674,18 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     },
   },
   {
+    // UI v2 Pull requests: Refresh beside the tabs, Filter and Sort on the summary row (design sync 2026-12-14).
+    name: "pull-requests",
+    reach: async ({ page }) => {
+      await page.getByTestId("sidebar-pull-requests").click();
+      const screen = page.getByTestId("pull-requests");
+      await expect(screen).toBeVisible({ timeout: UI_MS });
+      await expect(screen.getByTestId("pull-requests-refresh")).toBeVisible({ timeout: UI_MS });
+      await expect(screen.getByTestId("pull-requests-filter")).toBeVisible({ timeout: UI_MS });
+      await expect(screen.getByTestId("pull-requests-sort")).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
     name: "usage",
     reach: async ({ page }) => {
       await page.keyboard.press("Meta+KeyU");
