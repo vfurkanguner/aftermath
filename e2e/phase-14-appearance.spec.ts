@@ -433,3 +433,85 @@ test("composer-model-versions", async () => {
   await screenshot(page, t, "sent");
   evidence(t, { options: MODEL_LABELS, stored: "claude-opus-5-5" });
 });
+
+/*
+ * UI v2 audit follow-up (2026-12-14, §2): a Mermaid diagram already on screen redraws in the new
+ * theme's colours when `<html data-theme>` changes, without remounting. It used to keep the old
+ * theme's SVG (a graphite node on a daylight page) until the message remounted.
+ */
+test("mermaid-redraws-on-theme-change", async () => {
+  test.setTimeout(120_000);
+  const t = "mermaid-redraws-on-theme-change";
+  const { page } = await withDraft();
+  await send(page, "mermaid-theme");
+  const reply = page.getByTestId("message-assistant").last();
+  await expect(reply).toContainText("Diagram done.", { timeout: TURN_MS });
+  const block = reply.locator('[data-testid="md-mermaid"][data-state="rendered"]');
+  // The diagram's own SVG (the copy button holds an icon SVG too).
+  const diagram = block.locator(".am-mermaid-svg > svg");
+  await expect(diagram).toBeVisible({ timeout: TURN_MS });
+  // A node's fill, and the live theme's --surface-2 (Mermaid's primaryColor), as computed colours.
+  const nodeFill = () => diagram.locator(".node :is(rect, path, polygon)").first().evaluate((el) => getComputedStyle(el).fill);
+  const surface2 = () =>
+    page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--surface-2)";
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    });
+  expect(await rootTheme(page)).toBe("graphite");
+  const before = await nodeFill();
+  expect(before).toBe(await surface2());
+  // Marks this mount: a remount would drop it.
+  await block.evaluate((el) => el.setAttribute("data-e2e-mount", "first"));
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "daylight";
+    document.documentElement.dataset.scheme = "light";
+  });
+  const after = await surface2();
+  expect(after).not.toBe(before);
+  await expect.poll(nodeFill, { timeout: UI_MS }).toBe(after);
+  await expect(reply.locator('[data-testid="md-mermaid"][data-e2e-mount="first"]')).toHaveCount(1);
+  await screenshot(page, t, "daylight");
+  evidence(t, { before, after, remounted: false });
+});
+
+/*
+ * UI v2 audit follow-up (2026-12-14, §3 Chat, Composer.dc.html): the composer's spacing, read from
+ * the computed styles of the draft's composer (it carries the hide button).
+ *  - the input pads 12 44 4 16 (44 on the right keeps text clear of the hide button), 56 tall at least;
+ *  - the footer (the controls row) pads 4 8 8;
+ *  - the hide button sits 6 px in from the input's top and right edges.
+ */
+test("composer-spacing-ui-v2", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-spacing-ui-v2";
+  const { page, draft } = await withDraft();
+  const composer = draft.getByTestId("composer");
+  const input = draft.getByTestId("composer-input");
+  const hide = draft.getByTestId("composer-hide");
+  await expect(input).toBeVisible({ timeout: UI_MS });
+  await expect(hide).toBeVisible();
+  const pads = (el: Element) => {
+    const s = getComputedStyle(el);
+    return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" ");
+  };
+  expect(await input.evaluate(pads)).toBe("12px 44px 4px 16px");
+  expect(await input.evaluate((el) => getComputedStyle(el).minHeight)).toBe("56px");
+  const footer = composer.locator('[data-slot="input-group-addon"][data-align="block-end"]').first();
+  await expect(footer).toBeVisible();
+  expect(await footer.evaluate(pads)).toBe("4px 8px 8px 8px");
+  // The hide button: 6 px from the input's top right corner (1 px slack for subpixel rounding).
+  const box = await input.boundingBox();
+  const at = await hide.boundingBox();
+  expect(box).not.toBeNull();
+  expect(at).not.toBeNull();
+  const top = at!.y - box!.y;
+  const right = box!.x + box!.width - (at!.x + at!.width);
+  expect(Math.abs(top - 6)).toBeLessThanOrEqual(1);
+  expect(Math.abs(right - 6)).toBeLessThanOrEqual(1);
+  await screenshot(page, t, "draft");
+  evidence(t, { inputPadding: "12 44 4 16", minHeight: 56, footerPadding: "4 8 8", hideOffset: { top, right } });
+});

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { PluginItem, PluginParts, PluginsList, SkillItem } from "@aftermath/contracts";
 import { newSkillFile, SKILL_NAME_RE, skillDenyRule } from "@aftermath/contracts";
 
@@ -182,6 +182,79 @@ const partsOf = async (root: string, manifest: Record<string, unknown>): Promise
 
 const authorOf = (v: unknown): string => (isRecord(v) ? str(v["name"]) : str(v));
 
+/** An icon file above this is not read; a data URL above its base64 size is dropped. */
+const MAX_ICON_BYTES = 256 * 1024;
+const MAX_ICON_URL = Math.ceil((MAX_ICON_BYTES * 4) / 3) + 64;
+const ICON_TYPES: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+};
+const ICON_DATA_URL_RE = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)(?:;[\w=.+-]+)*,/i;
+
+const inside = (dir: string, path: string): boolean => {
+  const rel = relative(dir, path);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+};
+
+/**
+ * A plugin's declared `icon` as a `data:image/…` URL, or null. A data URL is kept as it is; any
+ * other URL (http, file, `//host`) is never fetched; a path is read relative to `base`, and only
+ * when the real file (links followed) is an image inside `within`. Exported for tests.
+ */
+export const readPluginIcon = async (value: unknown, base: string, within: string): Promise<string | null> => {
+  const v = str(value).trim();
+  if (v === "") return null;
+  if (ICON_DATA_URL_RE.test(v)) return v.length <= MAX_ICON_URL ? v : null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith("//") || isAbsolute(v)) return null;
+  const type = ICON_TYPES[extname(v).toLowerCase()];
+  if (type === undefined) return null;
+  try {
+    const [root, file] = await Promise.all([realpath(within), realpath(resolve(base, v))]);
+    if (!inside(root, file)) return null;
+    const info = await stat(file);
+    if (!info.isFile() || info.size > MAX_ICON_BYTES) return null;
+    return `data:${type};base64,${(await readFile(file)).toString("base64")}`;
+  } catch {
+    return null;
+  }
+};
+
+/** The folder a marketplace entry's plugin lives in: its local `source`, else the marketplace's. */
+const entryRoot = (location: string, item: Record<string, unknown>): string => {
+  const source = str(item["source"]);
+  if (source === "" || /^[a-z][a-z0-9+.-]*:/i.test(source) || isAbsolute(source)) return location;
+  return resolve(location, source);
+};
+
+interface Catalog {
+  readonly location: string;
+  readonly owner: string;
+  readonly items: ReadonlyArray<Record<string, unknown>>;
+}
+
+/** Each known marketplace's catalog (`.claude-plugin/marketplace.json`), by marketplace name. */
+const readCatalogs = async (configDir: string): Promise<Map<string, Catalog>> => {
+  const out = new Map<string, Catalog>();
+  const known = await readJson(join(configDir, "plugins", "known_marketplaces.json"));
+  for (const [marketplace, entry] of Object.entries(isRecord(known) ? known : {})) {
+    if (!isRecord(entry)) continue;
+    const location = str(entry["installLocation"]) || join(configDir, "plugins", "marketplaces", marketplace);
+    const catalog = await readJson(join(location, ".claude-plugin", "marketplace.json"), MAX_CATALOG_BYTES);
+    if (!isRecord(catalog) || !Array.isArray(catalog["plugins"])) continue;
+    const items = catalog["plugins"].slice(0, PER_DIR_MAX).filter(isRecord);
+    out.set(marketplace, { location, owner: authorOf(catalog["owner"]), items });
+  }
+  return out;
+};
+
+/** A marketplace entry's icon, read inside the marketplace's folder. */
+const entryIcon = (catalog: Catalog, item: Record<string, unknown>): Promise<string | null> =>
+  readPluginIcon(item["icon"], entryRoot(catalog.location, item), catalog.location);
+
 export interface SkillsSource {
   /** The owner's config dir, `<home>/.claude`. */
   readonly configDir: string;
@@ -216,10 +289,17 @@ export const listSkills = async ({ configDir, projects }: SkillsSource): Promise
 export const listPlugins = async (configDir: string): Promise<PluginsList> => {
   const settings = await readSettings(configDir);
   const on = enabledPlugins(settings);
+  const catalogs = await readCatalogs(configDir);
   const installed: PluginItem[] = [];
   for (const p of await installedPlugins(configDir)) {
     const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
     const m = isRecord(manifest) ? manifest : {};
+    // Its own manifest's icon, else its marketplace entry's.
+    const catalog = catalogs.get(p.marketplace);
+    const item = catalog?.items.find((i) => str(i["name"]) === p.name);
+    const icon =
+      (await readPluginIcon(m["icon"], p.installPath, p.installPath)) ??
+      (catalog !== undefined && item !== undefined ? await entryIcon(catalog, item) : null);
     installed.push({
       key: p.key,
       name: str(m["name"]) || p.name,
@@ -230,22 +310,18 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
       installed: true,
       enabled: on[p.key] === true,
       parts: await partsOf(p.installPath, m),
+      ...(icon === null ? {} : { icon }),
     });
   }
   const have = new Set(installed.map((p) => p.key));
   const discover: PluginItem[] = [];
-  const known = await readJson(join(configDir, "plugins", "known_marketplaces.json"));
-  for (const [marketplace, entry] of Object.entries(isRecord(known) ? known : {})) {
-    if (!isRecord(entry)) continue;
-    const location = str(entry["installLocation"]) || join(configDir, "plugins", "marketplaces", marketplace);
-    const catalog = await readJson(join(location, ".claude-plugin", "marketplace.json"), MAX_CATALOG_BYTES);
-    if (!isRecord(catalog) || !Array.isArray(catalog["plugins"])) continue;
-    const owner = authorOf(catalog["owner"]);
-    for (const item of catalog["plugins"].slice(0, PER_DIR_MAX)) {
-      if (!isRecord(item)) continue;
+  for (const [marketplace, catalog] of catalogs) {
+    const { owner } = catalog;
+    for (const item of catalog.items) {
       const name = str(item["name"]);
       const key = `${name}@${marketplace}`;
       if (name === "" || have.has(key)) continue;
+      const icon = await entryIcon(catalog, item);
       discover.push({
         key,
         name,
@@ -255,6 +331,7 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
         category: str(item["category"]),
         installed: false,
         enabled: false,
+        ...(icon === null ? {} : { icon }),
       });
     }
   }

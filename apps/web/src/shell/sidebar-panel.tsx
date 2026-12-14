@@ -1,4 +1,4 @@
-import { type Account, type Project, type Thread, accountLabel } from "@aftermath/contracts";
+import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,9 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SourceFan } from "@/components/source-logos";
+import { openTicketImport } from "@/board/board-ui-store";
 import { selectAccount, useAccounts } from "@/data/accounts";
+import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
 import { usePlanLimits } from "@/data/usage";
 import { openBoard, openDocs, openPullRequests, openScm, openUsage } from "@/dock/dock-store";
@@ -29,6 +31,8 @@ import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
 import {
   allProjectsText,
+  boardCountsText,
+  boardMenuRows,
   fiveHourText,
   headerGitText,
   inProgressCount,
@@ -37,7 +41,7 @@ import {
 
 /*
  * UI v2 sidebar panel (docs/design/ui-v2/Sidebar.dc.html, the panel beside the rail; spec Goal 1
- * card 3): the project header (or All projects'), the blue New chat, the Board button, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
+ * card 3): the project header (or All projects'), the Board card and its Boards menu, the blue New chat, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
  * 11 themes carry it.
  */
 
@@ -157,7 +161,7 @@ export function ProjectHeader({
 
 /**
  * The All projects view's header (Sidebar.dc.html, `view="all"`): "All projects", then how many
- * projects it spans and how many of their chats run. No Board button: a board is one project's.
+ * projects it spans and how many of their chats run.
  */
 export function AllProjectsHeader({ projects, running }: { readonly projects: number; readonly running: number }) {
   return (
@@ -205,35 +209,112 @@ export const NEW_CHAT_MENU_TRIGGER = cn(
   "focus-visible:ring-inset",
 );
 
+/** A project's board, as the Board card and its menu see it. */
+export interface BoardChoice {
+  readonly project: Project;
+  readonly threads: ReadonlyArray<Thread>;
+}
+
 /**
- * The Board button (an outlined row, 38 px): the three card sources fanned (Aftermath, Jira,
- * Linear), "Board", how many of the project's cards are in progress, and a caret.
+ * A Boards menu row's counts ("15 cards · 3 in progress · 2 need you"), live from the project's
+ * board. The row is mounted only while the menu is open, so the board is watched only then. Until
+ * its first snapshot it reads the In progress count its chats carry.
  */
-export function BoardButton({ project, threads }: { readonly project: Project; readonly threads: ReadonlyArray<Thread> }) {
-  const n = inProgressCount(threads);
-  const count = inProgressText(n);
+function BoardRowCounts({ projectId, threads }: { readonly projectId: string; readonly threads: ReadonlyArray<Thread> }) {
+  const meta = useBoard(projectId, true);
+  const shown = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.reduce((n, column) => n + lists[column].length, 0));
+  const inProgress = useBoardSelect(projectId, (lists) => lists.in_progress.length);
+  const text =
+    meta.state === "ready"
+      ? boardCountsText({ cards: shown + meta.followUps.length, inProgress, needsYou: meta.needsYou.length })
+      : inProgressText(inProgressCount(threads));
   return (
-    <button
-      type="button"
-      data-testid="sidebar-board"
-      data-project-id={project.id}
-      data-count={n}
-      onClick={() => openBoard(project.id)}
-      aria-label={`Open board${count === "" ? "" : `, ${count}`}`}
-      className={cn(
-        "flex h-9.5 w-full items-center gap-2 rounded-lg border border-border pr-2.5 pl-2 text-ui-base text-text transition-colors hover:bg-surface",
-        FOCUS,
-      )}
-    >
-      <SourceFan />
-      <span className="flex-1 text-left">Board</span>
-      {count === "" ? null : (
-        <span data-testid="sidebar-board-count" className="text-ui-sm text-text-muted tabular-nums">
-          {count}
-        </span>
-      )}
-      <Icon name="chevronRight" size="sm" className="text-text-muted" />
-    </button>
+    // The whole line on hover: a narrow sidebar cuts "· 6 need you" short.
+    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-sm text-text-muted tabular-nums">
+      {text}
+    </span>
+  );
+}
+
+/**
+ * The Board card (Sidebar.dc.html, design sync 2026-12-14), between the header and New chat: 56 px,
+ * raised (a soft fill, a top light and a shadow), the three card sources fanned (Aftermath, Jira,
+ * Linear), "Board" with the selected board's name under it, and a caret-up-down. It opens the
+ * Boards menu: one row per project board with its card counts, the selected one ticked, then
+ * "Connect a tracker" (the Import dialog). Picking a board opens it in the dock.
+ */
+export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArray<BoardChoice>; readonly selectedId: string }) {
+  const selected = boards.find(({ project }) => project.id === selectedId) ?? boards[0];
+  const rows = boardMenuRows(
+    boards.map(({ project }) => ({ id: project.id, name: project.name })),
+    selected?.project.id ?? null,
+  );
+  const threadsOf = new Map(boards.map(({ project, threads }) => [project.id, threads]));
+  if (selected === undefined) return null;
+  const name = selected.project.name;
+  return (
+    // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="sidebar-board"
+          data-project-id={selected.project.id}
+          aria-label={`Board: ${name}. Choose a board`}
+          className={cn(
+            "board-card-raised flex h-14 w-full items-center gap-2.5 rounded-xl pr-3 pl-2.5 text-left text-text outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          )}
+        >
+          <SourceFan />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-ui-md font-semibold">Board</span>
+            <span data-testid="sidebar-board-name" title={name} className="truncate text-ui-sm text-text-muted">
+              {name}
+            </span>
+          </span>
+          <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        data-testid="sidebar-boards-menu"
+        aria-label="Boards"
+        align="start"
+        sideOffset={6}
+        className="flex w-(--radix-dropdown-menu-trigger-width) flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
+      >
+        <DropdownMenuLabel className="flex h-6.5 items-center px-2 py-0 text-ui-sm font-normal text-text-muted">Boards</DropdownMenuLabel>
+        {rows.map((row) => (
+          <DropdownMenuItem
+            key={row.projectId}
+            role="menuitemradio"
+            aria-checked={row.checked}
+            data-testid="sidebar-board-option"
+            data-project-id={row.projectId}
+            data-checked={row.checked ? "true" : "false"}
+            onSelect={() => openBoard(row.projectId)}
+            className={cn("h-11 gap-2.5 rounded-lg px-2 py-0 text-text", row.checked && "bg-sidebar-current")}
+          >
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span title={row.name} className="truncate text-ui-base">{row.name}</span>
+              <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
+            </span>
+            <Icon name="check" size="sm" className={cn("shrink-0 text-text", !row.checked && "opacity-0")} />
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+        <DropdownMenuItem
+          data-testid="sidebar-board-connect"
+          onSelect={() => {
+            openBoard(selected.project.id);
+            openTicketImport(selected.project.id);
+          }}
+          className="h-8 gap-2 rounded-lg px-2 py-0 text-text-muted"
+        >
+          <Icon name="add" size="sm" className="text-text-muted" />
+          Connect a tracker
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

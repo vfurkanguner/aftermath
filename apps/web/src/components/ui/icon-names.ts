@@ -150,6 +150,8 @@ export const ICON_NAMES = [
   "folderMissing",
   "file",
   "fileText",
+  // A scheduled audit task's tile (UI v2 Scheduled: `ph-link`).
+  "audit",
   "fileCode",
   "fileData",
   "fileConfig",

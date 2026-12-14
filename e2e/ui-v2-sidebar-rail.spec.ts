@@ -1,11 +1,13 @@
 // Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
-//  - rail-v2-layout: top to bottom the logo, the workspace tile (caret badge), All, a tile per
-//    project, Add project; at the bottom Search, Skills, Plugins, Scheduled, From terminal,
-//    Machines, the bell and Settings. Scheduled and From terminal live in the rail only: the sidebar
-//    panel has no rows for them (Sidebar panel v2). Hovering the workspace tile opens its menu with "Create an organization" and
-//    "Organization settings". A project tile narrows the sidebar panel to that project; All brings
+//  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here), the
+//    "+" that creates an organization, All, a tile per project, Add project; at the bottom
+//    Machines, Search, Skills, Plugins, Scheduled, From terminal, the bell, Settings and the
+//    self-update tile (no dot without an update; it opens Settings › General's self-update
+//    section). Scheduled and From terminal live in the rail only: the sidebar panel has no rows for
+//    them (Sidebar panel v2). There is no workspace menu: the "+" opens "Create an organization".
+//    A project tile narrows the sidebar panel to that project; All brings
 //    every project back.
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
 //    and, when another project was picked in the rail, moves the pick to the chat's project.
@@ -65,17 +67,19 @@ test("rail-v2-layout", async () => {
   const order = [
     rail.getByTestId("rail-logo"),
     rail.getByTestId("rail-workspace"),
+    rail.getByTestId("rail-create-organization"),
     rail.getByTestId("rail-all"),
     rail.getByTestId("rail-project").first(),
     rail.getByTestId("rail-add-project"),
+    rail.getByTestId("open-machines"),
     rail.getByTestId("open-spotlight"),
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
     rail.getByTestId("open-scheduled"),
     rail.getByTestId("open-from-terminal"),
-    rail.getByTestId("open-machines"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
+    rail.getByTestId("rail-self-update"),
   ];
   const ys: number[] = [];
   for (const l of order) {
@@ -83,10 +87,11 @@ test("rail-v2-layout", async () => {
     ys.push(await topOf(l));
   }
   expect([...ys].sort((a, b) => a - b)).toEqual(ys);
-  // A tile per project, no local/cloud marker; the workspace tile carries its caret badge.
+  // A tile per project, no local/cloud marker; Personal's picker tile is current.
   const projects = Object.values(seed.projectIds);
   await expect(rail.getByTestId("rail-project")).toHaveCount(projects.length);
-  await expect(rail.getByTestId("rail-workspace-caret")).toBeVisible();
+  await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "personal");
+  await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("aria-pressed", "true");
   // Scheduled and From terminal are rail entries only; the panel has no rows for them.
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
@@ -96,33 +101,28 @@ test("rail-v2-layout", async () => {
   await expect(rail.getByTestId("open-from-terminal")).toHaveAttribute("aria-label", /^From terminal/);
   await screenshot(page, "rail-v2-layout", "rail");
 
-  // Hover opens the workspace menu.
+  // The self-update tile: no source repo set in a scratch home, so no update and no dot. It opens
+  // Settings › General, where the self-update section is.
+  const update = rail.getByTestId("rail-self-update");
+  await expect(update).toHaveAttribute("data-update", "false");
+  await expect(update.getByTestId("rail-self-update-dot")).toHaveCount(0);
+  await update.click();
+  await expect(page.getByTestId("settings-self-update")).toBeVisible({ timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("settings-self-update")).toBeHidden({ timeout: UI_MS });
+
+  // No workspace menu: hovering or clicking the tile opens nothing; the "+" opens Create an organization.
   await rail.getByTestId("rail-workspace").hover();
-  const menu = page.getByTestId("rail-workspace-menu");
-  await expect(menu).toBeVisible({ timeout: UI_MS });
-  // A hover menu takes no focus (typing elsewhere goes on there), and the click that follows the
-  // hover keeps it open instead of toggling it shut.
-  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(false);
   await rail.getByTestId("rail-workspace").click();
   await page.waitForTimeout(300);
-  await expect(menu).toBeVisible();
-  await expect(menu.getByTestId("rail-workspace-item")).toContainText(["Personal"]);
-  await expect(menu.getByTestId("rail-workspace-item").first()).toContainText("Only you · local boards");
-  await expect(menu.getByTestId("rail-workspace-item").first()).toHaveAttribute("aria-current", "true");
-  await expect(menu.getByTestId("rail-create-organization")).toHaveText("Create an organization");
-  await expect(menu.getByTestId("rail-organization-settings")).toHaveText("Organization settings");
-  // Creating an organization works (ui-v2-workspaces covers it); its settings are not usable yet.
-  await expect(menu.getByTestId("rail-create-organization")).not.toHaveAttribute("data-disabled", "");
-  await expect(menu.getByTestId("rail-organization-settings")).toHaveAttribute("data-disabled", "");
-  // Beside the rail, to its right. A menu opening to the right slides in from the left
-  // (styles.css, am-slide-from-left), so the position is read once the slide has settled.
-  const railBox = (await rail.boundingBox())!;
-  await expect
-    .poll(async () => (await menu.boundingBox())?.x ?? 0, { timeout: UI_MS })
-    .toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
-  await screenshot(page, "rail-v2-layout", "workspace-menu");
+  await expect(page.getByTestId("rail-workspace-menu")).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await rail.getByTestId("rail-create-organization").click();
+  const dialog = page.getByTestId("create-org-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await screenshot(page, "rail-v2-layout", "create-organization");
   await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden({ timeout: UI_MS });
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
 
   // A project tile narrows the panel to that project; All brings every project back.
   const comet = seed.projectIds.comet!;

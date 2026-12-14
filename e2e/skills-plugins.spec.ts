@@ -49,6 +49,8 @@ const put = (path: string, text: string) => {
 };
 const skillMd = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`;
 
+const PALETTE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#e5484d"/></svg>';
+
 /** A scratch HOME whose ~/.claude holds a personal skill, two installed plugins and a marketplace. */
 function seedHome(): { root: string; home: string; config: string } {
   const { root, home } = makeScratchHome();
@@ -74,8 +76,17 @@ function seedHome(): { root: string; home: string; config: string } {
   const market = join(config, "plugins", "marketplaces", "team");
   put(
     join(market, ".claude-plugin", "marketplace.json"),
-    JSON.stringify({ name: "team", owner: { name: "Team" }, plugins: [{ name: "linear", description: "Turn issues into board cards", category: "productivity" }] }),
+    JSON.stringify({
+      name: "team",
+      owner: { name: "Team" },
+      plugins: [
+        { name: "linear", description: "Turn issues into board cards", category: "productivity" },
+        // A plugin that declares its own icon: an SVG file inside its folder in the marketplace.
+        { name: "palette", description: "Colour schemes", category: "design", source: "./plugins/palette", icon: "./assets/icon.svg" },
+      ],
+    }),
   );
+  put(join(market, "plugins", "palette", "assets", "icon.svg"), PALETTE_SVG);
   put(join(config, "plugins", "known_marketplaces.json"), JSON.stringify({ team: { installLocation: market } }));
   put(join(config, "settings.json"), JSON.stringify({ model: "opus", enabledPlugins: { "design-kit@team": true, "github@team": false } }));
   return { root, home, config };
@@ -110,6 +121,17 @@ test("skills-panel-list-filter-switch-new", async () => {
   await expect(rows.nth(1)).toHaveAttribute("data-name", "release-notes");
   await expect(rows.nth(2)).toHaveAttribute("data-name", "design-kit:design-tokens");
   await expect(rows.nth(2)).toContainText("From design-kit");
+  // UI v2 audit (Skills.dc.html): the row's name/description stack is 5 apart; the source chip is
+  // padded 7 with a 6 radius; New skill is 30 high, radius 8, 12 px, padded 12.
+  await expect(rows.first().getByTestId("skills-row-text")).toHaveCSS("row-gap", "5px");
+  const source = rows.first().getByTestId("skills-source");
+  await expect(source).toHaveCSS("padding-left", "7px");
+  await expect(source).toHaveCSS("border-top-left-radius", "6px");
+  const newSkill = panel.getByTestId("skills-new");
+  await expect(newSkill).toHaveCSS("height", "30px");
+  await expect(newSkill).toHaveCSS("border-top-left-radius", "8px");
+  await expect(newSkill).toHaveCSS("font-size", "12px");
+  await expect(newSkill).toHaveCSS("padding-left", "12px");
   await screenshot(page, "skills-panel-list-filter-switch-new", "list");
 
   // The filter and the search narrow the list.
@@ -165,7 +187,7 @@ test("plugins-panel-installed-switch-discover", async () => {
   await expect(kit).toContainText("1 command");
   await expect(kit).toContainText("design-tokens skill");
   await expect(panel.locator('[data-key="github@team"]')).toContainText("MCP server");
-  await expect(panel.getByTestId("plugins-discover").getByTestId("plugins-card")).toHaveCount(1);
+  await expect(panel.getByTestId("plugins-discover").getByTestId("plugins-card")).toHaveCount(2);
   await expect(panel.locator('[data-key="linear@team"]')).toContainText("Turn issues into board cards");
   // UI v2 audit: each plugin draws its brand's real logo from the shared set; a plugin of no
   // known brand draws the one neutral fallback. No letter tiles, no Phosphor stand-ins.
@@ -173,10 +195,25 @@ test("plugins-panel-installed-switch-discover", async () => {
   await expect(panel.locator('[data-key="linear@team"] [data-brand-logo="linear"]')).toBeVisible();
   await expect(kit.locator('[data-brand-logo="plugin"]')).toBeVisible();
   await expect(panel.locator('[data-icon="github"]')).toHaveCount(0);
+  // A plugin's own icon (from its manifest or marketplace entry) is drawn before any brand logo.
+  const paletteIcon = panel.locator('[data-key="palette@team"] img[data-brand-logo="plugin-icon"]');
+  await expect(paletteIcon).toBeVisible();
+  await expect(paletteIcon).toHaveAttribute("src", `data:image/svg+xml;base64,${Buffer.from(PALETTE_SVG).toString("base64")}`);
+  await expect.poll(() => paletteIcon.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   // The page title is the shared 20/26 screen title (design h2), as on Usage and Scheduled.
   const title = panel.getByRole("heading", { level: 2, name: "Plugins" });
   await expect(title).toHaveCSS("font-size", "20px");
   await expect(title).toHaveCSS("line-height", "26px");
+  // UI v2 audit (Plugins.dc.html): name over author 3 apart; tag chips padded 7 with a 6 radius;
+  // Install 28 high, padded 10, its icon 6 from the label.
+  await expect(kit.getByTestId("plugins-card-names")).toHaveCSS("row-gap", "3px");
+  const chip = kit.getByTestId("plugins-chip").first();
+  await expect(chip).toHaveCSS("padding-left", "7px");
+  await expect(chip).toHaveCSS("border-top-left-radius", "6px");
+  const install = panel.locator('[data-key="linear@team"]').getByTestId("plugins-install");
+  await expect(install).toHaveCSS("height", "28px");
+  await expect(install).toHaveCSS("padding-left", "10px");
+  await expect(install).toHaveCSS("column-gap", "6px");
   await screenshot(page, "plugins-panel-installed-switch-discover", "installed");
 
   // The switch sets enabledPlugins and keeps the other keys.

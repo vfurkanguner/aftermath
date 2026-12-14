@@ -1353,6 +1353,11 @@ export const BoardCard = Schema.Struct({
   sourceUrl: Schema.optionalKey(Schema.String),
   /** Shared board: the pull request open for the card's branch. Absent: none. */
   pullRequest: Schema.optionalKey(Schema.Struct({ number: PositiveInt, url: Schema.String })),
+  /**
+   * Owner 2026-12-14: on a Done card only, when it finished (its last move into Done, which is its
+   * merge for a merged card; `updatedAt` for a card with no recorded move). The Done column sorts by it.
+   */
+  finishedAt: Schema.optionalKey(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;

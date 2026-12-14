@@ -77,7 +77,14 @@ export function SkillsPanel() {
               </SegmentedControlItem>
             ))}
           </SegmentedControl>
-          <Button data-testid="skills-new" variant="primary" size="sm" onClick={() => setCreating(true)}>
+          {/* Skills.dc.html: 30 high, radius 8, 12 px, padded 12 (Button sm is 32, 13 px). */}
+          <Button
+            data-testid="skills-new"
+            variant="primary"
+            size="sm"
+            className="h-7.5 rounded-md px-3 text-ui-sm has-[>svg]:px-3"
+            onClick={() => setCreating(true)}
+          >
             <Icon name="add" size="sm" />
             New skill
           </Button>
@@ -140,10 +147,10 @@ function SkillRow({ skill, onToggle }: { readonly skill: SkillItem; readonly onT
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-hover text-text">
         <Icon name="skills" />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <span data-testid="skills-row-text" className="flex min-w-0 flex-1 flex-col gap-1.25">
         <span className="flex min-w-0 items-center gap-2">
           <span className={cn("truncate font-mono text-ui-base", skill.enabled ? "text-text" : "text-text-muted")}>{skill.name}</span>
-          <span className="inline-flex h-5 shrink-0 items-center rounded-md bg-sidebar-hover px-1.5 text-ui-xs whitespace-nowrap text-text-muted">
+          <span data-testid="skills-source" className="inline-flex h-5 shrink-0 items-center rounded-sm bg-sidebar-hover px-1.75 text-ui-xs whitespace-nowrap text-text-muted">
             {skillSourceLabel(skill)}
           </span>
         </span>

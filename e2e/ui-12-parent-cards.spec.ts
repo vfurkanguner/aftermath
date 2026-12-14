@@ -257,6 +257,46 @@ test("ui12-parent-card-keyboard-filters-lanes-and-drag", async () => {
       return Math.round(((hi! + 0.05) / (lo! + 0.05)) * 100) / 100;
     });
     expect(contrast[theme.id], `${theme.id}: the parent card's title on its tint`).toBeGreaterThanOrEqual(4.5);
+    // UI v2 audit §3 (BoardCard.dc.html, ParentCard.dc.html): the cards' spacing, size and type,
+    // measured, in every theme.
+    const spacing = await e.page.evaluate(() => {
+      const one = (sel: string) => document.querySelector<HTMLElement>(sel);
+      const css = (sel: string) => {
+        const el = one(sel);
+        return el === null ? null : getComputedStyle(el);
+      };
+      const goal = '[data-testid="board-parent-card"]';
+      const head = css(`${goal} [data-testid="parent-card-head"]`)!;
+      const open = css(`${goal} [data-testid="parent-card-open"]`)!;
+      const chip = css('[data-testid="board-card"] [data-testid="card-goal-chip"], [data-testid="board-card"] [data-testid="card-type"]');
+      const status = css('[data-testid="board-card"] [data-testid="card-status-row"]');
+      return {
+        cardTitle: `${css('[data-testid="board-card"] [data-testid="card-title"]')!.fontSize}/${css('[data-testid="board-card"] [data-testid="card-title"]')!.lineHeight}`,
+        chip: chip === null ? null : `${chip.height} ${chip.paddingLeft} ${chip.borderTopLeftRadius} ${chip.fontSize}`,
+        status: status === null ? null : `${status.columnGap} ${status.fontSize}`,
+        footerTop: css('[data-testid="board-card"] [data-testid="card-footer"]')!.marginTop,
+        ref: css('[data-testid="board-card"] [data-testid="card-ref"]')!.fontSize,
+        goalTitle: `${css(`${goal} [data-testid="parent-card-title"]`)!.fontSize} ${css(`${goal} [data-testid="parent-card-title"]`)!.fontWeight}`,
+        headGap: head.rowGap,
+        headTop: parseFloat(head.paddingTop) + parseFloat(open.paddingTop),
+        segmentGap: css(`${goal} [data-testid="parent-card-segments"]`)?.columnGap ?? null,
+        subtaskHeight: one(`${goal} [data-testid="parent-subtask"]`)!.getBoundingClientRect().height,
+        footBottom: css(`${goal} [data-testid="parent-card-foot"]`)!.paddingBottom,
+      };
+    });
+    expect(spacing, `${theme.id}: board and goal card spacing`).toEqual({
+      cardTitle: "14px/20px",
+      chip: spacing.chip === null ? null : "22px 8px 6px 12px",
+      status: spacing.status === null ? null : "6px 12px",
+      footerTop: "12px",
+      ref: "12px",
+      goalTitle: "14px 600",
+      headGap: "10px",
+      headTop: 12,
+      segmentGap: "3px",
+      subtaskHeight: 30,
+      footBottom: "10px",
+    });
     await screenshot(e.page, "ui12-parent-card-keyboard-filters-lanes-and-drag", theme.id);
   }
   await applyTheme(e.page, DS_THEMES[0]);
@@ -273,4 +313,68 @@ test("ui12-parent-card-keyboard-filters-lanes-and-drag", async () => {
   await expect(parent).toBeVisible({ timeout: UI_MS });
 
   evidence("ui12-parent-card-keyboard-filters-lanes-and-drag", { order: order.slice(0, 3), contrast });
+});
+
+/** A column's goals and cards as shown, top to bottom: `goal:<id>` or the card's title. */
+const columnOrder = (page: Page, col: string): Promise<string[]> =>
+  column(page, col)
+    .getByTestId("board-column-body")
+    .evaluate((body) =>
+      [...body.querySelectorAll<HTMLElement>('[data-testid="board-parent-card"], [data-testid="board-card"]')].map((el) =>
+        el.dataset.testid === "board-parent-card" ? `goal:${el.dataset.goalId}` : (el.querySelector('[data-testid="card-title"]')?.textContent ?? ""),
+      ),
+    );
+
+// Owner 2026-12-14: in Done a goal is not pinned on top; Done is one list, newest finish first, and
+// a goal sits where its last card finished.
+test("ui12-done-column-sorts-goals-by-finish", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const goal = await rpcCard(e.page, e.projectId, "Finish goal", { column: "backlog", kind: "goal" });
+  const k1 = await rpcCard(e.page, e.projectId, "goal card one", { column: "backlog", parentId: goal.id });
+  const k2 = await rpcCard(e.page, e.projectId, "goal card two", { column: "backlog", parentId: goal.id });
+  const early = await rpcCard(e.page, e.projectId, "early plain", { column: "backlog" });
+  const late = await rpcCard(e.page, e.projectId, "late plain", { column: "backlog" });
+  const finish = async (id: string, title: string) => {
+    await rpcMove(e.page, id, "done", 0);
+    await expect(card(e.page, title)).toHaveAttribute("data-column", "done", { timeout: UI_MS });
+  };
+
+  // One card of the goal, then a plain card, then the goal's last card: the goal enters Done on top,
+  // just above that last card, above the plain card that finished before it.
+  await finish(k1.id, "goal card one");
+  await finish(early.id, "early plain");
+  await finish(k2.id, "goal card two");
+  const done = column(e.page, "done");
+  await expect(done.locator(`[data-testid="board-parent-card"][data-goal-id="${goal.id}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => columnOrder(e.page, "done"), { timeout: UI_MS }).toEqual([
+    `goal:${goal.id}`,
+    "goal card two",
+    "early plain",
+    "goal card one",
+  ]);
+
+  // A plain card finishing later goes above the goal: the goal is no longer pinned to the top.
+  await finish(late.id, "late plain");
+  await expect.poll(() => columnOrder(e.page, "done"), { timeout: UI_MS }).toEqual([
+    "late plain",
+    `goal:${goal.id}`,
+    "goal card two",
+    "early plain",
+    "goal card one",
+  ]);
+  // The count still leaves the goal out.
+  await expect(done.getByTestId("board-column-count")).toHaveText("4");
+  // The board scrolls sideways: bring Done into view so the screenshot shows its order.
+  await done.scrollIntoViewIfNeeded();
+  await screenshot(e.page, "ui12-done-column-sorts-goals-by-finish", "done");
+
+  // Other columns keep their goals on top (Board.dc.html).
+  const other = await rpcCard(e.page, e.projectId, "Open goal", { column: "backlog", kind: "goal" });
+  await rpcCard(e.page, e.projectId, "open goal card", { column: "backlog", parentId: other.id });
+  await rpcCard(e.page, e.projectId, "backlog plain", { column: "backlog" });
+  await expect.poll(async () => (await columnOrder(e.page, "backlog"))[0], { timeout: UI_MS }).toBe(`goal:${other.id}`);
+
+  evidence("ui12-done-column-sorts-goals-by-finish", { doneOrder: ["late", "goal", "k2", "early", "k1"] });
 });

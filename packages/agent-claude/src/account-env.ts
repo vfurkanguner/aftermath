@@ -195,6 +195,8 @@ const PROJECT_BYOK_KEY = "ANTHROPIC_API_KEY";
  * A turn's `projectEnv` as the child gets it (project environments, cloud spec UX 2): every
  * `AFTERMATH_*` and stripped name dropped, except `ANTHROPIC_API_KEY` (BYOK), which is dropped too
  * on the test-API tier (its fake key must stay the only one, so no real key reaches the stand-in).
+ * A blank `ANTHROPIC_API_KEY` is no key and is dropped: left in, it would replace the host
+ * credential (`agentCredentialEnvFor`) with nothing, and the CLI would fall back to its own login.
  */
 export const projectEnvFor = (
   projectEnv: Readonly<Record<string, string>> | undefined,
@@ -202,9 +204,9 @@ export const projectEnvFor = (
 ): Record<string, string> =>
   Object.fromEntries(
     Object.entries(projectEnv ?? {}).filter(
-      ([key]) =>
+      ([key, value]) =>
         !key.startsWith(PRIVATE_ENV_PREFIX) &&
-        (key === PROJECT_BYOK_KEY ? testApi === undefined : !isAccountStrippedEnvKey(key)),
+        (key === PROJECT_BYOK_KEY ? testApi === undefined && value.trim() !== "" : !isAccountStrippedEnvKey(key)),
     ),
   );
 
