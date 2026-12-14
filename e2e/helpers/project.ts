@@ -68,10 +68,20 @@ export async function newChatIn(page: Page, projectId: string): Promise<void> {
   await page.getByTestId("new-chat").click();
 }
 
-/** Opens `projectId`'s board from the sidebar: its rail tile, then the panel's Board button. */
+/** The Boards menu's row for `projectId`'s board (the Board card opens the menu). */
+export const boardOption = (page: Page, projectId: string): Locator =>
+  page.locator(`[data-testid="sidebar-board-option"][data-project-id="${projectId}"]`);
+
+/** Opens `projectId`'s board from the sidebar's Board card: the card, then the board's row in its Boards menu. */
+export async function openBoardFromCard(page: Page, projectId: string): Promise<void> {
+  await page.getByTestId("sidebar-board").click();
+  await boardOption(page, projectId).click();
+}
+
+/** Opens `projectId`'s board from the sidebar: its rail tile, then the Board card's menu. */
 export async function openBoardIn(page: Page, projectId: string): Promise<void> {
   await projectTileById(page, projectId).click();
-  await page.locator(`[data-testid="sidebar-board"][data-project-id="${projectId}"]`).click();
+  await openBoardFromCard(page, projectId);
 }
 
 /** Adds `repo` through the sidebar and waits for its rail tile and the draft view. */
