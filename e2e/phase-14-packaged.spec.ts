@@ -35,7 +35,7 @@ import { type Launched, launchApp, makeTempHome, removeTempRoot } from "./helper
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, psAll } from "./helpers/packaged";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { AUTH_URLS_GLOBAL, capturedUrls, openRemoteWindow, proxySession, remoteHost, turnOn } from "./helpers/phase14-pairing";
+import { AUTH_URLS_GLOBAL, capturedUrls, openAddMac, openRemoteWindow, proxySession, remoteHost, turnOn } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 import { APP_PATH, PROBE_APP, repoRoot } from "./helpers/target";
 
@@ -299,9 +299,7 @@ test("remote-packaged", async () => {
   await expect(hostSection.getByTestId("remote-pairing-window")).toBeVisible({ timeout: UI_MS });
   await remoteHost(a.page, (h) => h.pairing !== null);
   const panel = await openSettings(b.page, "remote");
-  await panel.getByTestId("settings-paired-hosts").getByTestId("remote-add-mac").click();
-  const dialog = b.page.getByTestId("connect-dialog");
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  const dialog = await openAddMac(b.page, panel);
   await dialog.getByTestId("connect-address").fill(`${LOOPBACK}:${host.port}`);
   await dialog.getByTestId("connect-address-go").click();
   const screen = b.page.getByTestId("pairing-screen");
@@ -315,7 +313,7 @@ test("remote-packaged", async () => {
   await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
   await prompt.getByTestId("pairing-prompt-approve").click();
   await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
-  await b.page.getByTestId("connect-close").click();
+  await b.page.getByTestId("add-device-close").click();
   await b.page.keyboard.press("Escape");
   await a.page.keyboard.press("Escape");
 

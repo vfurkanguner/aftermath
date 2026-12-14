@@ -1316,8 +1316,9 @@
   line-height: 36px;
   letter-spacing: -0.02em;
 }
-/* Usage v2: the screen title and the spend figure (sizes above the UI scale). */
-.usage-title {
+/* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
+.usage-title,
+.screen-title {
   font-size: 20px;
   line-height: 26px;
   letter-spacing: -0.01em;
@@ -1346,8 +1347,4 @@
 /* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
 .home-open {
   color: var(--status-running-fg);
-}
-.home-composer:focus-within {
-  border-color: var(--composer-focus-border);
-  box-shadow: 0 0 0 3px var(--composer-focus-glow);
 }

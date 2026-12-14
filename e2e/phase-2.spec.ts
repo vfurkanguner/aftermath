@@ -350,6 +350,10 @@ test("markdown-streams", async () => {
   await expect(page.getByTestId("thread-row")).toHaveText("markdown");
   // A thread's model is fixed: it reads as text, not as a disabled control (unslop item 8).
   await expect(page.getByTestId("model-picker")).toHaveAttribute("data-fixed", "true");
+  // The whole agent and model pill is fixed text in a chat (UI v2): no menu opens from it.
+  const pill = page.getByTestId("composer-controls").getByTestId("agent-picker");
+  await expect(pill).toHaveAttribute("data-fixed", "true");
+  await expect(pill).not.toHaveAttribute("aria-haspopup", /.+/);
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
   expect(violations).toEqual([]);
   expect(consoleCsp).toEqual([]);
@@ -624,7 +628,7 @@ test("claude-worktree-allow-all", async () => {
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAttribute("title", join(root, ".claude/worktrees"));
   await expect(pending.getByTestId("approval-allow-worktrees")).toHaveAccessibleName("Always allow all worktrees of this repo");
   await expect(pending.getByTestId("approval-worktrees")).toHaveText(
-    `All worktrees remembers ${join(root, ".claude/worktrees")}, new ones included.`,
+    `All worktrees: remembers ${join(root, ".claude/worktrees")}, new worktrees included.`,
   );
   await screenshot(page, "claude-worktree-allow-all", "asks");
 

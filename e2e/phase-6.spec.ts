@@ -2338,7 +2338,8 @@ test("removal-timeout-marks-failed", async () => {
 });
 
 test("one-worktree-per-card-race-and-quit", async () => {
-  test.setTimeout(LONG_TEST_MS + BIG_ADD_MS);
+  // Two waits may each take a big-repo add: the race takeover and the resume.
+  test.setTimeout(LONG_TEST_MS + 2 * BIG_ADD_MS);
   const dataDir = dataRoot();
   const r = bigRepo(BIG_REPO_FILES, BIG_REPO_DIRS);
   let s = await setup({ dataDir, repo: r });

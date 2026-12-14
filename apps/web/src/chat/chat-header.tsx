@@ -7,7 +7,7 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
-import { MoveMenu } from "./thread-move";
+import { MoveStatus } from "./thread-move";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
@@ -311,8 +311,8 @@ export const ChatHeader = memo(function ChatHeader({
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />
       {showUsage ? <ThreadUsage usage={usage} /> : null}
-      {/* Thread move: hand the chat to another machine, or take a host's chat here. */}
-      {meta !== undefined && meta.parentThreadId === null ? <MoveMenu thread={meta} running={running} /> : null}
+      {/* Thread move: its progress (the composer's machine picker starts it). */}
+      {meta !== undefined && meta.parentThreadId === null ? <MoveStatus thread={meta} /> : null}
       {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
     </header>
   );

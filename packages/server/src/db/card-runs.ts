@@ -425,20 +425,27 @@ export const setTestReport = (id: string, report: TestReport) =>
 
 /**
  * The Merge and Done cards of a project whose newest test run passed: their passed count and duration (the
- * board's "Tests passed" note). One query per board read; a row that does not decode is skipped.
+ * board's "Tests passed" note). One query per board read. Only the two numbers are read from the
+ * report (`json_extract`): a report also lists every test (`results`), which the board never needs.
+ * A row whose numbers are not non-negative integers is skipped.
  */
 export const passedTestSummaries = (projectId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly cardId: string; readonly report: string }>`
-      SELECT r.card_id AS cardId, r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
+    const rows = yield* sql<{ readonly cardId: string; readonly passed: unknown; readonly durationMs: unknown }>`
+      SELECT r.card_id AS cardId,
+        json_extract(r.test_report, '$.passed') AS passed,
+        json_extract(r.test_report, '$.durationMs') AS durationMs
+      FROM card_runs r JOIN cards c ON c.id = r.card_id
       WHERE c.project_id = ${projectId} AND c.column_id IN ('merge','done') AND r.kind = 'test' AND r.state = 'completed'
-        AND r.test_report IS NOT NULL
+        AND r.test_report IS NOT NULL AND json_valid(r.test_report)
         AND r.seq = (SELECT MAX(r2.seq) FROM card_runs r2 WHERE r2.card_id = r.card_id AND r2.kind = 'test')`;
+    const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
     const out = new Map<string, { readonly passed: number; readonly durationMs: number }>();
     for (const row of rows) {
-      const report = decodeReport(row.report);
-      if (Option.isSome(report)) out.set(row.cardId, { passed: report.value.passed, durationMs: report.value.durationMs });
+      const passed = count(row.passed);
+      const durationMs = count(row.durationMs);
+      if (passed !== null && durationMs !== null) out.set(row.cardId, { passed, durationMs });
     }
     return out;
   }).pipe(Effect.orDie);
@@ -463,6 +470,40 @@ export const wholeSuiteReports = (projectId: string, limit: number) =>
       if (Option.isSome(report)) out.push(report.value);
     }
     return out;
+  }).pipe(Effect.orDie);
+
+/** A failure's message without the baseline's prefix (`Also fails on main at …. `), first line only. */
+const bareMessage = (message: string): string =>
+  (message.replace(/^(?:Also fails|Passes) on main at [0-9a-f]+\. /, "").split("\n")[0] ?? "").trim();
+
+/**
+ * Harness 2026-12-14: the other cards of the project whose test run that ended since `sinceIso`
+ * listed `name` failing (or pre-existing on main) with the same message, newest first, each once.
+ */
+export const cardsWithSameFailure = (p: {
+  readonly projectId: string;
+  readonly exceptCardId: string;
+  readonly name: string;
+  readonly message: string;
+  readonly sinceIso: string;
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly cardId: string; readonly title: string; readonly report: string }>`
+      SELECT r.card_id AS cardId, c.title AS title, r.test_report AS report FROM card_runs r JOIN cards c ON c.id = r.card_id
+      WHERE c.project_id = ${p.projectId} AND r.card_id <> ${p.exceptCardId} AND r.kind = 'test'
+        AND r.test_report IS NOT NULL AND r.ended_at >= ${p.sinceIso}
+      ORDER BY r.ended_at DESC LIMIT 200`;
+    const want = bareMessage(p.message);
+    const out: Array<{ readonly cardId: string; readonly title: string }> = [];
+    for (const row of rows) {
+      if (out.some((c) => c.cardId === row.cardId)) continue;
+      const report = decodeReport(row.report);
+      if (Option.isNone(report)) continue;
+      const listed = [...report.value.failures, ...(report.value.preExisting ?? [])];
+      if (listed.some((f) => f.name === p.name && bareMessage(f.message) === want)) out.push({ cardId: row.cardId, title: row.title });
+    }
+    return out as ReadonlyArray<{ readonly cardId: string; readonly title: string }>;
   }).pipe(Effect.orDie);
 
 /**
@@ -618,6 +659,32 @@ export const lastVerdict = (cardId: string, exceptRunId: string | null = null) =
       report: report.value,
       fingerprint: row.fingerprint === null ? null : Option.getOrNull(decodeFingerprint(row.fingerprint)),
     } satisfies LastVerdict;
+  }).pipe(Effect.orDie);
+
+/**
+ * The card's verdicts (as `lastVerdict` reads one), newest first, other than `exceptRunId`, at
+ * most `limit`. The drawer walks them to find the verdict a re-review anchored on.
+ */
+export const verdicts = (cardId: string, exceptRunId: string, limit: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly threadId: string | null; readonly report: string; readonly fingerprint: string | null }>`
+      SELECT id, thread_id AS threadId, review_report AS report, reviewed_fingerprint AS fingerprint FROM card_runs
+      WHERE card_id = ${cardId} AND kind = 'review' AND state = 'completed' AND review_report IS NOT NULL
+        AND id <> ${exceptRunId}
+      ORDER BY seq DESC LIMIT ${limit}`;
+    const out: LastVerdict[] = [];
+    for (const row of rows) {
+      const report = decodeReview(row.report);
+      if (Option.isNone(report)) continue;
+      out.push({
+        runId: row.id,
+        threadId: row.threadId,
+        report: report.value,
+        fingerprint: row.fingerprint === null ? null : Option.getOrNull(decodeFingerprint(row.fingerprint)),
+      });
+    }
+    return out;
   }).pipe(Effect.orDie);
 
 /**

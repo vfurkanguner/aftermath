@@ -2,15 +2,24 @@
 // - `e2e/quarantine.json` lists them (spec › title, reason, since, link), filled from the board's
 //   flaky ledger. It is a test file: a test turn's change to it is guarded like any other (C0-4,
 //   packages/server/src/kanban/test-paths.ts: everything under the repo-root `e2e/`).
-// - A card's test run skips them (`applyQuarantine`: dropped from the selected tests, and a
-//   `--grep-invert` for a spec that runs whole) and lists them as "quarantined (not run)".
+// - Until 2026-12-13 a card's test run skipped them (`applyQuarantine`, kept for `--skip-quarantined`);
+//   now it runs them and reports them apart like the nightly (`markQuarantined`): never blocking.
 // - The nightly run (`board-e2e.mjs --nightly`) runs them; their results are reported apart and do
 //   not fail the run (`markQuarantined`). After `releaseAfter` (5) clean nightly runs in a row a
 //   test leaves the list (`nightlyRelease`); a failure or a flaky pass starts the count again, a
 //   night that did not run it leaves the count as it was.
 // Pure: the caller reads and writes the files.
 
+// Automatic quarantine (owner 2026-12-13): the board adds a test it saw flaky on 2 branches within
+// 24 h, or failing on main then passing on its re-run, to the project's quarantine (its database,
+// with the reason and the run ids) and tells every suite it runs in `E2E_QUARANTINE_AUTO` (a JSON
+// array of `{ spec, title, reason, since, runIds }`). The list a run uses is `e2e/quarantine.json`
+// plus that one (`mergeQuarantine`). Since then a card run runs its quarantined tests too: they are
+// reported apart (`markQuarantined`), so they never block a card, and still give a signal.
+
 export const QUARANTINE_FILE = "e2e/quarantine.json";
+/** The board's automatic quarantine list (JSON), passed to every suite it runs. */
+export const QUARANTINE_AUTO_ENV = "E2E_QUARANTINE_AUTO";
 /** Clean nightly runs in a row after which a test leaves quarantine. */
 export const RELEASE_AFTER = 5;
 
@@ -41,6 +50,70 @@ export function parseQuarantine(text) {
   }
   const releaseAfter = Number.isInteger(doc.releaseAfter) && doc.releaseAfter > 0 ? doc.releaseAfter : RELEASE_AFTER;
   return { doc, tests: doc.tests, releaseAfter };
+}
+
+/**
+ * The board's automatic list (`E2E_QUARANTINE_AUTO`): its well-formed entries (a spec file name and
+ * a title; the rest defaulted), each marked `source: "auto"`. Unset: none. Unreadable: none, and
+ * `error` says why (the run goes on: the list only ever keeps tests from blocking a card).
+ * @returns {{ tests: Array<object>, error: string|null }}
+ */
+export function parseAutoQuarantine(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return { tests: [], error: null };
+  let list;
+  try {
+    list = JSON.parse(raw);
+  } catch (e) {
+    return { tests: [], error: `${QUARANTINE_AUTO_ENV} is not JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (!Array.isArray(list)) return { tests: [], error: `${QUARANTINE_AUTO_ENV} is not a list` };
+  const tests = [];
+  for (const t of list) {
+    if (typeof t?.spec !== "string" || !/\.spec\.ts$/.test(t.spec) || t.spec.includes("/")) continue;
+    if (typeof t.title !== "string" || t.title.trim() === "") continue;
+    tests.push({
+      spec: t.spec,
+      title: t.title,
+      reason: typeof t.reason === "string" && t.reason.trim() !== "" ? t.reason : "flaky (automatic quarantine)",
+      since: typeof t.since === "string" && t.since !== "" ? t.since : "",
+      link: null,
+      runIds: Array.isArray(t.runIds) ? t.runIds.filter((r) => typeof r === "string") : [],
+      source: "auto",
+    });
+  }
+  return { tests, error: null };
+}
+
+/**
+ * The list a run uses: `e2e/quarantine.json`'s tests, then the automatic ones it does not list
+ * already (the checked-in entry keeps its own reason).
+ */
+export function mergeQuarantine(fileTests, autoTests) {
+  const keys = new Set(fileTests.map((t) => quarantineKey(t.spec, t.title)));
+  return [...fileTests, ...autoTests.filter((t) => !keys.has(quarantineKey(t.spec, t.title)))];
+}
+
+/**
+ * A card run's selection as it was (quarantined tests run too, since 2026-12-13), with
+ * `quarantined`: the listed tests it will run (named in its note and its console plan).
+ */
+export function quarantinedInSelection(selection, tests, { titlesOf }) {
+  const quarantined = [];
+  for (const r of selection.run) {
+    const listed = tests.filter((t) => t.spec === r.name);
+    if (listed.length === 0) continue;
+    const titles = new Set(r.tests === null ? titlesOf(r.name) : r.tests.map((t) => t.title));
+    quarantined.push(...listed.filter((q) => titles.has(q.title)));
+  }
+  return { ...selection, quarantined };
+}
+
+/** The report note of a card run's quarantined tests (they run, reported apart). */
+export function quarantineRunNote(quarantined) {
+  if (quarantined.length === 0) return null;
+  return `Quarantined (run, never block the card): ${quarantined.length} known-flaky test(s): ${quarantined
+    .map((q) => `${quarantineKey(q.spec, q.title)} (${q.reason}${q.since ? `, since ${q.since}` : ""})`)
+    .join("; ")}.`;
 }
 
 /**
@@ -144,28 +217,46 @@ const resultOf = (results, t) =>
  * HTML report ("Quarantined (run apart)").
  */
 export function markQuarantined(doc, tests) {
-  const keys = new Set(tests.map((t) => quarantineKey(t.spec, t.title)));
+  const byKey = new Map(tests.map((t) => [quarantineKey(t.spec, t.title), t]));
   const passed = [];
   const failing = [];
+  const statusOf = new Map();
   let flaky = 0;
   const results = doc.run.results.map((r) => {
-    if (r.selected === false || r.status === "skipped" || !keys.has(quarantineKey(specOf(r.file), r.titlePath?.at(-1))))
+    if (r.selected === false || r.status === "skipped" || !byKey.has(quarantineKey(specOf(r.file), r.titlePath?.at(-1))))
       return r;
     const name = quarantineKey(specOf(r.file), r.titlePath.at(-1));
-    if (FAILING.has(r.status)) failing.push(name);
-    else {
+    if (FAILING.has(r.status)) {
+      failing.push(name);
+      statusOf.set(name, "failed");
+    } else {
       if (r.status === "flaky") flaky += 1;
       passed.push(name);
+      // A repeat ("run X 5×") that failed once wins over its passes.
+      if (statusOf.get(name) !== "failed") statusOf.set(name, r.status === "flaky" ? "flaky" : "passed");
     }
-    return { ...r, selected: false, quarantined: true };
+    return { ...r, selected: false, quarantined: true, quarantineReason: byKey.get(name).reason };
   });
   const ran = passed.length + failing.length;
   if (tests.length === 0) return doc;
-  const notRun = tests.length - ran;
+  const notRun = Math.max(0, tests.length - statusOf.size);
   const note = `Quarantined tests (run apart, never counted against the run): ${passed.length} passed, ${failing.length} failed${notRun > 0 ? `, ${notRun} not run` : ""}${failing.length > 0 ? `. Failed: ${failing.join("; ")}` : ""}.`;
   const s = doc.run.summary;
+  // The whole list with its reasons and how each did here (the card's Tests tab shows it).
+  const quarantine = tests.map((t) => {
+    const name = quarantineKey(t.spec, t.title);
+    return {
+      name,
+      reason: t.reason,
+      since: t.since ?? "",
+      source: t.source === "auto" ? "auto" : "file",
+      runIds: t.runIds ?? [],
+      status: statusOf.get(name) ?? "not-run",
+    };
+  });
   return {
     ...doc,
+    quarantine,
     notes: [...(doc.notes ?? []), note],
     run: {
       ...doc.run,

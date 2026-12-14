@@ -1,10 +1,11 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { AccessRpcs, HOST_DIRECTORY_MAX_ENTRIES, type HostDirectoryEntry, NotFound, type RemoteSelfEvent } from "@aftermath/contracts";
+import { AccessRpcs, CloneFailed, HOST_DIRECTORY_MAX_ENTRIES, type HostDirectoryEntry, NotFound, type RemoteSelfEvent } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { dbBoundary } from "../handlers/chat.js";
 import { currentRemote } from "./caller.js";
+import { cloneRepo } from "./clone-repo.js";
 import { findRepos } from "./find-repos.js";
 import { RemoteAccessRegistry } from "./registry.js";
 
@@ -74,6 +75,11 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
         }),
       // Unreadable folders are left out, so it never fails: at worst an empty list.
       FindRepos: ({ near }) => Effect.promise(() => findRepos({ near: near ?? [] }).catch(() => [])),
+      CloneRepo: ({ repo }) =>
+        Effect.tryPromise({
+          try: () => cloneRepo(repo),
+          catch: (error) => (error instanceof CloneFailed ? error : new CloneFailed({ reason: "failed" })),
+        }),
       SetGrants: ({ accountId, projectIds }) => registry.setGrants(accountId, projectIds).pipe(dbBoundary("SetGrants")),
     };
   }),

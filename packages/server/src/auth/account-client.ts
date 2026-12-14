@@ -141,6 +141,15 @@ const DEFAULT_ACCESS_TTL_S = 3600;
 const MS_PER_SECOND = 1000;
 const HTTP_UNAUTHORIZED = 401;
 
+const HTTP_BAD_REQUEST = 400;
+
+/**
+ * Only the token endpoint's OAuth refusal (RFC 6749 §5.2) ends the connection: anything else (a
+ * 429, a 408, a proxy's or captive portal's page) leaves the refresh token stored for a retry.
+ */
+export const refusedToken = (status: number, error: unknown): boolean =>
+  (status === HTTP_BAD_REQUEST || status === HTTP_UNAUTHORIZED) && (error === "invalid_grant" || error === "invalid_client");
+
 interface Discovered {
   readonly token: string;
   readonly revocation: string | undefined;
@@ -194,8 +203,13 @@ export const makeAccountClient = (opts: {
       opts.log("[account] the auth Worker did not answer (refresh)");
       return undefined;
     }
-    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; error?: unknown } | null;
     if (!response.ok || typeof body?.access_token !== "string" || typeof body.refresh_token !== "string") {
+      if (!refusedToken(response.status, body?.error)) {
+        // A rate limit, a proxy or captive portal, a garbled answer: the token may still be good.
+        opts.log(`[account] the auth Worker did not answer the refresh properly (${response.status}); trying again later`);
+        return undefined;
+      }
       // Revoked, expired or reused: this Mac is no longer connected to the account.
       opts.log(`[account] the auth Worker refused the refresh token (${response.status}); disconnected`);
       if (opts.tokens.get() === refreshToken) opts.tokens.set(null);

@@ -46,10 +46,10 @@ test("card-fields-set-priority-and-type-from-the-drawer-and-the-card-menu", asyn
   const fix = await rpcCard(e.page, e.projectId, "fields login fix", { column: "backlog" });
   const tidy = await rpcCard(e.page, e.projectId, "fields tidy up", { column: "backlog" });
 
-  // New owner cards are Medium with no type: no icon on the card.
+  // New owner cards are Medium with no type: Medium's bars in the footer (UI v2), no type chip.
   expect((await cardOf(e, fix.id)).priority).toBe("medium");
   expect((await cardOf(e, fix.id)).type).toBeUndefined();
-  await expect(card(e.page, "fields login fix").getByTestId("card-priority")).toHaveCount(0, { timeout: UI_MS });
+  await expect(card(e.page, "fields login fix").getByTestId("card-priority")).toHaveAttribute("data-priority", "medium", { timeout: UI_MS });
   await expect(card(e.page, "fields login fix").getByTestId("card-type")).toHaveCount(0);
 
   // The drawer: priority Urgent, type Bug.

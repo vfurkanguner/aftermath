@@ -38,10 +38,13 @@ import { BoardToolbar } from "./board-toolbar";
 import { BoardJoinBanner } from "./board-join-banner";
 import {
   clearBoardFilters,
+  clearCardFacets,
   getBoardFilter,
   getBoardView,
+  getCardFacets,
   getGoalFilter,
   matchesGoal,
+  passesFacets,
   revealPlan,
   setBoardFilter,
   useBoardView,
@@ -483,7 +486,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       };
       // A card the filter hides is `display: none`: scrolling to it or focusing it does nothing.
       const card = getBoardCard(projectId, cardId);
-      const goalOk = matchesGoal(card?.parentId, getGoalFilter(projectId));
+      const goalOk = matchesGoal(card?.parentId, getGoalFilter(projectId)) && passesFacets(card, getCardFacets(projectId));
       const plan = revealPlan(card?.title ?? "", getBoardFilter(projectId), focus, goalOk);
       if (plan === "skip") return;
       if (plan === "show") {
@@ -527,7 +530,10 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       // would count cards the owner cannot see. A drag shows the whole board (the goal filter too),
       // except in Group by goal: there the goal filter only hides other lanes, which a drag never
       // reaches, and bringing them back would move the lanes under the pointer.
-      if (getBoardView(projectId) === "goals") setBoardFilter(projectId, "");
+      if (getBoardView(projectId) === "goals") {
+        setBoardFilter(projectId, "");
+        clearCardFacets(projectId);
+      }
       else clearBoardFilters(projectId);
       const from = shownPosition(projectId, cardId);
       drag.current = { cardId, from, release: holdLists(projectId) };

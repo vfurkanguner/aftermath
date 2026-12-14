@@ -133,13 +133,21 @@ export const nitsWrite = (card: CardRow, nits: ReadonlyArray<ReviewFinding>) =>
     const note = noteWithNits(yield* Cards.progress(card.id), nits, CARD_PROGRESS_MAX);
     if (note !== null) yield* Cards.setProgress(card.id, note);
     yield* CardActivity.add(card.id, nitsNotedLine(nits.length));
+    // A nit this card's note already holds (an earlier approve) is counted once.
+    const seen = yield* Outcomes.noteKeysOf(card.id);
+    const fresh = nits.flatMap((f) => {
+      const key = followUpKey(f);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ f, key }];
+    });
     yield* Outcomes.insertFindings(
-      nits.map((f) => ({
+      fresh.map(({ f, key }) => ({
         id: Outcomes.newFindingId(),
         projectId: card.projectId,
         sourceCardId: card.id,
         severity: f.severity,
-        key: followUpKey(f),
+        key,
         route: "note" as const,
         holderCardId: null,
       })),

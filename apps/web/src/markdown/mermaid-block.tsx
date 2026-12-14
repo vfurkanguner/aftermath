@@ -242,7 +242,7 @@ function UnlabeledRunButton({ threadId, lines, heads }: { threadId: string; line
   const live = useContext(LiveStreamdownContext);
   const incomplete = useIsCodeFenceIncomplete();
   const settled = live?.isAnimating !== true && !incomplete;
-  const names = useMemo(() => (settled ? commandsToLookUp(heads) : null), [settled, heads]);
+  const names = useMemo(() => (settled ? commandsToLookUp(heads, lines) : null), [settled, heads, lines]);
   const known = useCommandsKnown(names);
   return names !== null && known === true ? <LiveRunButton threadId={threadId} lines={lines} /> : null;
 }

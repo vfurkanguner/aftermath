@@ -1,7 +1,7 @@
 import { ComputerRpcs, type ComputerUseState } from "@aftermath/contracts";
 import { Effect, Queue, Stream } from "effect";
 import { computerState, onComputerChange, revokeComputerApp } from "../computer/grants.js";
-import type { ComputerHelper } from "../computer/helper.js";
+import { type ComputerHelper, stopComputerApp } from "../computer/helper.js";
 
 /** The permissions requests run under this key (never a chat's: Stop of a chat does not touch them). */
 const SETTINGS_KEY = "\u0000settings";
@@ -23,7 +23,12 @@ export const computerHandlersLayer = (helper: ComputerHelper) =>
             (off) => Effect.sync(off),
           ),
         ),
-      RevokeComputerApp: ({ threadId, bundleId }) => Effect.sync(() => revokeComputerApp(threadId, bundleId)),
+      // Revoke ends at once: the grant, and any action on that app still running.
+      RevokeComputerApp: ({ threadId, bundleId }) =>
+        Effect.sync(() => {
+          revokeComputerApp(threadId, bundleId);
+          stopComputerApp(threadId, bundleId);
+        }),
       ComputerPermissions: ({ ask }) =>
         Effect.promise(async () => {
           const answer = await helper.run(SETTINGS_KEY, { op: ask ? "request-permissions" : "permissions" });

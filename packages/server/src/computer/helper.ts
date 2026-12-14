@@ -77,6 +77,10 @@ export const handshakeReply = (line: string, childPid: number | undefined, reque
     : null;
 
 const running = new Map<string, Set<ChildProcess>>();
+/** The app each running action acts on (lowercase bundle id), for a Revoke of that app alone. */
+const actingOn = new WeakMap<ChildProcess, string>();
+/** Children killed by a Revoke: they answer `revoked`, not a failure. */
+const revokedKills = new WeakSet<ChildProcess>();
 const halted = new Set<string>();
 
 /** Stop: kills the chat's running actions now; later calls are refused until `resumeComputer`. */
@@ -84,6 +88,19 @@ export const stopComputer = (threadId: string): void => {
   halted.add(threadId);
   for (const child of running.get(threadId) ?? []) killGroup(child);
   running.delete(threadId);
+};
+
+/**
+ * The owner's Revoke of one app: its actions already running in the chat end now (the grant is
+ * gone too, so the next one is refused). The chat's other apps keep running.
+ */
+export const stopComputerApp = (threadId: string, bundleId: string): void => {
+  const target = bundleId.toLowerCase();
+  for (const child of running.get(threadId) ?? []) {
+    if (actingOn.get(child) !== target) continue;
+    revokedKills.add(child);
+    killGroup(child);
+  }
 };
 
 /** A new turn of the chat starts: its calls run again. */
@@ -118,6 +135,7 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
       const set = running.get(threadId) ?? new Set<ChildProcess>();
       set.add(child);
       running.set(threadId, set);
+      if (typeof request["bundleId"] === "string") actingOn.set(child, request["bundleId"].toLowerCase());
       const chunks: Buffer[] = [];
       let size = 0;
       let settled = false;
@@ -147,6 +165,10 @@ export const makeComputerHelper = (binary: () => string | null, timeoutMs = COMP
       child.on("close", (_code, signal) => {
         if (signal === "SIGKILL" && halted.has(threadId)) {
           finish({ ok: false, error: "stopped" });
+          return;
+        }
+        if (revokedKills.has(child)) {
+          finish({ ok: false, error: "revoked" });
           return;
         }
         const text = Buffer.concat(chunks).toString("utf8").trim().split("\n").at(-1) ?? "";

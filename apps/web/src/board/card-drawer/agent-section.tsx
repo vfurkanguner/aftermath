@@ -4,7 +4,6 @@ import {
   type AgentInfo,
   type BoardCard,
   createdByCopy,
-  MACHINES_COPY,
   type PermissionMode,
 } from "@aftermath/contracts";
 import type { ReactNode } from "react";
@@ -13,6 +12,8 @@ import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useThreadMeta } from "@/data/store";
+import { machineText } from "./agent-view";
 import { DETAIL_TRIGGER, DetailRow } from "./detail-row";
 
 export interface AgentPatch {
@@ -33,9 +34,8 @@ export interface AgentRowsProps {
 const LOCKED = "Locked after the first run";
 const ACCOUNT_LOCKED = "Locked: the card's chat has started";
 const REMOVED_ACCOUNT = "Removed account";
-/** A local board's cards are the owner's and run on this Mac (UI v2: the drawer names both). */
+/** A local board's cards are the owner's (UI v2: the drawer names the owner and the machine). */
 const OWNER = "You";
-const MACHINE = MACHINES_COPY.kinds["this-mac"];
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
 const MODE_ICON: Readonly<Partial<Record<PermissionMode, IconName>>> = { auto: "auto", ask: "ask" };
 
@@ -73,6 +73,17 @@ function Picker({
   );
 }
 
+/** "Claude for Furkan" (the agent and the owner of the account it runs on), or the agent alone. */
+export const agentForOwner = (
+  card: Pick<BoardCard, "agent" | "accountId">,
+  agents: readonly AgentInfo[],
+  accounts: ReadonlyArray<Account> | null,
+): string => {
+  const agentName = agents.find((a) => a.id === card.agent)?.label ?? card.agent;
+  const account = (accounts ?? []).find((a) => a.id === card.accountId);
+  return account !== undefined ? `${agentName} for ${accountLabel(account)}` : agentName;
+};
+
 /**
  * Who works the card, on the header's status line: the agent's logo over its owner's avatar, then
  * "Claude for Furkan · Opus 5.5" (the account is the owner the agent runs for).
@@ -87,11 +98,10 @@ export function AgentOwner({
   readonly accounts: ReadonlyArray<Account> | null;
 }) {
   const agent = agents.find((a) => a.id === card.agent);
-  const agentName = agent?.label ?? card.agent;
   const model = agent?.models.find((m) => m.id === card.model)?.label ?? card.model;
   const account = (accounts ?? []).find((a) => a.id === card.accountId);
   const owner = account !== undefined ? accountLabel(account) : null;
-  const text = `${owner !== null ? `${agentName} for ${owner}` : agentName} · ${model}`;
+  const text = `${agentForOwner(card, agents, accounts)} · ${model}`;
   return (
     <span data-testid="drawer-agent-owner" title={text} className="inline-flex min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
       <span className="flex shrink-0 items-center">
@@ -111,6 +121,7 @@ export function AgentOwner({
  */
 export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) {
   const locked = card.threadId !== null;
+  const move = useThreadMeta(card.threadId)?.move;
   const ofKind = (accounts ?? []).filter((a) => a.kind === card.agent);
   const agent = agents.find((a) => a.id === card.agent);
   const models = agent?.models ?? [];
@@ -199,7 +210,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
       </DetailRow>
       <DetailRow label="Machine" data-testid="drawer-meta-machine">
         <Icon name="computer" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
-        <span className="truncate">{MACHINE}</span>
+        <span className="truncate">{machineText(move)}</span>
       </DetailRow>
       <DetailRow label="Permissions">
         <SegmentedControl

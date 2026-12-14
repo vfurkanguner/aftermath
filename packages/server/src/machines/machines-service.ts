@@ -251,7 +251,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         const control = cloud.get(d.hostId);
         return {
           id: d.hostId,
-          kind: direct === undefined ? "mac" : direct.kind,
+          // The route names its kind (`?kind=`); one the control plane lists is a cloud host whatever its route says.
+          kind: control !== undefined ? "cloud" : direct === undefined ? "mac" : direct.kind,
           name: d.name,
           state: control !== undefined && control.state !== "running" ? "asleep" : "unknown",
           route: null,
@@ -271,6 +272,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
     Effect.acquireRelease(
       Effect.sync(() => {
         const held = new Map<string, () => void>();
+        const acquiring = new Set<string>();
         const unsubscribes = new Map<string, () => void>();
         let last = "";
         let stopped = false;
@@ -280,8 +282,11 @@ export const makeMachinesService = (deps: MachinesDeps) => {
               const rows = yield* readPaired;
               // Hold Macs and own servers (never a cloud host: it would stay awake).
               for (const row of rows) {
-                if (row.kind === "cloud" || held.has(row.hostId)) continue;
-                const link = yield* Effect.option(deps.links.link(row.hostId));
+                // Emits overlap (the interval, a link's state change): a host being acquired by one
+                // is skipped by the others, so it is acquired, and later released, exactly once.
+                if (row.kind === "cloud" || held.has(row.hostId) || acquiring.has(row.hostId)) continue;
+                acquiring.add(row.hostId);
+                const link = yield* Effect.option(deps.links.link(row.hostId)).pipe(Effect.ensuring(Effect.sync(() => acquiring.delete(row.hostId))));
                 if (Option.isNone(link) || stopped) continue;
                 held.set(row.hostId, link.value.acquire());
                 unsubscribes.set(row.hostId, link.value.subscribe(() => void emit(), () => {
@@ -502,7 +507,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
             ),
           );
         }
-      } else if (opened !== undefined && row === undefined) host = "refused";
+      } else if (opened !== undefined && row === undefined) host = "not-connected"; // listed, never admitted here
       opened?.socket.destroy();
       // Aftermath: the link's own answer (version, removal, clocks).
       let aftermath: Probes["aftermath"] = "no-answer";

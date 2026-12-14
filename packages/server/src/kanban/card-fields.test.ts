@@ -12,6 +12,7 @@ import {
   CHORE_LIGHT_REASON,
   CHORE_RUN_NOTE,
   choreRisk,
+  reviewChoreSection,
   defaultPriority,
   HARNESS_CARD_FIELDS,
   parseBugTestInput,
@@ -139,6 +140,10 @@ describe("chore and the risk policy", () => {
     expect(choreRisk(strict, "chore")).toBe(strict);
     expect(choreRisk(normal, "feature")).toBe(normal);
     expect(choreRisk(normal, null)).toBe(normal);
+    // The review checks a chore's light path is earned; nothing for a feature or a strict chore.
+    expect(reviewChoreSection("chore", choreRisk(normal, "chore"))).toContain("changes no behaviour");
+    expect(reviewChoreSection("chore", strict)).toBeNull();
+    expect(reviewChoreSection("feature", normal)).toBeNull();
   });
 });
 
@@ -176,5 +181,7 @@ describe("urgent stalls", () => {
     expect(urgentStallOf(card({}))).toBeNull();
     expect(urgentStallOf(card({ column: "in_progress", badge: "running" }))).toBeNull();
     expect(urgentStallOf(card({ todoWaiting: { kind: "attention" } }))).toBeNull();
+    // Auto-pull off is the owner's setting: setting a To do card Urgent there notifies nothing.
+    expect(urgentStallOf(card({ todoWaiting: { kind: "auto-pull-off" } }))).toBeNull();
   });
 });

@@ -75,6 +75,15 @@ export const insertFindings = (rows: ReadonlyArray<NewFinding>, at: string = NOW
     }
   }).pipe(Effect.orDie);
 
+/** The keys of the nits already noted for `sourceCardId` (route `note`): a repeated nit is counted once. */
+export const noteKeysOf = (sourceCardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly key: string }>`
+      SELECT DISTINCT finding_key AS key FROM review_findings WHERE source_card_id = ${sourceCardId} AND route = 'note'`;
+    return new Set(rows.map((r) => r.key));
+  }).pipe(Effect.orDie);
+
 /** A finding the card may record: of its project, on a follow-up card, and one of the card's own (its id or its key). */
 export interface HeldFinding {
   readonly id: string;
