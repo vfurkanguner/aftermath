@@ -26,6 +26,8 @@ export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
     "Before you end your turn, update the card's progress note with board_set_progress (the decisions you made, what is done, what comes next): every later run of this card, after a retry, a restart or a review, starts from it.",
     "When something outside your change keeps you from doing or checking the work (the app or browser cannot launch, an MCP server did not connect, dependencies or a tool are missing, the sandbox blocks it), or the task is unclear or impossible as written, report it with board_report_problem: the owner sees it on the card and in Metrics, where a note alone gets lost.",
+    // Harness 2026-12-14: these two limits are the sandbox's by design, and kept being reported.
+    "Two sandbox limits are by design, not problems to report: setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary), and the app or Electron cannot launch (use board_run_e2e to run the e2e tests your change affects outside the sandbox).",
   ].join("\n"),
   review: [
     "You are an independent reviewer of this card's change: you did not write it, and the author's claims do not reach you, so judge the change itself.",
