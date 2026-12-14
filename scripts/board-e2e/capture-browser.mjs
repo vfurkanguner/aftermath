@@ -25,18 +25,47 @@ export const headlessShellDirs = (browsersDir) =>
     : [];
 
 /**
- * The headless shell revision `root`'s Playwright launches (playwright-core's browsers.json, as
- * auth-browser.ts reads it), or null when Playwright does not resolve there.
+ * The playwright-core installed in `root` (its version, and the headless shell revision its
+ * browsers.json names, as auth-browser.ts reads it), or null when Playwright does not resolve there.
  */
-export function headlessShellRevision(root) {
+export function installedPlaywrightCore(root) {
   try {
     const playwrightTest = createRequire(join(root, "package.json")).resolve("@playwright/test");
     const pkg = createRequire(playwrightTest).resolve("playwright-core/package.json");
+    const { version } = JSON.parse(readFileSync(pkg, "utf8"));
     const { browsers } = JSON.parse(readFileSync(join(dirname(pkg), "browsers.json"), "utf8"));
-    return browsers.find((b) => b.name === "chromium-headless-shell")?.revision ?? null;
+    const revision = browsers.find((b) => b.name === "chromium-headless-shell")?.revision;
+    return typeof version === "string" && typeof revision === "string" ? { version, revision } : null;
   } catch {
     return null;
   }
+}
+
+/** The playwright-core version `root`'s pnpm-lock.yaml pins, or null (no lockfile, or none/several pinned). */
+export function lockedPlaywrightCoreVersion(root) {
+  let lock;
+  try {
+    lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
+  } catch {
+    return null;
+  }
+  const versions = new Set([...lock.matchAll(/^ {2}'?playwright-core@([^':(\s]+)'?:/gm)].map((m) => m[1]));
+  return versions.size === 1 ? [...versions][0] : null;
+}
+
+/**
+ * The headless shell revision `root`'s Playwright launches. A fresh card worktree has no
+ * node_modules yet when the adapter selects specs (its `pnpm install` comes later): then the
+ * main checkout's installed playwright-core answers, if it is the version `root`'s lockfile pins.
+ * Null when neither tells.
+ */
+export function headlessShellRevision(root, mainCheckout = null) {
+  const own = installedPlaywrightCore(root);
+  if (own !== null) return own.revision;
+  if (mainCheckout === null) return null;
+  const locked = lockedPlaywrightCoreVersion(root);
+  const main = installedPlaywrightCore(mainCheckout);
+  return locked !== null && main !== null && main.version === locked ? main.revision : null;
 }
 
 /** The build dir and the executable in it, relative to a browsers dir (auth-browser.ts's path). */
@@ -54,19 +83,21 @@ export function headlessShellPath(revision, arch = process.arch) {
  * @param {object} o
  * @param {string} o.root the worktree root
  * @param {string|null} [o.mainCheckout] where to copy from (default: the repo's main checkout)
- * @param {string|null} [o.revision] the headless shell revision (default: from root's Playwright)
+ * @param {string|null} [o.revision] the headless shell revision (default: headlessShellRevision)
  * @param {string} [o.arch] default: process.arch
  * @param {(line: string) => void} [o.log]
  */
 export function prepareCaptureBrowser({
   root,
   mainCheckout = mainCheckoutOf(root),
-  revision = headlessShellRevision(root),
+  revision = headlessShellRevision(root, mainCheckout),
   arch = process.arch,
   log = console.log,
 }) {
   if (revision === null) {
-    log("board-e2e: no capture browser revision (Playwright does not resolve in this worktree)");
+    log(
+      "board-e2e: no capture browser revision (Playwright does not resolve in this worktree, and the main checkout's is not the version its lockfile pins)",
+    );
     return false;
   }
   const browsers = join(root, CAPTURE_BROWSERS);

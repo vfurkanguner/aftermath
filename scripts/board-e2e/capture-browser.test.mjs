@@ -19,12 +19,32 @@ const temp = (prefix) => {
 };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe" });
 
+/** An installed @playwright/test + playwright-core in `root`'s node_modules, naming `revision`. */
+function fakePlaywright(root, version, revision) {
+  const test = join(root, "node_modules", "@playwright", "test");
+  mkdirSync(test, { recursive: true });
+  writeFileSync(join(test, "package.json"), JSON.stringify({ name: "@playwright/test", version, main: "index.js" }));
+  writeFileSync(join(test, "index.js"), "");
+  const core = join(root, "node_modules", "playwright-core");
+  mkdirSync(core, { recursive: true });
+  writeFileSync(join(core, "package.json"), JSON.stringify({ name: "playwright-core", version }));
+  writeFileSync(join(core, "browsers.json"), JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision }] }));
+}
+
 /** A repo whose main checkout has the capture browser installed (git-ignored), and a card worktree of it. */
-function repoWithCardWorktree({ mainHasBrowser, mainRevision = "1255" }) {
+function repoWithCardWorktree({ mainHasBrowser, mainRevision = "1255", lockedCore = null, mainCore = null }) {
   const main = temp("capture-main-");
   git(main, "init", "-q", "-b", "main");
-  writeFileSync(join(main, ".gitignore"), "e2e/.browsers/\n");
-  git(main, "add", ".gitignore");
+  writeFileSync(join(main, ".gitignore"), "e2e/.browsers/\nnode_modules/\n");
+  writeFileSync(join(main, "package.json"), "{}\n");
+  if (lockedCore !== null) {
+    writeFileSync(
+      join(main, "pnpm-lock.yaml"),
+      `lockfileVersion: '9.0'\n\npackages:\n\n  '@playwright/test@${lockedCore}':\n    resolution: {}\n\n  playwright-core@${lockedCore}:\n    resolution: {}\n\nsnapshots:\n\n  playwright-core@${lockedCore}: {}\n`,
+    );
+  }
+  if (mainCore !== null) fakePlaywright(main, mainCore, mainRevision);
+  git(main, "add", ".");
   git(main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init");
   if (mainHasBrowser) {
     const shell = join(main, CAPTURE_BROWSERS, `chromium_headless_shell-${mainRevision}`, "chrome-headless-shell-mac-arm64");
@@ -101,4 +121,26 @@ test("the revision is the one this repo's Playwright names (auth-browser.ts read
   const repo = fileURLToPath(new URL("../..", import.meta.url));
   assert.match(String(headlessShellRevision(repo)), /^\d+$/);
   assert.equal(headlessShellRevision(temp("capture-noplaywright-")), null);
+});
+
+test("a fresh card worktree (no node_modules yet): the main checkout's Playwright names the revision when the lockfile pins it", () => {
+  // board-e2e.mjs selects specs before its `pnpm install`: the revision cannot wait for the worktree's own.
+  const { card } = repoWithCardWorktree({ mainHasBrowser: true, lockedCore: "1.65.1", mainCore: "1.65.1" });
+  assert.equal(existsSync(join(card, "node_modules")), false);
+  assert.equal(prepareCaptureBrowser({ root: card, arch: "arm64", log: () => {} }), true);
+  assert.ok(existsSync(join(card, SHELL_EXE)));
+});
+
+test("a fresh card worktree whose lockfile pins another Playwright than the main checkout's: no revision, not installed", () => {
+  const { card } = repoWithCardWorktree({ mainHasBrowser: true, lockedCore: "1.66.0", mainCore: "1.65.1" });
+  const lines = [];
+  assert.equal(prepareCaptureBrowser({ root: card, arch: "arm64", log: (l) => lines.push(l) }), false);
+  assert.equal(existsSync(join(card, CAPTURE_BROWSERS)), false);
+  assert.match(lines.join("\n"), /no capture browser revision/);
+});
+
+test("the worktree's own Playwright wins over the main checkout's", () => {
+  const { main, card } = repoWithCardWorktree({ mainHasBrowser: true, lockedCore: "1.65.1", mainCore: "1.65.1" });
+  fakePlaywright(card, "1.66.0", "1300");
+  assert.equal(headlessShellRevision(card, main), "1300");
 });
