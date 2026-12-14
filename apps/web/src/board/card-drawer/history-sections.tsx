@@ -204,7 +204,7 @@ export function ProgressSection({ progress }: ProgressSectionProps) {
     <DrawerSection title={PROGRESS_TITLE} data-testid="drawer-progress">
       <p
         data-testid="drawer-progress-text"
-        className="rounded-xl border border-border bg-surface px-4 py-3.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text-muted"
+        className="rounded-card border border-border bg-surface px-4 py-3.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text-muted"
       >
         {progress}
       </p>
@@ -266,7 +266,7 @@ export function RunsSection({ runs }: RunsSectionProps) {
   const shown = runs.slice(0, CARD_RUNS_SHOWN).reverse();
   return (
     <DrawerSection title="Runs" data-testid="drawer-runs">
-      <ol className="flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
+      <ol className="flex flex-col divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
         {shown.map((run) => {
           const kind = RUN_KIND[run.kind] ?? { label: run.kind, icon: "runs", color: "text-text-muted" };
           const tone = RUN_STATE_TONE[run.state] ?? null;

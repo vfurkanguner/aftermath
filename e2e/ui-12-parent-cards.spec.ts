@@ -257,6 +257,46 @@ test("ui12-parent-card-keyboard-filters-lanes-and-drag", async () => {
       return Math.round(((hi! + 0.05) / (lo! + 0.05)) * 100) / 100;
     });
     expect(contrast[theme.id], `${theme.id}: the parent card's title on its tint`).toBeGreaterThanOrEqual(4.5);
+    // UI v2 audit §3 (BoardCard.dc.html, ParentCard.dc.html): the cards' spacing, size and type,
+    // measured, in every theme.
+    const spacing = await e.page.evaluate(() => {
+      const one = (sel: string) => document.querySelector<HTMLElement>(sel);
+      const css = (sel: string) => {
+        const el = one(sel);
+        return el === null ? null : getComputedStyle(el);
+      };
+      const goal = '[data-testid="board-parent-card"]';
+      const head = css(`${goal} [data-testid="parent-card-head"]`)!;
+      const open = css(`${goal} [data-testid="parent-card-open"]`)!;
+      const chip = css('[data-testid="board-card"] [data-testid="card-goal-chip"], [data-testid="board-card"] [data-testid="card-type"]');
+      const status = css('[data-testid="board-card"] [data-testid="card-status-row"]');
+      return {
+        cardTitle: `${css('[data-testid="board-card"] [data-testid="card-title"]')!.fontSize}/${css('[data-testid="board-card"] [data-testid="card-title"]')!.lineHeight}`,
+        chip: chip === null ? null : `${chip.height} ${chip.paddingLeft} ${chip.borderTopLeftRadius} ${chip.fontSize}`,
+        status: status === null ? null : `${status.columnGap} ${status.fontSize}`,
+        footerTop: css('[data-testid="board-card"] [data-testid="card-footer"]')!.marginTop,
+        ref: css('[data-testid="board-card"] [data-testid="card-ref"]')!.fontSize,
+        goalTitle: `${css(`${goal} [data-testid="parent-card-title"]`)!.fontSize} ${css(`${goal} [data-testid="parent-card-title"]`)!.fontWeight}`,
+        headGap: head.rowGap,
+        headTop: parseFloat(head.paddingTop) + parseFloat(open.paddingTop),
+        segmentGap: css(`${goal} [data-testid="parent-card-segments"]`)?.columnGap ?? null,
+        subtaskHeight: one(`${goal} [data-testid="parent-subtask"]`)!.getBoundingClientRect().height,
+        footBottom: css(`${goal} [data-testid="parent-card-foot"]`)!.paddingBottom,
+      };
+    });
+    expect(spacing, `${theme.id}: board and goal card spacing`).toEqual({
+      cardTitle: "14px/20px",
+      chip: spacing.chip === null ? null : "22px 8px 6px 12px",
+      status: spacing.status === null ? null : "6px 12px",
+      footerTop: "12px",
+      ref: "12px",
+      goalTitle: "14px 600",
+      headGap: "10px",
+      headTop: 12,
+      segmentGap: "3px",
+      subtaskHeight: 30,
+      footBottom: "10px",
+    });
     await screenshot(e.page, "ui12-parent-card-keyboard-filters-lanes-and-drag", theme.id);
   }
   await applyTheme(e.page, DS_THEMES[0]);

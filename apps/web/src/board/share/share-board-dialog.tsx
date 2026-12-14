@@ -158,7 +158,7 @@ function WhereOption({
       data-testid={testId}
       onClick={onSelect}
       className={cn(
-        "flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex w-full items-center gap-3 rounded-card border px-3.5 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
         checked ? "border-tint-fill bg-selection" : "border-border bg-bg hover:bg-surface-2",
       )}
     >

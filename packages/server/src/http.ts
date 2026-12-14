@@ -197,6 +197,8 @@ export interface StartServerOptions {
   readonly testOnboarding?: "off" | undefined;
   /** E2E only: a team policy in force from boot (see `ServerConfig.testTeamPolicy`). */
   readonly testTeamPolicy?: TeamPolicy | undefined;
+  /** E2E only: a managed host with Claude sign-in off, for Settings › Agent account (`ServerConfig.testManagedHost`). */
+  readonly testManagedHost?: boolean | undefined;
   /** E2E only: the simctl device set the device service lists instead of the default one. */
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
@@ -733,7 +735,8 @@ export const startServer = (
     const agentCredentials = makeAgentCredentialsService({
       sql: Context.get(db, SqlClient.SqlClient),
       sealer: opts.secrets?.sealer,
-      managed: controlToken() !== undefined,
+      // E2E (`testManagedHost`): managed, with no control answer, so the switch reads off.
+      managed: controlToken() !== undefined || opts.testManagedHost === true,
       subscriptionSwitch: () => controlAnswer()?.subscriptionSignIn === true,
       subscriptionStatus: () => Effect.map(defaultClaude, (a) => a.status),
       checkSubscription: () =>
@@ -752,10 +755,19 @@ export const startServer = (
           if (command === null) return yield* new TerminalUnavailable({ reason: "spawn-failed" });
           return yield* terminalService.openAccountTerminal(account, command, size);
         }),
-      tester: makeKeyTester({ anthropicUrl: opts.testAnthropicUrl ?? "https://api.anthropic.com" }),
+      // E2E: the one loopback stand-in answers the Bedrock (STS) and Vertex (token) checks too.
+      tester: makeKeyTester(
+        opts.testAnthropicUrl === undefined
+          ? { anthropicUrl: "https://api.anthropic.com" }
+          : {
+              anthropicUrl: opts.testAnthropicUrl,
+              stsUrl: (region) => `${opts.testAnthropicUrl}/aws-sts/${region}/`,
+              googleTokenUrl: `${opts.testAnthropicUrl}/google-token`,
+            },
+      ),
       dataDir: opts.dataDir,
     });
-    chatService.setAgentCredentialEnv(agentCredentials.turnEnv);
+    chatService.setAgentCredentialEnv(agentCredentials.turnEnv, agentCredentials.turnHold);
 
     // MCP Apps (spec 2026-12-07): a view's host side (its server's own client, through the gate).
     const mcpApps = yield* Layer.buildWithScope(

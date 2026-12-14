@@ -151,6 +151,8 @@ export const ICON_NAMES = [
   "folderMissing",
   "file",
   "fileText",
+  // A scheduled audit task's tile (UI v2 Scheduled: `ph-link`).
+  "audit",
   "fileCode",
   "fileData",
   "fileConfig",
@@ -199,6 +201,8 @@ export const ICON_NAMES = [
   "plugins",
   // Plugins (UI v2): the real marks of the plugins that have one (GitHub's is above).
   "figma",
+  // The status bar (UI v2): keyboard shortcuts.
+  "keyboard",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

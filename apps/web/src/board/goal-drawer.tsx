@@ -263,7 +263,7 @@ export function GoalDrawer({
         primary={null}
       >
         <div data-testid="goal-status" data-tone={badge.tone} className="flex min-h-6 items-center gap-3">
-          <StatusBadge tone={badge.tone} data-testid="goal-status-badge" className="h-6 shrink-0 px-2 text-ui-sm">
+          <StatusBadge tone={badge.tone} data-testid="goal-status-badge" className="h-6 shrink-0 rounded-md px-2 text-ui-sm">
             {badge.tone === "warning" ? <Icon name="warning" size="auto" weight="fill" className="size-3" aria-hidden="true" /> : null}
             {badge.label}
           </StatusBadge>
@@ -295,7 +295,7 @@ export function GoalDrawer({
 
         <DrawerSection title={COPY.cards} hint={children.length > 0 ? `${children.length}` : undefined} data-testid="goal-children">
           {children.length > 0 ? (
-            <ul data-testid="goal-children-list" className="overflow-hidden rounded-xl border border-border bg-surface">
+            <ul data-testid="goal-children-list" className="overflow-hidden rounded-card border border-border bg-surface">
               {children.map((id) => (
                 <ChildRow key={id} projectId={projectId} cardId={id} onOpen={onOpenCard} />
               ))}
@@ -306,7 +306,7 @@ export function GoalDrawer({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="compact"
             data-testid="goal-add-card"
             onClick={addCard}
             className="self-start px-2 font-normal text-text-muted"

@@ -131,7 +131,11 @@ export function PullRequestsPanel() {
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
+<<<<<<< HEAD
               <Button data-testid="pull-requests-project" variant="outline" size="sm" className={CONTROL}>
+=======
+              <Button data-testid="pull-requests-project" variant="outline" size="compact">
+>>>>>>> 7e74a66e2313006c59be71f2fc84098be7157037
                 <span className="max-w-40 truncate">{picked?.name ?? "All projects"}</span>
                 <Icon name="chevronDown" size="sm" className="text-text-muted" />
               </Button>
@@ -148,7 +152,7 @@ export function PullRequestsPanel() {
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          <SegmentedControl aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
+          <SegmentedControl size="sm" aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
             {PR_STATES.map((s) => (
               <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-${s.value}`}>
                 {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${all.length}` : s.label}
@@ -174,6 +178,7 @@ export function PullRequestsPanel() {
           </Tooltip>
         </header>
 
+<<<<<<< HEAD
         <div data-testid="pull-requests-summary" className="flex items-center gap-2">
           {state === "open" && summary.needReview > 0 ? (
             <span className="inline-flex h-7.5 items-center gap-2 rounded-lg bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
@@ -186,6 +191,19 @@ export function PullRequestsPanel() {
           <FilterMenu filter={view.filter} count={filters} onChange={setFilter} />
           <SortMenu sort={view.sort} onChange={(sort) => setView({ ...view, sort })} />
         </div>
+=======
+        {state === "open" && (summary.needReview > 0 || trouble !== "") ? (
+          <div data-testid="pull-requests-summary" className="flex items-center gap-2">
+            {summary.needReview > 0 ? (
+              <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
+                <StatusDot tone="waiting" />
+                {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
+              </span>
+            ) : null}
+            {trouble === "" ? null : <span className="text-ui-sm text-text-muted">{trouble}</span>}
+          </div>
+        ) : null}
+>>>>>>> 7e74a66e2313006c59be71f2fc84098be7157037
 
         {error !== null ? (
           <p data-testid="pull-requests-error" role="alert" className="text-ui-sm text-status-danger">

@@ -569,7 +569,9 @@ test("the nightly e2e on main: green records main, red opens one card and update
       expect(card).toMatchObject({
         column: "todo",
         title: "main is red: e2e/badges.spec.ts, e2e/mcp-apps.spec.ts",
-        attention: "tests-failed",
+        // Harness 2026-12-14: no attention, so the dispatcher pulls it at once.
+        attention: null,
+        priority: "urgent",
         createdByTaskRun: n3.id,
       });
       expect(card!.description).toContain(B);
@@ -578,7 +580,6 @@ test("the nightly e2e on main: green records main, red opens one card and update
       expect(card!.description).toContain(`- ${"d".repeat(10)} Merge aftermath/badges: Badges`);
       expect(card!.description).toContain("Bisection: the merge that broke main is not known (the failing tests pass at the newest merge");
       expect(card!.description).not.toContain("Bisected:");
-      expect(card!.lastError).toContain(B.slice(0, 10));
       expect(n3).toMatchObject({ status: "failed", cardId: card!.id });
       expect(yield* Store.mainGreen(r.project.id)).toBe(A);
 
@@ -593,7 +594,7 @@ test("the nightly e2e on main: green records main, red opens one card and update
       const n4 = yield* night(11);
       const after = yield* redCards();
       expect(after).toHaveLength(1);
-      expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
+      expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: null });
       expect(after[0]!.description).toContain(C);
       expect(after[0]!.description).toContain("and 2 more");
       expect(n4.cardId).toBe(card!.id);

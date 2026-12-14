@@ -13,14 +13,34 @@
 // - the key is stored or answered in plain text, or the form keeps it after Save;
 // - Test says "works" for a key the API refused, or the status ignores a failed Test;
 // - the sign-in opens a form of Aftermath's own, or a terminal that is not the CLI's `auth login`;
-// - the status does not follow the CLI's own `auth status` exit code.
-import { readFileSync, writeFileSync } from "node:fs";
+// - the status does not follow the CLI's own `auth status` exit code;
+// - Bedrock or Vertex credentials are reported as working without AWS or Google being asked, a
+//   refused one turns "ready", or a secret (the AWS secret, the private key) is sent to the provider;
+// - on a managed host with Claude sign-in off, a default-account Claude turn with no API key runs
+//   (on the CLI's own login, the owner's subscription) instead of being held with the fix.
+import { createVerify, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
-import { connected, launchP9, openSettings, rpcValue, type ScratchHome, seedHome } from "./helpers/phase9";
+import { openThreadById } from "./helpers/audit";
+import {
+  addProjectRpc,
+  connected,
+  createThread,
+  DEFAULT_ACCOUNT_ID,
+  launchP9,
+  openSettings,
+  rpcValue,
+  type ScratchHome,
+  seedHome,
+  sendRpc,
+  storedEvents,
+  waitTurnEnd,
+} from "./helpers/phase9";
+import { makeGitRepo } from "./helpers/project";
 import { termLines } from "./helpers/terminal";
 
 const UI_MS = 20_000;
@@ -30,11 +50,14 @@ const BAD_KEY = "e2e-refused-key-9876543210";
 let apps: Launched[] = [];
 let homes: ScratchHome[] = [];
 let servers: Server[] = [];
+let repos: string[] = [];
 
 test.afterEach(async () => {
   for (const a of apps) await a.app.close().catch(() => undefined);
   for (const h of homes) h.cleanup();
   for (const s of servers) s.close();
+  for (const r of repos) rmSync(join(r, ".."), { recursive: true, force: true });
+  repos = [];
   apps = [];
   homes = [];
   servers = [];
@@ -132,6 +155,187 @@ test("agent-account-api-key-sealed-test-replace-remove", async () => {
   await key.getByTestId("agent-key-remove").click();
   await expect(key.getByTestId("agent-key-form")).toBeVisible({ timeout: UI_MS });
   expect(await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", {})).toMatchObject({ method: null, provider: null });
+});
+
+// Made up per run, in no real AWS key format (the stand-in only compares them): nothing in the
+// source looks like a credential.
+const GOOD_AKID = `E2EGOOD${randomBytes(6).toString("hex").toUpperCase()}`;
+const BAD_AKID = `E2EBAD${randomBytes(6).toString("hex").toUpperCase()}`;
+const AWS_SECRET = `e2e-secret-${randomBytes(12).toString("hex")}`;
+
+/**
+ * The AWS STS and Google token stand-ins (the same loopback server, `AFTERMATH_TEST_ANTHROPIC_URL`):
+ * STS answers 200 to a SigV4-signed GetCallerIdentity from the good access key, 403 otherwise; the
+ * token endpoint answers 200 to a JWT-bearer assertion that the service account's key really
+ * signed, 400 otherwise. Records what it saw, and whether a secret ever reached it.
+ */
+const startProviders = async (publicKey: KeyObject): Promise<{ url: string; seen: string[]; leaked: string[] }> => {
+  const seen: string[] = [];
+  const leaked: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => {
+      body += chunk.toString("utf8");
+    });
+    req.on("end", () => {
+      const raw = `${JSON.stringify(req.headers)}\n${body}`;
+      if (raw.includes(AWS_SECRET)) leaked.push("aws secret");
+      if (raw.includes("PRIVATE KEY")) leaked.push("private key");
+      if (req.method === "POST" && req.url === "/aws-sts/eu-west-1/") {
+        const auth = String(req.headers.authorization ?? "");
+        const signed =
+          /^AWS4-HMAC-SHA256 Credential=\w+\/\d{8}\/eu-west-1\/sts\/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=[0-9a-f]{64}$/.test(auth) &&
+          body === "Action=GetCallerIdentity&Version=2011-06-15";
+        const good = signed && auth.includes(`Credential=${GOOD_AKID}/`);
+        seen.push(`sts ${good ? "good" : signed ? "refused" : "unsigned"}`);
+        res.writeHead(good ? 200 : 403, { "content-type": "text/xml" });
+        res.end("<GetCallerIdentityResponse/>");
+        return;
+      }
+      if (req.method === "POST" && req.url === "/google-token") {
+        const form = new URLSearchParams(body);
+        const [header, claims, signature] = (form.get("assertion") ?? "").split(".");
+        const verified =
+          form.get("grant_type") === "urn:ietf:params:oauth:grant-type:jwt-bearer" &&
+          createVerify("RSA-SHA256").update(`${header}.${claims}`).verify(publicKey, Buffer.from(signature ?? "", "base64url"));
+        seen.push(`google ${verified ? "good" : "refused"}`);
+        res.writeHead(verified ? 200 : 400, { "content-type": "application/json" });
+        res.end(JSON.stringify(verified ? { access_token: "t", expires_in: 300 } : { error: "invalid_grant" }));
+        return;
+      }
+      seen.push(`other ${req.method} ${req.url}`);
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, leaked };
+};
+
+test("agent-account-bedrock-and-vertex-test-asks-the-provider", async () => {
+  test.setTimeout(180_000);
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const providers = await startProviders(publicKey);
+  const { page } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: providers.url });
+  const settings = await openSettings(page, "agent");
+  const section = settings.getByTestId("settings-agent-account");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  const key = section.getByTestId("agent-account-key");
+  const status = section.getByTestId("agent-account-status");
+
+  // Bedrock keys AWS refuses: Test says so (it no longer reports untested keys as working).
+  await key.getByTestId("agent-key-provider-bedrock").click();
+  await key.getByTestId("agent-key-field-region").fill("eu-west-1");
+  await key.getByTestId("agent-key-field-accessKeyId").fill(BAD_AKID);
+  await key.getByTestId("agent-key-field-secretAccessKey").fill(AWS_SECRET);
+  await key.getByTestId("agent-key-save").click();
+  await expect(key.getByTestId("agent-key-stored")).toContainText("saved", { timeout: UI_MS });
+  await key.getByTestId("agent-key-test-button").click();
+  await expect(key.getByTestId("agent-key-test")).toHaveText("AWS refused the keys (403)", { timeout: UI_MS });
+  await expect(key.getByTestId("agent-key-test")).toHaveAttribute("data-ok", "false");
+  await expect(status).toHaveAttribute("data-state", "needed");
+  await expect(status).toContainText("Agent sign-in needed");
+
+  // Keys AWS accepts: Test passes, and says model access is still the first turn's to prove.
+  await key.getByTestId("agent-key-replace").click();
+  await key.getByTestId("agent-key-provider-bedrock").click();
+  await key.getByTestId("agent-key-field-region").fill("eu-west-1");
+  await key.getByTestId("agent-key-field-accessKeyId").fill(GOOD_AKID);
+  await key.getByTestId("agent-key-field-secretAccessKey").fill(AWS_SECRET);
+  await key.getByTestId("agent-key-save").click();
+  await expect(key.getByTestId("agent-key-stored")).toBeVisible({ timeout: UI_MS });
+  await key.getByTestId("agent-key-test-button").click();
+  await expect(key.getByTestId("agent-key-test")).toHaveText(
+    "AWS accepted the keys. Bedrock model access is checked on the first agent turn.",
+    { timeout: UI_MS },
+  );
+  await expect(status).toHaveAttribute("data-state", "ready");
+  expect((await rpcValue<{ agentAuth?: Record<string, unknown> }>(page, "GetHostHealth", {})).agentAuth).toEqual({
+    method: "api-key",
+    provider: "bedrock",
+    state: "ready",
+    fix: null,
+  });
+
+  // A Vertex service account: its own key signs the assertion, which Google's endpoint accepts.
+  // The file's `token_uri` points elsewhere: the Test never follows it.
+  const serviceAccount = JSON.stringify({
+    type: "service_account",
+    client_email: "agent@e2e-project.iam.gserviceaccount.com",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    token_uri: "https://token-uri-from-the-file.invalid/token",
+  });
+  await key.getByTestId("agent-key-replace").click();
+  await key.getByTestId("agent-key-provider-vertex").click();
+  await key.getByTestId("agent-key-field-projectId").fill("e2e-project");
+  await key.getByTestId("agent-key-field-region").fill("us-east5");
+  await key.getByTestId("agent-key-field-serviceAccountJson").fill(serviceAccount);
+  await key.getByTestId("agent-key-save").click();
+  await expect(key.getByTestId("agent-key-stored")).toBeVisible({ timeout: UI_MS });
+  await key.getByTestId("agent-key-test-button").click();
+  await expect(key.getByTestId("agent-key-test")).toHaveText(
+    "Google accepted the service account. Vertex AI access is checked on the first agent turn.",
+    { timeout: UI_MS },
+  );
+  await expect(status).toHaveAttribute("data-state", "ready");
+
+  // Each Test asked its provider once; no secret (the AWS secret, the private key) was ever sent.
+  expect(providers.seen).toEqual(["sts refused", "sts good", "google good"]);
+  expect(providers.leaked).toEqual([]);
+  expect(await page.content()).not.toContain(AWS_SECRET);
+});
+
+const HELD_TEXT = "Claude sign-in is not offered on this managed host: add an API key in Settings › Agent account";
+
+test("agent-account-managed-host-sign-in-off-holds-turns-until-an-api-key", async () => {
+  test.setTimeout(180_000);
+  const anthropic = await startAnthropic();
+  // A managed cloud host whose control plane has Claude sign-in off (the default there).
+  const { page, dataDir } = await launch({ AFTERMATH_TEST_ANTHROPIC_URL: anthropic.url, AFTERMATH_TEST_MANAGED_HOST: "1" });
+  const repo = makeGitRepo();
+  repos.push(repo);
+  const projectId = await addProjectRpc(page, repo);
+
+  // No API key: a Claude chat on the host's default account is held with the fix, never run on
+  // the CLI's own login (the owner's subscription).
+  const thread = await createThread(page, projectId, "Managed host chat", { accountId: DEFAULT_ACCOUNT_ID });
+  const held = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(held.type).toBe("turn-failed");
+  expect(held.body.message).toBe(HELD_TEXT);
+  expect(storedEvents(dataDir, thread.id).some((e) => e.type === "turn-completed")).toBe(false);
+  const panel = await openThreadById(page, thread.id);
+  await expect(panel.getByTestId("turn-error").last()).toContainText(HELD_TEXT, { timeout: UI_MS });
+
+  // Settings says the same: sign-in is not offered here, agents need an API key.
+  const settings = await openSettings(page, "agent");
+  const section = settings.getByTestId("settings-agent-account");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  const sub = section.getByTestId("agent-account-subscription");
+  await expect(sub).toHaveAttribute("data-allowed", "false");
+  await expect(sub.getByTestId("agent-subscription-off")).toBeVisible();
+  await expect(sub.getByTestId("agent-subscription-sign-in")).toHaveCount(0);
+  const status = section.getByTestId("agent-account-status");
+  await expect(status).toHaveAttribute("data-state", "needed");
+  await expect(status).toContainText("add an API key in Settings › Agent account");
+  expect(await rpcValue<Record<string, unknown>>(page, "GetAgentCredential", {})).toMatchObject({ managed: true, subscriptionAllowed: false });
+
+  // With the host's API key the same chat runs.
+  const key = section.getByTestId("agent-account-key");
+  await key.getByTestId("agent-key-provider-anthropic").click();
+  await key.getByTestId("agent-key-field-apiKey").fill(GOOD_KEY);
+  await key.getByTestId("agent-key-save").click();
+  await expect(key.getByTestId("agent-key-stored")).toContainText("Anthropic API key saved", { timeout: UI_MS });
+  await expect(status).toHaveAttribute("data-state", "ready", { timeout: UI_MS });
+  const ran = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(ran.type).toBe("turn-completed");
+
+  // Removed again: held again.
+  await key.getByTestId("agent-key-remove").click();
+  await expect(key.getByTestId("agent-key-form")).toBeVisible({ timeout: UI_MS });
+  const heldAgain = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "done"));
+  expect(heldAgain.type).toBe("turn-failed");
+  expect(heldAgain.body.message).toBe(HELD_TEXT);
 });
 
 test("agent-account-claude-sign-in-runs-the-cli-own-login", async () => {

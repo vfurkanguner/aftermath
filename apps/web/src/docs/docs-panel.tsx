@@ -304,7 +304,7 @@ export function DocsPanel() {
                 <Button
                   data-testid="docs-edit"
                   variant="outline"
-                  size="sm"
+                  size="compact"
                   disabled={page.state !== "ready"}
                   onClick={() => page.state === "ready" && setEditing({ text: page.content, error: null, saving: false })}
                 >

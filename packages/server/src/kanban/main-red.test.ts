@@ -19,6 +19,7 @@ import {
   mainRedWrite,
   openMainRedTitle,
 } from "./main-red.js";
+import { pickNext } from "./dispatcher.js";
 import { BOARD_WHY, heldByNightly, mainRedHoldReason } from "./merge-queue.js";
 
 /*
@@ -166,7 +167,7 @@ test("red on main on two cards: one main is red card naming the test and the car
   expect(got.cards[0]!.title).toBe(`${MAIN_RED_PREFIX}phase-10-audit.spec.ts`);
   expect(got.cards[0]!.description).toContain("- Machine picker");
   expect(got.cards[0]!.description).toContain("- UI 14");
-  expect(got.cards[0]!.attention).toBe("tests-failed");
+  expect(got.cards[0]!.attention).toBeNull();
   expect(got.lines).toContain(mainRedCardsLine(1, "b".repeat(40), 2));
 });
 
@@ -236,4 +237,80 @@ test("an owner's open card whose title names the failing spec is the one: no sec
   expect(got.cards).toHaveLength(1);
   expect(got.cards[0]).toMatchObject({ title: "Main is red: phase-10-audit ui-audit", description: "mine" });
   expect(got.lines.some((l) => l.startsWith("Also failing on main"))).toBe(true);
+});
+
+// Harness 2026-12-14: "main is red" cards were opened with the `tests-failed` attention, and the
+// dispatcher never pulls a To do card with an attention, so each sat in To do (merges held for it)
+// until the owner moved it by hand. Now it is opened with none and is the dispatcher's next pick,
+// ahead of every other To do card, in this project or another.
+const todoCard = (projectId: string, id: string, title: string) =>
+  Cards.insert({ id, projectId, column: "todo", rank: "a0", title, description: "", agent: "claude", model: "m", permissionMode: "auto", accountId: "a", priority: "high" });
+
+const pickOn = (rows: ReadonlyArray<Cards.CardRow>, otherProject: ReadonlyArray<string>, freeSlots: number) =>
+  pickNext({
+    freeSlots,
+    nowMs: Date.parse("2026-12-14T08:00:00Z"),
+    projects: [
+      // Another project, dispatched longest ago (never), with its own ready Medium cards.
+      { id: "other", autoPull: true, lastDispatchedAt: null, todo: otherProject.map((id) => ({ id, title: id, attention: null, accountId: "a", dependsOn: [], overDepth: false })) },
+      {
+        id: "p",
+        autoPull: true,
+        lastDispatchedAt: Date.parse("2026-12-14T07:59:00Z"),
+        todo: [...rows]
+          .filter((c) => c.column === "todo")
+          .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0))
+          .map((c) => ({ id: c.id, title: c.title, attention: c.attention, accountId: c.accountId, dependsOn: [], overDepth: false, priority: c.priority })),
+      },
+    ],
+    satisfied: () => true,
+    titleOf: (id) => id,
+    isDone: () => false,
+    accountBlock: () => null,
+  });
+
+test("a main is red card the harness opens is pulled by the dispatcher at once, ahead of other To do cards", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      yield* todoCard(projectId, "owner-1", "New chat screen");
+      const nightly = yield* mainRedWrite(night(projectId, "run-1", "e2e/a.spec.ts"));
+      const nightlyRows = yield* Cards.listByProject(projectId);
+      return { nightly, nightlyRows };
+    }),
+  );
+  const row = got.nightlyRows.find((c) => c.id === got.nightly!.id)!;
+  expect(row).toMatchObject({ column: "todo", attention: null, priority: "urgent" });
+  // One free slot: it takes it, before this project's other card and the other project's.
+  const one = pickOn(got.nightlyRows, ["x1", "x2"], 1);
+  expect(one.start).toEqual([got.nightly!.id]);
+  expect(one.waiting.has(got.nightly!.id)).toBe(false);
+});
+
+test("the board's main is red card (seen on cards) is pulled at once too", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      yield* todoCard(projectId, "owner-1", "Pull requests design sync");
+      const made = yield* mainRedFromCardsWrite(fromCards(projectId));
+      return { made, rows: yield* Cards.listByProject(projectId) };
+    }),
+  );
+  expect(got.rows.find((c) => c.id === got.made!.id)).toMatchObject({ attention: null, priority: "urgent" });
+  expect(pickOn(got.rows, ["x1"], 1).start).toEqual([got.made!.id]);
+});
+
+test("a red card still parked by the old rule (tests-failed) is released by the next red write; another attention stays", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const first = yield* mainRedWrite(night(projectId, "run-1", "e2e/a.spec.ts"));
+      yield* Cards.setAttention(first!.id, "tests-failed", "old note");
+      yield* mainRedWrite(night(projectId, "run-2", "e2e/a.spec.ts"));
+      const released = Option.getOrThrow(yield* Cards.get(first!.id));
+      yield* Cards.setAttention(first!.id, "failed", "could not start");
+      yield* mainRedWrite(night(projectId, "run-3", "e2e/a.spec.ts"));
+      const kept = Option.getOrThrow(yield* Cards.get(first!.id));
+      return { released, kept };
+    }),
+  );
+  expect(got.released).toMatchObject({ attention: null, lastError: null });
+  expect(got.kept.attention).toBe("failed");
 });

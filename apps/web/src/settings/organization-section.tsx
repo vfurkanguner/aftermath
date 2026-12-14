@@ -206,7 +206,7 @@ function TeamView({
   return (
     <>
       <div data-testid="org-header" data-team={team.teamId} className="flex items-center gap-3.5">
-        <span className="inline-flex size-12 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-lg font-semibold text-tint-foreground">
+        <span className="inline-flex size-12 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-ui-title font-semibold text-tint-foreground">
           {team.name.slice(0, 1).toUpperCase()}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">

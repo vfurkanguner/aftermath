@@ -16,6 +16,11 @@ describe("browser tab cap", () => {
     const decoded = Schema.decodeUnknownSync(BrowserPrefs)({ claudeUsesBrowser: true, agentAllowlist: [] });
     expect(decoded.tabCap).toBe(BROWSER_TAB_CAP_DEFAULT);
   });
+  test("prefs stored before the Chrome import existed: on, never asked, every project", () => {
+    const decoded = Schema.decodeUnknownSync(BrowserPrefs)({ claudeUsesBrowser: true, agentAllowlist: [] });
+    expect(decoded).toMatchObject({ chromeImport: true, chromeImportPrompt: "unasked", chromeImportProjects: null });
+    expect(() => Schema.decodeUnknownSync(BrowserPrefs)({ claudeUsesBrowser: true, agentAllowlist: [], chromeImportPrompt: "maybe" })).toThrow();
+  });
   test("clamped to a whole number in range; junk is the default", () => {
     expect(clampBrowserTabCap(0)).toBe(1);
     expect(clampBrowserTabCap(3.4)).toBe(3);

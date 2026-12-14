@@ -79,6 +79,8 @@
    * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
    */
   --signal: var(--tint);
+  /* The signal's light chip: the update count (status bar) and the self-update tile (rail). */
+  --signal-wash: color-mix(in srgb, var(--signal) 16%, transparent);
   /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
   --selected-row: linear-gradient(
     90deg,
@@ -577,6 +579,7 @@
   --color-tint: var(--tint);
   --color-tint-foreground: var(--tint-foreground);
   --color-tint-fill: var(--tint-fill);
+  --color-signal-wash: var(--signal-wash);
   --color-control: var(--control);
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
@@ -600,6 +603,8 @@
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
+  /* A 32 px row icon tile's corners (9 px: UI v2 Scheduled's task-kind tile). */
+  --radius-tile: calc(var(--radius) - 1px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
