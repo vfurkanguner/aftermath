@@ -14,6 +14,7 @@ import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { OnboardingHost } from "@/onboarding/onboarding";
 import { PairingPrompt } from "@/settings/pairing-prompt";
+import { ChromeImportHost } from "@/side/browser/chrome-import-dialogs";
 import { SettingsDialog } from "@/settings/settings-dialog";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { RemoteChip } from "@/shell/remote-chip";
@@ -94,6 +95,7 @@ export function App() {
           <ToastMount />
           <SpotlightHost />
           <PairingPrompt />
+          <ChromeImportHost />
           <SettingsDialog />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />

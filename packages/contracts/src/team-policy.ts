@@ -32,6 +32,7 @@ export const LOCKABLE_SETTINGS = {
   "sandbox.newChatMode": { label: "Approvals for new chats", values: ["auto", "ask"] },
   "device.claudeUsesDevice": { label: "Let Claude use the device", values: [true, false] },
   "browser.claudeUsesBrowser": { label: "Let Claude use the browser", values: [true, false] },
+  "browser.chromeImport": { label: "Import browser sessions from Chrome", values: [true, false] },
   "computer.claudeUsesApps": { label: "Let Claude use your apps", values: [true, false] },
   "power.keepAwake": { label: "Keep the Mac awake", values: ["always", "while-working", "off"] },
 } as const satisfies Record<string, { readonly label: string; readonly values: readonly (string | boolean)[] }>;
