@@ -288,8 +288,11 @@ export const insert = (c: {
   readonly accountId: string;
   /** Set for a card an agent makes with the board tools (see `CardRow.createdBy*`). */
   readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
-  /** Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. */
-  readonly createdByTask?: { readonly label: string; readonly runId: string };
+  /**
+   * Scheduled tasks: see `CardRow.createdByLabel` / `createdByTaskRun`. `runId` null: made by the
+   * board itself, not by a scheduled task's run (only the label is stored).
+   */
+  readonly createdByTask?: { readonly label: string; readonly runId: string | null };
   /** 2026-12-08: a harness follow-up card's kind and its findings' keys. */
   readonly kind?: CardKind;
   readonly followUpKeys?: ReadonlyArray<string>;

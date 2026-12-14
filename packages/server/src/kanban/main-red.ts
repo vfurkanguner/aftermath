@@ -16,6 +16,7 @@ import { culpritsOf } from "./outcomes.js";
 import { rankAt } from "./ranks.js";
 import { HARNESS_CARD_FIELDS } from "./card-fields.js";
 import { type BisectResult, culpritCardLine, culpritLine } from "../scheduled/main-batch.js";
+import { BOARD_WHY } from "./merge-queue.js";
 
 /*
  * The nightly (2026-12-10): card runs and merge checks run only the e2e tests a change affects,
@@ -138,23 +139,43 @@ export const isOpenMainRedCard = (c: CardRow): boolean =>
   c.createdByTaskRun !== null && c.column !== "done" && c.attention !== "cancelled";
 const waiting = (c: CardRow) => c.column === "backlog" || c.column === "todo";
 
-/** The project's open "main is red" cards: made by a scheduled run, with the nightly's opening line. */
-const openMainRedCards = (projectId: string) =>
+/**
+ * Review 2026-12-14: a "main is red" card the board opened from cards' test runs (not the nightly).
+ * It stores no scheduled run (`createdByTaskRun` is a scheduled task run's id), only its label, and
+ * carries this opening line instead of the nightly's.
+ */
+export const MAIN_RED_CARDS_OPENED_LINE = "Opened by the board: the same tests fail on main and on cards' test runs";
+const isOpenBoardMainRedCard = (c: CardRow): boolean =>
+  c.createdByTaskRun === null && c.createdByLabel !== null && c.column !== "done" && c.attention !== "cancelled";
+
+/**
+ * The project's open "main is red" cards: the nightly's (made by a scheduled run, with its opening
+ * line) and the board's (`MAIN_RED_CARDS_OPENED_LINE`), with who opened each.
+ */
+const openMainRedCardsBy = (projectId: string) =>
   Effect.gen(function* () {
-    const out: CardRow[] = [];
-    for (const c of (yield* Cards.listByProject(projectId)).filter(isOpenMainRedCard)) {
-      if (yield* CardActivity.hasLine(c.id, MAIN_RED_OPENED_LINE)) out.push(c);
+    const out: Array<{ readonly card: CardRow; readonly by: "nightly" | "board" }> = [];
+    for (const c of yield* Cards.listByProject(projectId)) {
+      if (isOpenMainRedCard(c) && (yield* CardActivity.hasLine(c.id, MAIN_RED_OPENED_LINE))) out.push({ card: c, by: "nightly" });
+      else if (isOpenBoardMainRedCard(c) && (yield* CardActivity.hasLine(c.id, MAIN_RED_CARDS_OPENED_LINE))) out.push({ card: c, by: "board" });
     }
     return out;
   });
+const openMainRedCards = (projectId: string) => openMainRedCardsBy(projectId).pipe(Effect.map((all) => all.map((o) => o.card)));
 
 /**
  * 2026-12-11 (board steward): whether the nightly says main is red: the title of the project's open
  * "main is red" card other than `cardId` (the fixing card itself is never held for its own red),
- * or null.
+ * or null. Review 2026-12-14: a card the board opened from cards' test runs is named as the
+ * board's (`BOARD_WHY` before its title), so a held merge never says the nightly saw it.
  */
 export const openMainRedTitle = (projectId: string, cardId: string) =>
-  openMainRedCards(projectId).pipe(Effect.map((cards) => cards.find((c) => c.id !== cardId)?.title ?? null));
+  openMainRedCardsBy(projectId).pipe(
+    Effect.map((all) => {
+      const found = all.find((o) => o.card.id !== cardId);
+      return found === undefined ? null : found.by === "board" ? `${BOARD_WHY}${found.card.title}` : found.card.title;
+    }),
+  );
 
 /**
  * A red night's card write (in a transaction, under the project lock): the open "main is red"
@@ -210,7 +231,8 @@ export interface MainRedFromCardsInput {
   readonly model: string;
   readonly permissionMode: PermissionMode;
   readonly accountId: string;
-  readonly createdByTask: { readonly label: string; readonly runId: string };
+  /** Who opened it ("Created by"): the board, never a scheduled run (review 2026-12-14). */
+  readonly label: string;
 }
 
 /** How many hours back the same failure on another card counts (step 3 of the card). */
@@ -238,35 +260,69 @@ export const mainRedCardsDescription = (p: Pick<MainRedFromCardsInput, "sha" | "
   return out;
 };
 
-/** The "seen on cards" write (in a transaction, under the project lock): as `mainRedWrite`, its own copy. */
-export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
-  mainRedCardWrite(
-    {
-      projectId: p.projectId,
-      sha: p.sha,
-      failures: p.failures,
-      failuresOmitted: 0,
-      agent: p.agent,
-      model: p.model,
-      permissionMode: p.permissionMode,
-      accountId: p.accountId,
-      createdByTask: p.createdByTask,
-    },
-    {
-      description: mainRedCardsDescription(p),
-      note: mainRedCardsNote(p.failures.length, p.sha, p.cards.length),
-      line: mainRedCardsLine(p.failures.length, p.sha, p.cards.length),
-    },
-  );
+/** The activity line on an open "main is red" card that cards' test runs saw again (exact copy). */
+export const mainRedCardsSeenLine = (failures: ReadonlyArray<TestFailure>, sha: string, cards: number): string =>
+  clip(`Also failing on main at ${short(sha)} and on ${cards} cards' test runs: ${failures.map((f) => f.name).join(", ")}`, MESSAGE_MAX);
 
-type MainRedCardFields = Pick<
-  MainRedInput,
-  "projectId" | "sha" | "failures" | "failuresOmitted" | "agent" | "model" | "permissionMode" | "accountId" | "createdByTask"
->;
+/** A spec's bare name (`e2e/phase-10-audit.spec.ts` → `phase-10-audit`), lower case. */
+const specStem = (spec: string): string => ((spec.split("/").at(-1) ?? spec).split(".")[0] ?? spec).toLowerCase();
+
+/**
+ * Review 2026-12-14: an open card (not Done, not archived) the owner or an agent made for main being
+ * red, by its title: it starts with the prefix and names one of the failing specs. The board then
+ * opens no second card beside the one already fixing it.
+ */
+const namesRedSpec = (c: CardRow, failures: ReadonlyArray<TestFailure>): boolean => {
+  if (c.column === "done" || c.attention === "cancelled") return false;
+  const title = c.title.toLowerCase();
+  if (!title.startsWith(MAIN_RED_PREFIX)) return false;
+  return failingSpecs(failures).some((s) => specStem(s) !== "" && title.includes(specStem(s)));
+};
+
+/**
+ * The "seen on cards" write (in a transaction, under the project lock). Review 2026-12-14: an open
+ * "main is red" card (the nightly's, the board's, or one whose title names a failing spec) only
+ * gets an activity line: its title and description (the nightly's culprit, its other failing
+ * specs) are never overwritten with this narrower sighting. None open: a new To do card, as
+ * `mainRedWrite`'s, with its own copy and opening line, made by the board (no scheduled run).
+ */
+export const mainRedFromCardsWrite = (p: MainRedFromCardsInput) =>
+  Effect.gen(function* () {
+    const line = mainRedCardsSeenLine(p.failures, p.sha, p.cards.length);
+    const marked = (yield* openMainRedCards(p.projectId))[0];
+    const existing = marked ?? (yield* Cards.listByProject(p.projectId)).find((c) => namesRedSpec(c, p.failures));
+    if (existing !== undefined) {
+      yield* CardActivity.add(existing.id, line);
+      return { id: existing.id, opened: false };
+    }
+    return yield* mainRedCardWrite(
+      {
+        projectId: p.projectId,
+        sha: p.sha,
+        failures: p.failures,
+        failuresOmitted: 0,
+        agent: p.agent,
+        model: p.model,
+        permissionMode: p.permissionMode,
+        accountId: p.accountId,
+        createdByTask: { label: p.label, runId: null },
+      },
+      {
+        description: mainRedCardsDescription(p),
+        note: mainRedCardsNote(p.failures.length, p.sha, p.cards.length),
+        line: mainRedCardsLine(p.failures.length, p.sha, p.cards.length),
+        opened: MAIN_RED_CARDS_OPENED_LINE,
+      },
+    );
+  });
+
+type MainRedCardFields = Pick<MainRedInput, "projectId" | "sha" | "failures" | "failuresOmitted" | "agent" | "model" | "permissionMode" | "accountId"> & {
+  readonly createdByTask: { readonly label: string; readonly runId: string | null };
+};
 
 const mainRedCardWrite = (
-  p: MainRedCardFields & Partial<MainRedInput>,
-  copy?: { readonly description: string; readonly note: string; readonly line: string },
+  p: MainRedCardFields & Partial<Omit<MainRedInput, "createdByTask">>,
+  copy?: { readonly description: string; readonly note: string; readonly line: string; readonly opened: string },
 ) =>
   Effect.gen(function* () {
     const count = p.failures.length + p.failuresOmitted;
@@ -310,7 +366,7 @@ const mainRedCardWrite = (
     }).pipe(Effect.option);
     if (Option.isNone(opened)) return null;
     yield* Cards.setAttention(opened.value.id, "tests-failed", note);
-    yield* CardActivity.add(opened.value.id, MAIN_RED_OPENED_LINE);
+    yield* CardActivity.add(opened.value.id, copy?.opened ?? MAIN_RED_OPENED_LINE);
     yield* CardActivity.add(opened.value.id, line);
     return { id: opened.value.id, opened: true };
   });
