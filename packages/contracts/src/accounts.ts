@@ -52,13 +52,13 @@ export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> =
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
 export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
 
-/** The seeded default Codex account (migration `0073_codex_default`): `~/.codex` and the CLI's own login. */
+/** The seeded default Codex account (migration `0074_codex_default`): `~/.codex` and the CLI's own login. */
 export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 
 export const ACCOUNT_NAME_MAX = 40;
 /**
  * Non-removed accounts the owner keeps, all kinds. The seeded default Codex account is not
- * counted: it arrived with an update (0073), so it never takes a place an owner already had.
+ * counted: it arrived with an update (0074), so it never takes a place an owner already had.
  */
 export const ACCOUNTS_MAX = 8;
 

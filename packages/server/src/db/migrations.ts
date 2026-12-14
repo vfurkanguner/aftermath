@@ -6,6 +6,7 @@ import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { cardCommentsMigration } from "./card-comments.js";
+import { grantPermissionsMigration } from "./remote-grants.js";
 import { testQuarantineMigration } from "./test-quarantine.js";
 import { mainTestResultsMigration } from "./main-test-results.js";
 import { boardReportsMigration } from "./board-reports.js";
@@ -1388,6 +1389,7 @@ export const migrations = {
   "0070_test_quarantine": testQuarantineMigration,
   "0071_card_source": cardSourceMigration,
   "0072_problem_report_stale": problemReportStaleMigration,
-  "0073_codex_default": codexDefaultAccountMigration,
-  "0074_account_api_keys": accountApiKeysMigration,
+  "0073_grant_permissions": grantPermissionsMigration,
+  "0074_codex_default": codexDefaultAccountMigration,
+  "0075_account_api_keys": accountApiKeysMigration,
 };

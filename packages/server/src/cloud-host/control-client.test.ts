@@ -41,7 +41,7 @@ describe("Cloud 3: the host's control client", () => {
     expect(t.seen[1]).toEqual({ active: true, nextWakeAt: 1_800_000_000, seq: START + 1, spend: [{ accountId: "ada", model: "claude-opus-5-5", usd: 1.5 }] });
     expect(await t.client.beat()).toBe(true);
     expect(t.seen[2]).toEqual({ active: true, nextWakeAt: 1_800_000_000 });
-    expect(t.client.last()?.members).toEqual([{ accountId: "ada", role: "owner" }]);
+    expect(t.client.last()?.members).toEqual([{ accountId: "ada", role: "owner", permissions: [], projects: null }]);
   });
 
   test("spend counts for the member who started the turn, else for the host's owner", async () => {
