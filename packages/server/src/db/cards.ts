@@ -602,7 +602,6 @@ export const setPriority = (id: string, priority: CardPriority) =>
 export const setCardType = (id: string, type: CardType | null) =>
   write((sql, now) => sql`UPDATE cards SET card_type = ${type}, updated_at = ${now} WHERE id = ${id}`);
 
-/** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
 /** Ticket import: the project's card for this ticket (any column, archived included), if any. */
 export const byTicket = (projectId: string, source: TrackerSource, key: string) =>
   byTicketQuery({ projectId, source, key }).pipe(Effect.map(Option.getOrNull), Effect.orDie);
@@ -618,6 +617,7 @@ export const setTicket = (
         source_url = ${ticket?.url ?? null}, updated_at = ${now} WHERE id = ${id}`,
   );
 
+/** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
 export const setBugProof = (id: string, json: string | null) =>
   write((sql, now) => sql`UPDATE cards SET bug_proof = ${json}, updated_at = ${now} WHERE id = ${id}`);
 

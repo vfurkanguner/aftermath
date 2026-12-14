@@ -586,6 +586,8 @@ export const agentToolsLayer = Layer.effectDiscard(
           ticket: { ...prepared, priority, type: cardType },
           column: asked,
           by,
+          // The trust rules `board_update_card` applies hold on a re-import's update too.
+          agent: { mayManageGoal: (goalId: string) => mayManage(turn, caller, goalId) },
           createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
           extra: {
             agent: caller.thread.agent,

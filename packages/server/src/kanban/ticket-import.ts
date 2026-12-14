@@ -78,6 +78,32 @@ export type TicketOutcome =
 
 const OPEN_COLUMNS: ReadonlySet<string> = new Set(["backlog", "todo"]);
 
+export const IMPORT_UPDATE_SKIP = {
+  goal: "a goal, not a ticket's card",
+  goalCard: "a goal's card: only the owner's chat or the goal's planning run edits it",
+} as const;
+
+/**
+ * What a re-import may change on the card already made for the ticket (pure). Any caller: a goal
+ * is never rewritten from a ticket, and an Urgent card keeps its priority (Urgent is the owner's;
+ * the import's top level is High). An agent (`board_create_card`), as `board_update_card` holds
+ * it: a goal's card only where it may manage that goal, and a type only where none is set.
+ */
+export const updateRules = (
+  existing: Pick<Cards.CardRow, "kind" | "parentId" | "priority" | "cardType">,
+  t: Pick<Extract<PreparedTicket, { ok: true }>, "priority" | "type">,
+  who: { readonly agent: boolean; readonly goalAllowed: boolean },
+): { readonly skip: string } | { readonly priority: PreparedPriority; readonly type: PreparedType } => {
+  if (existing.kind === "goal") return { skip: IMPORT_UPDATE_SKIP.goal };
+  if (who.agent && existing.parentId !== null && !who.goalAllowed) return { skip: IMPORT_UPDATE_SKIP.goalCard };
+  return {
+    priority: existing.priority === "urgent" ? undefined : t.priority,
+    type: who.agent && existing.cardType !== null ? undefined : t.type,
+  };
+};
+type PreparedPriority = ReturnType<typeof mapTicketPriority>;
+type PreparedType = ReturnType<typeof mapTicketType>;
+
 /**
  * Imports one prepared ticket: creates its card in `column`, or updates the card already made
  * for it while that card is in Backlog or To do. `createdBy`: an agent's create.
@@ -92,6 +118,12 @@ export const importOne = (
     readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId } | undefined;
     /** An agent's create: its agent, model, account and mode for the new card. */
     readonly extra?: Pick<Parameters<BoardServiceShape["create"]>[0], "agent" | "model" | "permissionMode" | "accountId" | "nonOwnerAuthor">;
+    /**
+     * An agent's import (`board_create_card`): the trust rules `board_update_card` applies to an
+     * agent hold on the update branch too (`updateRules`). `mayManageGoal`: whether this agent may
+     * edit a goal's cards (the owner's own chat or the goal's planning run).
+     */
+    readonly agent?: { readonly mayManageGoal: (goalId: string) => Effect.Effect<boolean> } | undefined;
   },
 ): Effect.Effect<TicketOutcome, NotFound, SqlClient.SqlClient> =>
   Effect.gen(function* () {
@@ -101,14 +133,20 @@ export const importOne = (
       if (!OPEN_COLUMNS.has(existing.column)) {
         return { kind: "skipped", key: t.key, reason: IMPORT_SKIP.inProgress, cardId: existing.id } as const;
       }
+      const goalId = existing.kind === "goal" ? existing.id : existing.parentId;
+      const goalAllowed = goalId === null || p.agent === undefined ? true : yield* p.agent.mayManageGoal(goalId);
+      const rules = updateRules(existing, t, { agent: p.agent !== undefined, goalAllowed });
+      if ("skip" in rules) return { kind: "skipped", key: t.key, reason: rules.skip, cardId: existing.id } as const;
       const saved = yield* Effect.gen(function* () {
         yield* board.update({ cardId: existing.id, title: t.title, description: t.description });
-        yield* board.setFields({
-          cardId: existing.id,
-          ...(t.priority === undefined ? {} : { priority: t.priority }),
-          ...(t.type === undefined ? {} : { type: t.type }),
-          by: p.by,
-        });
+        if (rules.priority !== undefined || rules.type !== undefined) {
+          yield* board.setFields({
+            cardId: existing.id,
+            ...(rules.priority === undefined ? {} : { priority: rules.priority }),
+            ...(rules.type === undefined ? {} : { type: rules.type }),
+            by: p.by,
+          });
+        }
         yield* Cards.setTicket(existing.id, { source: t.source, key: t.key, url: t.url });
         return true;
       }).pipe(Effect.catch(() => Effect.succeed(false)));

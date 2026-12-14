@@ -16,7 +16,7 @@ import * as Projects from "../db/projects.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { BoardService, boardServiceLayer } from "./board-service.js";
 import { KanbanEngine } from "./engine.js";
-import { importTickets, prepareTicket, TICKET_ARGS_COPY, ticketArgs } from "./ticket-import.js";
+import { IMPORT_UPDATE_SKIP, importTickets, prepareTicket, TICKET_ARGS_COPY, ticketArgs, updateRules } from "./ticket-import.js";
 
 /*
  * Ticket import (2026-12-14): one core for the CSV import and the agents' board tools. One card
@@ -188,6 +188,43 @@ describe("ticket import core", () => {
       }),
     );
   }, 60_000);
+});
+
+describe("what a re-import may change", () => {
+  const card = { kind: null, parentId: null, priority: "medium", cardType: null } as const;
+  const t = { priority: "high", type: "chore" } as const;
+  const owner = { agent: false, goalAllowed: true };
+  const agent = { agent: true, goalAllowed: false };
+
+  test("an Urgent card keeps its priority, whoever imports", () => {
+    expect(updateRules({ ...card, priority: "urgent" }, t, owner)).toEqual({ priority: undefined, type: "chore" });
+    expect(updateRules({ ...card, priority: "urgent" }, t, agent)).toEqual({ priority: undefined, type: "chore" });
+  });
+
+  test("an agent only fills an empty type; the owner's import sets it", () => {
+    expect(updateRules({ ...card, cardType: "bug" }, t, agent)).toEqual({ priority: "high", type: undefined });
+    expect(updateRules({ ...card, cardType: "bug" }, t, owner)).toEqual({ priority: "high", type: "chore" });
+  });
+
+  test("a goal is never rewritten; a goal's card only by who may manage the goal", () => {
+    expect(updateRules({ ...card, kind: "goal" }, t, owner)).toEqual({ skip: IMPORT_UPDATE_SKIP.goal });
+    expect(updateRules({ ...card, parentId: "g1" }, t, agent)).toEqual({ skip: IMPORT_UPDATE_SKIP.goalCard });
+    expect(updateRules({ ...card, parentId: "g1" }, t, { agent: true, goalAllowed: true })).toEqual({ priority: "high", type: "chore" });
+    expect(updateRules({ ...card, parentId: "g1" }, t, owner)).toEqual({ priority: "high", type: "chore" });
+  });
+
+  test("the CSV re-import keeps an owner-set Urgent", async () => {
+    await withBoard((board, projectId) =>
+      Effect.gen(function* () {
+        yield* importTickets(board, { projectId, tickets: [jira("ATT-11")], column: "backlog" });
+        const row = (yield* Cards.byTicket(projectId, "jira", "ATT-11"))!;
+        yield* Cards.setPriority(row.id, "urgent");
+        const out = yield* importTickets(board, { projectId, tickets: [jira("ATT-11", { title: "Again" })], column: "backlog" });
+        expect(out.updated).toEqual(["ATT-11"]);
+        expect((yield* Cards.byTicket(projectId, "jira", "ATT-11"))).toMatchObject({ title: "Again", priority: "urgent" });
+      }),
+    );
+  });
 });
 
 describe("an agent's ticket arguments", () => {

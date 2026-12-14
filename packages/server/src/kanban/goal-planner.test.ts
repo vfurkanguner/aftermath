@@ -740,4 +740,36 @@ describe("ticket import through the board tools", () => {
       }),
     );
   });
+
+  test("a re-import through board_create_card keeps the agent rules board_update_card has", async () => {
+    await harness((h) =>
+      Effect.gen(function* () {
+        const ownerTools = h.tools({ threadId: h.ownerThread, turnId: "owner-turn", cardTurn: false });
+        // The owner made ATT-5 Urgent and a bug: an agent's re-import changes neither.
+        const plain = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Owner's card" });
+        yield* call(ownerTools, "board_update_card", { cardId: plain.id, source: "jira", sourceKey: "ATT-5" });
+        yield* Cards.setPriority(plain.id, "urgent");
+        yield* Cards.setCardType(plain.id, "bug");
+        const re = yield* call(ownerTools, "board_create_card", { title: "x", source: "jira", sourceKey: "ATT-5", priority: "high", type: "chore" });
+        expect(JSON.parse(re.text)).toMatchObject({ import: "updated" });
+        expect(Option.getOrThrow(yield* Cards.get(plain.id))).toMatchObject({ title: "x", priority: "urgent", cardType: "bug" });
+
+        // A goal's card: a card turn (not the owner's chat, not the planning run) leaves it alone.
+        const goal = yield* makeGoal(h);
+        const kid = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Kid", parentId: goal.id });
+        yield* Cards.setTicket(kid.id, { source: "jira", key: "ATT-6", url: null });
+        const other = yield* h.board.create({ projectId: h.projectId, column: "backlog", title: "Other" });
+        yield* Threads.insert({ id: "other-chat", projectId: h.projectId, title: "Other", agent: "claude", model: DEFAULT_MODEL_ID, permissionMode: "auto", accountId: "claude-default", parentThreadId: h.ownerThread });
+        yield* Cards.setThread(other.id, "other-chat");
+        const cardTools = h.tools({ threadId: "other-chat", turnId: "other-turn", cardTurn: true, origin: "board" });
+        const blocked = yield* call(cardTools, "board_create_card", { title: "Hijack", source: "jira", sourceKey: "ATT-6" });
+        expect(JSON.parse(blocked.text)).toMatchObject({ import: "skipped" });
+        expect(Option.getOrThrow(yield* Cards.get(kid.id)).title).toBe("Kid");
+        // The goal itself, linked to a ticket, is never rewritten by an import.
+        yield* Cards.setTicket(goal.id, { source: "jira", key: "ATT-7", url: null });
+        yield* call(ownerTools, "board_create_card", { title: "Goal hijack", source: "jira", sourceKey: "ATT-7" });
+        expect(Option.getOrThrow(yield* Cards.get(goal.id)).title).not.toBe("Goal hijack");
+      }),
+    );
+  });
 });
