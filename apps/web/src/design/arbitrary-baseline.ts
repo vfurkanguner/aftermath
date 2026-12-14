@@ -42,7 +42,6 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "dock/chat-panel.tsx": 13,
   "markdown/mermaid-block.tsx": 1,
   "media/media-view.tsx": 2,
-  "remote/connect-dialog.tsx": 1,
   "remote/connection-chip.tsx": 1,
   "review/file-diff.tsx": 1,
   "review/review-pane.tsx": 14,
