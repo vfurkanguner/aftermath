@@ -565,9 +565,6 @@ test("main-batch-bisects-to-the-merge", async () => {
   await openScheduledPanel(page);
   await page.getByTestId("scheduled-new-nightly").first().click();
   const task = await saveTask(page, dataDir, "Nightly e2e on main");
-  // With it (and the suite outside the sandbox), the settings say the whole suite runs per batch.
-  await expect(await testSettingsLine()).toHaveText(MAIN_BATCH_ON_TEXT, { timeout: UI_MS });
-  await closeTestSettings();
   const runs = () => runsOf(dataDir, task.id);
   type SuiteRun = { head: string; nightly: string | null; base: string | null; instructions: string | null; red: boolean };
   const suiteRuns = () =>
@@ -691,4 +688,9 @@ test("main-batch-bisects-to-the-merge", async () => {
   // Card 6's branch merged, but no "bisected to this card" line was added anywhere for it.
   expect(redCard()?.description).not.toContain(`Bisected: the merge that broke main is ${m6.slice(0, 10)}`);
   await screenshot(page, t, "direct-commit");
+
+  // With the nightly task (and the suite outside the sandbox), Board › Tests says the whole suite
+  // runs per batch. Checked last: the board takes the dock the Scheduled panel's rows were in.
+  await expect(await testSettingsLine()).toHaveText(MAIN_BATCH_ON_TEXT, { timeout: UI_MS });
+  await closeTestSettings();
 });
