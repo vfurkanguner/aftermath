@@ -89,6 +89,15 @@ export const IosDevice = Schema.Struct({
   /** Display name, e.g. `iOS 26.5`. */
   runtime: Schema.String,
   state: IosDeviceState,
+  /**
+   * Card 2026-12-11: Lightweight mode (simslim), set only while simslim is installed. The switch's
+   * value for this simulator (applied at Aftermath's next boot of it).
+   */
+  lightweight: Schema.optionalKey(Schema.Boolean),
+  /** simslim's measured memory footprint (e.g. `912 MB`), while booted slim and measured. */
+  memory: Schema.optionalKey(Schema.String),
+  /** simslim failed on Aftermath's last boot of it: it booted stock. */
+  lightweightFailed: Schema.optionalKey(Schema.Boolean),
 });
 export type IosDevice = typeof IosDevice.Type;
 
@@ -111,8 +120,13 @@ export type AndroidDevice = typeof AndroidDevice.Type;
 export const DeviceList = Schema.Struct({
   ios: Schema.Array(IosDevice),
   android: Schema.Array(AndroidDevice),
+  /** Card 2026-12-11: whether simslim is installed (Lightweight mode shows only then). */
+  simslim: Schema.optionalKey(Schema.Boolean),
 });
 export type DeviceList = typeof DeviceList.Type;
+
+/** Card 2026-12-11: the install hint the Device settings show while simslim is not installed. */
+export const SIMSLIM_INSTALL_COMMAND = "brew install mobai-app/tap/simslim";
 
 /** A device of a `DeviceList`, as the Device panel lists it. */
 export type ListedDevice =
@@ -323,6 +337,14 @@ export const SimulatorRpcs = RpcGroup.make(
   /** Deletes a simulator of Aftermath's set, shutting it down first when it runs; never one open in a chat. */
   Rpc.make("DeleteSimulator", {
     payload: { udid: Schema.String },
+    error: SimulatorActionFailed,
+  }),
+  /**
+   * Card 2026-12-11: a simulator's Lightweight mode switch (simslim), remembered per simulator and
+   * applied at Aftermath's next boot of it. `invalid` while simslim is not installed.
+   */
+  Rpc.make("SetSimulatorLightweight", {
+    payload: { udid: Schema.String, on: Schema.Boolean },
     error: SimulatorActionFailed,
   }),
 );

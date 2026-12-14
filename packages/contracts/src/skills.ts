@@ -64,6 +64,12 @@ export const PluginItem = Schema.Struct({
   enabled: Schema.Boolean,
   /** Installed only: what its folder holds. */
   parts: Schema.optionalKey(PluginParts),
+  /**
+   * The plugin's own icon as a `data:image/…` URL, when its plugin.json or marketplace entry
+   * declares an `icon` (an image file inside the plugin's folder, or a data URL; a remote URL is
+   * never fetched). The app draws it before the brand logo and the neutral fallback.
+   */
+  icon: Schema.optionalKey(Schema.String),
 });
 export type PluginItem = typeof PluginItem.Type;
 
