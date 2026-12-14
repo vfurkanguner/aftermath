@@ -233,7 +233,7 @@ export function ScheduledPanel() {
       size="sm"
       disabled={first === undefined}
       onClick={() => first !== undefined && setEditing({ projectId: first.id, task: null })}
-      className="h-7.5 gap-1.5 rounded-lg px-3 text-ui-sm has-[>svg]:px-3"
+      className="h-7.5 gap-1.5 rounded-md px-3 text-ui-sm has-[>svg]:px-3"
     >
       <Icon name="add" size="sm" />
       New task
@@ -255,7 +255,7 @@ export function ScheduledPanel() {
             disabled={first === undefined}
             title="Run the whole e2e suite on main every night; a red night opens one card"
             onClick={() => first !== undefined && setEditing({ projectId: first.id, task: null, action: "main-e2e" })}
-            className="h-7.5 gap-1.5 rounded-lg px-2.5 text-ui-sm font-normal text-text-muted has-[>svg]:px-2.5"
+            className="h-7.5 gap-1.5 rounded-md px-2.5 text-ui-sm font-normal text-text-muted has-[>svg]:px-2.5"
           >
             <Icon name="alarm" size="sm" />
             Nightly e2e
@@ -361,9 +361,9 @@ function Segmented<T extends string>({
   readonly label: string;
 }) {
   return (
-    <SegmentedControl aria-label={label} data-testid={testId} value={value} onValueChange={(v) => onChange(v as T)} className="h-7 self-start">
+    <SegmentedControl size="sm" aria-label={label} data-testid={testId} value={value} onValueChange={(v) => onChange(v as T)} className="self-start">
       {options.map((o) => (
-        <SegmentedControlItem key={o.id} value={o.id} className="h-6 min-w-0 px-2 text-ui-sm">
+        <SegmentedControlItem key={o.id} value={o.id}>
           {o.label}
         </SegmentedControlItem>
       ))}

@@ -341,7 +341,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
               </div>
             ) : (
               <header className="flex flex-col gap-1.5">
-                <DialogTitle className="text-ui-title font-semibold text-text">{copy.title}</DialogTitle>
+                <DialogTitle className="text-ui-page font-semibold text-text">{copy.title}</DialogTitle>
                 <DialogDescription className="max-w-140 text-ui-base text-text-muted">{copy.description}</DialogDescription>
               </header>
             )}

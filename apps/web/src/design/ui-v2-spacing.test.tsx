@@ -1,0 +1,101 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, test } from "vite-plus/test";
+import { BoardJoinBannerView } from "../board/board-join-banner-view";
+import { Button } from "../components/ui/button";
+import { SectionGroup } from "../components/ui/section";
+import { SegmentedControl, SegmentedControlItem } from "../components/ui/segmented-control";
+
+/*
+ * UI v2 audit follow-up (docs/notes/ui-v2-design-audit-2026-12-14.md §4): the remaining screens
+ * take the design's spacing, size, radius and type from tokens. The shared pieces are rendered; the
+ * screens that need the app's stores to render are read from source, one row of the gap list each.
+ */
+
+type Fs = { readFileSync: (path: URL, encoding: "utf8") => string };
+const fs = (globalThis as unknown as { process: { getBuiltinModule: (id: "node:fs") => Fs } }).process.getBuiltinModule("node:fs");
+const source = (path: string): string => fs.readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+
+/** The class list of the first element carrying `attr` (e.g. `data-testid="x"`). */
+const classOf = (html: string, attr: string): string[] => {
+  const at = html.indexOf(attr);
+  expect(at, `${attr} is rendered`).toBeGreaterThanOrEqual(0);
+  const start = html.lastIndexOf("<", at);
+  const tag = html.slice(start, html.indexOf(">", at));
+  return (/class="([^"]*)"/.exec(tag)?.[1] ?? "").split(/\s+/);
+};
+
+describe("shared pieces", () => {
+  test("a section group is a card face (12 px, rounded-card), as Settings, Onboarding and Machines draw it", () => {
+    const html = renderToStaticMarkup(<SectionGroup data-testid="g" />);
+    expect(classOf(html, 'data-testid="g"')).toContain("rounded-card");
+    expect(classOf(html, 'data-testid="g"')).not.toContain("rounded-xl");
+  });
+
+  test("the small segmented control (`.seg.sm`): a 28 px track, 24 px segments, 12 px words", () => {
+    const html = renderToStaticMarkup(
+      <SegmentedControl size="sm" aria-label="Range" value="7d">
+        <SegmentedControlItem value="7d">7d</SegmentedControlItem>
+      </SegmentedControl>,
+    );
+    expect(classOf(html, 'role="radiogroup"')).toContain("h-7");
+    const item = classOf(html, 'role="radio"');
+    expect(item).toEqual(expect.arrayContaining(["h-6", "px-2", "text-ui-sm", "min-w-0"]));
+    expect(item).not.toContain("h-7");
+    expect(item).not.toContain("text-ui-base");
+  });
+
+  test("the compact button is the design's 30 px line button: 12 px words, 8 px corners", () => {
+    const html = renderToStaticMarkup(<Button size="compact">Add</Button>);
+    expect(classOf(html, 'data-slot="button"')).toEqual(expect.arrayContaining(["h-7.5", "rounded-md", "px-2.5", "text-ui-sm"]));
+  });
+});
+
+describe("screens", () => {
+  test("Join banner: 12 px card, 13 px title, 12 px body, 30 px buttons", () => {
+    const html = renderToStaticMarkup(
+      <BoardJoinBannerView
+        offer={{ boardId: "b", orgId: "o", orgName: "Acme", boardName: "app", remote: "github.com/acme/app", people: 2, members: ["a@acme.test"] }}
+        localCards={1}
+        busy={false}
+        onJoin={() => {}}
+        onKeepLocal={() => {}}
+      />,
+    );
+    expect(classOf(html, 'role="status"')).toContain("rounded-card");
+    expect(classOf(html, 'data-testid="board-join-title"')).toContain("text-ui-base");
+    expect(classOf(html, 'data-testid="board-join-body"')).toContain("text-ui-sm");
+    for (const id of ["board-join-join", "board-join-keep-local"]) expect(classOf(html, `data-testid="${id}"`)).toContain("h-7.5");
+  });
+
+  // [file, what the design draws, the class the file must carry, the class it must no longer carry]
+  const rows: [string, string, string, string][] = [
+    ["board/card-drawer/drawer-header.tsx", "card and goal drawer title 20/26", "text-ui-page font-semibold", "py-0.5 text-ui-title"],
+    ["board/card-drawer/description-section.tsx", "description card 12 px", "rounded-card border border-border", "rounded-xl"],
+    ["board/card-drawer/history-sections.tsx", "progress note and runs 12 px", "rounded-card border", "rounded-xl"],
+    ["board/card-drawer/comments-section.tsx", "comment composer 12 px", "rounded-card bg-bg", "rounded-xl"],
+    ["board/card-review.tsx", "verdict and findings 12 px", "rounded-card border", "rounded-xl"],
+    ["board/goal-drawer.tsx", "goal cards list 12 px", "rounded-card border", "rounded-xl"],
+    ["board/goal-plan-section.tsx", "plan box 12 px", "rounded-card border", "rounded-xl"],
+    ["board/share/share-board-dialog.tsx", "where-it-lives option 12 px", "gap-3 rounded-card border", "gap-3 rounded-xl border"],
+    ["shell/home-screen.tsx", "See all 6 px", "h-6 rounded-sm px-1.5", "h-6 rounded-md px-1.5"],
+    ["chat/approval-card.tsx", "command block 8 px", "gap-2 rounded-md bg-bg", "gap-2 rounded-lg bg-bg"],
+    ["components/ai-elements/tool.tsx", "tool label 13 px token", "font-sans text-ui-base", `text-${"["}13px]`],
+    ["side/side-tab-strip.tsx", "side tab 28 px, 13 px", "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base", "h-6 items-center gap-1"],
+    ["side/changes/changes-tab.tsx", "diff file header 40 px", "flex h-10 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4", "flex h-9 shrink-0"],
+    ["onboarding/onboarding.tsx", "step title 20/26", 'DialogTitle className="text-ui-page', 'DialogTitle className="text-ui-title'],
+    ["onboarding/onboarding-steps.tsx", "workspace choice 12 px, gap 14", "gap-3.5 rounded-card px-4 py-3.5", "gap-4 rounded-xl px-4 py-3"],
+    ["onboarding/sign-in-screens.tsx", "Skip for now 30 px", 'data-testid="sign-in-skip" variant="ghost" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],
+    ["usage/usage-panel.tsx", "range and metric `.seg.sm`", '<SegmentedControl\n      size="sm"', "\u0000"],
+    ["shell/pull-requests.tsx", "summary chip 30 px, 8 px", "h-7.5 items-center gap-2 rounded-md", "h-8 items-center gap-2 rounded-lg"],
+    ["shell/scheduled-tasks.tsx", "New task and filters 8 px", "h-7.5 gap-1.5 rounded-md px-3", "h-7.5 gap-1.5 rounded-lg px-3"],
+    ["docs/docs-panel.tsx", "Edit 30 px", 'size="compact"', "\u0000"],
+    ["machines/machines-section.tsx", "Add a machine 30 px; state chip 6 px", 'variant="primary" size="compact"', 'data-testid="machines-add" variant="primary" size="sm"'],
+    ["settings/settings-dialog.tsx", "close button 32 px", "inline-flex size-8 items-center", "inline-flex size-7 items-center"],
+    ["settings/organization-section.tsx", "org tile letter 18 px token", "text-ui-title font-semibold text-tint-foreground", "text-lg font-semibold"],
+  ];
+  test.each(rows)("%s: %s", (file, _what, has, hasNot) => {
+    const text = source(file);
+    expect(text).toContain(has);
+    expect(text).not.toContain(hasNot);
+  });
+});

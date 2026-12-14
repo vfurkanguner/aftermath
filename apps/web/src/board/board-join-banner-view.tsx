@@ -27,7 +27,7 @@ export function BoardJoinBannerView({
   const title = boardJoinTitle(offer.orgName);
   return (
     <section data-testid="board-join-banner" data-board-id={offer.boardId} aria-label={title} className="px-4 pb-3">
-      <div role="status" className="board-join-banner flex items-center gap-3.5 rounded-xl py-3 pr-3 pl-3.5 text-text">
+      <div role="status" className="board-join-banner flex items-center gap-3.5 rounded-card py-3 pr-3 pl-3.5 text-text">
         <span
           aria-hidden="true"
           data-testid="board-join-org"
@@ -36,10 +36,10 @@ export function BoardJoinBannerView({
           {initialsOf(offer.orgName).slice(0, 1)}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span data-testid="board-join-title" className="truncate text-ui-sm font-medium" title={title}>
+          <span data-testid="board-join-title" className="truncate text-ui-base font-medium" title={title}>
             {title}
           </span>
-          <span data-testid="board-join-body" className="truncate text-ui-xs text-text-muted">
+          <span data-testid="board-join-body" className="truncate text-ui-sm text-text-muted">
             {offer.remote !== "" ? (
               <>
                 <span data-testid="board-join-remote" className="font-mono">
@@ -59,10 +59,10 @@ export function BoardJoinBannerView({
             ))}
           </span>
         ) : null}
-        <Button type="button" variant="outline" size="sm" data-testid="board-join-keep-local" disabled={busy} onClick={onKeepLocal}>
+        <Button type="button" variant="outline" size="compact" className="px-3" data-testid="board-join-keep-local" disabled={busy} onClick={onKeepLocal}>
           {BOARD_JOIN_COPY.keepLocal}
         </Button>
-        <Button type="button" size="sm" data-testid="board-join-join" disabled={busy} onClick={onJoin}>
+        <Button type="button" size="compact" className="px-3.5" data-testid="board-join-join" disabled={busy} onClick={onJoin}>
           {BOARD_JOIN_COPY.join}
         </Button>
       </div>
