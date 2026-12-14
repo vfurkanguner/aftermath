@@ -1348,7 +1348,3 @@
 .home-open {
   color: var(--status-running-fg);
 }
-.home-composer:focus-within {
-  border-color: var(--composer-focus-border);
-  box-shadow: 0 0 0 3px var(--composer-focus-glow);
-}
