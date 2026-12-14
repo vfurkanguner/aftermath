@@ -645,6 +645,13 @@ test("test-run-turn-keeps-slot-while-test-slot-busy", async () => {
   expect(await runsOf(e, fresh.id), "the freed slot is kept for the waiting test turn").toEqual([]);
   await waitColumn(e.page, "new todo card", "todo");
   expect(await runsOf(e, tester.id)).toEqual(["test:queued"]);
+  // The tester now says it waits for the busy test slot (no longer for an agent slot), and the To
+  // do card shows no run.
+  await expect(card(e.page, "e2e-pass waits for turn").locator('[data-testid="card-waiting-for"][data-kind="test-run"]')).toBeVisible({
+    timeout: UI_MS,
+  });
+  expect((await detailOf(e, tester.id)).card.waitingFor).toBe("test-run");
+  await expect(card(e.page, "new todo card")).not.toHaveAttribute("data-badge", "running");
   await screenshot(e.page, "test-run-turn-keeps-slot-while-test-slot-busy", "slot-kept");
   // The holder's suite ends: the tester takes the test slot and the kept agent slot, then the To do
   // card starts.
