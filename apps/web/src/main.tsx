@@ -8,6 +8,7 @@ import { installDiagnostics } from "./diagnostics";
 import { initFonts } from "./settings/fonts";
 import { initTheme } from "./settings/theme";
 import { dismissLaunchScreen, installLaunchDiagnostics } from "./launch/launch-screen";
+import { BOOTED_FLAG } from "./launch/launch-markup";
 import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
 import "@xterm/xterm/css/xterm.css";
@@ -40,3 +41,5 @@ createRoot(root, {
     </ErrorBoundary>
   </StrictMode>,
 );
+// The entry ran: from here the app shows its own failures (the launch screen's error guard stands down).
+(window as unknown as Record<string, unknown>)[BOOTED_FLAG] = true;
