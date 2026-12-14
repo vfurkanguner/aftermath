@@ -140,6 +140,9 @@
   --line-height-ui-lg: 20px;
   --font-size-ui-title: 17px;
   --line-height-ui-title: 22px;
+  /* UI v2: a page's title (Skills, Plugins, Usage…; design h2 20/26). */
+  --font-size-ui-page: 20px;
+  --line-height-ui-page: 26px;
   /* UI v2: a full-screen moment's headline (sign-in). */
   --font-size-ui-display: 26px;
   --line-height-ui-display: 32px;
@@ -573,6 +576,8 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
+  --radius-card: calc(var(--radius) + 2px);
 
   /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
   --spacing: var(--space-1);
@@ -591,6 +596,8 @@
   --text-ui-lg--line-height: var(--line-height-ui-lg);
   --text-ui-title: var(--font-size-ui-title);
   --text-ui-title--line-height: var(--line-height-ui-title);
+  --text-ui-page: var(--font-size-ui-page);
+  --text-ui-page--line-height: var(--line-height-ui-page);
   --text-ui-display: var(--font-size-ui-display);
   --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
@@ -1356,8 +1363,8 @@
 /* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
 .usage-title,
 .screen-title {
-  font-size: 20px;
-  line-height: 26px;
+  font-size: var(--font-size-ui-page);
+  line-height: var(--line-height-ui-page);
   letter-spacing: -0.01em;
 }
 .usage-figure {

@@ -238,7 +238,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
       hidden={!matches}
       className="board-parent-card shrink-0"
     >
-      <div data-testid="parent-card-face" className="board-parent-face relative z-2 overflow-hidden rounded-xl bg-surface">
+      <div data-testid="parent-card-face" className="board-parent-face relative z-2 overflow-hidden rounded-card bg-surface">
         {/* The tinted head: the goal's button (icon, "Goal", title and needs-you), then its progress
             outside the button (a meter inside a button is a nested target, as the goal lanes keep
             theirs apart). */}

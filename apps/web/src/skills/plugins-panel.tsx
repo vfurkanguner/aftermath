@@ -68,7 +68,7 @@ export function PluginsPanel() {
       <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
         <header className="flex items-center gap-2">
           <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="text-ui-title font-semibold text-text">Plugins</h2>
+            <h2 className="screen-title font-semibold text-text">Plugins</h2>
             <span className="text-ui-sm text-text-muted">Skills, commands and MCP servers, added in one install</span>
           </div>
           <SegmentedControl aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
@@ -165,7 +165,7 @@ function Grid({ testId, children }: { readonly testId: string; readonly children
 /** A plugin's mark from the shared logo set (its brand's logo, else the neutral fallback), on a 36 px tile. */
 function PluginMarkTile({ name }: { readonly name: string }) {
   return (
-    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-sidebar-line bg-surface-2 text-text">
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-card border border-sidebar-line bg-surface-2 text-text">
       <PluginLogo name={name} />
     </span>
   );

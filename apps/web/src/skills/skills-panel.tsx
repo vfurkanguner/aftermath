@@ -67,7 +67,7 @@ export function SkillsPanel() {
       <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
         <header className="flex items-center gap-2">
           <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="text-ui-title font-semibold text-text">Skills</h2>
+            <h2 className="screen-title font-semibold text-text">Skills</h2>
             <span className="text-ui-sm text-text-muted">Instructions an agent loads when a task fits them</span>
           </div>
           <SegmentedControl aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
