@@ -12,6 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   PromptInput,
   PromptInputBody,
@@ -352,6 +353,30 @@ const SHOW_KEPT_HINT = "Show composer: your unsent message is kept";
 export interface ComposerFold {
   readonly hidden: boolean;
   readonly set: (hidden: boolean) => void;
+  /**
+   * Where the folded button floats, when the composer is not at the panel's bottom (a draft's Home
+   * v2 screen, composer mid-column): a box at the panel's bottom right corner, the button portaled
+   * into it. Absent, the button floats just above the composer's own column, as in a thread.
+   */
+  readonly anchor?: HTMLElement | null | undefined;
+}
+
+/**
+ * Where a folded composer's button floats: above the composer's column (its root), or, given an
+ * anchor, portaled into it at the panel's bottom right. A `null` anchor is one not mounted yet: the
+ * button waits for it rather than flash in the column's spot.
+ */
+export function FoldButtonSpot({ anchor, children }: { anchor: HTMLElement | null | undefined; children: ReactNode }) {
+  if (anchor === undefined) {
+    return <div className="absolute right-6 bottom-[calc(100%+12px)] z-20 @max-[480px]/panel:right-3">{children}</div>;
+  }
+  if (anchor === null) return null;
+  return createPortal(
+    <div data-testid="composer-show-anchored" className="absolute right-6 bottom-6 z-20 @max-md/panel:right-3 @max-md/panel:bottom-3">
+      {children}
+    </div>,
+    anchor,
+  );
 }
 
 const MENTION_MENU_LABEL = "Attachments";
@@ -1055,8 +1080,9 @@ export function Composer({
       )}
     >
       {hidden ? (
-        // Floats over the conversation's bottom right, just above what stays of the column.
-        <div className="absolute right-6 bottom-[calc(100%+12px)] z-20 @max-[480px]/panel:right-3">
+        // Floats over the conversation's bottom right, just above what stays of the column; with
+        // an anchor (the composer mid-screen), at the panel's bottom right, where a thread has it.
+        <FoldButtonSpot anchor={fold?.anchor}>
           <Tooltip
             open={showTipOpen}
             onOpenChange={(open) => {
@@ -1089,7 +1115,7 @@ export function Composer({
             </TooltipTrigger>
             <TooltipContent side="left">{draftKept ? SHOW_KEPT_HINT : SHOW_LABEL}</TooltipContent>
           </Tooltip>
-        </div>
+        </FoldButtonSpot>
       ) : null}
       {target.kind === "thread" ? (
         <QueuedMessages

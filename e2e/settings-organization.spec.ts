@@ -16,7 +16,7 @@
 // - the consent screen does not say plainly what a Viewer may and may not do for that project;
 // - accepting gives more than reading, or more projects than chosen;
 // - on the host, the viewer sees the other project, or can send a message;
-// - a Viewer is offered member management; Withdraw leaves the invite pending.
+// - a Viewer is offered member management; Withdraw runs without asking, or leaves the invite pending.
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -233,6 +233,16 @@ test("settings-org-invite-consent-accept-viewer-granted-project-only", async () 
   await expect(member).toHaveAttribute("data-role", "viewer", { timeout: UI_MS });
   await expect(member.getByTestId("org-member-projects")).toHaveText(first.name);
   await orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`).getByTestId("org-invite-withdraw").click();
+  // Withdrawing takes access away: it asks first, naming the invite; Cancel changes nothing.
+  const confirm = o.page.getByTestId("org-confirm-dialog");
+  await expect(confirm).toContainText(`Withdraw the invite to ${stranger.email}?`, { timeout: UI_MS });
+  await confirm.getByTestId("org-confirm-cancel").click();
+  await expect(confirm).toHaveCount(0, { timeout: UI_MS });
+  await expect(orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toBeVisible();
+  expect(teams.sqlite.prepare("SELECT status FROM team_invites WHERE team_id = ? AND email = ?").get(teamId, stranger.email)).toEqual({ status: "pending" });
+  // Confirmed: Withdraw removes it.
+  await orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`).getByTestId("org-invite-withdraw").click();
+  await o.page.getByTestId("org-confirm-dialog").getByTestId("org-confirm").click();
   await expect(orgO2.locator(`[data-testid="org-invited"][data-email="${stranger.email}"]`)).toHaveCount(0, { timeout: UI_MS });
   expect(teams.sqlite.prepare("SELECT status FROM team_invites WHERE team_id = ? AND email = ?").get(teamId, stranger.email)).toEqual({ status: "withdrawn" });
   await expect(orgO2.getByTestId("org-line")).toHaveText("2 members · you are an owner");
