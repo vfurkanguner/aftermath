@@ -86,6 +86,8 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+  /* The rail's self-update tile: the signal, light (design Sidebar.dc.html, `bg-signal-soft`). */
+  --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*
    * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
    * outlines quiet controls and closes the chat header, a hover wash, and the window chrome the
@@ -564,6 +566,7 @@
   --color-sidebar-line: var(--sidebar-line);
   --color-sidebar-hover: var(--sidebar-hover);
   --color-shell-chrome: var(--shell-chrome);
+  --color-signal-soft: var(--signal-soft);
   --color-primary-lit: var(--primary-lit);
   --color-primary-lit-foreground: var(--primary-lit-foreground);
   --shadow-control: var(--control-shadow);
