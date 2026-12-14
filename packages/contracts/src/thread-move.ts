@@ -255,6 +255,11 @@ export const MOVE_COPY = {
     cloudHint: "Keeps working while your machines sleep",
     note: "The chat, its branch and its changes move with it.",
     busy: "Stop the running turn to move the chat",
+    /** The menu's first moment, before the machine list arrives. */
+    loading: "Looking for your machines…",
+    /** A cloud host asleep: picking it wakes it; picked again once awake, it takes the chat. */
+    wake: "Asleep · pick to wake it (about a minute)",
+    waking: "Waking {name} (about a minute). Pick it again once it's awake.",
   },
   errors: {
     busy: "Stop the chat first: a turn, an approval, a queued message or a background agent is still going.",
