@@ -162,11 +162,11 @@ function Grid({ testId, children }: { readonly testId: string; readonly children
   );
 }
 
-/** A plugin's mark from the shared logo set (its brand's logo, else the neutral fallback), on a 36 px tile. */
-function PluginMarkTile({ name }: { readonly name: string }) {
+/** A plugin's mark (its own icon, else its brand's logo, else the neutral fallback), on a 36 px tile. */
+function PluginMarkTile({ name, icon }: { readonly name: string; readonly icon?: string | undefined }) {
   return (
     <span className="flex size-9 shrink-0 items-center justify-center rounded-card border border-sidebar-line bg-surface-2 text-text">
-      <PluginLogo name={name} />
+      <PluginLogo name={name} icon={icon} />
     </span>
   );
 }
@@ -191,7 +191,7 @@ function PluginCard({
       className="flex flex-col gap-3 rounded-2xl border border-sidebar-line bg-surface p-4"
     >
       <div className="flex items-center gap-3">
-        <PluginMarkTile name={plugin.name} />
+        <PluginMarkTile name={plugin.name} icon={plugin.icon} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-ui-md font-medium text-text">{title}</span>
           <span className="truncate text-ui-sm text-text-muted">{plugin.author}</span>
