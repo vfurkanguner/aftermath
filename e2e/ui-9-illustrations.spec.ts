@@ -190,6 +190,6 @@ test("ui-9-empty-states-every-theme", async () => {
     await p10.screenshot(page, "ui-9-empty-states-every-theme", `machines-${theme.id}`);
   }
   await machines.getByTestId("machines-empty-add").click();
-  await expect(page.getByTestId("add-machine-dialog")).toBeVisible({ timeout: UI_MS });
-  await page.getByTestId("add-machine-close").click();
+  await expect(page.getByTestId("add-device-dialog")).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("add-device-close").click();
 });

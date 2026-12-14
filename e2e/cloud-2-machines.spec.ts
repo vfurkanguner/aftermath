@@ -58,17 +58,21 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(mine.getByTestId("machine-diagnose")).toHaveCount(0);
   await page.screenshot({ path: join(SHOTS, "list.png") });
 
-  // Add a machine: three choices.
+  // Add a machine (UI 14: the one "Add a device" flow): three choices.
   await section.getByTestId("machines-add").click();
-  const dialog = page.getByTestId("add-machine-dialog");
+  const dialog = page.getByTestId("add-device-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
-  await expect(dialog.getByTestId("add-machine-cloud")).toContainText("Cloud host");
-  await expect(dialog.getByTestId("add-machine-server")).toContainText("Own server");
-  await expect(dialog.getByTestId("add-machine-mac")).toContainText("Another Mac");
+  await expect(dialog).toHaveAttribute("data-path", "choose");
+  await expect(dialog.getByTestId("add-device-phone")).toContainText("Phone");
+  await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
+  await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Cloud host (Cloud 3): a name and Create. This Mac is not signed in: it says so, and nothing is
-  // added (a cloud host belongs to an account; the control plane is never asked).
-  await dialog.getByTestId("add-machine-cloud").click();
+  // Server or cloud: a cloud host (Cloud 3: a name and Create) and an own server's pair link. This
+  // Mac is not signed in: the cloud host says so, and nothing is added (a cloud host belongs to an
+  // account; the control plane is never asked).
+  await dialog.getByTestId("add-device-server").click();
+  await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
+  await expect(dialog.getByTestId("add-device-stepper")).toBeVisible();
   await expect(dialog.getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
   await expect(dialog).toContainText("wakes when you open it, in about a minute");
   await dialog.getByTestId("add-cloud-name").fill("Team box");
@@ -76,16 +80,10 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-cloud-error")).toHaveText("Sign in on this Mac first: cloud hosts belong to your account.", { timeout: UI_MS });
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
   await expect(section.getByTestId("cloud-usage")).toHaveCount(0);
-  await dialog.getByTestId("add-machine-close").click();
-  await expect(dialog).toHaveCount(0);
-
-  // Own server: a line that is not a pair link is refused as such.
-  await section.getByTestId("machines-add").click();
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
-  await dialog.getByTestId("add-machine-server").click();
   const link = dialog.getByTestId("add-server-link");
   await expect(link).toBeVisible();
   await expect(dialog.getByTestId("add-server-go")).toBeDisabled();
+  // Own server: a line that is not a pair link is refused as such.
   await link.fill("hello there");
   await dialog.getByTestId("add-server-go").click();
   await expect(dialog.getByTestId("add-server-error")).toHaveText("That isn't a server pair link.", { timeout: UI_MS });
@@ -99,17 +97,16 @@ test("cloud2-machines-list-and-add", async () => {
   await page.screenshot({ path: join(SHOTS, "add-server-not-signed-in.png") });
   // Nothing was added: still only this Mac.
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
-  await dialog.getByTestId("add-machine-close").click();
-  await expect(dialog).toHaveCount(0);
 
-  // Another Mac: the existing pairing dialog.
-  await section.getByTestId("machines-add").click();
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
-  await dialog.getByTestId("add-machine-mac").click();
+  // Back to the choice, then Another Mac: its first step says how to get the other Mac ready.
+  await dialog.getByTestId("add-device-back").click();
+  await expect(dialog).toHaveAttribute("data-path", "choose");
+  await dialog.getByTestId("add-device-mac").click();
+  await expect(dialog).toHaveAttribute("data-step", "ready", { timeout: UI_MS });
+  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog.getByTestId("connect-address")).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByTestId("connect-dialog")).toBeVisible({ timeout: UI_MS });
-  await page.getByTestId("connect-close").click();
-  await expect(page.getByTestId("connect-dialog")).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------- the diagnosis against local fake cloud hosts
