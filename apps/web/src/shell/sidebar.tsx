@@ -49,7 +49,7 @@ import {
   AccountButton,
   AllProjectsHeader,
   type BoardMember,
-  BoardButton,
+  BoardCard,
   FooterIcons,
   NEW_CHAT_MENU_TRIGGER,
   NewChatButton,
@@ -78,7 +78,7 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { followActiveChat, getRailProject, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import { followActiveChat, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
 import {
   chatRecentItem,
   holdOrder,
@@ -89,6 +89,7 @@ import {
   runningSubline,
   scheduledRecentId,
   scheduledRecentItem,
+  selectedBoardId,
   shortUntil,
 } from "./sidebar-panel-words";
 import { useScheduledLists } from "./global-lists";
@@ -112,13 +113,10 @@ const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
   if (t.kind !== "thread" && t.kind !== "project" && t.kind !== "board") return;
-  // A board's button shows in its project's view only: the pick moves there, even from All.
-  if (t.kind === "board") {
-    if (getRailProject() !== t.projectId) selectRailProject(t.projectId);
-  } else {
-    // A rail pick of another project would hide the target: the pick follows it (All stays All).
-    revealRailProject(t.projectId);
-  }
+  // The Board card shows in every view: a board's reveal leaves the rail's pick as it is.
+  if (t.kind === "board") return;
+  // A rail pick of another project would hide the target: the pick follows it (All stays All).
+  revealRailProject(t.projectId);
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
 
@@ -1196,12 +1194,18 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   // UI v2: the panel is about the active project (the dock's), else the first one.
   const activeId = activeProjectId();
   const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
-  // All projects (the rail's All, or a pick that names no project here): no project header or Board.
+  // All projects (the rail's All, or a pick that names no project here): no project header.
   const all =
     railProjectOf(
       railProject,
       inWorkspace.map(({ project }) => project.id),
     ) === null;
+  // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
+  const boardId = selectedBoardId(
+    inWorkspace.map(({ project }) => project.id),
+    activeId,
+    current?.project.id,
+  );
   const runningCount = runningChats(projects).length;
   const recent = useMemo(() => recentChats(projects), [projects]);
   const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
@@ -1236,7 +1240,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
         className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-sidebar ring-1 ring-border ring-inset"
       >
-      {/* UI v2: the project (or All projects), New chat and the project's board on top. */}
+      {/* UI v2: the project (or All projects), the Board card and New chat on top. */}
       <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">
         {all ? (
           <AllProjectsHeader projects={projects.length} running={runningCount} />
@@ -1247,6 +1251,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
           />
         )}
+        {/* The Board card: the way to every board of the workspace, in both views. */}
+        {boardId === null ? null : <BoardCard boards={inWorkspace} selectedId={boardId} />}
         <NewChatButton
           onClick={() => newChat(false)}
           menu={
@@ -1267,7 +1273,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </DropdownMenu>
           }
         />
-        {all || current === undefined ? null : <BoardButton project={current.project} threads={current.threads} />}
       </div>
       {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
       <div className="mt-2 flex min-h-0 flex-1 flex-col px-2">
