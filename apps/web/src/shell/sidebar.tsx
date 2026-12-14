@@ -78,7 +78,7 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { getRailProject, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import { followActiveChat, getRailProject, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
 import {
   chatRecentItem,
   holdOrder,
@@ -1180,10 +1180,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
   // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
-  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds.
+  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds,
+  // and so does a pick kept across a restart (the restored chat is the one it was made beside).
   const activeChatProject = allProjects.find(({ threads }) => threads.some((t) => t.id === dock.activeThreadId))?.project.id;
   useEffect(() => {
-    if (activeChatProject !== undefined) revealRailProject(activeChatProject);
+    followActiveChat(dock.activeThreadId, activeChatProject);
   }, [activeChatProject, dock.activeThreadId]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").

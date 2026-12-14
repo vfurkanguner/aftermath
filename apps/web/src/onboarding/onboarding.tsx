@@ -195,23 +195,26 @@ function StepRow({
   trailing,
   state,
   onGo,
+  disabled = false,
 }: {
   readonly step: OnboardingStep;
   readonly label: string;
   readonly trailing?: string;
   readonly state: "past" | "current" | "next";
   readonly onGo: () => void;
+  readonly disabled?: boolean;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       data-slot="stepper-step"
       data-step={step}
       data-state={state}
       aria-current={state === "current" ? "step" : undefined}
       onClick={onGo}
       className={cn(
-        "flex h-8.5 w-full items-center gap-2.5 rounded-md px-2 text-left text-ui-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex h-8.5 w-full items-center gap-2.5 rounded-md px-2 text-left text-ui-base outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none",
         state === "current" ? "bg-selection text-text" : state === "past" ? "text-text hover:bg-surface-2" : "text-text-muted hover:bg-surface-2",
       )}
     >
@@ -245,7 +248,8 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   const step = shownStep(prefs.step, steps);
   const last = steps[steps.length - 1] === step;
   const copy = STEP_COPY[step];
-  // A step may hold work Continue finishes first (the projects step adds the picked repositories).
+  // A step may hold work Continue finishes first (the projects step adds the picked repositories);
+  // while it runs, Skip and the list are off too, so its late `leave(true)` never overwrites a move.
   const beforeContinue = useRef<(() => Promise<boolean>) | null>(null);
   const [leaving, setLeaving] = useState(false);
   // Which steps show depends on the build (Sign in): nothing is drawn until that is known.
@@ -313,12 +317,14 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
               step="sign-in"
               label={signIn.signedIn ? COPY_SIGNED_IN : STEP_COPY["sign-in"].label}
               trailing={signIn.signedIn ? (signIn.email ?? undefined) : undefined}
-              state={step === "sign-in" ? "current" : signIn.signedIn ? "past" : stateOf("sign-in")}
+              // The check means signed in: skipped ("Skip for now") stays a step still to do.
+              state={step === "sign-in" ? "current" : signIn.signedIn ? "past" : "next"}
               onGo={() => go("sign-in")}
+              disabled={leaving}
             />
           ) : null}
           {listed.map((s) => (
-            <StepRow key={s} step={s} label={STEP_COPY[s].label} state={stateOf(s)} onGo={() => go(s)} />
+            <StepRow key={s} step={s} label={STEP_COPY[s].label} state={stateOf(s)} onGo={() => go(s)} disabled={leaving} />
           ))}
           <span className="flex-1" />
           <span className="px-2 text-ui-sm text-text-muted">{COPY_EVERY_STEP}</span>
@@ -346,7 +352,7 @@ function OnboardingDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
               {counted < 0 ? "" : COPY_PROGRESS(counted + 1, listed.length)}
             </span>
             {step === "welcome" ? null : (
-              <Button data-testid="onboarding-skip" variant="ghost" size="sm" className="text-text-muted" onClick={() => leave(false)}>
+              <Button data-testid="onboarding-skip" variant="ghost" size="sm" className="text-text-muted" disabled={leaving} onClick={() => leave(false)}>
                 {step === "sign-in" ? COPY_SKIP_FOR_NOW : step === "phone" ? COPY_LATER : COPY_SKIP}
               </Button>
             )}

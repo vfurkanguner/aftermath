@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -16,10 +16,11 @@ const scratch = () => {
 };
 
 /** A stand-in for git: records its arguments, makes the destination (its last argument) or fails. */
-const fakeGit = (dir: string, fail = false): { readonly bin: string; readonly args: () => string[] } => {
+const fakeGit = (dir: string, fail: boolean | "partial" = false): { readonly bin: string; readonly args: () => string[] } => {
   const bin = join(dir, "git");
   const log = join(dir, "args");
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\n${fail ? "exit 128" : 'for last; do :; done; mkdir -p "$last/.git"'}\n`);
+  const make = 'for last; do :; done; mkdir -p "$last/.git"';
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\n${fail === "partial" ? `${make}; exit 128` : fail ? "exit 128" : make}\n`);
   chmodSync(bin, 0o755);
   return { bin, args: () => readFileSync(log, "utf8").trim().split("\n") };
 };
@@ -61,5 +62,27 @@ describe("cloneRepo", () => {
     const home = scratch();
     await expect(cloneRepo("not a repo", { home, git: "/nonexistent" })).rejects.toMatchObject({ reason: "invalid" });
     await expect(cloneRepo("acme/private", { home, git: fakeGit(scratch(), true).bin })).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("two clones of the same name at once: one wins, the other is refused and never removes its folder", async () => {
+    const home = scratch();
+    const dir = scratch();
+    const bin = join(dir, "git");
+    // A slow git that, like the real one, refuses a destination that already holds a repository.
+    writeFileSync(bin, '#!/bin/sh\nfor last; do :; done\nsleep 0.3\n[ -d "$last/.git" ] && exit 128\nmkdir -p "$last/.git"\n');
+    chmodSync(bin, 0o755);
+    const results = await Promise.allSettled([cloneRepo("acme/api", { home, git: bin }), cloneRepo("other/api", { home, git: bin })]);
+    // Which call claims ~/Developer/api first is up to the filesystem: only the outcome is fixed.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: { reason: "exists" } });
+    expect(existsSync(join(home, "Developer", "api", ".git"))).toBe(true);
+  });
+
+  it("removes the half-cloned folder a failed clone leaves, so a retry clones again", async () => {
+    const home = scratch();
+    const partial = fakeGit(scratch(), "partial");
+    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
+    expect(existsSync(join(home, "Developer", "big"))).toBe(false);
+    await expect(cloneRepo("acme/big", { home, git: partial.bin })).rejects.toMatchObject({ reason: "failed" });
   });
 });

@@ -9,29 +9,45 @@ import { useCallback, useSyncExternalStore } from "react";
  */
 
 const RAIL_PROJECT_KEY = "aftermath.rail.project";
+/** The dock's active chat when the pick was made (or last within it): see `followActiveChat`. */
+const RAIL_PICKED_WITH_KEY = "aftermath.rail.pickedWith";
 
-const readProject = (): string | null => {
+const read = (key: string): string | null => {
   try {
-    const raw = localStorage.getItem(RAIL_PROJECT_KEY);
+    const raw = localStorage.getItem(key);
     return raw === null || raw === "" ? null : raw;
   } catch {
     return null;
   }
 };
 
-let selected: string | null = readProject();
+const write = (key: string, value: string | null): void => {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Storage full or unavailable: the value still holds for this session.
+  }
+};
+
+let selected: string | null = read(RAIL_PROJECT_KEY);
+let pickedWith: string | null = read(RAIL_PICKED_WITH_KEY);
+/** The dock's active chat, as `followActiveChat` last heard it. */
+let activeChat: string | null = null;
 const listeners = new Set<() => void>();
+
+const setPickedWith = (threadId: string | null): void => {
+  if (threadId === pickedWith) return;
+  pickedWith = threadId;
+  write(RAIL_PICKED_WITH_KEY, threadId);
+};
 
 /** Picks a project (`null`: All). */
 export const selectRailProject = (projectId: string | null): void => {
   if (projectId === selected) return;
   selected = projectId;
-  try {
-    if (projectId === null) localStorage.removeItem(RAIL_PROJECT_KEY);
-    else localStorage.setItem(RAIL_PROJECT_KEY, projectId);
-  } catch {
-    // Storage full or unavailable: the pick still holds for this session.
-  }
+  write(RAIL_PROJECT_KEY, projectId);
+  setPickedWith(activeChat);
   for (const l of listeners) l();
 };
 
@@ -41,6 +57,19 @@ export const selectRailProject = (projectId: string | null): void => {
  */
 export const revealRailProject = (projectId: string): void => {
   if (selected !== null && selected !== projectId) selectRailProject(projectId);
+};
+
+/**
+ * The dock's active chat is now `threadId`, in `projectId` (`undefined`: no chat, or its project
+ * is not loaded yet). A chat in another project than the pick moves the pick there, so its row
+ * shows; but not the chat the pick was made beside: the dock restores it at launch, and a pick
+ * of another project kept across a restart holds.
+ */
+export const followActiveChat = (threadId: string | null, projectId: string | undefined): void => {
+  activeChat = threadId;
+  if (projectId === undefined) return;
+  if (selected === null || selected === projectId) setPickedWith(threadId);
+  else if (threadId !== pickedWith) selectRailProject(projectId);
 };
 
 /** The picked project id as stored, outside React. */

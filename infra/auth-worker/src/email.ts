@@ -39,7 +39,9 @@ const formPage = (sealed: string, message = "", email = ""): Response =>
  * A top-level browser navigation (the app opens the browser on its `/auth/begin`, which redirects
  * here). `Sec-Fetch-*` headers are set by the browser and cannot be forged by a page's script, so
  * an `<img>`, `<iframe>`, prefetch or `fetch` that a third-party page aims at `/authorize` is told
- * apart; a request without the headers (an old browser, a script) counts as not one.
+ * apart; a request without the headers (an old browser, a script) counts as not one. It does NOT
+ * tell the app's navigation from a third-party page's own (`location = …`, `window.open`, a link
+ * click): those send the link too, and only the per-address limit bounds them.
  */
 const topLevelNavigation = (request: Request): boolean =>
   request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
@@ -47,9 +49,11 @@ const topLevelNavigation = (request: Request): boolean =>
 /**
  * `/authorize?provider=email`: the address form for a pending request, or, with a well-formed
  * `login_hint` (the address the app's sign-in screen took), the link sent at once. Sending at once
- * only on a top-level navigation: otherwise any page could make its visitors' browsers send links
- * to an address it picks, spread over their IPs past the per-IP limit. Anything else gets the form
- * with the address filled in, which sends only on the person's own POST.
+ * only on a top-level navigation keeps embedded, prefetched and scripted requests (an `<img>`, an
+ * `<iframe>`, a `fetch`) from sending links; a third-party page's own top-level navigation still
+ * can, and the per-address limit is what bounds it. Anything else gets the form with the address
+ * filled in, which sends only on the person's own POST. Once per sign-in request: reloading the
+ * "Check your inbox" tab or going back to it shows the page again without another email.
  */
 export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Response> => {
   if (!offered(ctx.env, "email")) return unavailable();
@@ -57,8 +61,14 @@ export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Respons
   const hint = normalizeEmail(ctx.url.searchParams.get("login_hint") ?? "");
   if (hint === "") return formPage(sealed);
   if (hint.length > EMAIL_MAX || !EMAIL_SHAPE.test(hint) || !topLevelNavigation(ctx.request)) return formPage(sealed, "", hint.slice(0, EMAIL_MAX));
+  const already = await ctx.env.DB.prepare("SELECT 1 AS n FROM email_links WHERE email = ? AND request_json = ? AND created_at > ? LIMIT 1")
+    .bind(hint, JSON.stringify(request), ctx.nowS - LINK_TTL_S)
+    .first<{ n: number }>();
+  if (already !== null) return checkInbox();
   return sendLink(ctx, request, hint);
 };
+
+const checkInbox = (): Response => page(200, "Check your inbox", "<p>We sent you a link. Open it on this device to finish signing in; it works once, for 10 minutes.</p>");
 
 /** `GET /email?request=…` from the sign-in page. */
 export const emailPage = async (ctx: Ctx): Promise<Response> => {
@@ -98,8 +108,9 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
   if ((recent?.n ?? 0) >= LINKS_PER_ADDRESS) return tooMany();
 
   const token = randomToken(32);
+  const hash = await linkHash(token);
   await ctx.env.DB.prepare("INSERT INTO email_links (token_hash, email, request_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(await linkHash(token), email, JSON.stringify(request), ctx.nowS, ctx.nowS + LINK_TTL_S)
+    .bind(hash, email, JSON.stringify(request), ctx.nowS, ctx.nowS + LINK_TTL_S)
     .run();
   const link = `${ctx.issuer}/email/verify?token=${token}`;
   try {
@@ -111,10 +122,16 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
       html: `<p>Open this link to sign in to Aftermath:</p><p><a href="${escapeHtml(link)}">Sign in to Aftermath</a></p><p>It works once, for 10 minutes. If you did not ask for it, ignore this email.</p>`,
     });
   } catch {
-    // The row stays and still counts toward the address's limit; nothing about the failure is logged.
+    // The row stays and still counts toward the address's limit, but no longer stands for this
+    // request (a reload tries again instead of "Check your inbox") and its link never works.
+    // Nothing about the failure is logged.
+    await ctx.env.DB.prepare("UPDATE email_links SET request_json = 'null', used_at = ? WHERE token_hash = ?")
+      .bind(ctx.nowS, hash)
+      .run()
+      .catch(() => undefined);
     return page(502, "Email not sent", "<p>The email could not be sent. Try again in a moment.</p>");
   }
-  return page(200, "Check your inbox", "<p>We sent you a link. Open it on this device to finish signing in; it works once, for 10 minutes.</p>");
+  return checkInbox();
 };
 
 const usedOrExpired = (): Response => page(400, "Link expired", "<p>This link has expired or was already used. Start again from Aftermath.</p>");

@@ -1,6 +1,6 @@
 import { statfs } from "node:fs/promises";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
-import { HEALTH_LIMITS, type HealthNotice, type HostHealth } from "@aftermath/contracts";
+import { type AgentAuthSummary, HEALTH_LIMITS, type HealthNotice, type HostHealth } from "@aftermath/contracts";
 
 /*
  * Health notices (Cloud 2): memory, disk and overload, from what a machine's own server measures.
@@ -28,14 +28,24 @@ export const healthNotices = (h: HostHealth): HealthNotice[] => {
       level: perCore >= HEALTH_LIMITS.loadCriticalPerCore ? "critical" : "warn",
       text: `Load ${h.load1.toFixed(1)} on ${cores} cores`,
     });
+  if (h.agentAuth?.state === "needed")
+    notices.push({ kind: "agent-sign-in", level: "critical", text: `Agent sign-in needed${h.agentAuth.fix === null ? "" : `: ${h.agentAuth.fix}`}` });
   return notices;
 };
 
 /** This machine's own health; `dataDir` is the volume whose free space counts. */
-export const measureHealth = async (dataDir: string): Promise<HostHealth> => {
+export const measureHealth = async (dataDir: string, agentAuth?: () => Promise<AgentAuthSummary | undefined>): Promise<HostHealth> => {
+  const auth = agentAuth === undefined ? undefined : await agentAuth().catch(() => undefined);
   const disk = await statfs(dataDir).then(
     (s) => ({ diskFree: s.bavail * s.bsize, diskTotal: s.blocks * s.bsize }),
     () => ({ diskFree: null, diskTotal: null }),
   );
-  return { memTotal: totalmem(), memFree: freemem(), ...disk, load1: loadavg()[0] ?? 0, cores: cpus().length };
+  return {
+    memTotal: totalmem(),
+    memFree: freemem(),
+    ...disk,
+    load1: loadavg()[0] ?? 0,
+    cores: cpus().length,
+    ...(auth === undefined ? {} : { agentAuth: auth }),
+  };
 };

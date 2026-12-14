@@ -53,6 +53,13 @@ describe("GetNewChatOptions (iPhone new chat, contract 1.2)", () => {
     expect(out.defaults.permissionMode).toBe("ask");
   });
 
+  it("starts the owner's chat in their Approvals setting, a non-owner's always in ask", () => {
+    expect(newChatOptions([claude], [], false, "ask").defaults.permissionMode).toBe("ask");
+    expect(newChatOptions([claude], [], true, "auto").defaults.permissionMode).toBe("ask");
+    const owner = Effect.runSync(getNewChatOptions([claude], Effect.succeed([]), "ask").pipe(Effect.provideService(Caller, LOCAL_CALLER)));
+    expect(owner.defaults.permissionMode).toBe("ask");
+  });
+
   it("drops accounts of an agent kind that is not offered", () => {
     const out = newChatOptions([claude], [account({ id: "x", kind: "codex" as Account["kind"] })], false);
     expect(out.accounts).toEqual([]);

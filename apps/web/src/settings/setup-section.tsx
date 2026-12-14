@@ -9,7 +9,7 @@ import { RowNote } from "./row-note";
 import { closeSettings } from "./settings-store";
 
 const LABEL = "Setup";
-const HINT = "Your agent account, a project, sign-in and your phone, step by step.";
+const HINT = "Sign-in, your workspace, agents, machines, projects, preferences and your phone, step by step.";
 const COPY_RUN_AGAIN = "Run setup again";
 const COPY_FAILED = "Could not open setup. Try again.";
 

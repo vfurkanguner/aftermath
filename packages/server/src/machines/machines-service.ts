@@ -226,6 +226,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         routes: kindsOf([...routes, ...learned]),
         // Cloud 2: what the host itself measured, over its live link (none while it is not online).
         notices: health === undefined ? [] : healthNotices(health),
+        ...(health?.agentAuth === undefined ? {} : { agentAuth: health.agentAuth }),
         problem: problemOf(linkState),
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,

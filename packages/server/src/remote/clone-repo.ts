@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CloneFailed, type FoundRepo, normalizeGitRemote } from "@aftermath/contracts";
@@ -48,7 +48,15 @@ export const cloneRepo = async (repo: string, options: { readonly home?: string;
   if (parsed === null) throw new CloneFailed({ reason: "invalid" });
   const folder = await cloneFolder(options.home ?? homedir());
   const dest = join(folder, parsed.name);
-  if (await exists(dest)) throw new CloneFailed({ reason: "exists" });
+  // Claimed atomically (a non-recursive mkdir fails on EEXIST): two clones of the same name at
+  // once never share `dest`, so the cleanup below only ever removes a folder this call made. git
+  // clones into an empty existing folder.
+  try {
+    await mkdir(dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new CloneFailed({ reason: "exists" });
+    throw new CloneFailed({ reason: "failed" });
+  }
   const url = `https://github.com/${parsed.owner}/${parsed.name}.git`;
   await new Promise<void>((resolve, reject) => {
     execFile(
@@ -58,6 +66,11 @@ export const cloneRepo = async (repo: string, options: { readonly home?: string;
       { timeout: CLONE_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
       (error) => (error === null ? resolve() : reject(new CloneFailed({ reason: "failed" }))),
     );
+  }).catch(async (error: unknown) => {
+    // A killed or failed clone can leave a half-made folder: `dest` was claimed above, so it is
+    // this clone's; left behind, every retry would fail as `exists`.
+    await rm(dest, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   });
   const path = await realpath(dest);
   return { name: parsed.name, path, remote: normalizeGitRemote(url), changedAt: Date.now() };

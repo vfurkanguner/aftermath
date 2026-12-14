@@ -53,14 +53,32 @@ export type CheckState = "waiting" | "expired" | "refused";
 export const checkState = (attempt: AuthAttemptState["status"]): CheckState =>
   attempt === "expired" ? "expired" : attempt === "refused" ? "refused" : "waiting";
 
-/** A link can be sent again this long after the last one (the Worker allows three per 10 minutes). */
+/** A link can be sent again this long after the last one. */
 export const RESEND_COOLDOWN_S = 60;
+/** The Worker's limit (`LINKS_PER_ADDRESS` per `LINK_TTL_S`): links to one address per window. */
+export const LINKS_PER_WINDOW = 3;
+export const LINK_WINDOW_S = 10 * 60;
+
+/**
+ * Seconds before another link to an address may be asked for, from when its earlier links were
+ * sent (ms): the cooldown after the last one, and never a link the Worker would refuse as too many.
+ */
+export const nextLinkIn = (sentAt: readonly number[], now: number): number => {
+  const last = sentAt.at(-1);
+  if (last === undefined) return 0;
+  const recent = sentAt.filter((t) => now - t < LINK_WINDOW_S * 1000);
+  const cooldown = RESEND_COOLDOWN_S - (now - last) / 1000;
+  const window = recent.length < LINKS_PER_WINDOW ? 0 : LINK_WINDOW_S - (now - recent[recent.length - LINKS_PER_WINDOW]!) / 1000;
+  return Math.max(0, cooldown, window);
+};
 
 /** "Resend in 0:42" while the cooldown runs, then "Resend link". */
-export const resendLabel = (secondsLeft: number): string => {
-  if (secondsLeft <= 0) return "Resend link";
-  const s = Math.ceil(secondsLeft);
-  return `Resend in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+export const resendLabel = (secondsLeft: number): string => (secondsLeft <= 0 ? "Resend link" : `Resend in ${clock(secondsLeft)}`);
+
+/** "0:42", "7:05": a wait as minutes and seconds (rounded up). */
+export const clock = (seconds: number): string => {
+  const s = Math.ceil(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
 /** The start screen's title and line; an invite asks the person to sign in to join. */
