@@ -10,6 +10,7 @@ import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
 import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
+import { StatusBar } from "@/shell/status-bar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { OnboardingHost } from "@/onboarding/onboarding";
@@ -61,7 +62,9 @@ export function App() {
     <MotionRoot>
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
-        <div className="relative flex h-full w-full bg-bg text-text">
+        <div className="relative flex h-full w-full flex-col bg-bg text-text">
+          {/* The window's row (rail, sidebar, content); the status bar runs full width under it (UI v2). */}
+          <div className="flex min-h-0 w-full flex-1">
           <Rail />
           <Sidebar app={app} />
           {/* The content surface: its top light (UI v2) comes from the theme's tokens, in every theme. */}
@@ -90,6 +93,8 @@ export function App() {
             </div>
             <OverlayRootSlot />
           </main>
+          </div>
+          <StatusBar />
           <SideToggles />
           <ToastMount />
           <SpotlightHost />
