@@ -286,7 +286,7 @@ test("antigravity-save-without-a-new-key-keeps-the-stored-key", async () => {
     .poll(stored, { timeout: UI_MS, intervals: [250] })
     .toEqual({ method: "vertex", project: "second-project", location: "global", keySet: true });
   await expect(keySet).toHaveText("A key is set.");
-  await expect(card.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
+  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
   await screenshot(e.page, t, "vertex-kept");
 
   // A Gemini key: a re-save with the field empty succeeds and keeps it (no error shown).
@@ -301,7 +301,7 @@ test("antigravity-save-without-a-new-key-keeps-the-stored-key", async () => {
   await expect(save).toBeEnabled();
   await save.click();
   await expect(save).toBeEnabled({ timeout: UI_MS });
-  await expect(card.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
+  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
   await expect(keySet).toBeVisible();
   expect(await stored()).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
   await screenshot(e.page, t, "gemini-kept");
