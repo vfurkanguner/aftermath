@@ -9,10 +9,11 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
- * - 0077_antigravity_default: nothing (its `antigravity-default` account row and setting are
+ * - 0078_antigravity_default: nothing (its `antigravity-default` account row and setting are
  *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
- * - 0076_card_account_attribution: nothing (it adds `cards.created_by_account_id` and
- *   `cards.created_by_account_name` only where missing, so its re-run keeps what it finds);
+ * - 0077_guest_links: `guest_messages`, then `guest_links` (their indexes go with them);
+ * - 0076_card_account_attribution: nothing (its re-run adds `cards.created_by_account_id` and
+ *   `cards.created_by_account_name` only where they are missing);
  * - 0075_account_api_keys: `account_api_keys`;
  * - 0074_codex_default: nothing (its `codex-default` account row and setting are inserted with
  *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so its re-run keeps what it finds);
@@ -103,8 +104,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0077_antigravity_default`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 77;
+/** The newest migration this helper undoes (`0078_antigravity_default`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 78;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -127,8 +128,15 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
-  // 0077: nothing (its account row and setting are inserted only where missing on its re-run).
-  // 0076: nothing (its columns are added only where missing on its re-run).
+  // 0078: nothing (its account row and setting are inserted only where missing on its re-run).
+  // 0077: its two tables (the messages first: they reference the links).
+  for (const table of ["guest_messages", "guest_links"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined) {
+      db.exec(`DROP TABLE ${table}`);
+      dropped.push(table);
+    }
+  }
+  // 0076: nothing (its re-run adds its two `cards` columns only where they are missing).
   // 0075: its table.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_api_keys'").get() !== undefined) {
     db.exec("DROP TABLE account_api_keys");

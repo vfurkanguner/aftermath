@@ -389,6 +389,25 @@ export const fetchUpstream = (root: string, opts: FetchOptions = {}): Effect.Eff
     ),
   );
 
+/**
+ * The project's `origin` URL as configured (`remote.origin.url`), local only: no transport runs.
+ * Null when the project is not a git checkout in its checked shape, has no `origin`, or git failed.
+ * Shared boards match projects by it (`remoteKey`).
+ */
+export const originUrl = (root: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const hasGit = yield* Effect.promise(() =>
+      lstat(join(root, ".git")).then(
+        () => true,
+        () => false,
+      ),
+    );
+    if (!hasGit) return null;
+    const { realRoot } = yield* projectReadContext(root);
+    const url = yield* runRemoteGit(realRoot, ["config", "--get", "remote.origin.url"], gitBaseEnv(), { mode: "local", readOnly: true, acceptExit: [EXIT_CONFIG_NONE] });
+    return url.trim() === "" ? null : url.trim();
+  }).pipe(Effect.orElseSucceed(() => null));
+
 const recordFailure = (realRoot: string, e: RemoteError): void => {
   if (!FETCH_FAILURES.has(e.reason)) return;
   records.set(realRoot, { okAt: fetchRecord(realRoot).okAt, error: e.message });

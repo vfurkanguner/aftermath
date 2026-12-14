@@ -217,6 +217,12 @@ export interface RemoteServiceShape {
   readonly setReach: (reach: RemoteReach, sameUserCheck: boolean) => Effect.Effect<void, RemoteUnavailable>;
   /** The routes a paired device may also use (`GetHostRoutes`): the tailnet ones, while listening on it. */
   readonly hostRoutes: Effect.Effect<readonly HostRoute[]>;
+  /**
+   * Cloud 4c: the `address:port` routes a browser on another device reaches this host's LAN
+   * listener on (its LAN, then tailnet addresses; none while remote access is off). Guest links
+   * are built from them (`guestLinkUrls`), never from a window's loopback address.
+   */
+  readonly guestRoutes: Effect.Effect<readonly string[]>;
   /** The name this host goes by (`GetHostInfo`, the pairing `hostName`, Bonjour). */
   readonly hostName: Effect.Effect<string>;
 }
@@ -1089,6 +1095,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         setOn,
         setReach,
         hostRoutes,
+        // A direct (cloud/server) host binds its LAN listener on loopback: no route a guest reaches.
+        guestRoutes: Effect.sync(() => (config.direct === undefined ? phoneRoutes() : [])),
         hostName: Effect.sync(() => hostName),
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),

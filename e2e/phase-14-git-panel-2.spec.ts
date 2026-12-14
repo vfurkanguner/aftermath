@@ -354,6 +354,7 @@ test("pull-requests-screen", async () => {
 echo "$@" >> ${seen}
 case "$*" in
 *"pr list"*"--state open"*) echo '[${pr(1, "Lane drags keep the goal filter", `"reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]`)},${pr(2, "Webhook retry backoff", `"reviewDecision":"APPROVED","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]`)}]' ;;
+*"pr list"*"--state closed"*) echo '[${pr(3, "Merged one", `"reviewDecision":"APPROVED","statusCheckRollup":[]`).replace('"OPEN"', '"MERGED"')},${pr(4, "Closed one", `"reviewDecision":"","statusCheckRollup":[]`).replace('"OPEN"', '"CLOSED"')}]' ;;
 *"pr list"*) echo '[]' ;;
 esac
 `,
@@ -378,4 +379,10 @@ esac
   await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: UI_MS });
   await expect(rows).toHaveCount(0);
   expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state merged");
+  // `gh pr list --state closed` answers merged PRs too: Closed shows only the closed one.
+  await screen.getByTestId("pull-requests-closed").click();
+  await expect(rows).toHaveCount(1, { timeout: UI_MS });
+  await expect(rows.first()).toHaveAttribute("data-number", "4");
+  await expect(screen.locator('[data-testid="pull-requests-row"][data-number="3"]')).toHaveCount(0);
+  expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state closed");
 });

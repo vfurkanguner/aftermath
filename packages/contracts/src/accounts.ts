@@ -57,7 +57,7 @@ export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
 /** The seeded default Codex account (migration `0074_codex_default`): `~/.codex` and the CLI's own login. */
 export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 
-/** The seeded default Antigravity account (migration `0077_antigravity_default`): agy's own login. */
+/** The seeded default Antigravity account (migration `0078_antigravity_default`): agy's own login. */
 export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "antigravity-default";
 
 /** The accounts an update seeded (never one an owner made): they take no `ACCOUNTS_MAX` place. */

@@ -1,0 +1,348 @@
+import { randomUUID } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import type { PluginItem, PluginParts, PluginsList, SkillItem } from "@aftermath/contracts";
+import { newSkillFile, SKILL_NAME_RE, skillDenyRule } from "@aftermath/contracts";
+
+/*
+ * Skills and Plugins (UI v2): what the agent's CLI loads, read from disk on every list. The
+ * owner's config is `<home>/.claude` (the default account; another account links its `skills`,
+ * `plugins` and `settings.json` to it by default). The only writes are to its `settings.json`:
+ * a skill's `Skill(<name>)` deny rule and a plugin's `enabledPlugins` entry, the file kept as it
+ * was otherwise (a link stays a link: the file it points at is replaced).
+ */
+
+/** Files above this are not read (a SKILL.md, a manifest, settings.json). */
+const MAX_FILE_BYTES = 1024 * 1024;
+/** A marketplace's catalog may be bigger. */
+const MAX_CATALOG_BYTES = 8 * 1024 * 1024;
+const DESCRIPTION_MAX = 300;
+/** Skills read per folder, and plugins offered per marketplace. */
+const PER_DIR_MAX = 500;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const clip = (s: string): string => (s.length > DESCRIPTION_MAX ? `${s.slice(0, DESCRIPTION_MAX - 1).trimEnd()}…` : s);
+
+const readText = async (file: string, max = MAX_FILE_BYTES): Promise<string | null> => {
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > max) return null;
+    return await readFile(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+const readJson = async (file: string, max = MAX_FILE_BYTES): Promise<unknown> => {
+  const text = await readText(file, max);
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+};
+
+const subdirs = async (dir: string): Promise<string[]> => {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    // A linked skill folder counts (stat follows it); hidden folders do not.
+    const out: string[] = [];
+    for (const e of entries.slice(0, PER_DIR_MAX)) {
+      if (e.name.startsWith(".")) continue;
+      if (e.isDirectory()) out.push(e.name);
+      else if (e.isSymbolicLink() && (await stat(join(dir, e.name)).catch(() => null))?.isDirectory() === true) out.push(e.name);
+    }
+    return out.sort();
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * A SKILL.md's frontmatter `name` and `description` (plain or quoted scalars, or a `>`/`|` block).
+ * Pure: exported for tests.
+ */
+export const parseSkillFrontmatter = (text: string): { name: string; description: string } => {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (m === null) return { name: "", description: "" };
+  const lines = (m[1] ?? "").split(/\r?\n/);
+  const fields: Record<string, string> = {};
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[i] ?? "");
+    if (kv === null) continue;
+    const key = kv[1] ?? "";
+    let value = (kv[2] ?? "").trim();
+    if (value === ">" || value === "|" || value === ">-" || value === "|-" || value === "") {
+      const block: string[] = [];
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1] ?? "")) block.push((lines[++i] ?? "").trim());
+      value = block.join(" ");
+    } else if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+      if (kv[2]?.trim().startsWith('"') === true) value = value.replace(/\\"/g, '"');
+    }
+    fields[key] = value;
+  }
+  return { name: fields["name"] ?? "", description: fields["description"] ?? "" };
+};
+
+/** The skills in a `skills/` folder: one per subfolder holding a SKILL.md. */
+const skillsIn = async (dir: string): Promise<Array<{ name: string; description: string; path: string }>> => {
+  const out: Array<{ name: string; description: string; path: string }> = [];
+  for (const sub of await subdirs(dir)) {
+    const path = join(dir, sub, "SKILL.md");
+    const text = await readText(path);
+    if (text === null) continue;
+    const fm = parseSkillFrontmatter(text);
+    // A frontmatter name the CLI could not be told to deny (a space, say) falls back to the folder's.
+    const named = fm.name.trim();
+    out.push({ name: SKILL_NAME_RE.test(named) ? named : sub, description: clip(fm.description.trim()), path });
+  }
+  return out;
+};
+
+/** `settings.json` of the owner's config: `{}` when absent; null when it is not a JSON object. */
+const readSettings = async (configDir: string): Promise<Record<string, unknown> | null> => {
+  const file = join(configDir, "settings.json");
+  const exists = await lstat(file).then(
+    () => true,
+    () => false,
+  );
+  if (!exists) return {};
+  const parsed = await readJson(file);
+  return isRecord(parsed) ? parsed : null;
+};
+
+const denied = (settings: Record<string, unknown> | null): ReadonlySet<string> => {
+  const perms = settings?.["permissions"];
+  const deny = isRecord(perms) && Array.isArray(perms["deny"]) ? perms["deny"] : [];
+  return new Set(deny.filter((r): r is string => typeof r === "string"));
+};
+
+const enabledPlugins = (settings: Record<string, unknown> | null): Readonly<Record<string, unknown>> => {
+  const e = settings?.["enabledPlugins"];
+  return isRecord(e) ? e : {};
+};
+
+interface InstalledPlugin {
+  readonly key: string;
+  readonly name: string;
+  readonly marketplace: string;
+  readonly installPath: string;
+}
+
+/** `plugins/installed_plugins.json` (v2: key → install records; v1: key → one record). */
+const installedPlugins = async (configDir: string): Promise<InstalledPlugin[]> => {
+  const file = await readJson(join(configDir, "plugins", "installed_plugins.json"));
+  if (!isRecord(file)) return [];
+  const plugins = isRecord(file["plugins"]) ? file["plugins"] : {};
+  const out: InstalledPlugin[] = [];
+  for (const [key, value] of Object.entries(plugins)) {
+    const at = key.lastIndexOf("@");
+    if (at <= 0) continue;
+    const records = Array.isArray(value) ? value : [value];
+    // The user-scope install, else the first: the CLI loads one copy per plugin.
+    const record = records.find((r) => isRecord(r) && r["scope"] === "user") ?? records[0];
+    if (!isRecord(record)) continue;
+    const installPath = str(record["installPath"]);
+    if (installPath === "") continue;
+    out.push({ key, name: key.slice(0, at), marketplace: key.slice(at + 1), installPath });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+};
+
+const countFiles = async (dir: string, ext: string): Promise<number> => {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    let n = 0;
+    for (const e of entries) {
+      if (e.isFile() && e.name.endsWith(ext)) n++;
+      else if (e.isDirectory()) n += await countFiles(join(dir, e.name), ext);
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+};
+
+const exists = (path: string) =>
+  stat(path).then(
+    () => true,
+    () => false,
+  );
+
+const partsOf = async (root: string, manifest: Record<string, unknown>): Promise<PluginParts> => ({
+  mcp: isRecord(manifest["mcpServers"]) || typeof manifest["mcpServers"] === "string" || (await exists(join(root, ".mcp.json"))),
+  commands: await countFiles(join(root, "commands"), ".md"),
+  skills: (await skillsIn(join(root, "skills"))).map((s) => s.name),
+  agents: await countFiles(join(root, "agents"), ".md"),
+  hooks: manifest["hooks"] !== undefined || (await exists(join(root, "hooks", "hooks.json"))),
+});
+
+const authorOf = (v: unknown): string => (isRecord(v) ? str(v["name"]) : str(v));
+
+export interface SkillsSource {
+  /** The owner's config dir, `<home>/.claude`. */
+  readonly configDir: string;
+  readonly projects: ReadonlyArray<{ readonly id: string; readonly name: string; readonly path: string }>;
+}
+
+/** Project skills (in the projects' order), then Personal, then each enabled plugin's. */
+export const listSkills = async ({ configDir, projects }: SkillsSource): Promise<SkillItem[]> => {
+  const settings = await readSettings(configDir);
+  const deny = denied(settings);
+  const out: SkillItem[] = [];
+  const add = (s: { name: string; description: string; path: string }, scope: SkillItem["scope"], source: string, projectId?: string) =>
+    out.push({
+      name: s.name,
+      description: s.description,
+      scope,
+      source,
+      ...(projectId === undefined ? {} : { projectId }),
+      path: s.path,
+      enabled: !deny.has(skillDenyRule(s.name)),
+    });
+  for (const p of projects) for (const s of await skillsIn(join(p.path, ".claude", "skills"))) add(s, "project", p.name, p.id);
+  for (const s of await skillsIn(join(configDir, "skills"))) add(s, "personal", "Personal");
+  const on = enabledPlugins(settings);
+  for (const plugin of await installedPlugins(configDir)) {
+    if (on[plugin.key] !== true) continue;
+    for (const s of await skillsIn(join(plugin.installPath, "skills"))) add({ ...s, name: `${plugin.name}:${s.name}` }, "plugin", plugin.name);
+  }
+  return out;
+};
+
+export const listPlugins = async (configDir: string): Promise<PluginsList> => {
+  const settings = await readSettings(configDir);
+  const on = enabledPlugins(settings);
+  const installed: PluginItem[] = [];
+  for (const p of await installedPlugins(configDir)) {
+    const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
+    const m = isRecord(manifest) ? manifest : {};
+    installed.push({
+      key: p.key,
+      name: str(m["name"]) || p.name,
+      marketplace: p.marketplace,
+      description: clip(str(m["description"])),
+      author: authorOf(m["author"]) || p.marketplace,
+      category: "",
+      installed: true,
+      enabled: on[p.key] === true,
+      parts: await partsOf(p.installPath, m),
+    });
+  }
+  const have = new Set(installed.map((p) => p.key));
+  const discover: PluginItem[] = [];
+  const known = await readJson(join(configDir, "plugins", "known_marketplaces.json"));
+  for (const [marketplace, entry] of Object.entries(isRecord(known) ? known : {})) {
+    if (!isRecord(entry)) continue;
+    const location = str(entry["installLocation"]) || join(configDir, "plugins", "marketplaces", marketplace);
+    const catalog = await readJson(join(location, ".claude-plugin", "marketplace.json"), MAX_CATALOG_BYTES);
+    if (!isRecord(catalog) || !Array.isArray(catalog["plugins"])) continue;
+    const owner = authorOf(catalog["owner"]);
+    for (const item of catalog["plugins"].slice(0, PER_DIR_MAX)) {
+      if (!isRecord(item)) continue;
+      const name = str(item["name"]);
+      const key = `${name}@${marketplace}`;
+      if (name === "" || have.has(key)) continue;
+      discover.push({
+        key,
+        name,
+        marketplace,
+        description: clip(str(item["description"])),
+        author: authorOf(item["author"]) || owner || marketplace,
+        category: str(item["category"]),
+        installed: false,
+        enabled: false,
+      });
+    }
+  }
+  return { installed, discover: discover.sort((a, b) => a.name.localeCompare(b.name)) };
+};
+
+export class SettingsFileError extends Error {}
+
+const NOT_EDITABLE = "~/.claude/settings.json is not a JSON object Aftermath can edit. Fix it by hand first.";
+
+/** The edits of `settings.json`, one after another: two quick switches must not both read the old file. */
+let settingsQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Applies `edit` to `settings.json` and writes it back: the real file behind a link is replaced
+ * (temp file + rename beside it, its mode kept), so a linked `settings.json` stays linked. Edits
+ * run one at a time, each reading what the one before it wrote.
+ */
+export const editSettings = (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
+  const run = settingsQueue.then(
+    () => editSettingsNow(configDir, edit),
+    () => editSettingsNow(configDir, edit),
+  );
+  settingsQueue = run.catch(() => undefined);
+  return run;
+};
+
+const editSettingsNow = async (configDir: string, edit: (settings: Record<string, unknown>) => void): Promise<void> => {
+  const link = join(configDir, "settings.json");
+  const settings = await readSettings(configDir);
+  if (settings === null) throw new SettingsFileError(NOT_EDITABLE);
+  edit(settings);
+  const file = await realpath(link).catch(() => link);
+  const mode = await stat(file).then(
+    (st) => st.mode & 0o777,
+    () => 0o644,
+  );
+  const tmp = join(dirname(file), `.${basename(file)}.aftermath-${randomUUID()}.tmp`);
+  try {
+    await writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode });
+    await chmod(tmp, mode);
+    await rename(tmp, file);
+  } catch {
+    await rm(tmp, { force: true });
+    throw new SettingsFileError("Could not write ~/.claude/settings.json.");
+  }
+};
+
+/** Adds or drops the skill's `Skill(<name>)` deny rule. */
+export const setSkillEnabled = (configDir: string, name: string, enabled: boolean): Promise<void> =>
+  editSettings(configDir, (settings) => {
+    const rule = skillDenyRule(name);
+    // A `permissions` or `deny` of another shape is the owner's: refused, never replaced.
+    if (settings["permissions"] !== undefined && !isRecord(settings["permissions"])) throw new SettingsFileError(NOT_EDITABLE);
+    const perms = isRecord(settings["permissions"]) ? settings["permissions"] : {};
+    if (perms["deny"] !== undefined && !Array.isArray(perms["deny"])) throw new SettingsFileError(NOT_EDITABLE);
+    const deny = Array.isArray(perms["deny"]) ? perms["deny"].filter((r) => r !== rule) : [];
+    if (!enabled) deny.push(rule);
+    settings["permissions"] = { ...perms, deny };
+  });
+
+/** Sets the plugin's `enabledPlugins` entry. */
+export const setPluginEnabled = (configDir: string, key: string, enabled: boolean): Promise<void> =>
+  editSettings(configDir, (settings) => {
+    if (settings["enabledPlugins"] !== undefined && !isRecord(settings["enabledPlugins"])) throw new SettingsFileError(NOT_EDITABLE);
+    settings["enabledPlugins"] = { ...enabledPlugins(settings), [key]: enabled };
+  });
+
+export class SkillExistsError extends Error {}
+
+/**
+ * Makes `<skillsDir>/<name>/SKILL.md` from the starting template; refuses a folder that is already
+ * there. The name and description are checked by the caller (`newSkillProblem`).
+ */
+export const createSkill = async (skillsDir: string, name: string, description: string): Promise<string> => {
+  const dir = join(skillsDir, name);
+  await mkdir(skillsDir, { recursive: true });
+  try {
+    await mkdir(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new SkillExistsError(`There is already a skill named ${name} there.`);
+    throw e;
+  }
+  const path = join(dir, "SKILL.md");
+  await writeFile(path, newSkillFile(name, description), { encoding: "utf8", flag: "wx" });
+  return path;
+};
+
+/** Whether `key` is an installed plugin. */
+export const isInstalledPlugin = async (configDir: string, key: string): Promise<boolean> =>
+  (await installedPlugins(configDir)).some((p) => p.key === key);

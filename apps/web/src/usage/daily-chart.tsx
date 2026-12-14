@@ -58,6 +58,13 @@ const niceStep = (max: number, metric: ChartMetric): number => {
 const tickText = (v: number, metric: ChartMetric): string =>
   metric === "cost" ? formatCost(v) : formatTokens(v);
 
+/**
+ * The last day's x label. On cost it reads as the tiles do (costText): unknown or "≥" partial,
+ * never a 0 standing in for an unknown cost.
+ */
+export const todayLabel = (d: Day, metric: ChartMetric): string =>
+  `Today · ${metric === "cost" ? costText(d.totals) : tickText(totalTokens(d.totals), metric)}`;
+
 /** X labels on the first day, the middle one and the last ("Today · $41.80"), as in the design. */
 const showXLabel = (i: number, last: number): boolean => i === 0 || i === last || i === Math.floor(last / 2);
 
@@ -208,7 +215,7 @@ export function DailyChart({
               textAnchor={i === 0 ? "start" : i === last ? "end" : "middle"}
               className={cn("font-mono text-ui-xs", i === last ? "fill-text" : "fill-text-muted")}
             >
-              {i === last ? `Today · ${tickText(valueOf(d, metric), metric)}` : formatDay(d.day)}
+              {i === last ? todayLabel(d, metric) : formatDay(d.day)}
             </text>
           ) : null,
         )}

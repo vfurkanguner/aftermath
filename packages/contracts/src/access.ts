@@ -325,6 +325,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RemoveMcpServer: HOST_ONLY,
   PreviewMcpShare: HOST_ONLY,
   ShareMcpServer: HOST_ONLY,
+  // Skills and Plugins (UI v2): the owner's ~/.claude and its settings.json; the owner's own window only.
+  ListSkills: HOST_ONLY,
+  SetSkillEnabled: HOST_ONLY,
+  CreateSkill: HOST_ONLY,
+  ListPlugins: HOST_ONLY,
+  SetPluginEnabled: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -449,6 +455,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),
   SetBookmark: project("thread"),
+  // Shared boards: the owner's own cloud account decides which organization board a project joins.
+  GetBoardSharing: OWNER_REMOTE,
+  JoinSharedBoard: OWNER_REMOTE,
+  KeepBoardLocal: OWNER_REMOTE,
   // Notes (side panel): per project and Global, so not one project's; the owner's own Macs only.
   ListNotes: OWNER_REMOTE,
   CreateNote: OWNER_REMOTE,
@@ -591,6 +601,16 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetApnsKey: HOST_ONLY,
   ClearApnsKey: HOST_ONLY,
   GetApnsStatus: HOST_ONLY,
+  // Cloud 4c, guest links: the chat owner's (their own Macs); the guest pair is never a paired
+  // device's: only a `Guest` caller (`guestMayCall`) reaches it, and the handler answers no other.
+  CreateGuestLink: OWNER_REMOTE,
+  ListGuestLinks: OWNER_REMOTE,
+  RevokeGuestLink: OWNER_REMOTE,
+  ListHeldGuestMessages: OWNER_REMOTE,
+  SendGuestMessage: OWNER_REMOTE,
+  DismissGuestMessage: OWNER_REMOTE,
+  GuestReadChat: HOST_ONLY,
+  GuestProposeMessage: HOST_ONLY,
 };
 
 /**

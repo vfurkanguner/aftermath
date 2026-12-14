@@ -69,6 +69,7 @@ import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { BellIcon } from "@phosphor-icons/react/Bell";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
+import { FigmaLogoIcon } from "@phosphor-icons/react/FigmaLogo";
 import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
 import { DownloadSimpleIcon } from "@phosphor-icons/react/DownloadSimple";
 import { EraserIcon } from "@phosphor-icons/react/Eraser";
@@ -361,6 +362,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   notifications: BellIcon,
   skills: LightningIcon,
   plugins: PuzzlePieceIcon,
+  figma: FigmaLogoIcon,
 };
 
 /**
