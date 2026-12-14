@@ -1,6 +1,6 @@
 import { runInTerminal } from "@/dock/panel-openers";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
-import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CodeBlock, CodeBlockCopyButton, defaultComponents, StreamdownContext, useIsCodeFenceIncomplete } from "streamdown";
 import type { ExtraProps, StreamdownContextType } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
@@ -77,7 +77,7 @@ function CopySource({ source }: { source: string }) {
   );
 }
 
-type Result = { source: string; outcome: Exclude<MermaidOutcome, { kind: "cancelled" }> };
+type Result = { source: string; theme: string; outcome: Exclude<MermaidOutcome, { kind: "cancelled" }> };
 
 let instanceCounter = 0;
 
@@ -103,9 +103,40 @@ function PlainSource({ source }: { source: string }) {
   );
 }
 
+/*
+ * The live theme (`<html data-theme>`), watched by one shared observer. A diagram's colours are
+ * baked into its SVG, so a mounted diagram renders again when the theme changes (the cache is keyed
+ * by theme in mermaid-plugin.ts); the old SVG stays on screen until the new one lands.
+ */
+const themeListeners = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+
+const subscribeTheme = (onChange: () => void): (() => void) => {
+  themeListeners.add(onChange);
+  if (themeObserver === null) {
+    themeObserver = new MutationObserver(() => {
+      for (const listener of themeListeners) listener();
+    });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+  return () => {
+    themeListeners.delete(onChange);
+    if (themeListeners.size === 0) {
+      themeObserver?.disconnect();
+      themeObserver = null;
+    }
+  };
+};
+
+const documentTheme = (): string => document.documentElement.dataset.theme ?? "";
+const serverTheme = (): string => "";
+
+const useDocumentTheme = (): string => useSyncExternalStore(subscribeTheme, documentTheme, serverTheme);
+
 function MermaidCode(props: CodeProps) {
   const source = codeText(props.children);
   const incomplete = useIsCodeFenceIncomplete();
+  const theme = useDocumentTheme();
   const { holdDiagrams, plugin } = useContext(MermaidScopeContext);
   const holdRef = useRef(holdDiagrams);
   holdRef.current = holdDiagrams;
@@ -120,19 +151,24 @@ function MermaidCode(props: CodeProps) {
     plugin
       .renderQueued(source, { isStreaming: () => holdRef.current, cancelled: () => cancelled })
       .then((outcome) => {
-        if (!cancelled && outcome.kind !== "cancelled") setResult({ source, outcome });
+        if (!cancelled && outcome.kind !== "cancelled") setResult({ source, theme, outcome });
       }, () => undefined);
     return () => {
       cancelled = true;
     };
-  }, [ready, cached !== undefined, plugin, source]);
+    // `theme`: a theme switch misses the cache (keyed by theme) and renders this source again.
+  }, [ready, cached !== undefined, plugin, source, theme]);
 
-  const outcome =
+  const fresh =
     cached !== undefined
       ? ({ kind: "rendered", ...cached } as const)
-      : ready && result?.source === source
+      : ready && result?.source === source && result.theme === theme
         ? result.outcome
         : null;
+  // While a theme switch renders again, the diagram drawn last for this source stays up.
+  const lastShown = useRef<Result | null>(null);
+  if (fresh !== null) lastShown.current = { source, theme, outcome: fresh };
+  const outcome = fresh ?? (ready && lastShown.current?.source === source ? lastShown.current.outcome : null);
   const rendered = outcome?.kind === "rendered" ? outcome : undefined;
   const svg = useInstanceSvg(rendered?.svg, rendered?.token);
 

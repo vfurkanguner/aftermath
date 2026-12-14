@@ -13,6 +13,7 @@ import { hoverTick, scrollRailTo, tickOf } from "./turn-rail";
 import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./design-system";
+import { expectAgentLogos, scrollSettingsToTop } from "./agent-logos";
 
 /*
  * Phase 10's UI/UX audit (spec R13): the viewports, the screens (each reached from the demo seed),
@@ -1016,6 +1017,14 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
           await applyTheme(page, theme);
           await openSettingsTab(page, "accounts");
+          if (kind === "list") {
+            // Design sync 2026-12-14: every agent shows its real logo in this theme (Antigravity
+            // the Google AI mark, Codex OpenAI's, Claude its own), in the Agents list and on each
+            // account's row. Then back to the top, so the screen is shot as the tab opens.
+            const panel = page.locator('[data-testid="settings-panel"]');
+            await expectAgentLogos(panel, theme.id);
+            await scrollSettingsToTop(panel);
+          }
           if (kind === "add") {
             const panel = page.locator('[data-testid="settings-panel"]');
             await panel.getByTestId("account-add").click();

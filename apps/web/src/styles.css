@@ -617,6 +617,8 @@
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
+  /* A 32 px row icon tile's corners (9 px: UI v2 Scheduled's task-kind tile). */
+  --radius-tile: calc(var(--radius) - 1px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
