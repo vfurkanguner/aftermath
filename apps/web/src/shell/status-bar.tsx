@@ -17,6 +17,7 @@ import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { useFiveHourWindow } from "@/usage/five-hour";
 import { UPDATE_HINT, UPDATE_LABEL, updateAvailable } from "./rail-update";
+import { StatusPorts } from "./status-ports";
 import {
   REFRESH_HINT,
   SHORTCUTS_HINT,
@@ -38,7 +39,8 @@ import {
  * the full window width under the sidebar and the content. Left: "Used", the Claude mark and the
  * 5-hour window's share (Usage), the sandbox's warnings, refresh. Right: keep this Mac awake
  * (Settings › General › Power), keyboard shortcuts (the Spotlight's commands, each with its
- * shortcut), terminal sessions, connected MCP servers, busy machines, and the update chip (the
+ * shortcut), terminal sessions, the ports listening in the workspaces (`status-ports.tsx`, with its
+ * popover), connected MCP servers, busy machines, and the update chip (the
  * rail's self-update tile: same state, same action). Every item reads a source the app already has
  * and does what its own screen does; nothing here is stored or decided anew.
  */
@@ -162,6 +164,7 @@ export function StatusBar() {
   const terminals = useTerminalCount(tick, connectedAt);
   const mcp = useMcpCount(tick, connectedAt);
   const machines = useMachines();
+  const workspace = useWorkspace();
 
   const refresh = useCallback((): void => {
     setTick((t) => t + 1);
@@ -244,6 +247,15 @@ export function StatusBar() {
             </span>
           </span>
         </Hint>
+      )}
+      {remote ? null : (
+        <StatusPorts
+          tick={tick}
+          connectedAt={connectedAt}
+          className={BUTTON}
+          countClassName={COUNT}
+          fallbackProjectId={workspace?.projects[0]?.project.id}
+        />
       )}
       {mcp === null ? null : <BarButton testId="status-mcp" icon="mcp" hint={mcpHint(mcp)} count={mcp} onClick={() => openSettingsTab("mcp")} />}
       {remote || busy === null ? null : (

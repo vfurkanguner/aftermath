@@ -177,6 +177,7 @@ export const ICON_NAMES = [
   "feature",
   "chore",
   "mcp",
+  "ports",
   "stream",
   "computer",
   "monitor",

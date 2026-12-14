@@ -113,6 +113,7 @@ import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
+import { makePortsHandlers } from "./handlers/ports.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -1214,6 +1215,12 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),
+      // The status bar's Ports (2026-12-15): this Mac's listening ports. An e2e server logs Reveal's `open` like the editor's.
+      makePortsHandlers(
+        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
+          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
+          : {},
+      ).pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
       outsideSessionsHandlersLayer.pipe(
