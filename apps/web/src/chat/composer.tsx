@@ -291,7 +291,7 @@ function WorktreeToggle({
           className={cn(
             CONTROL_CLASS,
             "shrink-0 gap-1",
-            !on && "@max-[360px]/panel:hidden",
+            !on && NARROWEST_HIDDEN,
             // On must read as on at a glance, hovered or not: the hover tint alone was the only
             // change before, so a click under the pointer looked like nothing happened.
             on &&
@@ -330,6 +330,8 @@ const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:
 const MARK_CONTROL_CLASS = "w-8 shrink-0 justify-center rounded-full px-0 [&>svg:last-child]:hidden";
 /** Dropped in a narrow panel (the mode icons, the machine picker's name): the controls that matter keep their room. */
 const NARROW_HIDDEN = "@max-[440px]/panel:hidden";
+/** Dropped in the narrowest panels (the model, the machine picker): the row has room only for attach, agent, account, mode and send. */
+const NARROWEST_HIDDEN = "@max-[360px]/panel:hidden";
 const PLACEHOLDER = "Message Claude";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
 const QUEUE_LABEL = "Queue";
@@ -1327,8 +1329,14 @@ export function Composer({
               ) : null}
               {target.kind === "thread" && target.movable === true ? (
                 // Where the chat runs; picking another machine moves it there (UI v2). A narrow panel
-                // shows it as its icon alone, so the permission toggle keeps its room.
-                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CONTROL_CLASS} labelClassName={NARROW_HIDDEN} />
+                // shows it as its icon alone; the narrowest drops it like the model picker, so the
+                // permission toggle keeps its room (phase-4 four-chats-narrow, a 281px panel).
+                <MachinePicker
+                  threadId={target.threadId}
+                  running={target.running}
+                  triggerClassName={cn(CONTROL_CLASS, NARROWEST_HIDDEN)}
+                  labelClassName={NARROW_HIDDEN}
+                />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (
                 <WorktreeToggle
@@ -1352,7 +1360,7 @@ export function Composer({
                     aria-label="Model"
                     size="sm"
                     // The header names the model too; a very narrow panel drops it here.
-                    className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "@max-[360px]/panel:hidden")}
+                    className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, NARROWEST_HIDDEN)}
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -1372,7 +1380,7 @@ export function Composer({
                   data-testid="model-picker"
                   data-fixed="true"
                   title={`${FIXED_MODEL_PREFIX}${fixedModelLabel}`}
-                  className={cn(FIXED_CLASS, "@max-[360px]/panel:hidden")}
+                  className={cn(FIXED_CLASS, NARROWEST_HIDDEN)}
                 >
                   <span className="sr-only">{FIXED_MODEL_PREFIX}</span>
                   {fixedModelLabel}
