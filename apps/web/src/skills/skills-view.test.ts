@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { PluginItem, SkillItem } from "@aftermath/contracts";
-import { filterPlugins, filterSkills, pluginMark, pluginTitle, skillSourceLabel } from "./skills-view";
+import { pluginLogoFor } from "@/components/brand-logo-map";
+import { filterPlugins, filterSkills, pluginTitle, skillSourceLabel } from "./skills-view";
 
 const skill = (name: string, scope: SkillItem["scope"], source: string, description = ""): SkillItem => ({
   name,
@@ -59,10 +60,11 @@ describe("plugins", () => {
   });
 
   it("gives GitHub, Figma and Linear their marks", () => {
-    expect(pluginMark("GitHub")).toBe("github");
-    expect(pluginMark("figma")).toBe("figma");
-    expect(pluginMark("linear")).toBe("linear");
-    expect(pluginMark("sentry-mcp")).toBeNull();
+    expect(pluginLogoFor("GitHub")).toBe("github");
+    expect(pluginLogoFor("figma")).toBe("figma");
+    expect(pluginLogoFor("linear")).toBe("linear");
+    expect(pluginLogoFor("sentry-mcp")).toBe("sentry");
+    expect(pluginLogoFor("frontend-design")).toBeNull();
   });
 
   it("titles a plugin's name", () => {
