@@ -125,7 +125,11 @@ test("session-search-enable-find-continue-disable", async () => {
   await toggle.click();
   await expect(toggle).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
   await expect.poll(() => outsideRows(e.dataDir), { timeout: UI_MS }).toBe(0);
-  await expect(settings.getByTestId("session-search-indexed")).toContainText("0 outside sessions", { timeout: UI_MS });
+  await closeSettings(page);
+  // What is indexed, as Settings shows it once the rows are gone (read again on open).
+  const reopened = await openSettings(page, "sessionSearch");
+  await expect(reopened.getByTestId("session-search-toggle")).toHaveAttribute("data-checked", "false");
+  await expect(reopened.getByTestId("session-search-indexed")).toContainText("0 outside sessions", { timeout: UI_MS });
   await screenshot(page, t, "settings-off");
   await closeSettings(page);
 
@@ -133,8 +137,14 @@ test("session-search-enable-find-continue-disable", async () => {
   await tab.getByTestId("session-history-query").fill("webhook wake");
   await expect(tab.getByTestId("session-history-none")).toBeVisible({ timeout: UI_MS });
   await expect(tab.getByTestId("session-history-outside-off")).toBeVisible();
-  // Aftermath's own chats stay searchable (the continued session is one now, titled by its prompt).
-  await tab.getByTestId("session-history-query").fill("login page");
-  await expect(tab.locator('[data-testid="session-hit"][data-source="aftermath"]').first()).toBeVisible({ timeout: FOUND_MS });
+  // Outside results are gone for the continued session's words too.
+  await tab.getByTestId("session-history-query").fill("login timeout");
+  await expect(tab.locator('[data-testid="session-hit"][data-source="claude-code"]')).toHaveCount(0, { timeout: UI_MS });
+  // Aftermath's own chats stay searchable: this chat, by its title.
+  await tab.getByTestId("session-history-query").fill("history chat");
+  const own = tab.locator(`[data-testid="session-hit"][data-source="aftermath"][data-hit-id="${thread.id}"]`);
+  await expect(own).toBeVisible({ timeout: FOUND_MS });
+  await expect(own.getByTestId("session-hit-title")).toHaveText("history chat");
   await expect(tab.locator('[data-testid="session-hit"][data-source="claude-code"]')).toHaveCount(0);
+  await screenshot(page, t, "off-results");
 });
