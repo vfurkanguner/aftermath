@@ -745,6 +745,13 @@ export const postChecks = async (stamp, expectedFuses) => {
   if (plist.NSMicrophoneUsageDescription !== MICROPHONE_USAGE) fail(`${INFO_PLIST} NSMicrophoneUsageDescription is ${JSON.stringify(plist.NSMicrophoneUsageDescription)}`);
   if (plist.NSSpeechRecognitionUsageDescription !== SPEECH_RECOGNITION_USAGE) fail(`${INFO_PLIST} NSSpeechRecognitionUsageDescription is ${JSON.stringify(plist.NSSpeechRecognitionUsageDescription)}`);
   ok("9 dictation", `${INFO_PLIST} NSMicrophoneUsageDescription and NSSpeechRecognitionUsageDescription set`);
+
+  // 10. The app's URL scheme: the auth Worker's /done page opens `aftermath://signed-in` to bring
+  // the app to the front, so the built Info.plist must claim `aftermath` (CFBundleURLTypes).
+  const { URL_SCHEMES } = await import(pathToFileURL(BUILDER_CONFIG).href);
+  const claimed = (Array.isArray(plist.CFBundleURLTypes) ? plist.CFBundleURLTypes : []).flatMap((t) => (Array.isArray(t?.CFBundleURLSchemes) ? t.CFBundleURLSchemes : []));
+  if (!isDeepStrictEqual(claimed, URL_SCHEMES)) fail(`${INFO_PLIST} CFBundleURLTypes schemes are ${JSON.stringify(claimed)}, not ${JSON.stringify(URL_SCHEMES)}`);
+  ok("10 url scheme", `${INFO_PLIST} CFBundleURLTypes ${JSON.stringify(claimed)}`);
 };
 
 const main = async () => {

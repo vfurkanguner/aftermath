@@ -10,13 +10,20 @@ import { BACK_TO_APP, page } from "./http.js";
  * fixed list (anything else reads as "didn't finish"), never a token, a code, a name or an email.
  * Its words are the app's own ceremony pages' (`packages/server/src/auth/ceremony-page.ts`), and its
  * title carries the same `data-testid="auth-result"`.
+ *
+ * A sign-in that went through opens the app at once (the browser shows its own "Open Aftermath?"
+ * prompt, the way most desktop apps hand back); the button is the same link, for a dismissed or
+ * blocked prompt. A page that did not go through only offers the button.
  */
 
 export const DONE_PATH = "/done";
 export const DONE_RESULT_PARAM = "result";
 
-/** The app's own scheme (the desktop app registers it): the button brings Aftermath to the front. */
-export const OPEN_APP_URL = "aftermath://open";
+/**
+ * The app's own scheme (the desktop app registers it, like the iPhone app): this one link only
+ * brings Aftermath to the front. It carries nothing; the app ignores every other `aftermath://` path.
+ */
+export const OPEN_APP_URL = "aftermath://signed-in";
 export const OPEN_APP_LABEL = "Open Aftermath";
 
 export const DONE_RESULTS = ["signed-in", "linked", "pair-verified", "refused", "cancelled", "failed"] as const;
@@ -45,8 +52,11 @@ export const DONE_COPY: Record<DoneResult, DoneCopy> = {
 
 const resultOf = (value: string | null): DoneResult => ((DONE_RESULTS as readonly string[]).includes(value ?? "") ? (value as DoneResult) : "failed");
 
-export const donePage = (ctx: Ctx): Response => {
-  const copy = DONE_COPY[resultOf(ctx.url.searchParams.get(DONE_RESULT_PARAM))];
+export const donePage = (ctx: Ctx): Response => donePageFor(ctx.url);
+
+/** The page for a `/done` URL (also what the e2e fake Worker serves, so the specs land on this page). */
+export const donePageFor = (url: URL): Response => {
+  const copy = DONE_COPY[resultOf(url.searchParams.get(DONE_RESULT_PARAM))];
   const open = `<div class="actions"><a class="btn${copy.icon === "mark" ? " btn-solid" : ""}" data-testid="open-aftermath" href="${OPEN_APP_URL}">${OPEN_APP_LABEL}</a></div>`;
-  return page(200, { title: copy.title, titleTestId: "auth-result", lead: copy.lead, icon: copy.icon, body: open, ...(copy.next === undefined ? {} : { next: copy.next }) });
+  return page(200, { title: copy.title, titleTestId: "auth-result", ...(copy.icon === "mark" ? { openOnLoad: OPEN_APP_URL } : {}), lead: copy.lead, icon: copy.icon, body: open, ...(copy.next === undefined ? {} : { next: copy.next }) });
 };

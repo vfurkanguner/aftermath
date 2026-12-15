@@ -78,6 +78,18 @@ describe("the end of a desktop sign-in (/done)", () => {
     expect(html).toContain(`href="${OPEN_APP_URL}"`);
     expect(html).toContain(">Open Aftermath</a>");
     expect(html).not.toContain('<p class="next">');
+    // Opens the app at once, without a script (the CSP allows none).
+    expect(html).toContain(`<meta http-equiv="refresh" content="0;url=${OPEN_APP_URL}">`);
+    expect(OPEN_APP_URL).toBe("aftermath://signed-in");
+  });
+
+  it("linked and pair-verified open the app too; refused, cancelled and failed only offer the button", async () => {
+    for (const result of ["linked", "pair-verified"]) expect(await done(`?result=${result}`)).toContain('http-equiv="refresh"');
+    for (const result of ["refused", "cancelled", "failed", "bogus"]) {
+      const html = await done(`?result=${result}`);
+      expect(html).not.toContain('http-equiv="refresh"');
+      expect(html).toContain(`href="${OPEN_APP_URL}"`);
+    }
   });
 
   it("a cancelled or failed local step says it didn't finish, with the next step", async () => {

@@ -67,6 +67,11 @@ export interface PageParts {
   title: string;
   /** The title's `data-testid` (the sign-in's end page carries the app's `auth-result`). */
   titleTestId?: string;
+  /**
+   * A link the page opens as soon as it loads (a `<meta http-equiv="refresh">`, so no script and
+   * the CSP stays `default-src 'none'`): the app's own scheme, which the browser asks to open.
+   */
+  openOnLoad?: string;
   /** Plain text under the title; escaped here. */
   lead?: string;
   /** Lead HTML, already escaped by the caller (for a bold address, say). Wins over `lead`. */
@@ -87,7 +92,7 @@ export const pageHtml = (parts: PageParts): string => {
   const lead = parts.leadHtml ?? (parts.lead === undefined ? "" : escape(parts.lead));
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><title>${escape(parts.title)} · Aftermath</title>
+<meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark">${parts.openOnLoad === undefined ? "" : `<meta http-equiv="refresh" content="0;url=${escape(parts.openOnLoad)}">`}<title>${escape(parts.title)} · Aftermath</title>
 <style>${STYLE}</style></head><body>
 <main>
 <span class="icon icon-${icon}">${ICONS[icon]}</span>

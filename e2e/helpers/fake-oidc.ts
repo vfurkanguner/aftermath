@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
+import { DONE_PATH, donePageFor } from "../../infra/auth-worker/src/done";
 import { type FakeTeams, startFakeTeams } from "./fake-teams";
 
 /*
@@ -17,6 +18,8 @@ import { type FakeTeams, startFakeTeams } from "./fake-teams";
  *   issuer every `WAIT_POLL_MS` and reloads once a login is set, so a ceremony a test left open
  *   finishes then (or never, when the test closes the page). Each login is used once. Consent is
  *   granted without a page.
+ * - `/done`: the real Worker's branded page where a desktop sign-in ends (`infra/auth-worker/src/done.ts`),
+ *   with its own headers; every `/done` URL the browser reached is kept (`doneUrls`).
  * - Every ID token the token endpoint issues is kept (`lastIdTokens`), for the secret scans; every
  *   refresh token too (`refreshTokens`), and the directory's rows (`macs`).
  */
@@ -87,6 +90,8 @@ export type FakeIssuer = {
   revoked(): string[];
   /** The directory's rows now. */
   macs(): FakeMac[];
+  /** Every `/done` URL (with its query) a browser opened, in order. */
+  doneUrls(): string[];
   /** Every request this issuer got (path only), for the "no network when off" check. */
   requests(): string[];
   /** The query of every authorize request (`/auth`, `/authorize`), in order: the app's hints (`provider`, `login_hint`). */
@@ -133,6 +138,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   let made = 0;
   const seen: string[] = [];
   const authorizeQueries: URLSearchParams[] = [];
+  const doneUrls: string[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
   const teams = opts.teams === true ? await startFakeTeams(issuer, Object.values(FAKE_ACCOUNTS)) : undefined;
 
@@ -326,6 +332,15 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const [reqPath = "", query = ""] = (req.url ?? "").split("?");
     if (reqPath === "/auth" || reqPath === "/authorize") authorizeQueries.push(new URLSearchParams(query));
     const path = (req.url ?? "").split("?")[0] ?? "";
+    if (path === DONE_PATH && req.method === "GET") {
+      doneUrls.push(new URL(req.url ?? "", issuer).toString());
+      const answer = donePageFor(new URL(req.url ?? "", issuer));
+      void answer.text().then((body) => {
+        res.writeHead(answer.status, Object.fromEntries(answer.headers));
+        res.end(body);
+      });
+      return;
+    }
     if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards")) {
       if (path === "/cloud/boards" && req.method === "GET") lookups.push(new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "");
       teamsRoute(teams, req, res).catch(() => {
@@ -384,6 +399,7 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     revoked: () => [...revoked],
     macs: () => [...macs.values()],
     requests: () => [...seen],
+    doneUrls: () => [...doneUrls],
     authorizeQueries: () => [...authorizeQueries],
     setCloudHost: (account, host) => {
       cloud.set(host.hostId, { ...host, sub: FAKE_ACCOUNTS[account].sub });
