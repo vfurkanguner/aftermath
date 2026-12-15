@@ -10,6 +10,8 @@
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   --sidebar-width: 260px;
+  /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
+  --board-card-width: calc(var(--sidebar-width) - 1.5rem);
   /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
   --rail-width: 56px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
