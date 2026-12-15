@@ -1,7 +1,8 @@
 import { normalizeEmail, resolveAccount } from "./accounts.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered } from "./env.js";
-import { clientIp, escapeHtml, formOf, page } from "./http.js";
+import { emailHtml, emailParagraph } from "./brand.js";
+import { ANOTHER_WAY, BACK_TO_APP, clientIp, escapeHtml, formOf, page } from "./http.js";
 import { randomToken, sha256b64url } from "./jose.js";
 import { finishSignIn, openRequest, parseRequestJson, sealRequest } from "./oidc.js";
 
@@ -20,20 +21,27 @@ export const LINKS_PER_ADDRESS = 3;
 export const EMAIL_MAX = 254;
 export const EMAIL_SHAPE = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
 
-const unavailable = (): Response => page(404, "Sign-in unavailable", "<p>Email links are not turned on for this server.</p>");
-const expiredRequest = (): Response => page(400, "Sign-in expired", "<p>This sign-in took too long or did not start here. Start again from Aftermath.</p>");
+const unavailable = (): Response =>
+  page(404, { title: "Sign-in unavailable", icon: "alert", lead: "Email links are not turned on for this server.", next: ANOTHER_WAY });
+const expiredRequest = (): Response =>
+  page(400, { title: "Sign-in expired", icon: "clock", lead: "This sign-in took too long or did not start here.", next: BACK_TO_APP });
+
+/** Back to the address form for the same sign-in request. */
+const differentEmail = (sealed: string, label = "Use a different email"): string => `<a href="/email?request=${encodeURIComponent(sealed)}">${label}</a>`;
 
 const formPage = (sealed: string, message = "", email = ""): Response =>
-  page(
-    message === "" ? 200 : 400,
-    "Email me a link",
-    `${message === "" ? "" : `<p>${escapeHtml(message)}</p>`}
-<form method="post" action="/email/start">
+  page(message === "" ? 200 : 400, {
+    title: "Email me a link",
+    icon: "mail",
+    lead: "Enter your email address and we will send you a link that signs you in.",
+    ...(message === "" ? {} : { error: message }),
+    body: `<form method="post" action="/email/start">
 <input type="hidden" name="request" value="${escapeHtml(sealed)}">
 <input type="email" name="email" required maxlength="${EMAIL_MAX}" autocomplete="email" placeholder="you@example.com" aria-label="Email address" value="${escapeHtml(email)}">
-<button type="submit">Send the link</button>
+<button type="submit" class="btn-solid">Send the link</button>
 </form>`,
-  );
+    note: "The link works once, for 10 minutes.",
+  });
 
 /**
  * A top-level browser navigation (the app opens the browser on its `/auth/begin`, which redirects
@@ -64,11 +72,18 @@ export const emailForm = async (ctx: Ctx, request: AuthRequest): Promise<Respons
   const already = await ctx.env.DB.prepare("SELECT 1 AS n FROM email_links WHERE email = ? AND request_json = ? AND created_at > ? LIMIT 1")
     .bind(hint, JSON.stringify(request), ctx.nowS - LINK_TTL_S)
     .first<{ n: number }>();
-  if (already !== null) return checkInbox();
-  return sendLink(ctx, request, hint);
+  if (already !== null) return checkInbox(sealed, hint);
+  return sendLink(ctx, request, sealed, hint);
 };
 
-const checkInbox = (): Response => page(200, "Check your inbox", "<p>We sent you a link. Open it on this device to finish signing in; it works once, for 10 minutes.</p>");
+const checkInbox = (sealed: string, email: string): Response =>
+  page(200, {
+    title: "Check your inbox",
+    icon: "mail",
+    leadHtml: `We sent a sign-in link to <strong>${escapeHtml(email)}</strong>.`,
+    next: "Open the link on this device to finish signing in. It works once, for 10 minutes.",
+    note: `No email? Look in your spam folder, or ${differentEmail(sealed, "use a different email")}.`,
+  });
 
 /** `GET /email?request=…` from the sign-in page. */
 export const emailPage = async (ctx: Ctx): Promise<Response> => {
@@ -83,6 +98,27 @@ export const sender = (from: string): { email: string; name: string } => {
   return match === null ? { email: from.trim(), name: "Aftermath" } : { email: match[2]!, name: match[1] === "" ? "Aftermath" : match[1]!.replace(/^"|"$/g, "") };
 };
 
+/** The sign-in link email: a branded HTML part and the same words as plain text. */
+export const signInEmail = (link: string, email: string): { text: string; html: string } => {
+  const footer = `This email was sent to ${email} because someone asked to sign in to Aftermath with it. If it was not you, ignore it: nothing happens without the link.`;
+  return {
+    text:
+      `Sign in to Aftermath\n\nOpen this link to sign in to Aftermath:\n\n${link}\n\n` +
+      `It works once, for 10 minutes, on the device where you open it.\n\n${footer}\n`,
+    html: emailHtml({
+      preheader: "Your sign-in link works once, for 10 minutes.",
+      heading: "Sign in to Aftermath",
+      body: emailParagraph("Open this link to sign in to Aftermath:"),
+      button: { href: link, label: "Sign in to Aftermath" },
+      after: emailParagraph(
+        `It works once, for 10 minutes, on the device where you open it. If the button does not work, paste this address into your browser:<br><a href="${escapeHtml(link)}" style="color:inherit;word-break:break-all">${escapeHtml(link)}</a>`,
+        true,
+      ),
+      footer: escapeHtml(footer),
+    }),
+  };
+};
+
 const linkHash = (token: string): Promise<string> => sha256b64url(`email:${token}`);
 
 /** `POST /email/start`: `request` (sealed) and `email`. */
@@ -94,13 +130,19 @@ export const emailStart = async (ctx: Ctx): Promise<Response> => {
   if (form === null || request === null) return expiredRequest();
   const email = normalizeEmail(form.get("email") ?? "");
   if (email.length > EMAIL_MAX || !EMAIL_SHAPE.test(email)) return formPage(sealed!, "That does not look like an email address.");
-  return sendLink(ctx, request, email);
+  return sendLink(ctx, request, sealed!, email);
 };
 
 /** Sends a sign-in link for `request` to `email` (rate limited per address and per client IP). */
-const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<Response> => {
-
-  const tooMany = (): Response => page(429, "Too many links", "<p>Too many sign-in links were asked for. Wait a few minutes, then try again.</p>");
+const sendLink = async (ctx: Ctx, request: AuthRequest, sealed: string, email: string): Promise<Response> => {
+  const tooMany = (): Response =>
+    page(429, {
+      title: "Too many links",
+      icon: "clock",
+      lead: "Too many sign-in links were asked for.",
+      next: "Wait a few minutes, then go back to Aftermath and ask for a new link.",
+      note: differentEmail(sealed),
+    });
   if (ctx.env.EMAIL_IP_LIMITER !== undefined && !(await ctx.env.EMAIL_IP_LIMITER.limit({ key: `email:${clientIp(ctx.request)}` })).success) return tooMany();
   const recent = await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM email_links WHERE email = ? AND created_at > ?")
     .bind(email, ctx.nowS - LINK_TTL_S)
@@ -118,8 +160,7 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
       to: email,
       from: sender(ctx.env.EMAIL_FROM!),
       subject: "Sign in to Aftermath",
-      text: `Open this link to sign in to Aftermath:\n\n${link}\n\nIt works once, for 10 minutes. If you did not ask for it, ignore this email.\n`,
-      html: `<p>Open this link to sign in to Aftermath:</p><p><a href="${escapeHtml(link)}">Sign in to Aftermath</a></p><p>It works once, for 10 minutes. If you did not ask for it, ignore this email.</p>`,
+      ...signInEmail(link, email),
     });
   } catch {
     // The row stays and still counts toward the address's limit, but no longer stands for this
@@ -129,12 +170,24 @@ const sendLink = async (ctx: Ctx, request: AuthRequest, email: string): Promise<
       .bind(ctx.nowS, hash)
       .run()
       .catch(() => undefined);
-    return page(502, "Email not sent", "<p>The email could not be sent. Try again in a moment.</p>");
+    return page(502, {
+      title: "Email not sent",
+      icon: "alert",
+      lead: "The email could not be sent.",
+      body: `<form method="post" action="/email/start">
+<input type="hidden" name="request" value="${escapeHtml(sealed)}">
+<input type="hidden" name="email" value="${escapeHtml(email)}">
+<button type="submit" class="btn-solid">Try again</button>
+</form>`,
+      next: "Try again in a moment. If it keeps failing, go back to Aftermath, choose Sign in and pick another way.",
+      note: differentEmail(sealed),
+    });
   }
-  return checkInbox();
+  return checkInbox(sealed, email);
 };
 
-const usedOrExpired = (): Response => page(400, "Link expired", "<p>This link has expired or was already used. Start again from Aftermath.</p>");
+const usedOrExpired = (): Response =>
+  page(400, { title: "Link expired", icon: "clock", lead: "This link has expired or was already used.", next: "Go back to Aftermath and ask for a new link." });
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
 /** `GET /email/verify?token=…`: a button, so only a person (not a link scanner) uses the link. */
@@ -142,11 +195,12 @@ export const emailConfirm = (ctx: Ctx): Response => {
   if (!offered(ctx.env, "email")) return unavailable();
   const token = ctx.url.searchParams.get("token") ?? "";
   if (!TOKEN_SHAPE.test(token)) return usedOrExpired();
-  return page(
-    200,
-    "Sign in to Aftermath",
-    `<form method="post" action="/email/verify"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit">Continue to Aftermath</button></form>`,
-  );
+  return page(200, {
+    title: "Sign in to Aftermath",
+    lead: "You opened your sign-in link. Continue to finish signing in.",
+    body: `<form method="post" action="/email/verify"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" class="btn-solid">Continue to Aftermath</button></form>`,
+    next: "Aftermath opens and you are signed in. The link then stops working.",
+  });
 };
 
 /** `POST /email/verify`: uses the link (once, within 10 minutes) and returns to the app. */

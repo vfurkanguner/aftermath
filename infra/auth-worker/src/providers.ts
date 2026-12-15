@@ -1,7 +1,7 @@
 import { resolveAccount, type Account } from "./accounts.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered } from "./env.js";
-import { cookieValue, formOf, page } from "./http.js";
+import { ANOTHER_WAY, BACK_TO_APP, cookieValue, formOf, page } from "./http.js";
 import { APPLE_ISSUER, appleClientSecret, randomToken, sameString, sha256b64url, sha256Hex, signJwt, unverifiedPayload, verifyJwt, verifyRs256, type JwtPayload, type RsaJwk } from "./jose.js";
 import { finishSignIn, openRequest, parseRequestJson, REQUEST_TTL_S, toClient, TYP } from "./oidc.js";
 
@@ -34,7 +34,7 @@ export const callbackUrl = (ctx: Ctx, provider: WebProvider): string => `${ctx.i
 
 /** Off to the provider, with the request sealed in this browser's flow cookie. */
 export const startWeb = async (ctx: Ctx, provider: WebProvider, request: AuthRequest): Promise<Response> => {
-  if (!offered(ctx.env, provider)) return page(404, "Sign-in unavailable", "<p>This way to sign in is not set up on this server.</p>");
+  if (!offered(ctx.env, provider)) return page(404, { title: "Sign-in unavailable", icon: "alert", lead: "This way to sign in is not set up on this server.", next: ANOTHER_WAY });
   const secret = randomToken(32);
   const flow = await signJwt(ctx.keys, TYP.state, { iss: ctx.issuer, req: request, provider, secret, exp: ctx.nowS + REQUEST_TTL_S });
   const state = await derived(secret, "state");
@@ -77,7 +77,7 @@ export const startWeb = async (ctx: Ctx, provider: WebProvider, request: AuthReq
 /** `GET /start/<provider>?request=…` from the sign-in page. */
 export const start = async (ctx: Ctx, provider: WebProvider): Promise<Response> => {
   const request = await openRequest(ctx, ctx.url.searchParams.get("request"));
-  if (request === null) return page(400, "Sign-in expired", "<p>This sign-in took too long or did not start here. Start again from Aftermath.</p>");
+  if (request === null) return page(400, { title: "Sign-in expired", icon: "clock", lead: "This sign-in took too long or did not start here.", next: BACK_TO_APP });
   return startWeb(ctx, provider, request);
 };
 
@@ -122,13 +122,13 @@ const postForm = async (ctx: Ctx, url: string, body: Record<string, string>): Pr
 };
 
 const failed = (cookies: string[]): Response =>
-  page(502, "Sign-in failed", "<p>The sign-in could not be finished. Start again from Aftermath.</p>", cookies);
+  page(502, { title: "Sign-in failed", icon: "alert", lead: "The sign-in could not be finished.", next: BACK_TO_APP }, cookies);
 
-const lost = (): Response => page(400, "Sign-in expired", "<p>This sign-in took too long or did not start in this browser. Start again from Aftermath.</p>", [clearFlow]);
+const lost = (): Response => page(400, { title: "Sign-in expired", icon: "clock", lead: "This sign-in took too long or did not start in this browser.", next: BACK_TO_APP }, [clearFlow]);
 
 /** `GET /callback/google`. */
 export const googleCallback = async (ctx: Ctx): Promise<Response> => {
-  if (!offered(ctx.env, "google")) return page(404, "Sign-in unavailable", "<p>Google sign-in is not set up on this server.</p>");
+  if (!offered(ctx.env, "google")) return page(404, { title: "Sign-in unavailable", icon: "alert", lead: "Google sign-in is not set up on this server.", next: ANOTHER_WAY });
   const params = ctx.url.searchParams;
   const flow = await readFlow(ctx, "google", params.get("state"));
   if (flow === null) return lost();
@@ -171,7 +171,7 @@ const appleIdentity = (claims: JwtPayload & { sub: string }) => ({
 
 /** `POST /callback/apple`: Apple posts its form (`form_post`) cross-site. */
 export const appleCallback = async (ctx: Ctx): Promise<Response> => {
-  if (!offered(ctx.env, "apple")) return page(404, "Sign-in unavailable", "<p>Sign in with Apple is not set up on this server.</p>");
+  if (!offered(ctx.env, "apple")) return page(404, { title: "Sign-in unavailable", icon: "alert", lead: "Sign in with Apple is not set up on this server.", next: ANOTHER_WAY });
   const form = await formOf(ctx.request);
   if (form === null) return lost();
   const flow = await readFlow(ctx, "apple", form.get("state"));
