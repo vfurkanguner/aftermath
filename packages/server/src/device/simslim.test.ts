@@ -212,8 +212,13 @@ process.stdin.on("end", () => process.exit(0));
   return { set, manager, slimLines, simctlLines, open, prefsFile, markerLines, openGate };
 };
 
+/**
+ * Waits for `check` (it gives up quietly: the assertion after it says what was missing). Every
+ * stand-in is a fresh node process, slow to start on a loaded runner: 15 s, not 5 (the Test stage
+ * repeats this file).
+ */
 const until = async (check: () => boolean): Promise<void> => {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + 15_000;
   while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
 };
 
