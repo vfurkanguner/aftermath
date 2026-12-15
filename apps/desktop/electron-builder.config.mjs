@@ -94,6 +94,9 @@ export const ELECTRON_DEFAULT_FUSES = {
  *   AFTERMATH_NOTARIZE=1         scripts/release-mac.mjs notarizes and staples (never `vp run package`).
  *   AFTERMATH_NOTARY_PROFILE     the notarytool keychain profile (`xcrun notarytool store-credentials`),
  *                                default DEFAULT_NOTARY_PROFILE: no password or key goes through the env.
+ *   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
+ *                                instead of the profile (CI): an App Store Connect API key, given as
+ *                                the path of its .p8 file (never its contents), its id and its issuer.
  *
  * All unset, the build is exactly as before: `identity: "-"` here, which scripts/signing.mjs
  * replaces with the keychain's Developer ID or "Aftermath Local Signing" when there is one.
@@ -104,6 +107,9 @@ export const APPLE_TEAM_ID_ENV = "APPLE_TEAM_ID";
 export const NOTARIZE_ENV = "AFTERMATH_NOTARIZE";
 export const NOTARY_PROFILE_ENV = "AFTERMATH_NOTARY_PROFILE";
 export const DEFAULT_NOTARY_PROFILE = "aftermath-notary";
+export const NOTARY_API_KEY_ENV = "APPLE_API_KEY";
+export const NOTARY_API_KEY_ID_ENV = "APPLE_API_KEY_ID";
+export const NOTARY_API_ISSUER_ENV = "APPLE_API_ISSUER";
 export const DEVELOPER_ID_PREFIX = "Developer ID Application: ";
 const ADHOC_VALUES = new Set(["-", "adhoc", "ad-hoc"]);
 /** An Apple team id: ten upper-case letters and digits. */
@@ -116,6 +122,20 @@ const TEAM_ID = /^[A-Z0-9]{10}$/;
  * prefix, which electron-builder refuses and adds itself. Throws on a contradiction (a malformed
  * team id, a team or notarization with ad hoc, an AFTERMATH_NOTARIZE that is neither 0 nor 1).
  */
+/**
+ * notarytool's credentials: `{ apiKey: { key, keyId, issuer } }` when the API key variables are
+ * set (all three, and without a profile), else `{ profile }`.
+ */
+const notaryCredentials = (pick) => {
+  const apiVars = [NOTARY_API_KEY_ENV, NOTARY_API_KEY_ID_ENV, NOTARY_API_ISSUER_ENV];
+  const [key, keyId, issuer] = apiVars.map(pick);
+  if (key === undefined && keyId === undefined && issuer === undefined) return { profile: pick(NOTARY_PROFILE_ENV) ?? DEFAULT_NOTARY_PROFILE };
+  const missing = apiVars.filter((name) => pick(name) === undefined);
+  if (missing.length > 0) throw new Error(`notarizing with an API key needs ${apiVars.join(", ")}; ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} unset`);
+  if (pick(NOTARY_PROFILE_ENV) !== undefined) throw new Error(`${NOTARY_PROFILE_ENV} and ${NOTARY_API_KEY_ENV} are both set: notarize with one or the other`);
+  return { apiKey: { key, keyId, issuer } };
+};
+
 export const macSigningFromEnv = (env = process.env) => {
   const pick = (key) => {
     const value = env[key]?.trim();
@@ -128,7 +148,7 @@ export const macSigningFromEnv = (env = process.env) => {
   if (teamId !== undefined && adhoc) throw new Error(`${APPLE_TEAM_ID_ENV} is set but the identity is ad hoc (${requested}): an ad hoc signature has no team`);
   const notarizeValue = pick(NOTARIZE_ENV);
   if (notarizeValue !== undefined && notarizeValue !== "0" && notarizeValue !== "1") throw new Error(`${NOTARIZE_ENV}=${notarizeValue}: use 1 to notarize, 0 or unset not to`);
-  const notarize = notarizeValue === "1" ? { profile: pick(NOTARY_PROFILE_ENV) ?? DEFAULT_NOTARY_PROFILE } : undefined;
+  const notarize = notarizeValue === "1" ? notaryCredentials(pick) : undefined;
   if (notarize !== undefined && adhoc) throw new Error(`${NOTARIZE_ENV}=1 needs a Developer ID identity, not ad hoc (${requested})`);
   const identity = requested === undefined || adhoc ? "-" : requested.startsWith(DEVELOPER_ID_PREFIX) ? requested.slice(DEVELOPER_ID_PREFIX.length) : requested;
   return { requested, adhoc, identity, teamId, notarize };
@@ -136,7 +156,7 @@ export const macSigningFromEnv = (env = process.env) => {
 
 /**
  * The configuration for an environment. `mac.notarize` stays false whatever the env says:
- * scripts/release-mac.mjs notarizes with `notarytool` and a keychain profile itself, so it can
+ * scripts/release-mac.mjs notarizes with `notarytool` (a keychain profile or an API key) itself, so it can
  * staple the app and the DMG and print notarytool's log when Apple refuses the upload.
  * @returns {import("electron-builder").Configuration}
  */
