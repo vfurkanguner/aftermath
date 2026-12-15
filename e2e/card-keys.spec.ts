@@ -1,10 +1,10 @@
 // Card keys (owner 2026-12-15, "AFT-1"): every card has its project's key and a number that
-// increments per project and is never reused; existing cards are numbered by migration 0080.
+// increments per project and is never reused; existing cards are numbered by migration 0081.
 //
 // How this can fail (written before the code):
 // - a new project gets no key, or a new card no number (no "KEY-n" on the board or in the drawer);
 // - a deleted card's number is given to the next card;
-// - the backfill numbers a database's cards in insert order instead of creation order, or 0080
+// - the backfill numbers a database's cards in insert order instead of creation order, or 0081
 //   does not run again cleanly on a database it was undone from;
 // - a renamed project key is refused, or the cards keep the old key;
 // - the board menu's "Card key…" dialog does not show the key, accepts an invalid one, or its
@@ -30,8 +30,8 @@ const keysOf = async (e: { page: Parameters<typeof boardSnapshot>[0]; projectId:
 const projectKeyOf = async (page: Parameters<typeof workspace>[0], projectId: string) =>
   ((await workspace(page)).projects.find((p) => p.project.id === projectId)?.project as { cardKey?: string } | undefined)?.cardKey;
 
-/** Undoes 0080 alone (its indexes, its columns, its ledger row), as a database from before it. */
-const undo0080 = (dataDir: string): void => {
+/** Undoes 0081 alone (its indexes, its columns, its ledger row), as a database from before it. */
+const undo0081 = (dataDir: string): void => {
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
     db.exec("DROP INDEX IF EXISTS cards_project_number");
@@ -39,7 +39,7 @@ const undo0080 = (dataDir: string): void => {
     db.exec('ALTER TABLE cards DROP COLUMN "number"');
     db.exec('ALTER TABLE projects DROP COLUMN "card_key"');
     db.exec('ALTER TABLE projects DROP COLUMN "next_card_number"');
-    db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= 80").run();
+    db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= 81").run();
   } finally {
     db.close();
   }
@@ -81,10 +81,10 @@ test("card-keys-new-cards-numbered-never-reused-and-backfilled-in-creation-order
   await e.page.keyboard.press("Escape");
   evidence("card-keys-created", { key, first: first.id, second: second.id, deleted: third.id, fourth: fourth.id });
 
-  // The backfill: a database from before 0080, its cards' creation order the reverse of their
-  // insert order. 0080 numbers them by created_at.
+  // The backfill: a database from before 0081, its cards' creation order the reverse of their
+  // insert order. 0081 numbers them by created_at.
   await closeP13(tr, e);
-  undo0080(e.dataDir);
+  undo0081(e.dataDir);
   {
     const db = new DatabaseSync(join(e.dataDir, DB_FILE));
     try {

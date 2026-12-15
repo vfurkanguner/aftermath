@@ -24,7 +24,7 @@ const all = SqlSchema.findAll({
 });
 
 /*
- * Card keys (0080): every project's key, read apart from its row so a database before 0080 (the
+ * Card keys (0081): every project's key, read apart from its row so a database before 0081 (the
  * migration tests boot one) still reads its projects, keyless.
  */
 const keys = Effect.gen(function* () {
@@ -38,7 +38,7 @@ const withKey = (p: Project, all: ReadonlyMap<string, string>): Project => {
   return key === undefined ? p : { ...p, cardKey: key };
 };
 
-/** A new project's key, derived from its name, unless it has one (a no-op before 0080). */
+/** A new project's key, derived from its name, unless it has one (a no-op before 0081). */
 const ensureKey = (p: Project, all: ReadonlyMap<string, string>) =>
   Effect.gen(function* () {
     if (all.has(p.id)) return;

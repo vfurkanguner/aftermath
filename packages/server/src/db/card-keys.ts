@@ -10,7 +10,7 @@ import { SqlClient } from "effect/sql";
  */
 
 /**
- * 0080 (card keys, 2026-12-15): the columns, the existing cards numbered in creation order
+ * 0081 (card keys, 2026-12-15): the columns, the existing cards numbered in creation order
  * (`created_at`, then `rowid`) per project, each project's sequence past its highest number, and
  * each project's key derived from its name (oldest project first; a taken key gets a digit). One
  * window-function pass over `cards`, so it stays linear on a large database. Idempotent: a card

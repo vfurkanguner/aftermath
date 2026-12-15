@@ -14,7 +14,7 @@ import { dbLayer } from "./client.js";
 import { migrations } from "./migrations.js";
 import * as Projects from "./projects.js";
 
-/** Card keys: migration 0080 (the backfill), a new card's number, the key lookup and the project key. */
+/** Card keys: migration 0081 (the backfill), a new card's number, the key lookup and the project key. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -29,8 +29,8 @@ const freshDir = () => {
 const boot = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> =>
   Effect.runPromise(body.pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie));
 
-const bootBefore0080 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
-  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0080"));
+const bootBefore0081 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0081"));
   const layer = Layer.provideMerge(
     SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }),
     SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
@@ -53,7 +53,7 @@ const base = (projectId: string, id: string) => ({
 
 test("the backfill numbers existing cards in creation order per project and derives each project's key", async () => {
   const dataDir = freshDir();
-  await bootBefore0080(
+  await bootBefore0081(
     dataDir,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -177,7 +177,7 @@ test("search: a card's key finds that card, within the project filters", async (
 test("the backfill stays linear on a large project, and a re-run numbers stragglers past the highest number", async () => {
   const dataDir = freshDir();
   const N = 20_000;
-  await bootBefore0080(
+  await bootBefore0081(
     dataDir,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -220,6 +220,6 @@ test("the backfill stays linear on a large project, and a re-run numbers straggl
   ]);
   expect(out.distinct).toBe(N);
   expect([out.late.number, out.first.number, out.next.number]).toEqual([N + 1, 1, N + 2]);
-  // Boot with the whole migration list (0080 on 20k cards): seconds, not the quadratic minutes.
+  // Boot with the whole migration list (0081 on 20k cards): seconds, not the quadratic minutes.
   expect(out.tookMs).toBeLessThan(10_000);
 });

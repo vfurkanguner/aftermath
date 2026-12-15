@@ -1426,9 +1426,6 @@ export const migrations = {
   "0077_guest_links": guestLinksMigration,
   "0078_antigravity_default": antigravityDefaultAccountMigration,
   "0079_agent_credential": agentCredentialMigration,
-<<<<<<< HEAD
-  "0080_card_keys": cardKeysMigration,
-=======
   "0080_session_search": sessionSearchMigration,
->>>>>>> fe41d196360d5eeda1e03663d0d8f5f961bc4047
+  "0081_card_keys": cardKeysMigration,
 };

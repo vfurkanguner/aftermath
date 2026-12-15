@@ -28,7 +28,7 @@ export const CardRow = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
   /**
-   * Card keys (0080): the card's number in its project (never reused) and its key, the project's
+   * Card keys (0081): the card's number in its project (never reused) and its key, the project's
    * key and that number ("AFT-12"; it follows a renamed project key).
    */
   number: Schema.Int,
