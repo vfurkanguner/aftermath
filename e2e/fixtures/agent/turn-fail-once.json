@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "text", "text": "Starting." },
+    { "type": "fail", "message": "API Error: 500 Internal server error", "once": "turn-fail-once" },
+    { "type": "text", "text": "Recovered: the tabs are in." }
+  ]
+}
