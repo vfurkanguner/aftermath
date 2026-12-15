@@ -1,4 +1,4 @@
-import { type BoardSharing, type SharedBoard } from "@aftermath/contracts";
+import { type BoardSharing, SHARE_AGENT_PICKUP, SHARE_MERGE_APPROVERS, type SharedBoard, type SharedBoardOptions } from "@aftermath/contracts";
 import { Option } from "effect";
 
 /*
@@ -15,6 +15,8 @@ import { Option } from "effect";
 
 export const BOARD_SHARED_KEY_PREFIX = "board.shared";
 export const BOARD_KEPT_LOCAL_KEY_PREFIX = "board.keptLocal";
+/** `board.shareOptions.<projectId>`: the options this Mac shared the board with (JSON `SharedBoardOptions` and its `boardId`). */
+export const BOARD_SHARE_OPTIONS_KEY_PREFIX = "board.shareOptions";
 /** Kept-local ids remembered per project, newest last. */
 export const KEPT_LOCAL_MAX = 50;
 
@@ -85,12 +87,45 @@ export const parseKeptLocal =(raw: Option.Option<string>): readonly string[] => 
 export const withKeptLocal = (kept: readonly string[], boardId: string): readonly string[] =>
   [...kept.filter((id) => id !== boardId), boardId].slice(-KEPT_LOCAL_MAX);
 
+/** The stored share options row: the options and the board they were saved for. */
+export const shareOptionsRow = (boardId: string, options: SharedBoardOptions): string => JSON.stringify({ boardId, ...options });
+
+/** The options saved for `boardId`, or undefined (none, unreadable, or saved for another board). */
+export const parseShareOptions = (raw: Option.Option<string>, boardId: string): SharedBoardOptions | undefined => {
+  const r = parse(raw) as Record<string, unknown> | undefined;
+  if (r === null || typeof r !== "object" || r.boardId !== boardId) return undefined;
+  if (typeof r.openToOrg !== "boolean") return undefined;
+  if (!(SHARE_AGENT_PICKUP as readonly unknown[]).includes(r.agentPickup)) return undefined;
+  if (!(SHARE_MERGE_APPROVERS as readonly unknown[]).includes(r.mergeApprovers)) return undefined;
+  return { openToOrg: r.openToOrg, agentPickup: r.agentPickup as SharedBoardOptions["agentPickup"], mergeApprovers: r.mergeApprovers as SharedBoardOptions["mergeApprovers"] };
+};
+
+/**
+ * The board `POST /cloud/boards` answered (`{ board: { boardId, teamId, teamName, name } }`), as
+ * the project joins it; `listed` (the lookup after it, with its people) wins when it has it. Null
+ * when the answer is not a board.
+ */
+export const sharedBoardFromCreate = (body: unknown, remote: string, listed: readonly SharedBoard[] | undefined, me: string | undefined): SharedBoard | null => {
+  const b = (body as { board?: Record<string, unknown> } | null)?.board;
+  if (b === undefined || b === null || typeof b !== "object") return null;
+  if (typeof b.boardId !== "string" || typeof b.teamId !== "string" || typeof b.teamName !== "string" || typeof b.name !== "string") return null;
+  const found = listed?.find((l) => l.boardId === b.boardId);
+  if (found !== undefined) return found;
+  const members = me === undefined || me === "" ? [] : [me];
+  return { boardId: b.boardId, orgId: b.teamId, orgName: b.teamName, boardName: b.name, remote, people: Math.max(1, members.length), members };
+};
+
 /**
  * The board's sharing: joined wins; else the first organization board for the remote that was not
  * kept local is offered (`boards` undefined: the lookup could not run, so no offer).
  */
-export const boardSharingOf = (joined: SharedBoard | null, kept: readonly string[], boards: readonly SharedBoard[] | undefined): BoardSharing => {
-  if (joined !== null) return { mode: "shared", board: joined, offer: null };
+export const boardSharingOf = (
+  joined: SharedBoard | null,
+  kept: readonly string[],
+  boards: readonly SharedBoard[] | undefined,
+  options?: SharedBoardOptions,
+): BoardSharing => {
+  if (joined !== null) return { mode: "shared", board: joined, offer: null, ...(options === undefined ? {} : { options }) };
   const offer = boards?.find((b) => !kept.includes(b.boardId)) ?? null;
   return { mode: "local", board: null, offer };
 };

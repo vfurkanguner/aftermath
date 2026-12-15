@@ -3,6 +3,8 @@ import {
   addInvites,
   defaultWhere,
   finishPlan,
+  initialFromShared,
+  workspacesFromTeams,
   INVITES_MAX,
   invitesToShare,
   ORG_NAME_MAX,
@@ -102,5 +104,26 @@ describe("invitesToShare", () => {
     expect(invitesToShare([], [], "bob", "member")).toMatchObject({ invalid: ["bob"], blocked: true });
     const many = Array.from({ length: INVITES_MAX }, (_, i) => ({ email: `p${i}@acme.com`, role: "member" as const }));
     expect(invitesToShare(many, ["new@acme.com"], "", "member")).toMatchObject({ full: true, blocked: true });
+  });
+});
+
+describe("the account's organizations", () => {
+  const team = (teamId: string, name: string, permissions: string[], members: number) => ({ teamId, name, permissions, members: Array.from({ length: members }, () => ({})) });
+
+  it("lists those whose role may share a board (owners, admins), then Personal", () => {
+    const list = workspacesFromTeams([team("t-1", "Acme", ["project.read", "board.manage"], 3), team("t-2", "Lab", ["project.read"], 5)]);
+    expect(list).toEqual([{ kind: "org", id: "t-1", name: "Acme", members: 3 }, { kind: "personal" }]);
+    expect(defaultWhere(list)).toEqual({ kind: "org", id: "t-1" });
+    expect(workspacesFromTeams([])).toEqual([{ kind: "personal" }]);
+  });
+
+  it("a shared board reopens on its organization with the saved options, or the defaults", () => {
+    expect(initialFromShared("t-1", { openToOrg: false, agentPickup: "any", mergeApprovers: "anyone" })).toEqual({
+      where: { kind: "org", id: "t-1" },
+      openToOrg: false,
+      agentPickup: "any",
+      mergeApprovers: "anyone",
+    });
+    expect(initialFromShared("t-1", undefined)).toEqual({ where: { kind: "org", id: "t-1" }, openToOrg: true, agentPickup: "assigned", mergeApprovers: "owner" });
   });
 });

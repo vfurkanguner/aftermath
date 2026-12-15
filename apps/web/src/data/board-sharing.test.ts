@@ -4,8 +4,15 @@ import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
 /** The server's GetBoardSharing answers, in order. */
 let answers: BoardSharing[] = [];
 let reads = 0;
+/** The next call fails with this error, when set. */
+let failNext: unknown = undefined;
 vi.mock("@/data/connection", () => ({
   call: async () => {
+    if (failNext !== undefined) {
+      const error = failNext;
+      failNext = undefined;
+      return { ok: false, error };
+    }
     reads += 1;
     const next = answers.shift();
     return next === undefined ? { ok: false, error: { _tag: "Disconnected" } } : { ok: true, value: next };
@@ -72,5 +79,22 @@ describe("board sharing in the renderer", () => {
     await settle();
     expect(boardSharingNow("p")).toEqual(OFFER);
     expect(reads).toBe(2);
+  });
+});
+
+describe("Share board", () => {
+  test("why sharing failed, in the dialog's words: the Worker's refusal as it said it", async () => {
+    const { shareFailureText, SHARE_FAILED_COPY } = await import("./board-sharing");
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "refused", message: "You can't do that in this organization." })).toBe("You can't do that in this organization.");
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "no-remote" })).toBe(SHARE_FAILED_COPY["no-remote"]);
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "not-signed-in" })).toBe(SHARE_FAILED_COPY["not-signed-in"]);
+    expect(shareFailureText({ _tag: "Disconnected" })).toBe(SHARE_FAILED_COPY.other);
+  });
+
+  test("a failure after a new organization was made names it, so a retry shares to it", async () => {
+    const { shareBoard } = await import("./board-sharing");
+    failNext = { _tag: "BoardSharingFailed", reason: "refused", message: "No.", teamId: "t-made-0001" };
+    const r = await shareBoard("p-1", { to: { newOrgName: "Initech" }, invites: [], options: { openToOrg: true, agentPickup: "assigned", mergeApprovers: "owner" } });
+    expect(r).toEqual({ ok: false, error: "No.", madeTeamId: "t-made-0001" });
   });
 });
