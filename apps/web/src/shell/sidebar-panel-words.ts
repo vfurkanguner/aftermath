@@ -105,6 +105,27 @@ export const allProjectsText = (projects: number, running: number): string =>
   [`${projects} ${projects === 1 ? "project" : "projects"}`, running > 0 ? `${running} running` : ""].filter((s) => s !== "").join(" · ");
 
 /**
+ * Pinned's chats and the rest, for Recents: a pinned top-level chat goes to Pinned with its card
+ * chats; a card chat's own pin is ignored (it stays under its parent), as in the tree. Order kept.
+ */
+export const splitPinned = (
+  threads: ReadonlyArray<Thread>,
+): { readonly pinned: ReadonlyArray<Thread>; readonly recent: ReadonlyArray<Thread> } => {
+  const shown = new Set(threads.filter((t) => !t.hidden).map((t) => t.id));
+  const parentOf = (t: Thread): string | null =>
+    t.parentThreadId !== null && t.parentThreadId !== t.id && shown.has(t.parentThreadId) ? t.parentThreadId : null;
+  const pinnedRoots = new Set(threads.filter((t) => parentOf(t) === null && t.pinnedAt !== undefined).map((t) => t.id));
+  const inPinned = (t: Thread): boolean => pinnedRoots.has(parentOf(t) ?? t.id);
+  return { pinned: threads.filter(inPinned), recent: threads.filter((t) => !inPinned(t)) };
+};
+
+/** Pinned's count: its top-level chats (card chats under them are not counted). */
+export const pinnedCount = (pinned: ReadonlyArray<Thread>): number => {
+  const ids = new Set(pinned.map((t) => t.id));
+  return pinned.filter((t) => t.parentThreadId === null || t.parentThreadId === t.id || !ids.has(t.parentThreadId)).length;
+};
+
+/**
  * Recent's chats: every shown project's, in the workspace's order (the ties' order); `recentOrder`
  * sorts them. A single project's list is passed through as it is.
  */

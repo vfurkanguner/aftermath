@@ -1,16 +1,15 @@
 // Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
-//  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here), the
-//    "+" that creates an organization, All, a tile per project, Add project; at the bottom
-//    Machines, Search, Skills, Plugins, Scheduled, From terminal, the bell, Settings and the
-//    self-update tile (no dot without an update; it opens Settings › General's self-update
-//    section). Scheduled and From terminal live in the rail only: the sidebar panel has no rows for
-//    them (Sidebar panel v2). There is no workspace menu: the "+" opens "Create an organization".
-//    A project tile narrows the sidebar panel to that project; All brings
-//    every project back.
-//  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat
-//    and, when another project was picked in the rail, moves the pick to the chat's project.
+//  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here) and
+//    the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins,
+//    Scheduled, the bell, Settings and the self-update tile (no dot without an update; it opens
+//    Settings › General's self-update section). No project tiles, All, Add project or From terminal
+//    (owner 2026-12-15): projects are the panel's Projects accordions (each opens and closes; the
+//    "+" on Projects adds one), and From terminal opens from ⌘K. There is no workspace menu: the
+//    "+" opens "Create an organization".
+//  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat,
+//    whose row shows in the panel (which always lists the whole workspace).
 //  - rail-v2-themes: the rail in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
@@ -22,6 +21,7 @@ import { rawRpc } from "./helpers/observe";
 import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame } from "./helpers/window-frame";
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
+import { openFromTerminal } from "./helpers/spotlight";
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-rail");
 const tr = newTracker();
@@ -69,15 +69,11 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("rail-logo"),
     rail.getByTestId("rail-workspace"),
     rail.getByTestId("rail-create-organization"),
-    rail.getByTestId("rail-all"),
-    rail.getByTestId("rail-project").first(),
-    rail.getByTestId("rail-add-project"),
     rail.getByTestId("open-machines"),
     rail.getByTestId("open-spotlight"),
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
     rail.getByTestId("open-scheduled"),
-    rail.getByTestId("open-from-terminal"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
     rail.getByTestId("rail-self-update"),
@@ -88,18 +84,22 @@ test("rail-v2-layout", async () => {
     ys.push(await topOf(l));
   }
   expect([...ys].sort((a, b) => a - b)).toEqual(ys);
-  // A tile per project, no local/cloud marker; Personal's picker tile is current.
-  const projects = Object.values(seed.projectIds);
-  await expect(rail.getByTestId("rail-project")).toHaveCount(projects.length);
+  // No project tiles, All, Add project or From terminal in the rail: Personal's picker tile is current.
+  for (const gone of ["rail-project", "rail-all", "rail-add-project", "open-from-terminal", "from-terminal-count", "sidebar-project"]) {
+    await expect(rail.getByTestId(gone)).toHaveCount(0);
+  }
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "personal");
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("aria-pressed", "true");
-  // Scheduled and From terminal are rail entries only; the panel has no rows for them.
+  // The panel lists every project as an accordion under Projects, with the "+" that adds one.
+  const projects = Object.values(seed.projectIds);
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(projects.length);
+  await expect(page.getByTestId("sidebar-projects").getByTestId("add-project")).toBeVisible();
+  // Scheduled is a rail entry only; From terminal is nowhere in the sidebar (⌘K and Home open it).
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
   await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
   await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
-  await expect(rail.getByTestId("open-from-terminal")).toHaveAttribute("aria-label", /^From terminal/);
   await screenshot(page, "rail-v2-layout", "rail");
 
   // The self-update tile: no source repo set in a scratch home, so no update and no dot. It opens
@@ -125,35 +125,39 @@ test("rail-v2-layout", async () => {
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden({ timeout: UI_MS });
 
-  // A project tile narrows the panel to that project; All brings every project back.
+  // A project's accordion opens to its chats and closes again; the panel stays on the whole workspace.
   const comet = seed.projectIds.comet!;
-  await rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
-  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project", { timeout: UI_MS });
-  await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", comet);
-  await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveAttribute("aria-pressed", "true");
-  await screenshot(page, "rail-v2-layout", "one-project");
-  await rail.getByTestId("rail-all").click();
-  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all", { timeout: UI_MS });
+  const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`);
+  const toggle = accordion.getByTestId("sidebar-project-toggle");
+  const was = (await accordion.getAttribute("data-open")) === "true";
+  if (was) await toggle.click();
+  await expect(accordion).toHaveAttribute("data-open", "false");
+  await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
+  await toggle.click();
+  await expect(accordion).toHaveAttribute("data-open", "true");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(accordion.getByTestId("sidebar-project-chat").first()).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
   await expect(page.getByTestId("sidebar-all-count")).toHaveText(new RegExp(`^${projects.length} projects?( ·|$)`));
+  await screenshot(page, "rail-v2-layout", "project-accordion");
+
+  // From terminal: a ⌘K command (the owner's), with no rail entry.
+  await openFromTerminal(page);
+  await expect(page.locator('[data-testid="dock-tab"][data-kind="from-terminal"]')).toHaveCount(1);
   evidence("rail-v2-layout", { projects: projects.length, order: order.length });
 });
 
 test("rail-v2-bell", async () => {
   test.setTimeout(150_000);
-  const { page, seed, waitingId } = await setup(true);
+  const { page, waitingId } = await setup(true);
   try {
     const bell = page.getByTestId("rail-needs-you");
     await expect(bell).toHaveAttribute("data-count", "1", { timeout: UI_MS });
     await expect(bell.getByTestId("rail-needs-you-count")).toHaveText("1");
     // Open another place first, so opening the waiting chat is visible.
     await page.getByTestId("open-usage").click();
-    // Pick another project in the rail: the waiting chat (in comet) is not in the panel now.
-    const comet = seed.projectIds.comet!;
-    const other = Object.values(seed.projectIds).find((id) => id !== comet)!;
-    const tile = (id: string) => page.locator(`[data-testid="rail-project"][data-project-id="${id}"]`);
-    await tile(other).click();
-    await expect(page.getByTestId("sidebar-project-header")).toHaveAttribute("data-project-id", other, { timeout: UI_MS });
-    await expect(row(page, waitingId!)).toHaveCount(0);
+    // The panel always lists the whole workspace: the waiting chat's row is there, whatever is open.
+    await expect(row(page, waitingId!)).toBeVisible({ timeout: UI_MS });
     await bell.click();
     const pop = page.getByTestId("rail-needs-you-popover");
     await expect(pop).toBeVisible({ timeout: UI_MS });
@@ -178,9 +182,7 @@ test("rail-v2-bell", async () => {
     await expect(waitingRow).toContainText("Waiting for approval");
     await waitingRow.click();
     await expect(pop).toBeHidden({ timeout: UI_MS });
-    // Opening it moves the rail's pick to its project, so its row shows, current.
-    await expect(tile(comet)).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
-    await expect(tile(other)).toHaveAttribute("aria-pressed", "false");
+    // Opening it makes its row current in the panel.
     await expect(row(page, waitingId!)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
     evidence("rail-v2-bell", { needsYou: 1 });
   } finally {

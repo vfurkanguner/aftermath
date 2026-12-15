@@ -191,7 +191,7 @@ async function setup(env: Record<string, string> = {}, h: ScratchHome = home()):
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
   return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 
@@ -715,7 +715,7 @@ test("accounts-live-second-account-flow", async () => {
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(page, repo);
-  await expect(page.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
 
   const second = await createAccount(page, "Second (live)", { shareSetup: false, configDir: live.secondAccountDir! });
   const onDefault = await createThread(page, projectId, "Default stays untouched");

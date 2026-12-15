@@ -4,6 +4,7 @@ import {
   boardShortcut,
   closeActivePanel,
   openDraft,
+  openFromTerminal,
   openSettings,
   openUsage,
   terminalShortcut,
@@ -38,6 +39,8 @@ export interface CommandContext {
   readonly activeKind: DockPanelParams["kind"] | null;
   /** The dock holds at least one panel. */
   readonly hasPanels: boolean;
+  /** This window is the host owner's (From terminal's RPC is owner-only); absent reads as not. */
+  readonly hostOwner?: boolean;
 }
 
 export interface SpotlightCommand {
@@ -138,6 +141,16 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: "usage",
     keywords: ["tokens", "cost", "limits"],
     run: () => openUsage(),
+  },
+  {
+    // From terminal has no rail entry (owner 2026-12-15): ⌘K and the Home row open it.
+    id: "open-from-terminal",
+    icon: "fromTerminal",
+    title: "From terminal",
+    shortcut: null,
+    keywords: ["claude code", "sessions", "outside", "import", "cli"],
+    run: () => openFromTerminal(),
+    enabled: (ctx) => ctx.hostOwner === true,
   },
   {
     id: "open-settings",

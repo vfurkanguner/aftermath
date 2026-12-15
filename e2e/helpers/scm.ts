@@ -7,15 +7,18 @@ import { readyBoard } from "./board";
  */
 
 /**
- * Narrows the sidebar panel to `projectId` (its rail tile): the panel's header, with its git line,
- * shows in a project's view only (Sidebar panel v2).
+ * Opens `projectId`'s accordion under the panel's Projects (the rail has no project tiles): its
+ * row shows the project's git line while it is open.
  */
 export async function showProjectInSidebar(page: Page, projectId: string, timeout = 20_000): Promise<void> {
-  await page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`).click({ timeout });
+  const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`);
+  await expect(accordion).toBeVisible({ timeout });
+  if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").click({ timeout });
+  await expect(accordion).toHaveAttribute("data-open", "true", { timeout });
   await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`)).toBeVisible({ timeout });
 }
 
-/** The sidebar panel header's git line ("main ↑1 · uncommitted"), in the project's view. */
+/** A project accordion's git line ("main ↑1 · uncommitted"), shown while the accordion is open. */
 export const projectGitLine = (page: Page, projectId: string): Locator =>
   page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
 

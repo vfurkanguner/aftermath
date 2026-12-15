@@ -243,6 +243,8 @@ export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: Reg
   { ids: ["open-board", "board"], title: /board/i, effect: SHORTCUT_EFFECTS.board! },
   { ids: ["open-usage", "usage"], title: /usage/i, effect: SHORTCUT_EFFECTS.usage! },
   { ids: ["open-settings", "settings"], title: /settings/i, effect: SHORTCUT_EFFECTS.settings! },
+  // Before "New terminal": its title /terminal/i would take this one too.
+  { ids: ["open-from-terminal"], title: /^from terminal$/i, effect: panelEffect("from-terminal", "from-terminal-panel") },
   { ids: ["new-terminal", "terminal", "open-terminal"], title: /terminal/i, effect: SHORTCUT_EFFECTS.terminal! },
   { ids: ["split-right"], title: /split right/i, effect: splitEffect },
   { ids: ["split-down"], title: /split down/i, effect: splitEffect },
@@ -284,4 +286,24 @@ export function effectOf(row: { commandId: string | null; shortcut: string | nul
   if (byId !== undefined) return byId.effect;
   const byTitle = COMMAND_EFFECTS.find((c) => c.title.test(row.text));
   return byTitle?.effect ?? null;
+}
+
+/**
+ * Opens From terminal (owner 2026-12-15: it has no rail entry): the Home screen's "N sessions from
+ * your terminal · Open" row when the empty dock shows it, else its ⌘K command. Waits for the panel.
+ */
+export async function openFromTerminal(page: Page): Promise<Locator> {
+  const home = page.getByTestId("home-terminal");
+  if (await home.isVisible().catch(() => false)) {
+    await home.click();
+  } else {
+    await openSpotlight(page);
+    await typeQuery(page, "From terminal");
+    const item = page.locator('[data-testid="spotlight-item"][data-command-id="open-from-terminal"]');
+    await expect(item).toBeVisible({ timeout: UI_MS });
+    await item.click();
+  }
+  const panel = page.getByTestId("from-terminal-panel");
+  await expect(panel.first()).toBeVisible({ timeout: UI_MS });
+  return panel;
 }

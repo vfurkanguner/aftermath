@@ -4,7 +4,10 @@
 //    hollow dot idle), a short relative time, and a hover line with the agent; the "Needs you"
 //    badge counts the waiting chat and opens it (no running count badge); the chat menu leads with
 //    Open and Open in a split, as the dock tab menu leads with what the tab does. Sidebar panel v2
-//    (2026-12-13): All projects reads "All projects · N projects · N running". Design sync
+//    (2026-12-13): the header reads the workspace ("Personal · N projects · N running"; the rail
+//    picks no project since 2026-12-15, so the panel always shows the whole workspace and each
+//    project is an accordion under Projects, a busy one with its running icon; Reveal in sidebar
+//    on a chat's dock tab opens its project's accordion). Design sync
 //    2026-12-14: the Board card (56 px) sits between the header and New chat in both views and
 //    names the selected board; its Boards menu lists one row per project board with its counts,
 //    ticks the selected one and ends with Connect a tracker; picking a board opens it in the dock.
@@ -14,8 +17,8 @@
 //    to its place, and no row moves while the pointer is on the list.
 //  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
 //    the focused row draws a visible ring.
-//  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, All projects and a project's
-//    view, at the default size and at the compact width.
+//  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, with a project's accordion
+//    closed and open, at the default size and at the compact width.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the running turn is
 // interrupted before the app closes.
@@ -35,6 +38,7 @@ import {
   UI_MS,
   type P10Env,
 } from "./helpers/phase10";
+import { openProjectAccordion } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-10");
@@ -83,6 +87,13 @@ async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; w
   return { page, seed, running, waiting, app };
 }
 
+/** Opens or closes `projectId`'s accordion under Projects. */
+const setProjectOpen = async (page: Page, projectId: string, open: boolean): Promise<void> => {
+  const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`);
+  if (((await accordion.getAttribute("data-open")) === "true") !== open) await accordion.getByTestId("sidebar-project-toggle").click();
+  await expect(accordion).toHaveAttribute("data-open", open ? "true" : "false", { timeout: UI_MS });
+};
+
 const stop = async (page: Page, threadId: string): Promise<void> => {
   await rawRpc(page, "InterruptTurn", { threadId }).catch(() => undefined);
 };
@@ -92,10 +103,10 @@ test("ui10-sidebar-details", async () => {
   const { page, seed, running, waiting } = await setup();
   try {
     const projects = Object.values(seed.projectIds);
-    const cometName = (await page.locator(`[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
-    // All projects: its own header, the Board card, and no project rows: Recent is a flat list.
+    const cometName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
+    // The workspace: its own header, the Board card, Recents as a flat list, then the Projects accordions.
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
-    await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
+    await expect(page.getByTestId("sidebar-all-name")).toHaveText("Personal");
     await expect(page.getByTestId("sidebar-all-count")).toHaveText(`${projects.length} projects · 2 running`);
     // The Board card sits between the header and New chat (Sidebar.dc.html, design sync 2026-12-14).
     await expect(page.getByTestId("sidebar-board")).toHaveCount(1);
@@ -104,7 +115,7 @@ test("ui10-sidebar-details", async () => {
       .evaluate((top) => [...top.querySelectorAll('[data-testid="sidebar-all-header"], [data-testid="sidebar-board"], [data-testid="new-chat"]')].map((el) => (el as HTMLElement).dataset.testid));
     expect(order).toEqual(["sidebar-all-header", "sidebar-board", "new-chat"]);
     expect(Math.round((await page.getByTestId("sidebar-board").boundingBox())!.height)).toBe(56);
-    await expect(page.getByTestId("sidebar-project-header")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-project-header")).toHaveCount(projects.length);
     await expect(page.getByTestId("project-row")).toHaveCount(0);
     await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
     // No Running section: Recent is the one list, its running chats on top.
@@ -139,16 +150,53 @@ test("ui10-sidebar-details", async () => {
     await row(page, running).click();
     await page.getByTestId("sidebar-needs-you").click();
     await expect(row(page, waiting)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
-    // A project's view: its header and the Board card naming its board, its running rows the activity alone.
+    // A project's accordion: busy, it shows the running icon on its row; open, its chats.
     const comet = seed.projectIds.comet!;
-    await page.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`).click();
-    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "project");
-    await expect(page.getByTestId("sidebar-project-name")).toHaveText(cometName);
+    const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`);
+    await expect(accordion.getByTestId("sidebar-project-activity")).toBeVisible();
+    await openProjectAccordion(page, comet);
+    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
+    await screenshot(page, "ui10-sidebar-details", "project-accordion");
+    // Reveal in sidebar opens the project's accordion (no rail tile to pick any more): close comet's,
+    // then reveal the waiting chat from its dock tab's menu.
+    await setProjectOpen(page, comet, false);
+    await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
+    await page.locator(`[data-testid="dock-tab"][data-thread-id="${waiting}"]`).click({ button: "right" });
+    const tabMenu = page.getByTestId("tab-menu");
+    await expect(tabMenu).toBeVisible({ timeout: UI_MS });
+    await tabMenu.getByTestId("tab-menu-reveal").click();
+    await expect(accordion).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+    await expect(accordion.getByTestId("sidebar-project-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(row(page, waiting)).toBeFocused({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
+    // Pinned and Recents (Sidebar.dc.html): no Pinned section while nothing is pinned; a pinned chat
+    // leaves the Recent tree for its own Pinned tree above it, with a count; unpinned, it comes back.
+    const pinnedSection = page.getByTestId("sidebar-pinned");
+    const pinnedTree = page.locator('[data-testid="thread-tree"][aria-label="Pinned"]');
+    const recentTree = page.locator('[data-testid="thread-tree"][aria-label="Recent"]');
+    await expect(pinnedSection).toHaveCount(0);
+    const pinId = (await idle.getAttribute("data-thread-id"))!;
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(1);
+    await page.mouse.move(2, 2);
+    expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: true })).ok, "SetThreadPinned").toBe(true);
+    await expect(pinnedSection).toBeVisible({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/);
+    await expect(pinnedTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveAttribute("data-pinned", "true");
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(0);
+    // Pinned sits above Recents.
+    expect((await pinnedSection.boundingBox())!.y).toBeLessThan((await page.getByTestId("sidebar-recent").boundingBox())!.y);
+    await screenshot(page, "ui10-sidebar-details", "pinned");
+    expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: false })).ok, "SetThreadPinned off").toBe(true);
+    await expect(pinnedSection).toHaveCount(0, { timeout: UI_MS });
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(1, { timeout: UI_MS });
+    // The Board card names the board picked in its Boards menu.
+    await page.getByTestId("sidebar-board").click();
+    await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).click();
     const boardCard = page.locator(`[data-testid="sidebar-board"][data-project-id="${comet}"]`);
-    await expect(boardCard).toBeVisible();
+    await expect(boardCard).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(cometName);
-    await expect(row(page, running).getByTestId("thread-row-activity")).toHaveText("Working");
-    await screenshot(page, "ui10-sidebar-details", "project-view");
     // The Boards menu: one row per project board with its counts, the selected one ticked, then Connect a tracker.
     await boardCard.click();
     const options = page.getByTestId("sidebar-board-option");
@@ -165,15 +213,13 @@ test("ui10-sidebar-details", async () => {
     await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${other}"]`)).toBeVisible({ timeout: UI_MS });
     // The pick closes the menu; the card's name line reads the picked board, and the menu's tick moved to it.
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
-    const otherName = (await page.locator(`[data-testid="rail-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
+    const otherName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(otherName);
     await page.getByTestId("sidebar-board").click();
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "false");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
-    await page.getByTestId("rail-all").click();
-    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // The chat menu leads with Open / Open in a split.
     await row(page, running).click({ button: "right" });
     await expect(page.getByTestId("thread-menu-open")).toBeVisible({ timeout: UI_MS });
@@ -291,8 +337,9 @@ test("ui10-sidebar-themes", async () => {
       await setContentSize(app, page, size.width, size.height);
       for (const theme of DS_THEMES) {
         for (const view of ["all", "project"] as const) {
-        await page.locator(view === "all" ? '[data-testid="rail-all"]' : `[data-testid="rail-project"][data-project-id="${seed.projectIds.comet!}"]`).click();
-        await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view);
+        // "project": comet's accordion open; "all": closed. The panel always shows the whole workspace.
+        await setProjectOpen(page, seed.projectIds.comet!, view === "project");
+        await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
         await applyTheme(page, theme);
         await page.mouse.move(2, 2);
         // Let the theme's colour transitions end before the picture.

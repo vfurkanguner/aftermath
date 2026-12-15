@@ -106,8 +106,8 @@ test("workspaces-switch", async () => {
   await expect(tileOf(page, "acme").getByTestId("rail-workspace-bar")).toHaveCSS("opacity", "0");
 
   // Personal: the local boards, comet (shared into Acme) is not among them.
-  await expect(rail.getByTestId("rail-project")).toHaveCount(local, { timeout: UI_MS });
-  await expect(rail.locator(`[data-testid="rail-project"][data-project-id="${comet}"]`)).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(local, { timeout: UI_MS });
+  await expect(page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`)).toHaveCount(0);
   await expect(allCount(page)).toHaveText(new RegExp(`^${local} projects?( ·|$)`));
 
   // Hovering a tile names it with its members and boards; nothing else opens.
@@ -121,8 +121,8 @@ test("workspaces-switch", async () => {
   await expect(page.getByTestId("rail-workspace-menu")).toHaveCount(0);
   await expectCurrent(page, "acme");
   await expect(tileOf(page, "personal")).toHaveAttribute("aria-pressed", "false");
-  await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
-  await expect(rail.getByTestId("rail-project")).toHaveAttribute("data-project-id", comet);
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-id", comet);
   await expect(allCount(page)).toHaveText(/^1 project( ·|$)/);
   await page.mouse.move(400, 400);
   await screenshot(page, "workspaces-switch", "acme");
@@ -135,7 +135,7 @@ test("workspaces-switch", async () => {
   // Globex has no boards: the panel says so and leads back to Personal.
   await tileOf(page, "globex").click();
   await expectCurrent(page, "globex");
-  await expect(rail.getByTestId("rail-project")).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(0, { timeout: UI_MS });
   const empty = page.getByTestId("projects-empty");
   await expect(empty).toHaveAttribute("data-workspace-id", "globex");
   await expect(empty).toContainText("No shared boards in Globex yet");
@@ -149,21 +149,20 @@ test("workspaces-switch", async () => {
 test("workspaces-add-project-goes-to-personal", async () => {
   test.setTimeout(120_000);
   const { app, page, seed } = await setup();
-  const rail = page.getByTestId("rail");
   const local = Object.values(seed.projectIds).length - 1;
 
   // In Acme: only comet.
   await tileOf(page, "acme").click();
   await expectCurrent(page, "acme");
-  await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
 
   // Add project: a new project is a local board, so it lands in Personal and the rail follows.
   const repo = repoOf(tr);
   await stubFolderDialog(app, repo);
-  await rail.getByTestId("rail-add-project").click();
+  await page.getByTestId("add-project").click();
   await expectCurrent(page, "personal");
-  await expect(rail.locator(`[data-testid="rail-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
-  await expect(rail.getByTestId("rail-project")).toHaveCount(local + 1, { timeout: UI_MS });
+  await expect(page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(local + 1, { timeout: UI_MS });
   await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, "workspaces-add-project-goes-to-personal", "added");
   evidence("workspaces-add-project-goes-to-personal", { personalBoards: local + 1 });
@@ -243,8 +242,8 @@ test("workspaces-create-organization", async () => {
   await expect(initech).toHaveText("I");
   await expect(initech).toHaveAttribute("data-current", "true");
   await expect(tiles.nth(3)).toHaveAttribute("data-workspace-id", "personal");
-  await expect(rail.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_MS });
-  await expect(rail.getByTestId("rail-project")).toHaveAttribute("data-project-id", moved!);
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-id", moved!);
   await initech.hover();
   await expect(page.getByRole("tooltip")).toContainText("1 member · 1 shared board", { timeout: UI_MS });
   evidence("workspaces-create-organization", { localBoards: local.length, moved: 1, invites: 2 });

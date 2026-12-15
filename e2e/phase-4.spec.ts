@@ -1561,7 +1561,7 @@ test("layout-corrupt-falls-back", async () => {
 
   writeLayoutBody(dataDir, '{"version":99,"dockview":{}}');
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(UNREADABLE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(third.page.getByTestId("empty-thread")).toBeVisible();
   await expect(third.page.getByTestId("dock-group")).toHaveCount(0);
@@ -1594,7 +1594,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
   expect(broken.version).toBe(UNDECODABLE_VERSION);
 
   const second = await chatWithRendererLog(dataDir);
-  await expect(second.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(second.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => second.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   await expect(second.page.getByTestId("dock-group")).toHaveCount(0);
   await screenshot(second.page, "layout-read-failure-keeps-saved-layout", "read-failed");
@@ -1609,7 +1609,7 @@ test("layout-read-failure-keeps-saved-layout", async () => {
 
   // Positive control: once the owner changes the layout, saving works again.
   const third = await chatWithRendererLog(dataDir);
-  await expect(third.page.getByTestId("rail-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(third.page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => third.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
   expect(layoutRow(dataDir)).toEqual(broken);
   await third.page.getByTestId("new-chat").click();
