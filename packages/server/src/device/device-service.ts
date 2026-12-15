@@ -382,11 +382,18 @@ export class DeviceManager {
   private releaseRetry: NodeJS.Timeout | null = null;
   /** Card 2026-12-11: each simulator's Lightweight choice (persisted). */
   private readonly lightweight: LightweightPrefs;
-  /** Simulators whose last boot by Aftermath booted stock because simslim failed. */
-  private readonly lightweightFailed = new Set<string>();
+  /**
+   * Simulators whose last boot by Aftermath failed to change their Lightweight state: `on` failed
+   * (it booted stock), or `off` failed (it booted slim still).
+   */
+  private readonly lightweightFailed = new Map<string, "on" | "off">();
   /** simslim's measured footprint of a simulator booted slim (dropped once it is down). */
   private readonly measured = new Map<string, string>();
-  /** The shutdown guard of each simulator a simslim run may hold booted now (review finding 2). */
+  /**
+   * The shutdown guard of each simulator a simslim run may hold booted now (review finding 2). The
+   * server's stop releases them (the guard shuts the simulator down and removes its marker), as it
+   * releases its own boots' guards: the open in flight may not get to its own cleanup.
+   */
   private readonly simslimGuards = new Map<string, Guard>();
 
   /**
@@ -542,7 +549,8 @@ export class DeviceManager {
       ...d,
       lightweight: this.lightweight.get(d.udid)?.on ?? false,
       ...(memory === undefined ? {} : { memory }),
-      ...(this.lightweightFailed.has(d.udid) ? { lightweightFailed: true } : {}),
+      ...(this.lightweightFailed.get(d.udid) === "on" ? { lightweightFailed: true } : {}),
+      ...(this.lightweightFailed.get(d.udid) === "off" ? { lightweightOffFailed: true } : {}),
     };
   }
 
@@ -821,17 +829,26 @@ export class DeviceManager {
       try {
         const out = await run(simslim, args, SIMSLIM_PRE_BOOT_MS, signal);
         if (out.ok) {
-          this.lightweight.set(udid, { on: pref.on, applied: pref.on });
+          // Follow-up finding: the run may take minutes, and the owner may flip the switch meanwhile
+          // (`setLightweight`): keep their choice now, record only what simslim did.
+          this.lightweight.set(udid, { on: this.lightweight.get(udid)?.on ?? pref.on, applied: pref.on });
           this.lightweightFailed.delete(udid);
+        } else if (pref.on) {
+          log(`device: simslim on failed; booting the simulator stock (${firstLine(out.stderr)})`);
+          this.lightweightFailed.set(udid, "on");
         } else {
-          log(`device: simslim ${pref.on ? "on" : "off"} failed; booting the simulator stock (${firstLine(out.stderr)})`);
-          this.lightweightFailed.add(udid);
+          // Its profile stays written into the simulator (`applied` stays true): it boots slim.
+          log(`device: simslim off failed; the simulator boots lightweight still (${firstLine(out.stderr)})`);
+          this.lightweightFailed.set(udid, "off");
         }
         state = await this.downAfterSimslim(udid);
       } finally {
-        if (this.simslimGuards.get(udid) === guard) this.simslimGuards.delete(udid);
-        guard.cancel();
-        rmSync(marker, { force: true });
+        // Released by the server's stop meanwhile: the guard is doing its job (and owns the marker).
+        if (this.simslimGuards.get(udid) === guard) {
+          this.simslimGuards.delete(udid);
+          guard.cancel();
+          rmSync(marker, { force: true });
+        }
       }
       if (signal.aborted) throw new DeviceUnavailable({ reason: this.stopping ? "server-stopping" : "cancelled" });
     } else if (!pref.on) {
@@ -867,7 +884,7 @@ export class DeviceManager {
       if (out.ok) this.lightweightFailed.delete(udid);
       else {
         log(`device: simslim on --no-reboot failed; the simulator runs stock (${firstLine(out.stderr)})`);
-        this.lightweightFailed.add(udid);
+        this.lightweightFailed.set(udid, "on");
       }
       slim = out.ok;
     }
@@ -1544,6 +1561,10 @@ export class DeviceManager {
       entry.guard.release();
     }
     this.started.clear();
+    // A simslim run that may hold a simulator up: the open in flight was aborted above, but this
+    // process may end before its cleanup runs. Released, the guard shuts it down itself.
+    for (const guard of this.simslimGuards.values()) guard.release();
+    this.simslimGuards.clear();
     await this.opts.record.flush();
   }
 }
