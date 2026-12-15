@@ -47,7 +47,8 @@ import {
   emptyText,
   indexingText,
 } from "./constants";
-import { type OpenOptions, openHit, openThreadTarget } from "./openers";
+import { cardKeyTarget } from "./card-key-target";
+import { type OpenOptions, openCardKeyTarget, openHit, openThreadTarget } from "./openers";
 import { BookmarksGroup } from "@/chat/turn-rail/spotlight-bookmarks";
 import { ResultRow } from "./result-row";
 import { useSearch } from "./use-search";
@@ -103,6 +104,8 @@ const ROW_ID = {
   recent: (threadId: string) => `recent:${threadId}`,
   command: (commandId: string) => `command:${commandId}`,
   hit: (hit: SearchHit) => `${hit.kind}:${hit.id}`,
+  /** Under the `card:` prefix (an own row); a server hit's id is a uuid, never `key:...`. */
+  cardKey: (key: string) => `card:key:${key}`,
 };
 const groupTestId = (group: string): string => `spotlight-group-${group}`;
 /** Every row (this file's and the Bookmarks group's) carries its id here (`ResultRow`). */
@@ -148,6 +151,11 @@ function SpotlightBody({
     [workspace],
   );
   const recent = useMemo(() => recentThreads(workspace), [workspace]);
+  // Card keys: "AFT-123" (any case) offers that card first, in every scope that holds cards.
+  const keyTarget =
+    parsed.scope === "all" || parsed.scope === "cards"
+      ? cardKeyTarget(parsed.query, (workspace?.projects ?? []).map((e) => e.project))
+      : null;
   const hostOwner = useIsHostOwner();
   const ctx: CommandContext = {
     activeProjectId: dock.activeProjectId,
@@ -170,6 +178,7 @@ function SpotlightBody({
 
   const rowIds = [
     ...(emptyQuery ? recent.map((t) => ROW_ID.recent(t.id)) : []),
+    ...(keyTarget !== null ? [ROW_ID.cardKey(keyTarget.key)] : []),
     ...commands.map((c) => ROW_ID.command(c.id)),
     ...groups.flatMap((g) => g.hits.map(ROW_ID.hit)),
   ];
@@ -260,6 +269,18 @@ function SpotlightBody({
           </CommandGroup>
         ) : null}
         {emptyQuery ? <BookmarksGroup query="" pick={pick} options={options} onRowPointerDown={onRowPointerDown} /> : null}
+        {keyTarget !== null ? (
+          <CommandGroup data-testid={groupTestId("card-key")} heading={SEARCH_GROUP_LABELS.card}>
+            <ResultRow
+              value={ROW_ID.cardKey(keyTarget.key)}
+              kind="card"
+              title={keyTarget.key}
+              projectName={keyTarget.projectName}
+              onPointerDown={onRowPointerDown}
+              onSelect={() => pick(() => openCardKeyTarget(keyTarget.key, keyTarget.projectId))}
+            />
+          </CommandGroup>
+        ) : null}
         {commands.length > 0 ? (
           <CommandGroup data-testid={groupTestId("command")} heading={COMMANDS_GROUP_LABEL}>
             {commands.map((command) => (

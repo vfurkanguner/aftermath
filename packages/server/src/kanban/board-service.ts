@@ -854,6 +854,7 @@ export const boardServiceLayer = (
           column: card.column,
           title: card.title,
           attention: card.attention,
+          ...(card.number > 0 ? { key: card.key } : {}),
         });
       }
       return states;

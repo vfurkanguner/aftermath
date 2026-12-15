@@ -737,6 +737,11 @@ function ChildRow({
             <RunIcon state={state.lamp} aria-hidden="true" />
           )}
         </span>
+        {thread.card?.key !== undefined ? (
+          <span data-testid="thread-row-card-key" className="shrink-0 font-mono text-ui-xs text-text-muted">
+            {thread.card.key}
+          </span>
+        ) : null}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {state.text === "" ? null : (
           <span

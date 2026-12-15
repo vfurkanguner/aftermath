@@ -21,6 +21,7 @@ import {
   LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  PROJECT_KEY_MAX,
   MAIN_BATCH_COPY,
   MAIN_BATCH_OFF_COPY,
   MAIN_BATCH_HOURS_MAX,
@@ -74,6 +75,8 @@ import {
   setPipelineSettings,
 } from "@/data/board";
 import { call } from "@/data/connection";
+import { useWorkspace } from "@/data/store";
+import { CARD_KEY_COPY, cardKeyIssue, cardKeyRefusalCopy, normalizeCardKeyInput } from "./card-key-view";
 import { ConfirmDialog } from "./confirm-dialog";
 import { EnvironmentSettings } from "./environment-settings";
 import { ShareBoardButton } from "./share/share-board-button";
@@ -87,7 +90,7 @@ const STEP_CLASS =
   "flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text disabled:pointer-events-none disabled:opacity-40";
 
 /** Which settings dialog the toolbar's menu asks to open, and how often it has (`OpenSignal`). */
-export type BoardDialog = "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "folders" | "orphans";
+export type BoardDialog = "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
 /**
@@ -103,6 +106,7 @@ export function BoardSettingsDialogs({ projectId, signals }: { projectId: string
       <EnvironmentSettings projectId={projectId} signal={signals.environment ?? 0} />
       <PipelineSettingsButton projectId={projectId} signal={signals.pipeline ?? 0} />
       <MergeSettingsButton projectId={projectId} signal={signals.merge ?? 0} />
+      <CardKeySettings projectId={projectId} signal={signals.cardKey ?? 0} />
       <AllowedFoldersButton projectId={projectId} signal={signals.folders ?? 0} />
       <OrphanWorktrees projectId={projectId} signal={signals.orphans ?? 0} />
     </>
@@ -1293,6 +1297,104 @@ export function AllowedFoldersButton({ projectId, signal }: { projectId: string;
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+/**
+ * Card keys: "Card key…", the project's key (`project.cardKey`, "AFT"), typed in upper case and
+ * saved with `SetProjectKey` (owner only). The cards keep their numbers.
+ */
+function CardKeySettings({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
+  const workspace = useWorkspace();
+  const stored = workspace?.projects.find((e) => e.project.id === projectId)?.project.cardKey ?? "";
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState("");
+  const [saved, setSaved] = useState("");
+  const [note, setNote] = useState<{ readonly text: string; readonly alert: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (): Promise<void> => {
+    const issue = cardKeyIssue(key);
+    if (issue !== null) {
+      setNote({ text: issue, alert: true });
+      return;
+    }
+    setBusy(true);
+    const r = await call((c) => c.SetProjectKey({ projectId, key }));
+    setBusy(false);
+    if (!r.ok) {
+      setNote({ text: cardKeyRefusalCopy(r.error) ?? actionErrorCopy(r.error), alert: true });
+      return;
+    }
+    const next = r.value.cardKey ?? key;
+    setSaved(next);
+    setKey(next);
+    setNote({ text: CARD_KEY_COPY.saved, alert: false });
+  };
+
+  const show = () => {
+    setKey(stored);
+    setSaved(stored);
+    setNote(null);
+    setOpen(true);
+  };
+  useOpenSignal(signal, show);
+  return (
+    <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+      <DialogContent data-testid="board-card-key-settings" className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{CARD_KEY_COPY.title}</DialogTitle>
+          <DialogDescription>{CARD_KEY_COPY.intro}</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-1">
+          <label htmlFor="card-key-settings-key" className="text-ui-sm text-text">
+            {CARD_KEY_COPY.label}
+          </label>
+          <Input
+            id="card-key-settings-key"
+            data-testid="card-key-settings-key"
+            className={`${FIELD_CLASS} w-40 uppercase`}
+            value={key}
+            maxLength={PROJECT_KEY_MAX}
+            spellCheck={false}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            aria-invalid={note?.alert === true}
+            disabled={busy}
+            onChange={(e) => {
+              setKey(normalizeCardKeyInput(e.target.value));
+              setNote(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && key !== saved) void save();
+            }}
+          />
+          {note === null ? null : (
+            <p
+              data-testid="card-key-settings-note"
+              role={note.alert ? "alert" : "status"}
+              className={`text-ui-sm ${note.alert ? "text-danger" : "text-text-muted"}`}
+            >
+              {note.text}
+            </p>
+          )}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+            {CARD_KEY_COPY.cancel}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="card-key-settings-save"
+            disabled={busy || key === saved}
+            onClick={() => void save()}
+          >
+            {CARD_KEY_COPY.save}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

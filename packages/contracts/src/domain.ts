@@ -232,6 +232,8 @@ export const Thread = Schema.Struct({
       badge: Schema.optionalKey(Schema.NullOr(Schema.String)),
       queuePosition: Schema.optionalKey(Schema.NullOr(Schema.Number)),
       liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** Card keys (2026-12-15): the card's key, "AFT-12"; filled in with the badge (absent otherwise). */
+      key: Schema.optionalKey(Schema.String),
     }),
   ),
   /**

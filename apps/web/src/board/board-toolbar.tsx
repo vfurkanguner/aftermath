@@ -214,6 +214,7 @@ const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: s
   { key: "environment", label: "Environment…", icon: "terminal", testId: "board-environment-open" },
   { key: "pipeline", label: "Pipeline…", icon: "review", testId: "board-pipeline-open" },
   { key: "merge", label: "Merge settings…", icon: "merge", testId: "board-merge-settings-open" },
+  { key: "cardKey", label: "Card key…", icon: "tag", testId: "board-card-key-open" },
   { key: "folders", label: "Allowed folders…", icon: "approveFolder", testId: "board-allowed-folders-open" },
   { key: "orphans", label: "Orphaned worktrees…", icon: "worktree", testId: "board-orphans-open" },
 ];

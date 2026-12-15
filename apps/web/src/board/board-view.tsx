@@ -20,6 +20,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   type BoardMeta,
   type DropIndicator,
+  findBoardCardByKey,
   getBoardCard,
   isActiveGoal,
   getDropIndicator,
@@ -393,7 +394,11 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   const boardReady = meta.state === "ready";
   useEffect(() => {
     if (drawerRequest === null || !boardReady) return;
-    if (getBoardCard(projectId, drawerRequest.cardId) !== undefined) setDrawerCardId(drawerRequest.cardId);
+    const cardId =
+      drawerRequest.cardKey !== undefined
+        ? findBoardCardByKey(projectId, drawerRequest.cardKey)?.id
+        : drawerRequest.cardId;
+    if (cardId !== undefined && getBoardCard(projectId, cardId) !== undefined) setDrawerCardId(cardId);
     clearCardDrawerRequest(projectId, drawerRequest.nonce);
   }, [drawerRequest, projectId, boardReady]);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);

@@ -9,7 +9,10 @@ import { useCallback, useSyncExternalStore } from "react";
  */
 
 export interface CardDrawerRequest {
+  /** The card's id; empty when the request names the card by its key. */
   readonly cardId: string;
+  /** Card keys: the card's key as typed ("aft-12"); the board finds the card once it loads. */
+  readonly cardKey?: string;
   readonly nonce: number;
 }
 
@@ -32,6 +35,13 @@ const subscribe = (listener: () => void): (() => void) => {
 export const requestCardDrawer = (projectId: string, cardId: string): void => {
   lastNonce += 1;
   requests.set(projectId, { cardId, nonce: lastNonce });
+  notify();
+};
+
+/** Card keys: asks `projectId`'s board to open the drawer of its card with `cardKey` ("AFT-12"). */
+export const requestCardDrawerByKey = (projectId: string, cardKey: string): void => {
+  lastNonce += 1;
+  requests.set(projectId, { cardId: "", cardKey, nonce: lastNonce });
   notify();
 };
 

@@ -15,7 +15,9 @@ export type CardState = Pick<BoardCard, "badge" | "queuePosition" | "liveKind">;
  * republished on a move, so its column may be stale; this one overwrites it, so the row (and
  * its Delete rule) never pairs a fresh badge with an old column.
  */
-export type CardChatState = CardState & Pick<NonNullable<Thread["card"]>, "column" | "title" | "attention">;
+export type CardChatState = CardState &
+  Pick<NonNullable<Thread["card"]>, "column" | "title" | "attention"> &
+  Pick<NonNullable<Thread["card"]>, "key">;
 
 /**
  * The workspace with each card chat's `card` carrying its state; `stateOf` answers undefined for
@@ -56,6 +58,7 @@ export const cardStatesKey = (workspace: Workspace): string =>
                 th.card.badge ?? null,
                 th.card.queuePosition ?? null,
                 th.card.liveKind ?? null,
+                th.card.key ?? null,
               ],
             ],
       ),

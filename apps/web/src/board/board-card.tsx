@@ -77,6 +77,12 @@ export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hide
   const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
+      {/* Card keys: the card's key ("AFT-12"), small and muted over its title, as Jira shows it. */}
+      {card.key !== undefined ? (
+        <div data-testid="card-key" className="mb-0.5 font-mono text-ui-xs text-text-muted">
+          {card.key}
+        </div>
+      ) : null}
       <div data-testid="card-title" className="board-card-title text-ui-md text-text">
         {card.title}
       </div>

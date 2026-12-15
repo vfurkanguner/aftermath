@@ -208,6 +208,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         primary={primary !== null ? <DrawerPrimaryAction action={primary} busy={d.busy} words={words} handlers={handlers} /> : null}
         goal={live?.parentId !== undefined ? <GoalLink projectId={projectId} goalId={live.parentId} /> : null}
         place={project !== undefined ? `${project.name} · ${COPY.board}` : null}
+        cardKey={live?.key}
         agent={live !== undefined ? <AgentOwner card={live} agents={agents} accounts={accounts} /> : null}
       >
         {d.loadError !== null && detail === null ? (
