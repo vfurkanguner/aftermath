@@ -348,11 +348,16 @@ test("dock-empty-shell", async () => {
   await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("empty-thread").getByTestId("composer")).toBeVisible();
   expect(await groupCount(page)).toBe(0);
-  // The watermark fills the empty dock: no letterboxing inside dockview's container.
+  // The watermark fills the empty dock's content card (the window frame): under the tab strip's
+  // height, 8 px in from the dock's sides and foot, with no letterboxing inside the card.
   const dockBox = (await page.getByTestId("dock").boundingBox())!;
   const emptyBox = (await page.getByTestId("empty-thread").boundingBox())!;
-  expect(Math.abs(emptyBox.width - dockBox.width)).toBeLessThanOrEqual(SAME_LINE_PX);
-  expect(Math.abs(emptyBox.height - dockBox.height)).toBeLessThanOrEqual(SAME_LINE_PX);
+  const frame = await page.evaluate(() => {
+    const css = getComputedStyle(document.documentElement);
+    return { gap: parseFloat(css.getPropertyValue("--shell-card-gap")) || 8, strip: parseFloat(css.getPropertyValue("--tabs-strip-height")) };
+  });
+  expect(Math.abs(emptyBox.width - (dockBox.width - 2 * frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.height - (dockBox.height - frame.strip - frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
   await screenshot(page, "dock-empty-shell", "watermark");
 
   await page.waitForTimeout(EMPTY_SAVE_WAIT_MS);
@@ -390,7 +395,8 @@ test("dock-empty-shell", async () => {
     probe.remove();
     return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
   });
-  expect(colours.groupView).toBe(PALETTE.bg);
+  // The window frame: a group lies on the chrome; its panels sit in the content card below the strip.
+  expect(colours.groupView).toBe(colours.chrome);
   expect(colours.tabStrip).toBe(colours.chrome);
   // Darker than the page on the default (dark) theme.
   expect(colours.tabStrip).not.toBe(PALETTE.bg);
@@ -629,8 +635,15 @@ test("four-chats-narrow", async () => {
   }, RECT_EPSILON_PX);
 
   expect(measured).toHaveLength(FOUR_PANELS);
+  // The window frame: a group is at least the dock's minimum (280 px), and its panels sit in the
+  // content card inside it, the card's gap in from each side (dock.css). The narrowest panel is
+  // that minimum less both gaps; every control below must still fit it.
+  const cardGap = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-card-gap")));
+  expect(cardGap, "the content card's gap (--shell-card-gap)").toBeGreaterThan(0);
+  const groupWidths = await page.locator('[data-testid="dock"] .dv-groupview').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().width)));
+  for (const w of groupWidths) expect(w, "a dock group is at least the dock's minimum").toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 1);
   for (const m of measured) {
-    expect(m.width).toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 1);
+    expect(m.width).toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 2 * cardGap - 1);
     for (const id of ["attach-button", "agent-picker", "permission-toggle"]) expect(m.shownControls).toContain(id);
     expect(m.shownControls.some((id) => id === "composer-send" || id === "composer-stop")).toBe(true);
     expect(m.overlaps, `overlapping controls in a ${m.width}px panel`).toEqual([]);

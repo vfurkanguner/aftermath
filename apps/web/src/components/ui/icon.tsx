@@ -110,6 +110,8 @@ import { KanbanIcon } from "@phosphor-icons/react/Kanban";
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react/EnvelopeSimple";
 import { KeyIcon } from "@phosphor-icons/react/Key";
 import { KeyboardIcon } from "@phosphor-icons/react/Keyboard";
+import { MemoryIcon } from "@phosphor-icons/react/Memory";
+import { HardDriveIcon } from "@phosphor-icons/react/HardDrive";
 import { LaptopIcon } from "@phosphor-icons/react/Laptop";
 import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
@@ -369,6 +371,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   plugins: PuzzlePieceIcon,
   figma: FigmaLogoIcon,
   keyboard: KeyboardIcon,
+  memory: MemoryIcon,
+  disk: HardDriveIcon,
 };
 
 /**
