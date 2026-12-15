@@ -153,6 +153,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expectCssInEveryTheme(e.page, [
     [status.locator('[data-primary="true"]'), "height", "30px"],
     [status.locator('[data-primary="true"]'), "font-size", "12px"],
+    // The 30 px button keeps a 16 px icon (main's `compact` draws 14).
+    [status.locator('[data-primary="true"] svg').first(), "width", "16px"],
   ]);
   // Delete card is in `…`, not loose in the drawer.
   await expect(drawer.getByTestId("drawer-delete")).toHaveCount(0);

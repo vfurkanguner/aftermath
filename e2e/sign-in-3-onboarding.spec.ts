@@ -337,6 +337,7 @@ test("onboarding-first-launch", async () => {
     [again.page.getByTestId("onboarding-summary"), "border-top-left-radius", "12px"],
     [starter.locator("../.."), "row-gap", "10px"],
     [starter, "height", "30px"],
+    [starter, "padding-left", "12px"],
     [starter, "font-size", "12px"],
   ]);
   await shot(again.page, "first-launch-done");
