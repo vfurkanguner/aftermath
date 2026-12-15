@@ -2,7 +2,7 @@
 // on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
 //  - ui-v2-polish-smoke: in one theme (graphite, the default) on the real app, one launch: the lit
 //    primary button is white, its words read (4.5:1); the selected row draws the gradient and its
-//    hairline; the content surface (`<main>`) has its top light; running wears the signal (the
+//    hairline; the content surface (the window frame's content card, dock.css) has its top light; running wears the signal (the
 //    theme's tint toward its text), as docs/design/ui-v2/ui.css draws them. Then every custom
 //    property the app's compiled stylesheets read with no fallback resolves on the root (the
 //    `--fail` case), apart from the ones set at run time, and the polish's own tokens are set.
@@ -78,7 +78,12 @@ const polish = (page: Page) =>
       litFill: button.backgroundImage,
       selectedRow: row === null ? null : getComputedStyle(row).backgroundImage,
       selectedEdge: row === null ? null : getComputedStyle(row).boxShadow,
-      mainLight: getComputedStyle(document.querySelector("main")!).backgroundImage,
+      // The content surface is the window frame's content card (dock.css): a dock group's content
+      // container, or the empty dock's watermark when no chat is open.
+      mainLight: (() => {
+        const card = document.querySelector(".dv-groupview > .dv-content-container") ?? document.querySelector(".dv-watermark-container");
+        return card === null ? "no content card" : getComputedStyle(card).backgroundImage;
+      })(),
       running: rgb(getComputedStyle(running).color),
       signal: token("color-mix(in srgb, var(--tint) 64%, var(--text))"),
       info: token("--status-info-fg"),
