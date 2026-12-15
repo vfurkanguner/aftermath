@@ -203,6 +203,9 @@ export const ICON_NAMES = [
   "figma",
   // The status bar (UI v2): keyboard shortcuts.
   "keyboard",
+  // The status bar's Resources: memory, and the Space scan's disk.
+  "memory",
+  "disk",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];

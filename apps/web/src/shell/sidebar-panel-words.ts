@@ -34,13 +34,16 @@ export interface BoardMenuRow {
 /**
  * The selected board: the active dock panel's project when it is one of the workspace's (its chat,
  * terminal or board is in front), else the panel's own project (`fallbackId`), else the first.
- * `null` with no project.
+ * A board just revealed from its dock tab (`revealedId`) comes before them all, so the card that
+ * lights up names it even when another split is focused. `null` with no project.
  */
 export const selectedBoardId = (
   projectIds: ReadonlyArray<string>,
   activeId: string | null | undefined,
   fallbackId: string | null | undefined,
+  revealedId?: string | null,
 ): string | null => {
+  if (revealedId != null && projectIds.includes(revealedId)) return revealedId;
   if (activeId != null && projectIds.includes(activeId)) return activeId;
   if (fallbackId != null && projectIds.includes(fallbackId)) return fallbackId;
   return projectIds[0] ?? null;

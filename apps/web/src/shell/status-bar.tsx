@@ -17,6 +17,7 @@ import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { useFiveHourWindow } from "@/usage/five-hour";
 import { UPDATE_HINT, UPDATE_LABEL, updateAvailable } from "./rail-update";
+import { ResourcesItem } from "./resources/resources-item";
 import { StatusPorts } from "./status-ports";
 import {
   REFRESH_HINT,
@@ -39,8 +40,9 @@ import {
  * the full window width under the sidebar and the content. Left: "Used", the Claude mark and the
  * 5-hour window's share (Usage), the sandbox's warnings, refresh. Right: keep this Mac awake
  * (Settings › General › Power), keyboard shortcuts (the Spotlight's commands, each with its
- * shortcut), terminal sessions, the ports listening in the workspaces (`status-ports.tsx`, with its
- * popover), connected MCP servers, busy machines, and the update chip (the
+ * shortcut), Resources (memory and CPU of the app, agents, terminals and tests), terminal sessions,
+ * the ports listening in the workspaces (`status-ports.tsx`, with its popover), connected MCP
+ * servers, busy machines, and the update chip (the
  * rail's self-update tile: same state, same action). Every item reads a source the app already has
  * and does what its own screen does; nothing here is stored or decided anew.
  */
@@ -237,6 +239,7 @@ export function StatusBar() {
         />
       )}
       <BarButton testId="status-shortcuts" icon="keyboard" hint={SHORTCUTS_HINT} onClick={() => openSpotlight(SPOTLIGHT_PREFIXES.commands)} />
+      {remote ? null : <ResourcesItem className={BUTTON} tick={tick} connectedAt={connectedAt} />}
       {terminals === null ? null : (
         <Hint text={terminalsHint(terminals)}>
           {/* No screen lists the terminals: a count to read, reachable for its tooltip. */}

@@ -40,6 +40,16 @@ export const testQueuedLong = (requestedAt: string, nowMs: number): boolean => {
   return Number.isFinite(at) && nowMs - at >= TEST_QUEUED_LONG_MS;
 };
 
+/**
+ * Harness 2026-12-15: the "main is red" card's e2e run (its Test run or `board_run_e2e`) goes first
+ * in the test-slot queue; it is in "Needs you" only once it has waited this long for a slot.
+ */
+export const MAIN_RED_SLOT_WAIT_LONG_MS = 15 * 60_000;
+
+/** The row's reason for it: `Main is red: its e2e run has waited 16 min for a test slot`. */
+export const mainRedSlotReason = (waitingMs: number): string =>
+  `Main is red: its e2e run has waited ${Math.max(1, Math.floor(waitingMs / 60_000))} min for a test slot`;
+
 /** The row's reason: `Test run queued for 34 min`. */
 export const testQueuedReason = (queuedMs: number): string =>
   `Test run queued for ${Math.max(1, Math.floor(queuedMs / 60_000))} min`;
@@ -161,6 +171,13 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
   // Risk policy: a strict change the policy holds in Merge for the owner's approval.
   if (card.column === "merge" && badge === null && merge === null && card.risk?.level === "strict" && card.risk.ownerApproval) {
     return { kind: "merge", reason: STRICT_APPROVAL_REASON, action: "merge", actionLabel: APPROVE_AND_MERGE };
+  }
+  // Harness 2026-12-15: while main is red, the red card's e2e run waits first in line (flagged only
+  // past `MAIN_RED_SLOT_WAIT_LONG_MS`); another card's Test run held for it is expected to wait.
+  const red = card.mainRedSlot;
+  if (red !== undefined) {
+    if (red.standing === "held") return null;
+    return red.waitingMs >= MAIN_RED_SLOT_WAIT_LONG_MS ? { kind: TEST_QUEUED_KIND, reason: mainRedSlotReason(red.waitingMs), ...OPEN } : null;
   }
   // Harness 2026-12-13: a test run waiting in the queue too long (the board says why it waits).
   const queuedMs = card.testQueuedMs;

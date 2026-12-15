@@ -351,6 +351,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // ports (status bar, 2026-12-15): this Mac's listening ports; a row opens localhost on the host.
   ListPorts: HOST_ONLY,
   RevealPortFolder: HOST_ONLY,
+  // the status bar's Resources: the host's own processes and folders
+  SampleResources: HOST_ONLY,
+  StopOrphanProcess: HOST_ONLY,
+  ScanWorkspaceSpace: HOST_ONLY,
   // review
   GetDiffSummary: project("thread"),
   GetDiff: project("thread"),
