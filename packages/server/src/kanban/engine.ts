@@ -115,6 +115,7 @@ import type { CardAttention, CardRow } from "../db/cards.js";
 import * as GitRefMoves from "../db/git-ref-moves.js";
 import {
   branchVsMain,
+  type CardSyncResult,
   cardSyncStep,
   cardSyncTurnFor,
   mainAheadOf,
@@ -264,6 +265,7 @@ import {
   gateOutcome,
   MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE,
   mainConflictReport,
+  resolveRunReport,
   mainConflictStep,
   mainConflictStewardLine,
   mergeConflictResolveLine,
@@ -891,6 +893,11 @@ export interface LiveRun {
    * with this note (merge main, resolve the conflicts). Set by the start's update from main.
    */
   mainNote?: string;
+  /**
+   * Harness 2026-12-15: the start's update from main, when it began a conflicted merge for this
+   * run (`started`): the steward's resolve report is then told as "finish that merge".
+   */
+  mainUpdate?: CardSyncResult;
 }
 
 /**
@@ -2912,7 +2919,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
-                ? reviewFixRunPrompt(run.fix.report)
+                ? reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate))
                 : testFailurePrompt(run.fix.report)
               : run.kind === "test"
               ? testPrompt(card.value, run.test?.testInstructions ?? [], (run.test?.mcp ?? null) !== null)
@@ -4223,6 +4230,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         // A requeued run decides again: an old note never outlives the conflict it was for.
         delete run.mainNote;
+        delete run.mainUpdate;
         const turn = cardSyncTurnFor(updateFromMain, run.kind);
         if (turn === null) return w;
         /** The new base, written in the move's own uninterruptible step (a timeout never loses it). */
@@ -4271,7 +4279,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // The card's diff now starts at main: the stale-base badge goes.
         if (step.recordBase && step.base !== null) yield* recordBase(step.base);
         if (step.base !== null) return { ...w, baseSha: step.base };
-        if (step.note !== null) run.mainNote = step.note;
+        if (step.note !== null) {
+          run.mainNote = step.note;
+          run.mainUpdate = result;
+        }
         if (step.wait !== null) {
           yield* stopAtMainConflict(run, step.wait, step.conflict);
           return null;

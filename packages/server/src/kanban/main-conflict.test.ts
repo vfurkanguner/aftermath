@@ -12,7 +12,14 @@ import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { conflictWaitMessage } from "../git/card-sync.js";
 import { mainConflictStewardWrite, mainConflictWrite } from "./engine.js";
-import { MAIN_CONFLICT_RESOLVE_TRIES, mainConflictReport, mainConflictStep, mainConflictStewardLine, stewardTries } from "./pipeline.js";
+import {
+  MAIN_CONFLICT_RESOLVE_TRIES,
+  mainConflictReport,
+  mainConflictStep,
+  mainConflictStewardLine,
+  resolveRunReport,
+  stewardTries,
+} from "./pipeline.js";
 
 /**
  * 2026-12-07: a Review or Test run whose card cannot take main cleanly (`mainConflictWrite`, the
@@ -114,6 +121,30 @@ describe("board steward: automatic resolve runs for a main conflict, no round sp
     expect(report.verdict).toBe("changes");
     expect(report.summary).toContain(`git merge ${sha}`);
     expect(report.findings).toEqual([{ severity: "blocker", text: message }]);
+  });
+  test("the resolve run whose update began the merge is told to finish it, never to run git merge (Harness 2026-12-15)", () => {
+    const sha = "b".repeat(40);
+    const stored = mainConflictReport("main", sha, message);
+    // The run's update began the merge outside the sandbox: the report agrees with its note.
+    const begun = resolveRunReport(stored, { kind: "conflict", main: "main", mainSha: sha, started: true });
+    expect(begun.summary).not.toContain("git merge");
+    expect(begun.summary).toContain("Aftermath has already begun");
+    expect(begun.summary).toContain("`git status`");
+    expect(begun.summary).toContain("`git add`");
+    expect(begun.summary).toContain("`git commit --no-edit`");
+    expect(begun.verdict).toBe("changes");
+    expect(begun.findings).toEqual([{ severity: "blocker", text: message }]);
+    // No merge begun: the run merges main itself, as before.
+    for (const update of [
+      { kind: "conflict", main: "main", mainSha: sha },
+      { kind: "up-to-date" },
+      { kind: "skipped", reason: "timed out" },
+    ] as const) {
+      expect(resolveRunReport(stored, update)).toEqual(stored);
+    }
+    // Any other fix report is left alone.
+    const other = { verdict: "changes", summary: "Fix the bug.", findings: [] } as const;
+    expect(resolveRunReport(other, { kind: "conflict", main: "main", mainSha: sha, started: true })).toEqual(other);
   });
 
   for (const column of ["review", "test"] as const) {

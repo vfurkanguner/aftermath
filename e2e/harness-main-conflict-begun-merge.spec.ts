@@ -7,6 +7,9 @@
 // workflows included, are on disk, MERGE_HEAD is main's commit, and the run's note says to resolve the
 // conflicts and commit, never to merge again. A later run finds the merge still in progress and picks
 // it up again: nothing is saved over it.
+// Follow-up (card "Steward's resolve-run text still tells the agent to run `git merge` in the
+// sandbox"): the steward's own resolve-run body, sent after that note, said "Run `git merge <sha>`"
+// too; it now says to finish the merge Aftermath began (`git status`, `git add`, `git commit --no-edit`).
 //
 // How it could fail (written from the code): the harness's note on the resolve run still says "Run `git merge`";
 // the worktree has no MERGE_HEAD and no `.github/workflows` from main; a later update saves the
@@ -28,6 +31,8 @@ const UI_MS = 15_000;
 const MAIN_WORKFLOW = ".github/workflows/release-mac.yml";
 const STARTED_NOTE = "Aftermath has already started that merge in this worktree";
 const OLD_NOTE = "Run `git merge";
+/** The steward's resolve-run body when its update began the merge (`resolveRunReport`). */
+const STEWARD_BODY = "Aftermath has already begun that merge";
 const SAVED_LINE = "Saved the worktree's uncommitted changes";
 
 /** Normal risk, so the card goes through the pipeline as the steward's own spec does. */
@@ -91,7 +96,8 @@ test("main-conflict-harness-begins-the-merge-with-mains-workflows", async () => 
   await rpcMove(e.page, c.id, "backlog", 0);
   await rpcMove(e.page, c.id, "review", 0);
 
-  // The resolve run was sent the note that the merge is already begun, never "Run `git merge`".
+  // The resolve run was sent the note that the merge is already begun, never "Run `git merge`"
+  // (neither in the note nor in the steward's body after it).
   await expect
     .poll(async () => sentTexts(e, (await pipelineDetail(e, c.id)).card.threadId).some((t) => t.includes(STARTED_NOTE)), {
       timeout: PIPELINE_TURN_MS * 3,
@@ -106,6 +112,18 @@ test("main-conflict-harness-begins-the-merge-with-mains-workflows", async () => 
     expect(note).toContain(STARTED_NOTE);
     expect(note).not.toContain(OLD_NOTE);
     expect(note).toContain(mainSha);
+    // Card "Steward's resolve-run text still tells the agent to run `git merge`": the steward's
+    // body after the note agrees with it. Nowhere in the message is the agent told to merge.
+    expect(t).not.toContain(OLD_NOTE);
+  }
+  // The steward's resolve run (its fix body) says to finish the merge Aftermath began.
+  const steward = sent.filter((t) => t.includes(STEWARD_BODY));
+  expect(steward.length).toBeGreaterThan(0);
+  for (const t of steward) {
+    expect(t).toContain("`git status`");
+    expect(t).toContain("`git add`");
+    expect(t).toContain("`git commit --no-edit`");
+    expect(t).toContain(mainSha.slice(0, 7));
   }
 
   // The worktree is mid-merge with main: MERGE_HEAD is main's commit, main's workflow is on disk

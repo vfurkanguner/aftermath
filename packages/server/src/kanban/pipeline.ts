@@ -23,6 +23,7 @@ import {
 import { Option } from "effect";
 import type { LastVerdict, SavedApproval } from "../db/card-runs.js";
 import type { ReviewAnchor } from "./prompt.js";
+import type { CardSyncResult } from "../git/card-sync.js";
 import { isGeneratedPath } from "../git/generated-paths.js";
 import type { ChangedFile, WorktreeFingerprint } from "../git/worktree.js";
 import {
@@ -571,14 +572,46 @@ export const mainConflictStewardLine = (main: string, mainSha: string): string =
 /** Card activity when the resolve run could not be made: the card waits for its owner (exact copy). */
 export const MAIN_CONFLICT_STEWARD_NOT_STARTED_LINE = "Automatic run to resolve the main conflict did not start → waits for the owner";
 
-/** The resolve run's prompt source: a `changes` report whose one blocker is the wait message. */
+const mainConflictLead = (main: string): string => `This card's branch is behind ${main}, and merging ${main} into it conflicts. `;
+const MAIN_CONFLICT_MERGE_STEP = "Run `git merge ";
+
+/**
+ * The resolve run's prompt source: a `changes` report whose one blocker is the wait message.
+ * Written when the run is requested, before its own update from main: it says to merge main,
+ * which `resolveRunReport` replaces when that update began the merge.
+ */
 export const mainConflictReport = (main: string, mainSha: string, message: string): ReviewReport => ({
   verdict: "changes",
   summary:
-    `This card's branch is behind ${main}, and merging ${main} into it conflicts. Run \`git merge ${mainSha}\`, ` +
+    `${mainConflictLead(main)}${MAIN_CONFLICT_MERGE_STEP}${mainSha}\`, ` +
     `resolve the conflicts keeping both this card's change and ${main}'s, run the affected tests, and commit the merge. Change nothing else.`,
   findings: [{ severity: "blocker", text: message }],
 });
+
+/*
+ * Harness 2026-12-15 (card "Steward's resolve-run text still tells the agent to run `git merge` in
+ * the sandbox"): the resolve run's update from main begins the conflicted merge outside the
+ * sandbox (`started`, card-sync.ts) and its note says not to run `git merge` again. A `git merge`
+ * inside the sandbox fails whenever main touched `.github/workflows`, so the report must agree.
+ */
+
+/**
+ * The fix report a run is told, once its update from main is known: the steward's resolve report
+ * (`mainConflictReport`) says to finish the merge Aftermath began when the update `started` it;
+ * otherwise (no merge begun, or any other report) it is unchanged.
+ */
+export const resolveRunReport = (report: ReviewReport, update: CardSyncResult): ReviewReport => {
+  if (update.kind !== "conflict" || update.started !== true) return report;
+  const { main } = update;
+  if (!report.summary.startsWith(`${mainConflictLead(main)}${MAIN_CONFLICT_MERGE_STEP}`)) return report;
+  return {
+    ...report,
+    summary:
+      `${mainConflictLead(main)}Aftermath has already begun that merge in this worktree (${main} at ${update.mainSha.slice(0, 7)}): ` +
+      "resolve the conflicted files `git status` lists, keeping both this card's change and " +
+      `${main}'s, \`git add\` them, run the affected tests, and commit with \`git commit --no-edit\`. Change nothing else.`,
+  };
+};
 
 /*
  * 2026-12-12 (card "Steward: main conflicts and catching up with main never cost a round"): the
