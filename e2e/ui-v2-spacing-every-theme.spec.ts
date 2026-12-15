@@ -140,6 +140,9 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
   await page.getByTestId("rail").getByTestId("rail-create-organization").click();
   const dialog = page.getByTestId("create-org-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
+  // The sheet opens with `am-scale-in` (from scale 0.98): a box measured mid-animation reads 549,
+  // not 560. Measure once its animations have ended.
+  await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
   // 560 px, or the window less the sheet's 16 px margins when the window is narrower (the shared
   // app's window can be).
   const viewport = await page.evaluate(() => document.documentElement.clientWidth);
