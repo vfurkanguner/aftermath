@@ -79,6 +79,7 @@ import {
   noLaneReportCopy,
   RESULTS_DIR,
   toHtml,
+  stashScreenshots,
   toReportDocument,
   withoutLaneReports,
 } from "./board-e2e/report.mjs";
@@ -470,7 +471,7 @@ function readRunLanes(since) {
 }
 
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false, records: earlier = [] } = {}) {
+function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false, records: earlier = [], stashed = new Map() } = {}) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
   // A run the time budget cut before any lane started reports what it has (marked incomplete).
@@ -489,7 +490,8 @@ function writeReport(lanes, output, selection, notes, runExit, checks, { budgetC
   // Screenshots the board can keep: copied under results/; one that cannot be copied is left out.
   for (const c of translated.copies) {
     try {
-      copyFileSync(c.from, join(output, RESULTS_DIR, c.to));
+      // A flaky card's first run's screenshots: from their stash (the repeat run wiped the originals).
+      copyFileSync(stashed.get(c.from) ?? c.from, join(output, RESULTS_DIR, c.to));
     } catch {
       for (const r of translated.doc.run.results) {
         for (const a of r.attempts) if (a.artifacts?.[0]?.path === c.to) delete a.artifacts;
@@ -790,6 +792,8 @@ let runExit = 0;
 let lanes = [];
 let budgetSkipped = [];
 let earlierRecords = [];
+/** A flaky card's first-run screenshots, stashed before the repeat run (source → copy). */
+let stashed = new Map();
 if (selection.run.length > 0) {
   runExit = await runSuite(
     selection.run.map((s) => s.name),
@@ -805,7 +809,16 @@ if (selection.run.length > 0) {
 // Harness 2026-12-15: a flaky card's test, alone, `each` times, no retry (its own Playwright run, so
 // the repeat never reaches the selection). Last, so its screenshots are the ones e2e/artifacts keeps.
 if (repeated !== null) {
-  if (lanes.length > 0) earlierRecords = readRecords();
+  if (lanes.length > 0) {
+    earlierRecords = readRecords();
+    // The repeat run's setup wipes e2e/artifacts and test-results: keep the first run's screenshots.
+    const own = ownScreenshots(earlierRecords);
+    const { copies } = toReportDocument(lanes, { screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null });
+    stashed = stashScreenshots(copies, join(output, "first-run-screenshots"), {
+      copy: copyFileSync,
+      mkdir: (dir) => mkdirSync(dir, { recursive: true }),
+    });
+  }
   const repeatDir = join(jsonDir, "repeat");
   const repeatStartedAt = Date.now();
   const repeatExit = await runSuite(
@@ -823,10 +836,12 @@ if (repeated !== null) {
 const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
 try {
-  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords });
+  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords, stashed });
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
+  // The first run's stashed screenshots were copied under results/ (or are not needed).
+  if (stashed.size > 0) rmSync(join(output, "first-run-screenshots"), { recursive: true, force: true });
 }
 
 // Stopped near the deadline (Playwright's globalTimeout, or a lane run.mjs did not start): the

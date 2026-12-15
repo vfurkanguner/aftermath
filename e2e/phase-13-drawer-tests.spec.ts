@@ -686,7 +686,7 @@ test("quarantined-without-fix-card-gets-one", async () => {
 
 // Harness 2026-12-15: "Flaky: <test>" cards planned 4-5× the whole suite (the review's repeat on
 // the whole run) and always ran out of time. A flaky fix card's suite is told to repeat that one
-// test alone, 20 times, and to run its selection once; the passing run counts toward the release.
+// test alone, 20 times, and to run its selection once; the report counts that test's own runs.
 test("flaky-fix-card-repeats-only-its-test", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const QNAME = "flaky.spec.ts › the drag lands";
@@ -705,14 +705,14 @@ test("flaky-fix-card-repeats-only-its-test", async () => {
   // N × 1 test plus the one affected test, not N × the suite (the stand-in fails on that plan).
   expect(report, JSON.stringify(report)).toMatchObject({ passed: 21, failed: 0 });
   expect(report.failures).toEqual([]);
-  // Every repeat passed: one clean run on main short of release (default: 5 in a row).
-  expect(cleanOnMain(e.dataDir, QNAME)).toBe(4);
-  expect(detail.activity.map((a) => a.text)).toContain(
-    `Flaky test fixed here: ${QNAME} passed 20 times in a row; it leaves quarantine after its next clean run on main`,
-  );
+  // The report counts the flaky test's own runs: all 20 passed on their first attempt.
+  expect((report as { repeated?: unknown }).repeated).toEqual([{ name: QNAME, runs: 20, passed: 20 }]);
+  // Not merged (no merge queue here): the proof is applied at merge only, so the release count is untouched.
+  expect(cleanOnMain(e.dataDir, QNAME)).toBe(0);
+  expect(detail.activity.map((a) => a.text).filter((t) => t.startsWith("Flaky test fix merged"))).toEqual([]);
   await expect(card(e.page, "echo flaky fix proves itself")).toHaveAttribute("data-column", "done", { timeout: UI_MS });
   await screenshot(e.page, "flaky-fix-card-repeats-only-its-test", "board");
-  evidence("flaky-fix-card-repeats-only-its-test", { column: "done", passed: report.passed, failed: report.failed, cleanOnMain: 4 });
+  evidence("flaky-fix-card-repeats-only-its-test", { column: "done", passed: report.passed, failed: report.failed, repeatedRuns: 20, cleanOnMain: 0 });
 });
 
 test("drawer-tests-fail", async () => {

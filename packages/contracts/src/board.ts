@@ -623,6 +623,14 @@ export const TestReport = Schema.Struct({
   flaky: Schema.optionalKey(Schema.Array(TestFailure)),
   flakyOmitted: Schema.optionalKey(NonNegativeInt),
   /**
+   * Harness 2026-12-15: a "Flaky: <spec › test>" card's own tests (`spec › title`), each with how
+   * many times it ran in this run and how many of those passed on their first attempt (the
+   * repeat runs with no retry). Only this proves the fix: never the run's total of passed tests.
+   */
+  repeated: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ name: Schema.String, runs: NonNegativeInt, passed: NonNegativeInt })),
+  ),
+  /**
    * UI 5 (owner 2026-12-08): the failures the adapter saw fail at main's head too ("pre-existing
    * on main", scripts/board-e2e). Listed for the owner with that badge, never counted in `failed`
    * nor in `failures`. At most `TEST_FAILURES_KEPT_MAX`; the rest are counted in

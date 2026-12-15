@@ -1215,7 +1215,27 @@ export const reportPreExisting = (
  * deleted afterwards (by the caller). Capped (review M1); `failed` never reads lower than the
  * failing tests listed (review M2).
  */
-const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: string): Promise<TestReport> => {
+/**
+ * Harness 2026-12-15: how each of a flaky fix card's tests (`spec › title`) did in the report: the
+ * results whose spec file and last title are that test's, and how many passed on their first
+ * attempt. A test the run never ran reads `runs: 0`.
+ */
+export const reportRepeated = (
+  doc: ReportDocument,
+  names: ReadonlyArray<string>,
+): ReadonlyArray<{ readonly name: string; readonly runs: number; readonly passed: number }> =>
+  [...new Set(names)].map((name) => {
+    const parts = name.split(NAME_SEPARATOR);
+    const spec = parts[0]?.trim() ?? "";
+    const title = parts.at(-1)?.trim() ?? "";
+    const mine = doc.run.results.filter(
+      (r) => r.selected !== false && (r.file ?? "").split("/").pop() === spec && r.titlePath.at(-1)?.trim() === title,
+    );
+    const passed = mine.filter((r) => r.status === "passed" && (r.attempts?.length ?? 1) <= 1).length;
+    return { name, runs: mine.length, passed };
+  });
+
+const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: string, repeatedNames: ReadonlyArray<string> = []): Promise<TestReport> => {
   await mkdir(join(reportDir, SCREENSHOTS_DIR), { recursive: true, mode: 0o700 });
   // The report itself is a regular file of the output dir (not a link).
   if (!(await lstat(join(outputDir, REPORT_FILE))).isFile()) throw new Error("report is not a file");
@@ -1262,6 +1282,7 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
     ...(flaky.flaky.length > 0 ? { flaky: flaky.flaky } : {}),
     ...(flaky.omitted > 0 ? { flakyOmitted: flaky.omitted } : {}),
+    ...(repeatedNames.length > 0 ? { repeated: reportRepeated(doc, repeatedNames) } : {}),
     ...(preExisting.failures.length > 0 ? { preExisting: preExisting.failures } : {}),
     ...(preExisting.omitted > 0 ? { preExistingOmitted: preExisting.omitted } : {}),
     ...(doc.commit !== undefined && COMMIT_SHA.test(doc.commit) ? { commit: doc.commit.toLowerCase() } : {}),
@@ -1354,7 +1375,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           const doc = await readReport(outputDir);
           if (Option.isNone(doc)) return { kind: "error", message, stop };
           const runMs = Math.max(0, Date.now() - startedAt);
-          const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs, incomplete: stop };
+          const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir, spec.repeatTests?.tests ?? [])), ...placement, runMs, incomplete: stop };
           return { kind: "incomplete", report, ...(await shotsOf(doc.value)), message, stop, flakyAll: reportFlakyAll(doc.value) };
         })(),
       );
@@ -1482,7 +1503,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // Stopped near its time limit (the adapter exits 2 so an older board shows a harness-side
       // error): kept, and never the card's failure, whatever the tests that ran said.
       if (Option.isSome(doc) && doc.value.run.incomplete?.reason === TIME_BUDGET && code !== null && code <= EXIT_ERROR) {
-        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir, spec.repeatTests?.tests ?? [])), ...placement, runMs };
         return {
           kind: "incomplete",
           report,
@@ -1497,7 +1518,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         // tests all the same: reported apart, never counted, but not "no tests" (review 2026-12-13).
         const quarantinedRan = reportQuarantine(doc.value).some((q) => q.status !== "not-run");
         if (!failing && doc.value.run.summary.selected === 0 && !quarantinedRan) return { kind: "error", message: NO_TESTS_COPY };
-        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir)), ...placement, runMs };
+        const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir, spec.repeatTests?.tests ?? [])), ...placement, runMs };
         const flakyAll = reportFlakyAll(doc.value);
         const passedAll = reportPassedAll(doc.value);
         const mainCheck = reportMainCheck(doc.value);

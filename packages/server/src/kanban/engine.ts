@@ -409,7 +409,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { autoQuarantineJson, flakyFixProofWrite, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
+import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
@@ -3894,15 +3894,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 outcome.kind !== "error" && Option.isSome(current)
                   ? yield* flakyLedgerWrite(current.value, run.id, outcome.report, new Date(), outcome.flakyAll)
                   : null;
-              // Harness 2026-12-15: a "Flaky: …" fix card's test passed every repeat: it is one
-              // clean run on main short of leaving quarantine.
-              if (outcome.kind === "passed" && Option.isSome(current) && flakyFixTests(current.value.followUpKeys).length > 0) {
-                const settings = yield* readTestSettings(run.projectId);
-                yield* flakyFixProofWrite(current.value, outcome.report, {
-                  each: settings.flakyRepeat,
-                  releaseAfter: settings.quarantineReleaseAfter,
-                });
-              }
               const card =
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
                   ? current.value

@@ -189,3 +189,28 @@ test("FLAKY_REPEAT_DEFAULT and FLAKY_REPEAT_MAX match the contracts'", () => {
   assert.equal(FLAKY_REPEAT_DEFAULT, Number(/export const FLAKY_REPEAT_DEFAULT = (\d+);/.exec(source)?.[1]));
   assert.equal(FLAKY_REPEAT_MAX, Number(/export const FLAKY_REPEAT_MAX = (\d+);/.exec(source)?.[1]));
 });
+
+test("review 2026-12-15: a flaky card's first-run screenshots are stashed before the repeat run wipes them", async () => {
+  const { stashScreenshots } = await import("./report.mjs");
+  const { mkdtempSync, writeFileSync, rmSync, existsSync, copyFileSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "stash-"));
+  try {
+    const shot = join(root, "artifacts", "phase-13", "a.png");
+    mkdirSync(join(root, "artifacts", "phase-13"), { recursive: true });
+    writeFileSync(shot, "png");
+    const fs = { copy: copyFileSync, mkdir: (d) => mkdirSync(d, { recursive: true }) };
+    const stashed = stashScreenshots([{ from: shot }, { from: shot }, { from: join(root, "gone.png") }], join(root, "stash"), fs);
+    // The repeat run's setup wipes the original.
+    rmSync(join(root, "artifacts"), { recursive: true, force: true });
+    assert.equal(stashed.size, 1);
+    assert.ok(existsSync(stashed.get(shot)));
+    assert.equal(stashed.get(shot).endsWith(".png"), true);
+    // Nothing to stash: no dir made.
+    assert.equal(stashScreenshots([], join(root, "none"), fs).size, 0);
+    assert.equal(existsSync(join(root, "none")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

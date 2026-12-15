@@ -68,6 +68,33 @@ function screenshotOf(result) {
   return (images.find((a) => a.name === "screenshot") ?? images[0])?.path ?? null;
 }
 
+/**
+ * Harness 2026-12-15 (review): a flaky card runs e2e/run.mjs twice (its selection, then its test
+ * repeated), and the second run's setup wipes e2e/artifacts and e2e/test-results. The first run's
+ * screenshots (`copies`' sources, from `toReportDocument` of its lanes) are copied into `dir`
+ * first; the report then reads each from its stash. Returns source → stash; one that cannot be
+ * copied is left out (the report drops its screenshot, as before).
+ * @param {Array<{from: string}>} copies
+ * @param {string} dir
+ * @param {{ copy: (from: string, to: string) => void, mkdir: (dir: string) => void }} fs
+ */
+export function stashScreenshots(copies, dir, fs) {
+  const stashed = new Map();
+  if (copies.length === 0) return stashed;
+  fs.mkdir(dir);
+  for (const c of copies) {
+    if (stashed.has(c.from)) continue;
+    const to = `${dir}/${stashed.size}${extensionOf(c.from)}`;
+    try {
+      fs.copy(c.from, to);
+      stashed.set(c.from, to);
+    } catch {
+      // Gone already: not stashed.
+    }
+  }
+  return stashed;
+}
+
 const extensionOf = (path) => {
   const m = /\.(png|jpe?g|webp)$/i.exec(path);
   return m === null ? ".png" : `.${m[1].toLowerCase()}`;
