@@ -1200,7 +1200,7 @@ function ProjectAccordion({
         <div
           data-testid="sidebar-project-header"
           data-project-id={projectId}
-          className="flex h-8.5 min-w-0 items-center gap-1 rounded-[7px] pr-1 hover:bg-surface"
+          className="flex h-8.5 min-w-0 items-center gap-1 rounded-md pr-1 hover:bg-surface"
         >
           <button
             type="button"
@@ -1211,7 +1211,7 @@ function ProjectAccordion({
             aria-label={lamp === "idle" ? name : `${name}, ${activityText(activity)}`}
             title={`${name}\n${path}`}
             onClick={() => setProjectAccordion(projectId, !open)}
-            className={cn("flex h-full min-w-0 flex-1 items-center gap-2 rounded-[7px] pl-2 text-left text-ui-base text-text", ROW_FOCUS)}
+            className={cn("flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2 text-left text-ui-base text-text", ROW_FOCUS)}
           >
             <Icon name={open ? "chevronDown" : "chevronRight"} size="sm" className="shrink-0 text-text-muted" />
             <span data-testid="sidebar-project-name" className="min-w-0 flex-1 truncate font-medium">
@@ -1242,7 +1242,7 @@ function ProjectAccordion({
               title={thread.title}
               onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
               className={cn(
-                "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-[7px] pr-2 pl-7 text-left text-ui-base text-text hover:bg-surface",
+                "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-7 text-left text-ui-base text-text hover:bg-surface",
                 activeThreadId === thread.id && "bg-selected-row hover:bg-transparent",
                 ROW_FOCUS,
               )}
