@@ -44,8 +44,22 @@ const contrast = (a: readonly number[], b: readonly number[]): number => {
  */
 const themed = async (page: Page, theme: (typeof DS_THEMES)[number]): Promise<void> => {
   await applyTheme(page, theme);
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  await settle(page);
 };
+
+/**
+ * Waits for the finite animations and transitions under `selector` (the document by default) to
+ * end. Infinite ones (a running step's pulse, the mark's rings) never finish: waiting on them hung
+ * the runner, so they are skipped, and the wait is capped at 3 s whatever happens.
+ */
+const settle = (page: Page, selector?: string): Promise<void> =>
+  page.evaluate((sel) => {
+    const root = sel === undefined ? null : document.querySelector(sel);
+    const all = root === null ? document.getAnimations() : root.getAnimations({ subtree: true });
+    const finite = all.filter((a) => a.effect?.getComputedTiming().endTime !== Infinity);
+    const done = Promise.all(finite.map((a) => a.finished.catch(() => undefined))).then(() => undefined);
+    return Promise.race([done, new Promise<void>((r) => setTimeout(r, 3000))]);
+  }, selector);
 
 /** Computed styles of the first element matching each selector, colours as rgb triples. */
 const measure = (page: Page, selectors: Record<string, string>) =>
@@ -140,16 +154,18 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
   await page.getByTestId("rail").getByTestId("rail-create-organization").click();
   const dialog = page.getByTestId("create-org-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect(dialog.getByRole("heading", { name: "Create an organization" })).toBeVisible();
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "1");
   // The sheet opens with `am-scale-in` (from scale 0.98): a box measured mid-animation reads 549,
   // not 560. Measure once its animations have ended.
-  await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  await settle(page, '[data-testid="create-org-dialog"]');
   // 560 px, or the window less the sheet's 16 px margins when the window is narrower (the shared
   // app's window can be).
   const viewport = await page.evaluate(() => document.documentElement.clientWidth);
   const width = Math.min(560, viewport - 32);
   const seen: Record<string, unknown> = {};
   for (const theme of DS_THEMES) {
-    await applyTheme(page, theme);
+    await themed(page, theme);
     const m = await measure(page, {
       sheet: '[data-testid="create-org-dialog"]',
       title: '[data-testid="create-org-dialog"] [data-slot="dialog-title"]',
