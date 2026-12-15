@@ -603,7 +603,7 @@ export const boardServiceLayer = (
         ...riskField(card),
         ...fieldsOf(card, card.column === "todo" ? engine.agedPriorityOf(card.id) : null),
         ...ticketFieldsOf(card),
-        ...(card.column === "done" ? { finishedAt: finished.get(card.id) ?? card.updatedAt } : {}),
+        ...(card.column === "done" ? { finishedAt: finished.get(card.id) ?? card.createdAt } : {}),
         updatedAt: card.updatedAt,
       };
     };
