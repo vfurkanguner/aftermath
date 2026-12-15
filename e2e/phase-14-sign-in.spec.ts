@@ -56,6 +56,7 @@ import {
   UI_MS,
 } from "./helpers/phase14";
 import { launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
+import { expectEndsOnWorkerDone } from "./helpers/worker-done";
 import { target } from "./helpers/target";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -493,18 +494,7 @@ const startAccount = async (inst: Instance, section: Locator, n: number): Promis
  * The browser ended on the Worker's own branded page (`/done`), not on this Mac's loopback page: its
  * URL carries one word and nothing secret, and a sign-in that went through opens `aftermath://signed-in`.
  */
-const expectWorkerDone = async (page: Page, result: string): Promise<void> => {
-  const landed = new URL(page.url());
-  expect(landed.origin).toBe(issuer!.authUrl);
-  expect(landed.pathname).toBe("/done");
-  expect([...landed.searchParams.entries()]).toEqual([["result", result]]);
-  for (const account of Object.values(FAKE_ACCOUNTS)) expect(page.url()).not.toContain(encodeURIComponent(account.email));
-  for (const token of [...issuer!.refreshTokens(), ...issuer!.lastIdTokens()]) expect(page.url().includes(token)).toBe(false);
-  await expect(page.getByTestId("open-aftermath")).toHaveAttribute("href", "aftermath://signed-in");
-  const opensApp = page.locator('meta[http-equiv="refresh"]');
-  if (["signed-in", "linked", "pair-verified"].includes(result)) await expect(opensApp).toHaveAttribute("content", "0;url=aftermath://signed-in");
-  else await expect(opensApp).toHaveCount(0);
-};
+const expectWorkerDone = (page: Page, result: string, title: string): Promise<void> => expectEndsOnWorkerDone(page, issuer!, result, title, UI_MS);
 
 /** A full account sign-in through the Worker as `account`; returns the begin URL. */
 const signInWithAccount = async (inst: Instance, section: Locator, account: FakeAccountName, n: number, t: string): Promise<string> => {
@@ -512,7 +502,7 @@ const signInWithAccount = async (inst: Instance, section: Locator, account: Fake
   issuer!.setNextLogin(account);
   const page = await browser!.follow(url);
   await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}\nauth log:\n${inst.output().split("\n").filter((l) => l.includes("[auth]")).join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
-  await expectWorkerDone(page, "signed-in");
+  await expectWorkerDone(page, "signed-in", PAGE_SIGNED_IN);
   await screenshot(page, t, `${inst.name}-browser-done`);
   const expected = FAKE_ACCOUNTS[account];
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
@@ -1725,7 +1715,7 @@ test("signin-local-errors-end-on-worker-page", async () => {
     else back.searchParams.set("code", "forged-code");
     await page.goto(back.toString());
     await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
-    await expectWorkerDone(page, kind);
+    await expectWorkerDone(page, kind, PAGE_DIDNT_FINISH);
     await expect(page.locator("p.next")).toContainText("choose Sign in to start again");
     results[kind] = page.url();
     await screenshot(page, t, `browser-${kind}`);

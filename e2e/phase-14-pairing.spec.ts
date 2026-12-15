@@ -56,6 +56,7 @@ import { makeBoardRepo, streamValues } from "./helpers/board";
 import { type MacNames, macNameGuard, macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { DESKTOP_CLIENT_ID, FAKE_ACCOUNTS, type FakeAccountName, type FakeIssuer, IOS_CLIENT_ID, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapPairMessages } from "./helpers/lan-tap";
+import { expectEndsOnWorkerDone } from "./helpers/worker-done";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -336,7 +337,8 @@ const reachCode = async (
     await screenshot(client.page, t, `${client.name.toLowerCase()}-signing-in`);
     issuer!.setNextLogin(login);
     const round = await browser!.follow((await capturedUrls(client)).at(-1)!);
-    await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
+    // The round ends on the Worker's own /done page (it opens aftermath://signed-in), not on localhost.
+    await expectEndsOnWorkerDone(round, issuer!, "pair-verified", PAGE_PAIR_VERIFIED, UI_MS);
     await round.close();
   }
   await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
@@ -1585,7 +1587,8 @@ test("pairing-rogue-host-unconfirmed", async () => {
     await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
     issuer!.setNextLogin("owner");
     const round = await browser!.follow((await capturedUrls(b)).at(-1)!);
-    await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
+    // The round ends on the Worker's own /done page (it opens aftermath://signed-in), not on localhost.
+    await expectEndsOnWorkerDone(round, issuer!, "pair-verified", PAGE_PAIR_VERIFIED, UI_MS);
     await round.close();
     await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
     await screenshot(b.page, t, "b-refused");

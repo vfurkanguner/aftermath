@@ -43,6 +43,7 @@ import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { type MacNames, macNameGuard, macNameGuardFile, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { expectEndsOnWorkerDone } from "./helpers/worker-done";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import {
@@ -173,7 +174,8 @@ const signInOwner = async (inst: Instance): Promise<void> => {
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
-  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  // The sign-in ends on the Worker's own /done page (it opens aftermath://signed-in), not on localhost.
+  await expectEndsOnWorkerDone(page, issuer!, "signed-in", PAGE_SIGNED_IN, UI_MS);
   await page.close();
   const owner = FAKE_ACCOUNTS.owner;
   await expect(section.getByTestId("sign-in-account")).toHaveText(`${owner.name} · ${owner.email}`, { timeout: UI_MS });
