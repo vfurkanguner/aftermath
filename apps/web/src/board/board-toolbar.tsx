@@ -18,6 +18,7 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
 } from "./board-settings";
+import { clearBoardDialogRequest, useBoardDialogRequest } from "./board-dialog-request";
 import { BoardPresence, useBoardSharing } from "./board-presence";
 import { BoardSources } from "./board-sources";
 import { TicketImportDialog } from "./import/ticket-import-dialog";
@@ -316,6 +317,13 @@ export function BoardToolbar({
   const sharing = useBoardSharing(projectId);
   const [signals, setSignals] = useState<BoardDialogSignals>({});
   const openDialog = useCallback((key: BoardDialog) => setSignals((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 })), []);
+  // The status bar's Resources › "Clean up workspaces" asks for the orphaned worktrees dialog.
+  const dialogRequest = useBoardDialogRequest(projectId);
+  useEffect(() => {
+    if (dialogRequest === null) return;
+    openDialog(dialogRequest.dialog);
+    clearBoardDialogRequest(projectId, dialogRequest.nonce);
+  }, [dialogRequest, openDialog, projectId]);
   // A card that newly needs approval is scrolled into view (never focused: the owner may be typing).
   const seen = useRef(meta.needsApproval);
   useEffect(() => {

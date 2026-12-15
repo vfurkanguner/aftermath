@@ -259,7 +259,7 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
                 <span
                   data-testid="rail-needs-you-count"
                   aria-hidden="true"
-                  className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-text px-1 text-ui-xs font-semibold text-bg tabular-nums ring-2 ring-sidebar"
+                  className="absolute top-1 right-1 flex h-3.75 min-w-3.75 items-center justify-center rounded-full bg-text px-1 text-ui-xs font-semibold text-bg tabular-nums ring-2 ring-sidebar"
                 >
                   {n}
                 </span>
@@ -329,7 +329,7 @@ function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<str
         <span
           data-testid="scheduled-count"
           aria-label={`${scheduled} with a next run`}
-          className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-2 px-1 text-ui-xs font-semibold text-text tabular-nums ring-2 ring-sidebar"
+          className="absolute top-1 right-1 flex h-3.75 min-w-3.75 items-center justify-center rounded-full bg-surface-2 px-1 text-ui-xs font-semibold text-text tabular-nums ring-2 ring-sidebar"
         >
           {scheduled}
         </span>
@@ -397,7 +397,7 @@ export function Rail() {
       className="flex h-full w-(--rail-width) shrink-0 flex-col items-center"
     >
       {/* Clear of the window's traffic lights; the strip drags the window. */}
-      <div className="drag-region h-10 w-full shrink-0" />
+      <div className="drag-region h-9 w-full shrink-0" />
       <div className="no-drag flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto pt-2 pb-3">
         <span
           role="img"

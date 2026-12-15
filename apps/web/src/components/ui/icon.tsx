@@ -67,6 +67,7 @@ import { CpuIcon } from "@phosphor-icons/react/Cpu";
 import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
+import { FunnelIcon } from "@phosphor-icons/react/Funnel";
 import { BellIcon } from "@phosphor-icons/react/Bell";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { FigmaLogoIcon } from "@phosphor-icons/react/FigmaLogo";
@@ -109,6 +110,8 @@ import { KanbanIcon } from "@phosphor-icons/react/Kanban";
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react/EnvelopeSimple";
 import { KeyIcon } from "@phosphor-icons/react/Key";
 import { KeyboardIcon } from "@phosphor-icons/react/Keyboard";
+import { MemoryIcon } from "@phosphor-icons/react/Memory";
+import { HardDriveIcon } from "@phosphor-icons/react/HardDrive";
 import { LaptopIcon } from "@phosphor-icons/react/Laptop";
 import { LightbulbIcon } from "@phosphor-icons/react/Lightbulb";
 import { LightningIcon } from "@phosphor-icons/react/Lightning";
@@ -294,6 +297,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   theme: PaletteIcon,
   alarm: AlarmIcon,
   clock: ClockIcon,
+  filter: FunnelIcon,
 
   chevronDown: CaretDownIcon,
   chevronUpDown: CaretUpDownIcon,
@@ -347,6 +351,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   feature: SparkleIcon,
   chore: BroomIcon,
   mcp: PlugIcon,
+  // The status bar's Ports (2026-12-15): the owner asked for the plug, as Orca shows it.
+  ports: PlugIcon,
   stream: BroadcastIcon,
   computer: LaptopIcon,
   monitor: MonitorIcon,
@@ -367,6 +373,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   plugins: PuzzlePieceIcon,
   figma: FigmaLogoIcon,
   keyboard: KeyboardIcon,
+  memory: MemoryIcon,
+  disk: HardDriveIcon,
 };
 
 /**

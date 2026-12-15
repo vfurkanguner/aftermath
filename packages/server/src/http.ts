@@ -69,6 +69,8 @@ import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { HEALTH_PATH, healthRoute, makeHealthState } from "./health.js";
+import { cliRoute } from "./cli/route.js";
+import { CLI_PATH_PREFIX } from "./cli/protocol.js";
 import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandlersLayer } from "./device/device-service.js";
 import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { browserToolsProvider } from "./browser/mcp-tools.js";
@@ -113,6 +115,8 @@ import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
+import { makePortsHandlers } from "./handlers/ports.js";
+import { resourceHandlersLayer } from "./handlers/resources.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -346,6 +350,8 @@ const tokensMatch = (given: string | null, expected: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+const bearerOf = (header: string | undefined): string | null => (header !== undefined && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null);
+
 /** The raw request target's path, before any normalisation: `/files/`, `/FILES` or `/x/../files` never equal `FILES_PATH`. */
 const rawPathname = (url: string): string => {
   const query = url.indexOf("?");
@@ -356,7 +362,7 @@ const rawPathname = (url: string): string => {
 // straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
 // `TEST_REPORT_PATH` and `DEVICE_PATH`, and paths under `FRAME_PATH/`, pass without the token:
 // those routes check their own capability.
-const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
+export const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
@@ -373,7 +379,9 @@ const tokenGuard = (token: string, remoteGate: (request: { url: string; headers:
         if (isRemotePath(path)) return remoteGate(request) ? yield* effect : HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
         // Sign-in (`/api/auth/*`, `/auth/*`): the attempt and Better Auth's origin/CSRF checks guard them.
         if (isAuthPath(path)) return yield* effect;
-        const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
+        // The `aftermath` CLI (`cli/protocol.ts`) sends the token as a Bearer header, never in its URL.
+        const bearer = path.startsWith(CLI_PATH_PREFIX) ? bearerOf(request.headers.authorization) : null;
+        const given = bearer ?? new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
         if (!tokensMatch(given, token)) {
           return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
         }
@@ -828,6 +836,8 @@ export const startServer = (
     let moveRoutes: MoveRoutes | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
+    // The host identity once the direct endpoint is up: the `aftermath pair` CLI builds its link from it.
+    let directHost: { readonly hostId: string; readonly noisePub: string } | undefined;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
     const teamRoster = makeTeamRoster();
     // Cloud 4d: the team policy in force here (checked against the Worker's keys before it is taken).
@@ -872,6 +882,7 @@ export const startServer = (
         rosterActive: () => teamRoster.current() !== undefined,
         minAppVersion: () => policyStore.current()?.minAppVersion ?? null,
         announceDirect: (host) => {
+          directHost = host;
           if (opts.direct === undefined || directClaim === undefined) return;
           const direct = opts.direct;
           Effect.runFork(
@@ -1196,6 +1207,12 @@ export const startServer = (
       makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
+      // The status bar's Resources: process sampling and attribution (2026-12-15).
+      resourceHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(terminals)),
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
+      ),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       // Git panel: the owner's Source Control (spec 2026-12-06-git-panel-design).
       makeScmHandlers({ testAllowFileProtocol: opts.testGitFileRemote === true }).pipe(
@@ -1214,6 +1231,12 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
         Layer.provide(Layer.succeedContext(kanban)),
       ),
+      // The status bar's Ports (2026-12-15): this Mac's listening ports. An e2e server logs Reveal's `open` like the editor's.
+      makePortsHandlers(
+        process.env.AFTERMATH_TEST_SCRIPTED_AGENT
+          ? { onOpen: (args) => appendFileSync(join(opts.dataDir, TEST_OPENS_FILE), `${JSON.stringify(args)}\n`) }
+          : {},
+      ).pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
       outsideSessionsHandlersLayer.pipe(
@@ -1322,8 +1345,20 @@ export const startServer = (
       Layer.provide(Layer.succeed(WindowTokens, windowTokens)),
     );
     const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
+    // Own servers: the `aftermath` CLI's status and pair offer (token guarded, loopback only).
+    const cli = cliRoute({
+      version: opts.version,
+      port: () => {
+        const address = nodeServer?.address();
+        return typeof address === "object" && address !== null ? address.port : (opts.port ?? 0);
+      },
+      ready: health.ready,
+      direct: opts.direct,
+      claim: directClaim,
+      directHost: () => directHost,
+    });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, guestRpc, guestRoute, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health)).pipe(
+    const app = Layer.mergeAll(rpc, guestRpc, guestRoute, windowRpc, rpcRoute, files, frames, reports, deviceStream, signIn, proxy, healthRoute(health), cli).pipe(
       Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );
