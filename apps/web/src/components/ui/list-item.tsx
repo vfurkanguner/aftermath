@@ -33,7 +33,7 @@ function ListItem({
           {icon}
         </span>
       )}
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span data-slot="list-item-text" className="flex min-w-0 flex-1 flex-col">
         <span data-slot="list-item-title" className="truncate text-ui-base text-text">
           {title}
         </span>

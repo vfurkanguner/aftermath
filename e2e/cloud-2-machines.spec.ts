@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { WebSocketServer } from "ws";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { launchApp, type Launched } from "./helpers/launch";
 import { FIXTURES_DIR } from "./helpers/project";
 
@@ -195,6 +196,16 @@ test("cloud2-machines-diagnosis-fake-hosts", async () => {
     await expect(down.getByTestId("machine-route")).toHaveText("Not connected");
     await expect(down.getByTestId("machine-subtitle")).toHaveText("Cloud host · Never reached from here");
     await expect(down.getByTestId("machine-open")).toBeVisible();
+    // UI v2 audit detail pass (SettingsModal.dc.html Machines): parts 12 apart, name over subtitle 4
+    // apart, Open and Diagnose 28 high at 12 px, in every theme.
+    await expectCssInEveryTheme(page, [
+      [down, "column-gap", "12px"],
+      [down.locator('[data-slot="list-item-text"]'), "row-gap", "4px"],
+      ...(["machine-open", "machine-diagnose"] as const).flatMap((id) => [
+        [down.getByTestId(id), "height", "28px"] as const,
+        [down.getByTestId(id), "font-size", "12px"] as const,
+      ]),
+    ]);
     // Forget sits in the row's More menu (UI v2).
     await down.getByTestId("machine-more").click();
     await expect(page.getByTestId("machine-forget")).toBeVisible();
