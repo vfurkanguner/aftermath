@@ -173,3 +173,53 @@ test("search: a card's key finds that card, within the project filters", async (
   expect(out.inProject?.id).toBe("a1");
   expect([out.otherProject, out.outOfScope, out.none, out.text]).toEqual([null, null, null, null]);
 });
+
+test("the backfill stays linear on a large project, and a re-run numbers stragglers past the highest number", async () => {
+  const dataDir = freshDir();
+  const N = 20_000;
+  await bootBefore0080(
+    dataDir,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES ('big', 'aftermath', '/tmp/big', '2026-01-01T00:00:00.000Z')`;
+      // Created in the reverse of their insert order: the numbers must follow created_at.
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let i = 0; i < N; i++) {
+            const at = new Date(Date.UTC(2026, 0, 1) + (N - i) * 1000).toISOString();
+            yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+              VALUES (${`c${i}`}, 'big', 'backlog', ${`a${String(i).padStart(6, "0")}`}, ${`c${i}`}, '', 'claude', 'm', 'auto', 'claude-default', ${at}, ${at})`;
+          }
+        }),
+      );
+    }),
+  );
+  const started = performance.now();
+  const out = await boot(
+    dataDir,
+    Effect.gen(function* () {
+      const tookMs = performance.now() - started;
+      const sql = yield* SqlClient.SqlClient;
+      const ends = yield* sql<{ id: string; number: number }>`SELECT id, number FROM cards WHERE id IN ('c0', ${`c${N - 1}`}) ORDER BY number`;
+      const distinct = (yield* sql<{ n: number }>`SELECT COUNT(DISTINCT number) AS n FROM cards WHERE project_id = 'big'`)[0]!.n;
+      // A card left without a number (written outside Cards.insert): the migration run again gives
+      // it the next number after the project's highest, and keeps every other card's.
+      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+        VALUES ('late', 'big', 'backlog', 'zlate', 'late', '', 'claude', 'm', 'auto', 'claude-default', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z')`;
+      yield* CardKeys.cardKeysMigration;
+      const late = Option.getOrThrow(yield* Cards.get("late"));
+      const first = Option.getOrThrow(yield* Cards.get(`c${N - 1}`));
+      const next = yield* Cards.insert(base("big", "next"));
+      return { tookMs, ends, distinct, late, first, next };
+    }),
+  );
+  // The last inserted card was created first.
+  expect(out.ends).toEqual([
+    { id: `c${N - 1}`, number: 1 },
+    { id: "c0", number: N },
+  ]);
+  expect(out.distinct).toBe(N);
+  expect([out.late.number, out.first.number, out.next.number]).toEqual([N + 1, 1, N + 2]);
+  // Boot with the whole migration list (0080 on 20k cards): seconds, not the quadratic minutes.
+  expect(out.tookMs).toBeLessThan(10_000);
+});

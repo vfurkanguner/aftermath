@@ -26,12 +26,16 @@ export const cardKeysMigration = Effect.gen(function* () {
   const cardColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
   if (!cardColumns.some((c) => c.name === "number")) yield* sql`ALTER TABLE cards ADD COLUMN number INTEGER`;
 
+  // Each project's base (its highest number; 0 on a first run) is read once per project, in one
+  // grouped pass, never once per card: a correlated MAX here made the backfill quadratic.
   yield* sql`UPDATE cards SET number = n.num
     FROM (
       SELECT c.id AS id,
-        (SELECT COALESCE(MAX(x.number), 0) FROM cards x WHERE x.project_id = c.project_id)
-          + ROW_NUMBER() OVER (PARTITION BY c.project_id ORDER BY c.created_at, c.rowid) AS num
-      FROM cards c WHERE c.number IS NULL
+        COALESCE(b.m, 0) + ROW_NUMBER() OVER (PARTITION BY c.project_id ORDER BY c.created_at, c.rowid) AS num
+      FROM cards c
+      LEFT JOIN (SELECT project_id, MAX(number) AS m FROM cards WHERE number IS NOT NULL GROUP BY project_id) AS b
+        ON b.project_id = c.project_id
+      WHERE c.number IS NULL
     ) AS n
     WHERE cards.id = n.id`;
   yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS cards_project_number ON cards (project_id, number) WHERE number IS NOT NULL`;
