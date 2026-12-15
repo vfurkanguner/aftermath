@@ -1,7 +1,7 @@
 // Sign-in pages in Aftermath's look: every page the auth Worker serves (infra/auth-worker), reached
 // through its real routes (`infra/auth-worker/test/screens.ts`), and both emails it sends, rendered
 // in the capture browser (headless Chromium) in light and dark, each screenshotted as
-// `<NN-screen>--<light|dark>.png` for the owner's review. Pages are served with the Worker's own
+// `<NN-screen>--<light|dark>.png` (one viewport tall, which fits every one) for the owner's review. Pages are served with the Worker's own
 // headers, so its CSP applies: a style or mark it blocked would show in the PNGs and fail here.
 //
 // How this can fail (written before the test):
@@ -9,14 +9,13 @@
 // - a page loses its title or its next step, or a light/dark scheme leaves text unreadable
 //   (text colour equal to the background);
 // - the Apple or Google mark does not render (an SVG with no size).
-import { join } from "node:path";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { EMAILS, SCREENS } from "../infra/auth-worker/test/screens";
 import { captureBrowserExecutable } from "./helpers/auth-browser";
 import { createReporter } from "./helpers/report";
 
 const ORIGIN = "https://auth.example.test";
-const { artifactDir, writeReport } = createReporter("auth-worker-pages");
+const { screenshot, writeReport } = createReporter("auth-worker-pages");
 
 let browser: Browser | null = null;
 test.afterEach(async () => {
@@ -36,7 +35,7 @@ test("auth-worker-pages-look-like-aftermath-in-light-and-dark", async () => {
 
   browser = await chromium.launch({ headless: true, executablePath: captureBrowserExecutable() });
   for (const scheme of ["light", "dark"] as const) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, colorScheme: scheme });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1180 }, deviceScaleFactor: 2, colorScheme: scheme });
     // Nothing leaves the test: the pages are served from memory, anything else (the email's icon) is refused.
     await context.route("**/*", async (route) => {
       const url = new URL(route.request().url());
@@ -66,7 +65,7 @@ test("auth-worker-pages-look-like-aftermath-in-light-and-dark", async () => {
           expect((await mark.boundingBox())?.width).toBe(18);
         }
       }
-      await page.screenshot({ path: join(artifactDir, `${p.name}--${scheme}.png`), fullPage: true });
+      await screenshot(page, p.name, scheme);
     }
     expect(blocked).toEqual([]);
     await context.close();
