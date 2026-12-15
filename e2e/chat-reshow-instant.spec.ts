@@ -71,11 +71,21 @@ async function clickAndSample(page: Page, target: Locator, threadId: string): Pr
     ({ threadId, frames }) => {
       const w = window as unknown as { __frames?: Promise<unknown> };
       w.__frames = new Promise((resolve) => {
+        // The click's own frame comes first: sampling starts at the click event.
         window.addEventListener(
           "click",
           () => {
             const t0 = performance.now();
             const out: unknown[] = [];
+            // Read just after the frame is painted (a task queued from the frame's callback): inside
+            // the callback itself, turns still under `content-visibility: auto` measure 0.
+            const afterPaint = (fn: () => void): void => {
+              requestAnimationFrame(() => {
+                const channel = new MessageChannel();
+                channel.port1.onmessage = fn;
+                channel.port2.postMessage(null);
+              });
+            };
             const sample = (): void => {
               const panel = document.querySelector(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
               let rows = 0;
@@ -88,10 +98,10 @@ async function clickAndSample(page: Page, target: Locator, threadId: string): Pr
                 skeleton: panel?.querySelector('[data-testid="chat-skeleton"]') != null,
                 board: document.querySelector('[data-testid="board-panel"][data-state="ready"]')?.isConnected === true,
               });
-              if (out.length < frames) requestAnimationFrame(sample);
+              if (out.length < frames) afterPaint(sample);
               else resolve(out);
             };
-            requestAnimationFrame(sample);
+            afterPaint(sample);
           },
           { capture: true, once: true },
         );
@@ -169,10 +179,10 @@ test("board-chat-reshow-instant", async () => {
 
   for (const { name, toChat, toBoard } of sampled) {
     // Every frame from the click on shows the chat's rows: no blank surface, no skeleton.
-    expect(toChat.every((f) => f.rows > 0), `${name}: a frame without message rows`).toBe(true);
+    expect(toChat.every((f) => f.rows > 0), `${name}: a frame without message rows: ${JSON.stringify(toChat)}`).toBe(true);
     expect(toChat.some((f) => f.skeleton), `${name}: the skeleton showed`).toBe(false);
     expect(toChat[0]!.ms, `${name}: click to first painted row`).toBeLessThan(RESHOW_BUDGET_MS);
     // The Board comes back ready at once as well.
-    expect(toBoard.every((f) => f.board), `${name}: a frame without the ready board`).toBe(true);
+    expect(toBoard.every((f) => f.board), `${name}: a frame without the ready board: ${JSON.stringify(toBoard)}`).toBe(true);
   }
 });
