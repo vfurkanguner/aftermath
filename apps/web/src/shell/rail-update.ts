@@ -5,16 +5,16 @@
  * not this tile's business (owner rule: "self update'i elleme").
  */
 
-/**
- * The status lines that mean a newer build is on main and the loop will move to it: waiting for
- * the board to be idle (built or not yet), building it, or restarting into it. "Up to date", "Off",
- * an unreadable repo and a commit that failed (never retried) are not an update.
- */
-const PENDING = /^(Building |Restarting into )|waits for the board to be idle$/;
+import { selfUpdatePending } from "@aftermath/contracts";
 
-/** Whether the tile shows its dot: self-update is on and its status line says a new build is coming. */
+/**
+ * Whether the tile shows its dot: self-update is on and its status line says a new build is coming
+ * (waiting for an idle board, building, restarting: the lines the server writes with
+ * `selfUpdatePendingStatus`). "Up to date", "Off", an unreadable repo and a commit that failed
+ * (never retried) are not an update.
+ */
 export const updateAvailable = (repoPath: string | null | undefined, status: string | undefined): boolean =>
-  repoPath !== null && repoPath !== undefined && status !== undefined && PENDING.test(status);
+  repoPath !== null && repoPath !== undefined && status !== undefined && selfUpdatePending(status);
 
 export const UPDATE_HINT = "Update available · rebuild from main and restart";
 export const UPDATE_LABEL = "Update Aftermath: new build on main";
