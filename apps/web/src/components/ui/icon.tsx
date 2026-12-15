@@ -351,6 +351,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   feature: SparkleIcon,
   chore: BroomIcon,
   mcp: PlugIcon,
+  // The status bar's Ports (2026-12-15): the owner asked for the plug, as Orca shows it.
+  ports: PlugIcon,
   stream: BroadcastIcon,
   computer: LaptopIcon,
   monitor: MonitorIcon,
