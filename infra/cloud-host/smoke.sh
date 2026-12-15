@@ -1,6 +1,7 @@
 #!/bin/sh
 # Cloud 1 smoke test: build the image, run the Linux unit tests (the real bubblewrap ones included)
-# in the build stage, boot the headless server on a fresh volume and wait for /healthz.
+# in the build stage, boot the headless server on a fresh volume and wait for /healthz, then run the
+# `aftermath` CLI in the container: install → serve → status → pair → doctor.
 #
 #   sh infra/cloud-host/smoke.sh            # from the repository root
 #
@@ -51,4 +52,50 @@ docker logs "$NAME" 2>&1 | head -n 40
 docker logs "$NAME" 2>&1 | grep -q "sandbox: bubblewrap ready" || { echo "bubblewrap is not usable in the container"; exit 1; }
 echo "== the claude CLI and git are on PATH"
 docker exec "$NAME" sh -c 'claude --version && git --version'
+
+echo "== the aftermath CLI: install → serve → status → pair → doctor"
+docker rm -f "$NAME" >/dev/null
+CLI_VOLUME="$VOLUME-cli"
+cleanup_cli() { docker volume rm "$CLI_VOLUME" >/dev/null 2>&1 || true; cleanup; }
+trap cleanup_cli EXIT INT TERM
+# A release made from the image's own server (/opt/aftermath), installed by install.sh from file://,
+# on a fresh volume: no token is written by hand, the CLI makes it.
+# shellcheck disable=SC2086
+docker run --rm $SECURITY -v "$CLI_VOLUME:/home/aftermath" -v "$PWD/infra/cloud-host/install.sh:/tmp/install.sh:ro" \
+  --entrypoint sh "$IMAGE" -c '
+set -eu
+case "$(uname -m)" in x86_64) arch=x64 ;; *) arch=arm64 ;; esac
+rel=/tmp/rel/server-stable; stage=/tmp/stage
+mkdir -p "$rel" "$stage"
+cp -R /opt/aftermath/. "$stage/" && echo 0.0.0-smoke > "$stage/VERSION"
+tar -czf "$rel/aftermath-server-linux-$arch.tar.gz" -C "$stage" .
+sha="$(sha256sum "$rel/aftermath-server-linux-$arch.tar.gz" | cut -d" " -f1)"
+printf "{\"version\":\"0.0.0-smoke\",\"assets\":{\"linux-%s\":{\"url\":\"aftermath-server-linux-%s.tar.gz\",\"sha256\":\"%s\"}}}" "$arch" "$arch" "$sha" > "$rel/latest.json"
+AFTERMATH_RELEASE_URL=file:///tmp/rel sh /tmp/install.sh
+PATH="$HOME/.local/bin:$PATH"
+aftermath version
+aftermath serve --direct-port 8443 --public 127.0.0.1:8443 --auth-url https://auth.invalid 2>/tmp/serve.log &
+i=0
+until aftermath status >/dev/null 2>&1; do
+  i=$((i + 1)); [ "$i" -lt 90 ] || { echo "aftermath serve did not become ready"; cat /tmp/serve.log; exit 1; }
+  sleep 1
+done
+stat -c "%a %n" "$AFTERMATH_DATA_DIR/secrets" "$AFTERMATH_DATA_DIR/secrets/token"
+[ "$(stat -c %a "$AFTERMATH_DATA_DIR/secrets/token")" = 600 ] && [ "$(stat -c %a "$AFTERMATH_DATA_DIR/secrets")" = 700 ]
+aftermath status
+aftermath status --json | grep -q "\"health\": \"ready\""
+i=0
+until aftermath pair --json >/tmp/pair.json 2>/dev/null; do
+  i=$((i + 1)); [ "$i" -lt 30 ] || { echo "no pair offer"; cat /tmp/serve.log; exit 1; }
+  sleep 1
+done
+grep -q "\"state\": \"offer\"" /tmp/pair.json
+grep -q "aftermath://server?" /tmp/pair.json
+aftermath pair --no-qr
+aftermath doctor
+# Nothing secret on the server process command line or in its log.
+# (grep -f: the token is read from its file, never put in an argument itself.)
+ps -eo args > /tmp/ps.txt
+if grep -qF -f "$AFTERMATH_DATA_DIR/secrets/token" /tmp/ps.txt /tmp/serve.log /tmp/pair.json; then echo "the token leaked"; exit 1; fi
+'
 echo "== ok"
