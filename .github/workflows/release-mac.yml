@@ -106,7 +106,10 @@ jobs:
           d=apps/desktop/release
           v="${TAG#v}"
           # The mac target is `dir` with publish off, so electron-builder writes no update metadata.
-          files=("$d/Aftermath-$v-arm64.dmg" "$d/Aftermath-$v-arm64.dmg.sha256" "$d/Aftermath-$v-arm64.zip" "$d/Aftermath-$v-arm64.zip.sha256")
+          # A copy under a fixed name, so releases/latest/download/Aftermath-arm64.dmg (the site's
+          # download button) always gets the newest DMG.
+          cp "$d/Aftermath-$v-arm64.dmg" "$d/Aftermath-arm64.dmg"
+          files=("$d/Aftermath-$v-arm64.dmg" "$d/Aftermath-$v-arm64.dmg.sha256" "$d/Aftermath-$v-arm64.zip" "$d/Aftermath-$v-arm64.zip.sha256" "$d/Aftermath-arm64.dmg")
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else
