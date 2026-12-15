@@ -21,7 +21,7 @@ export const EXIT_FAILED = 1;
  * @param {() => number|null} p.remainingMs the run's time left now (null: no deadline known)
  * @param {(tests, limitMs: number|null) => Promise<{outcomes: Map}|{why: string}>} p.rerun the retry
  *   on this branch (`retriedOutcomes` of its lanes)
- * @param {(tests) => Promise<{sha: string, onMain: Map, passedOnMain?: Set}|{error: string}>} p.onMain the main check
+ * @param {(tests) => Promise<{sha: string, onMain: Map, passedOnMain?: Set, failedAlone?: Set}|{error: string}>} p.onMain the main check
  * @param {(line: string) => void} [p.log]
  * @param {(doc) => void} [p.write] writes the report after each step
  * @returns {Promise<{doc: object, flaky: string[], exit: number}>} `exit`: 1 while a failure still
@@ -75,8 +75,10 @@ export async function judgeFailures(doc, { retry, mainCheck, base, sha, remainin
       doc = annotateFailures(doc, `not checked against ${base}: ${atMain.error}`);
     } else {
       const passedOnMain = atMain.passedOnMain ?? new Set();
-      const checked = mainCheckResults(doc, atMain.onMain, atMain.sha, passedOnMain);
-      const marked = markPreExisting(doc, atMain.onMain, atMain.sha);
+      // Run alone at main after main's run left them without a result, and failed there: main's.
+      const failedAlone = atMain.failedAlone ?? new Set();
+      const checked = mainCheckResults(doc, atMain.onMain, atMain.sha, passedOnMain, failedAlone);
+      const marked = markPreExisting(doc, atMain.onMain, atMain.sha, failedAlone);
       doc = { ...marked.doc, run: { ...marked.doc.run, mainCheck: checked } };
       const short = atMain.sha.slice(0, 10);
       log(`checked against ${base} ${short}: ${marked.marked.length} of ${tests.length} also fail there`);

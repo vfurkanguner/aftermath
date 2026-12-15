@@ -13,7 +13,7 @@ import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { setCardFields } from "@/data/board";
-import { DETAIL_TRIGGER, DetailRow } from "./detail-row";
+import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow } from "./detail-row";
 import { FIELDS_COPY, PRIORITY_ICON, priorityTitle, TYPE_ICON } from "./fields-view";
 
 /*
@@ -35,11 +35,13 @@ export function PriorityRow({ card }: { card: BoardCard }) {
   return (
     <DetailRow label={FIELDS_COPY.priority} data-testid="drawer-meta-priority">
       <div className="flex min-w-0 flex-col items-start gap-1">
+        <span className={DETAIL_TRIGGER_BOX}>
         <Select value={priority} disabled={busy} onValueChange={onChange}>
           <SelectTrigger
             data-testid="drawer-priority"
             data-priority={priority}
             aria-label={FIELDS_COPY.priority}
+            title={CARD_PRIORITY_LABELS[priority]}
             size="sm"
             className={DETAIL_TRIGGER}
           >
@@ -50,14 +52,15 @@ export function PriorityRow({ card }: { card: BoardCard }) {
           <SelectContent>
             {CARD_PRIORITIES.map((p) => (
               <SelectItem key={p} value={p} data-testid="drawer-priority-option" data-priority={p}>
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 items-center gap-2">
                   <Icon name={PRIORITY_ICON[p]} size="sm" aria-hidden="true" />
-                  {CARD_PRIORITY_LABELS[p]}
+                  <span className="truncate">{CARD_PRIORITY_LABELS[p]}</span>
                 </span>
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        </span>
         {card.agedPriority !== undefined ? (
           <span data-testid="drawer-priority-aged" className="text-ui-sm text-text-muted">
             {priorityTitle(priority, card.agedPriority)}
@@ -80,12 +83,13 @@ export function TypeRow({ card }: { card: BoardCard }) {
   return (
     <DetailRow label={FIELDS_COPY.type} data-testid="drawer-meta-type">
       <div className="flex min-w-0 flex-col items-start gap-1">
+        <span className={DETAIL_TRIGGER_BOX}>
         <Select value={type ?? UNSET} disabled={busy} onValueChange={onChange}>
           <SelectTrigger
             data-testid="drawer-type"
             data-type={type ?? ""}
             aria-label={FIELDS_COPY.type}
-            title={type === null ? FIELDS_COPY.typeUnsetHint : CARD_TYPE_COPY[type]}
+            title={type === null ? FIELDS_COPY.typeUnsetHint : `${CARD_TYPE_LABELS[type]}: ${CARD_TYPE_COPY[type]}`}
             size="sm"
             className={DETAIL_TRIGGER}
           >
@@ -99,14 +103,15 @@ export function TypeRow({ card }: { card: BoardCard }) {
             </SelectItem>
             {CARD_TYPES.map((t) => (
               <SelectItem key={t} value={t} data-testid="drawer-type-option" data-type={t} title={CARD_TYPE_COPY[t]}>
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 items-center gap-2">
                   <Icon name={TYPE_ICON[t]} size="sm" aria-hidden="true" />
-                  {CARD_TYPE_LABELS[t]}
+                  <span className="truncate">{CARD_TYPE_LABELS[t]}</span>
                 </span>
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        </span>
         {type === null ? <span className="text-ui-sm text-text-muted">{FIELDS_COPY.typeUnsetHint}</span> : null}
       </div>
     </DetailRow>

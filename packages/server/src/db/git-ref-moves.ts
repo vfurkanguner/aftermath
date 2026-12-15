@@ -101,6 +101,19 @@ export const last = (projectId: string) => newest(projectId, null);
  */
 export const lastOnRef = (projectId: string, ref: string) => newest(projectId, ref);
 
+/**
+ * Harness 2026-12-15: the newest commit of a card's main branch (`baseRef`: `main` or
+ * `refs/heads/main`) the harness itself recorded, or null. The diff gates and the card's diff
+ * counts take the merge base with it, never with the live `refs/heads/<main>`, which a card turn
+ * can move.
+ */
+export const trustedMainOf = (projectId: string, baseRef: string | null) =>
+  baseRef === null || baseRef === ""
+    ? Effect.succeed<string | null>(null)
+    : newest(projectId, baseRef.startsWith("refs/heads/") ? baseRef : `refs/heads/${baseRef}`).pipe(
+        Effect.map((m) => m?.newSha ?? null),
+      );
+
 const newest = (projectId: string, ref: string | null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

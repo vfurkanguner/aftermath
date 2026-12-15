@@ -13,8 +13,9 @@
 // card back to In progress; or the red-on-main failure still counts in the report's `failed`.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
@@ -360,4 +361,119 @@ test("main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-
   expect(after[0]).toMatchObject({ id: board.id, title: board.title, description: board.description });
   await screenshot(e.page, t, "later-sighting-only-a-line");
   evidence(t, { name, redSha, owner: owner.id, board: board.id, three: three.id, four: four.id });
+});
+
+// Harness 2026-12-15 (card "a test that also fails on main never counts against the card"): the
+// auth URL and repo hygiene cards failed only on tests red on main, but main's check left those
+// tests without a result ("did not run there"), so they counted against the cards: a fix round,
+// hours in Test. Now such a failure runs once more at main, alone (scripts/board-e2e/main-check.mjs
+// `checkAlone`), before the card is blamed. This stand-in suite runs the adapter's own judging
+// (`judgeFailures`, `unseenAtMain`, `checkAlone`, the report) with main's batch run leaving the test
+// without a result and its alone run as `alone.txt` on main says, then hands the board its report.
+//
+// How it could fail (written before the code): the failure keeps "[checked against main …: did not
+// run there]", counts against the card and costs a fix round; or the alone failure is not in
+// `run.mainCheck.failed`, so main's baseline never learns that main is red.
+const ADAPTER = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "board-e2e")).href;
+const ALONE_SUITE = `// A stand-in e2e command: one failed test, judged by the adapter's own code.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const { judgeFailures } = await import("@ADAPTER@/judge.mjs");
+const { checkAlone, unseenAtMain } = await import("@ADAPTER@/main-check.mjs");
+const { failedKeys, passedKeys, toReportDocument } = await import("@ADAPTER@/report.mjs");
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const head = (b) => { try { return execFileSync("git", ["rev-parse", "--verify", "-q", b], { encoding: "utf8" }).trim(); } catch { return ""; } };
+const sha = head("refs/heads/main") || head("refs/heads/master");
+const alone = readFileSync("alone.txt", "utf8").trim();
+const FILE = "tests/home.e2e.ts";
+const TITLE = "greets the owner";
+// One Playwright lane report: TITLE passed, or failed with that message.
+const lane = (outcome) => ({
+  lane: "functional",
+  report: {
+    stats: { duration: 1 },
+    suites: [{ title: FILE, file: FILE, specs: [{ title: TITLE, file: FILE, tests: [{
+      status: outcome === "pass" ? "expected" : "unexpected",
+      results: [outcome === "pass" ? { status: "passed" } : { status: "failed", error: { message: outcome } }],
+    }] }] }],
+  },
+});
+const first = toReportDocument([lane("expected hello")]).doc;
+const judged = await judgeFailures(first, {
+  retry: false,
+  mainCheck: true,
+  base: "main",
+  sha,
+  remainingMs: () => null,
+  rerun: async () => ({ why: "no retry here" }),
+  // Main's batch run leaves the test without a result; then it runs alone there.
+  onMain: async (tests) => {
+    const onMain = new Map();
+    const passedOnMain = new Set();
+    const checked = await checkAlone({
+      tests: unseenAtMain(tests, onMain, passedOnMain, () => true),
+      runOne: async () => [lane(alone === "red" ? "Timed out waiting for the main-red card" : "pass")],
+    });
+    for (const key of checked.passed) passedOnMain.add(key);
+    return { sha, onMain, passedOnMain, failedAlone: checked.failed };
+  },
+});
+writeFileSync(join(output, "report.json"), JSON.stringify(judged.doc));
+process.exit(judged.exit);
+`.replaceAll("@ADAPTER@", ADAPTER);
+
+/** Commits `alone.txt` (what the test does run alone at main) on main; returns main's new sha. */
+const setAlone = (e: P13Env, verdict: "red" | "green"): string => {
+  writeFileSync(join(e.repo, "alone.txt"), `${verdict}\n`);
+  execFileSync("git", ["add", "alone.txt"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `alone at main: ${verdict}`], { cwd: e.repo });
+  return execFileSync("git", ["rev-parse", "HEAD"], { cwd: e.repo }).toString().trim();
+};
+
+test("main-check-no-result-at-main-runs-alone-fails-there-not-the-cards-passes-there-a-fix-round", async () => {
+  test.setTimeout(TEST_RUN_MS * 8);
+  const t = "main-check-no-result-at-main-runs-alone-fails-there-not-the-cards-passes-there-a-fix-round";
+  const e = withNormalRisk(await setupP13E2e(tr, PIPELINE_ENV));
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  writeFileSync(join(e.repo, "alone-suite.mjs"), ALONE_SUITE);
+  execFileSync("git", ["add", "alone-suite.mjs"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stand-in suite"], { cwd: e.repo });
+  // Outside the sandbox, as the other stand-in suites run: it reads main's head with git and loads
+  // the adapter's modules from this checkout.
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node alone-suite.mjs" });
+  expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  const name = "tests/home.e2e.ts › greets the owner";
+  expect(baselineRow(e, name), "the baseline starts empty").toBeNull();
+
+  // 1. Fails at main run alone: main's. Not counted, no round, the card goes on to Done, the report
+  // says it also fails on main, and main's baseline records it red.
+  const redSha = setAlone(e, "red");
+  const red = await testRun(e, "pipe-testfail alone red");
+  await expect.poll(async () => (await pipelineDetail(e, red.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  const redDetail = await pipelineDetail(e, red.id);
+  // The adapter marked it main's, so the suite passed: no "Tests failed" line, no fix round.
+  const redLines = redDetail.activity.map((a) => a.text);
+  expect(redLines.some((l) => l.startsWith("Tests failed"))).toBe(false);
+  expect(redDetail.autoRounds, redLines.join("\n")).toBe(0);
+  const redReport = lastReport(e, red.id);
+  expect(redReport).toMatchObject({ failed: 0, failures: [] });
+  expect(redReport?.preExisting?.map((f) => f.name)).toEqual([name]);
+  expect(redReport?.preExisting?.[0]?.message).toContain(`[also fails on main (checked ${redSha.slice(0, 10)}), so not this change's]`);
+  expect(redReport?.preExisting?.[0]?.message).not.toContain("did not run there");
+  expect(baselineRow(e, name)).toEqual({ failed: 1, sha: redSha, source: "main-check" });
+  await screenshot(e.page, t, "alone-red-on-main-done");
+
+  // 2. Passes at main run alone: the card's own. A fix round at once, naming main.
+  const greenSha = setAlone(e, "green");
+  const own = await testRun(e, "pipe-testfail alone green");
+  const ownLine = `Own failure: “${name}” passes on main at ${greenSha.slice(0, 7)} → back to the agent as a fix round`;
+  await expect.poll(async () => (await pipelineDetail(e, own.id)).activity.map((a) => a.text), { timeout: TEST_RUN_MS, ...POLL }).toContain(ownLine);
+  await expect.poll(async () => (await pipelineDetail(e, own.id)).autoRounds, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
+  expect(baselineRow(e, name)).toEqual({ failed: 0, sha: greenSha, source: "main-check" });
+  await screenshot(e.page, t, "alone-green-on-main-fix-round");
+  await rpcMove(e.page, own.id, "backlog", 0, true);
+  evidence(t, { name, redSha, greenSha, red: red.id, own: own.id });
 });

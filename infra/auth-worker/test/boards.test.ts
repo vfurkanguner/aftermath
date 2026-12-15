@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { claims, setup } from "./harness.js";
 
-type Board = { boardId: string; teamId: string; teamName: string; name: string; people?: number; members?: string[] };
+type Board = { boardId: string; teamId: string; teamName: string; name: string; openToTeam: boolean; people?: number; members?: string[] };
 
 const world = async () => {
   const w = await setup();
@@ -60,6 +60,46 @@ describe("shared boards", () => {
     const [a, b] = (await Promise.all(answers.map((r) => r.json()))) as { board: Board }[];
     expect(a!.board.boardId).toBe(b!.board.boardId);
     expect(await t.boards(t.ada, "github.com/acme/app")).toHaveLength(1);
+  });
+
+  it("a board closed to the team is offered only to who shared it and the people it names", async () => {
+    const t = await world();
+    for (const u of [t.bob, t.eve]) {
+      await t.api(t.ada, `/cloud/teams/${t.team.teamId}/members/${u.id}`, "PUT", { role: "member" });
+      expect((await t.api(u, `/cloud/teams/${t.team.teamId}/join`, "POST")).status).toBe(200);
+    }
+    const created = await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app", openToTeam: false, people: ["Bob@Example.com"] });
+    expect(created.status).toBe(201);
+    const board = ((await created.json()) as { board: Board }).board;
+    expect(board.openToTeam).toBe(false);
+    expect((await t.boards(t.ada, "github.com/acme/app")).map((b) => b.boardId)).toEqual([board.boardId]);
+    expect((await t.boards(t.bob, "github.com/acme/app")).map((b) => b.boardId)).toEqual([board.boardId]);
+    // Eve is a member, but neither shared it nor is named: not offered.
+    expect(await t.boards(t.eve, "github.com/acme/app")).toEqual([]);
+
+    // Shared again with Eve named: she is offered it too, and Bob still is.
+    const again = await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app", openToTeam: false, people: ["eve@example.com"] });
+    expect(again.status).toBe(200);
+    expect(await t.boards(t.eve, "github.com/acme/app")).toHaveLength(1);
+    expect(await t.boards(t.bob, "github.com/acme/app")).toHaveLength(1);
+
+    // Opened to the team: every member; closed again: the named people only (no one was dropped).
+    const opened = (await (await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app", openToTeam: true })).json()) as { board: Board };
+    expect(opened.board.openToTeam).toBe(true);
+  });
+
+  it("an open board (the default) is offered to every member; bad openToTeam or people are refused", async () => {
+    const t = await world();
+    await t.api(t.ada, `/cloud/teams/${t.team.teamId}/members/${t.eve.id}`, "PUT", { role: "member" });
+    await t.api(t.eve, `/cloud/teams/${t.team.teamId}/join`, "POST");
+    const board = ((await (await t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/app", name: "app" })).json()) as { board: Board }).board;
+    expect(board.openToTeam).toBe(true);
+    expect(await t.boards(t.eve, "github.com/acme/app")).toHaveLength(1);
+    const share = (extra: object) => t.api(t.ada, "/cloud/boards", "POST", { teamId: t.team.teamId, remote: "github.com/acme/web", name: "web", ...extra });
+    expect((await share({ openToTeam: "no" })).status).toBe(400);
+    expect((await share({ people: "bob@example.com" })).status).toBe(400);
+    expect((await share({ people: ["not an email"] })).status).toBe(400);
+    expect((await share({ people: Array.from({ length: 51 }, (_, i) => `p${i}@example.com`) })).status).toBe(400);
   });
 
   it("refuses a remote that is not normalized", async () => {

@@ -21,12 +21,12 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 Owner decision 2026-12-09: affected tests only; the whole suite is the nightly's.
 
-- **A changed e2e helper** runs the specs that import it (whole), however many there are.
+- **A changed e2e helper** runs the tests that use what changed in it (the declarations its diff touches, through the helpers that wrap them), in the specs that import it, up to the card's budget (two tiers, below). A touched declaration that more than 8 specs reach (`SHARED_HELPER_SPECS`: launching the app, seeding, a fake issuer) is shared plumbing: its users are not all re-run. The smoke set runs, plus the tests that name an identifier, key or string of the changed lines (an env variable, an option, a test id; `changedPartTokens`) among those users. When the smoke set never reaches the declaration (`openBoardViaKey`: 59 specs, not `phase-1.spec.ts`), a sample of its users also runs, so some test runs the changed code: the 3 cheapest runnable specs, direct callers first (`SHARED_SAMPLE_SPECS`), each with only its tests that use it. Names a helper declares, method names, and words more than a quarter of the users name are left out. 2026-12-15: one line added to `launchApp`'s env (`AFTERMATH_AUTH_URL: "none"`) selected 933 of 993 tests. It now selects the smoke set and the 9 specs that set `AFTERMATH_AUTH_URL` (144 tests).
 - **A changed shared UI component** (`apps/web/src/components/ui/**`) runs the screens that render it, plus the UI audit (`phase-10-audit.spec.ts`). The screens are found like this (`renderSites`):
   - every web app file that imports the component, or a ui component that wraps it, is scanned for `<Name …>` elements;
   - the test ids on those elements select the tests that name them.
 
-  For example, a `button.tsx` change runs about 210 of the suite's tests. A `badge.tsx` change runs 2.
+  For example, a change to `button.tsx`'s own code runs about 210 of the suite's tests. A `badge.tsx` change runs 2. A diff that only adds variants to the component's `cva(…)` table (`size: { row: "…" }`, `addedVariants`) runs only the elements whose tag asks for one of them (`size="row"`): 9 tests instead of 187. A new entry in a table the module only looks up or tests membership of (`X[key]`, `X.includes(v)`: a new icon name) changes no render: only the UI audit runs.
 - **A changed design token** (a `--name:` line in the web app's CSS) runs the UI audit.
 
 A spec pinned by structure always runs: a changed spec, a helper's importers, a shared component's screens, the audit. Specs picked by name only fill the run up to 8 specs (`--max`). The rest are listed in the report as over the cap.
@@ -35,7 +35,15 @@ Every board test run takes this path, the "suite only" one (no test-writing turn
 
 Owner decision 2026-12-13: **a card's run never runs the whole suite.** For a global input it runs its affected tests (the smoke set when nothing maps), and the report says "Not the whole suite on this card (…): the whole suite runs on main in the next batch after the merge." (`selection.deferred`). Review-requested specs (`E2E_TEST_INSTRUCTIONS`) are still added. The whole suite runs on main instead, once per batch of merges (the board's main batch, `packages/server/src/scheduled/main-batch.ts`): every merge since the last whole-suite run, at most every 60 min, or sooner when no test run is queued. It rides the project's "Nightly e2e on main" task (`E2E_NIGHTLY=1`). A red batch is bisected over its merges: probe runs at merge commits, each with `E2E_BASE=<first parent>` (this script's `--base`) and the failing specs as instructions. The "main is red" card names the merge that broke main and its card. Nothing is reverted.
 
-The report's first note measures the run: "Ran the whole suite (N tests): …", or "Ran only the tests this change affects: N of the suite's M tests (P %) …". The notes then give each spec or test with its reason. A selection over 60 % of the suite runs as selected, and the report says so. It also takes the whole-suite slot, because it loads the Mac like a whole run.
+The report's first note measures the run: "Ran the whole suite (N tests): …", or "Ran only the tests this change affects: N of the suite's M tests (P %) …". The notes then give each spec or test with its reason.
+
+Owner decision 2026-12-15: **two tiers.** A card passes on its affected tests within a budget of about 15 min (`CARD_TEST_BUDGET`: 75 tests at about 12 s each; `E2E_CARD_TEST_BUDGET` overrides it). The whole suite runs on main after merges (the main batch above, one at a time), and a failure there opens or updates the "main is red" card.
+
+- **A card never takes the whole-suite slot**, however much of the suite its change affects. Only the nightly and main's batch do.
+- **Over the budget, a capped subset runs** (`capToBudget`). First come the specs the change pins by structure: a changed spec, and the users of a changed helper or shared component (the specs that import the changed modules). Specs with the most evidence come first, then the smaller ones. Then come specs picked by name only. The smoke set (`phase-1.spec.ts`) always runs whole, and its tests are reserved first. A spec that does not fit runs the first of its selected tests that fit; a serial spec runs only whole.
+- **The report says why.** The note reads "Over the card's test budget: the affected tests are N (about M min) …". It lists what was not run, which the whole suite on main covers. The selection's `budget` field gives the same.
+
+A change to `e2e/helpers/launch.ts` (which nearly every spec imports) is the case this is for. The auth URL card's change was planned at 931 tests in the whole-suite slot (about 3 h); it now runs 75. See `scripts/board-e2e/two-tiers.test.mjs`.
 
 ## Before review: the card's agent runs its affected tests (`board_run_e2e`)
 

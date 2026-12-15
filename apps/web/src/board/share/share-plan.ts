@@ -175,3 +175,31 @@ export const finishPlan = (plan: SharePlan): SharePlan => ({
   where: plan.where.kind === "new" ? { kind: "new", name: plan.where.name.trim() } : plan.where,
   openToOrg: isOrg(plan.where) && plan.openToOrg,
 });
+
+/** An organization as the auth Worker lists it (`GET /cloud/teams`): what the dialog needs of it. */
+export interface TeamLike {
+  readonly teamId: string;
+  readonly name: string;
+  readonly permissions: readonly string[];
+  readonly members: readonly unknown[];
+}
+
+/**
+ * "Where it lives": the account's organizations a board can be shared to (the Worker lets only
+ * those whose role may manage boards, owners and admins, share one), then Personal.
+ */
+export const workspacesFromTeams = (teams: readonly TeamLike[]): readonly Workspace[] => [
+  ...teams.filter((t) => t.permissions.includes("board.manage")).map((t): Workspace => ({ kind: "org", id: t.teamId, name: t.name, members: Math.max(1, t.members.length) })),
+  { kind: "personal" },
+];
+
+/** A shared board as the dialog reopens it: its organization and the options saved (defaults when none). */
+export const initialFromShared = (
+  orgId: string,
+  options: { readonly openToOrg: boolean; readonly agentPickup: AgentPickup; readonly mergeApprovers: MergeApprovers } | undefined,
+): { readonly where: ShareWhere; readonly openToOrg: boolean; readonly agentPickup: AgentPickup; readonly mergeApprovers: MergeApprovers } => ({
+  where: { kind: "org", id: orgId },
+  openToOrg: options?.openToOrg ?? true,
+  agentPickup: options?.agentPickup ?? "assigned",
+  mergeApprovers: options?.mergeApprovers ?? "owner",
+});
