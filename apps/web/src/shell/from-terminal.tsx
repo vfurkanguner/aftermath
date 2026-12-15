@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { elsewhereCopy, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
+import { CODEX_LIVE_COPY, elsewhereCopy, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ListItem } from "@/components/ui/list-item";
@@ -26,8 +26,8 @@ const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : "Error";
 
 /** An `OutsideSessionRefused`'s fields, when `error` is one. */
-const refusalOf = (error: unknown): { readonly reason: "elsewhere" | "taken"; readonly where: string | null; readonly threadId: string | null } | null =>
-  tagOf(error) === "OutsideSessionRefused" ? (error as { reason: "elsewhere" | "taken"; where: string | null; threadId: string | null }) : null;
+type Refusal = { readonly reason: "elsewhere" | "taken" | "live"; readonly where: string | null; readonly threadId: string | null };
+const refusalOf = (error: unknown): Refusal | null => (tagOf(error) === "OutsideSessionRefused" ? (error as Refusal) : null);
 
 export const TAKEN_COPY = "Another chat already continues this session.";
 export const IMPORT_FAILED_COPY = "Could not continue this session. Try again.";
@@ -72,6 +72,9 @@ const takePick = (): Picked | null => {
   pendingPick = null;
   return next;
 };
+
+/** The session's source, as the preview and import calls take it (absent: Claude Code). */
+const sourceOf = (session: OutsideSession): { readonly source?: "codex" } => (session.source === "codex" ? { source: "codex" } : {});
 
 /** The From terminal dock panel: the list on the left, the picked session's preview beside it. */
 export function FromTerminalPanel() {
@@ -296,7 +299,7 @@ function PreviewPane({
 
   useEffect(() => {
     alive.current = true;
-    void call((c) => c.PreviewOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId })).then((r) => {
+    void call((c) => c.PreviewOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId, ...sourceOf(session) })).then((r) => {
       if (!alive.current) return;
       if (r.ok) {
         setPreview(r.value);
@@ -319,12 +322,12 @@ function PreviewPane({
     };
     // `openExisting` reads only props that are in the list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, session.accountId, session.sessionId]);
+  }, [projectId, session.accountId, session.sessionId, session.source]);
 
   const continueIt = async () => {
     setBusy(true);
     setImportError(null);
-    const r = await call((c) => c.ImportOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId }));
+    const r = await call((c) => c.ImportOutsideSession({ projectId, accountId: session.accountId, sessionId: session.sessionId, ...sourceOf(session) }));
     if (!alive.current) return;
     setBusy(false);
     if (r.ok) return openExisting(r.value.threadId);
@@ -335,7 +338,9 @@ function PreviewPane({
         ? TAKEN_COPY
         : refused?.reason === "elsewhere" && refused.where !== null
           ? elsewhereCopy(refused.where)
-          : IMPORT_FAILED_COPY,
+          : refused?.reason === "live"
+            ? CODEX_LIVE_COPY
+            : IMPORT_FAILED_COPY,
     );
   };
 
@@ -352,7 +357,13 @@ function PreviewPane({
       <header className="flex flex-col gap-1 border-b border-border px-6 py-4">
         <h2 className="truncate text-ui-lg font-semibold text-text">{session.title}</h2>
         <p data-testid="from-terminal-preview-note" className="text-ui-sm text-text-muted">
-          {live ? "Still active in the terminal: Aftermath will continue a copy of it." : "Continues this session in Aftermath, as /resume would."}
+          {session.source === "codex"
+            ? live
+              ? CODEX_LIVE_COPY
+              : "A Codex session: continues it in a Codex chat in Aftermath."
+            : live
+              ? "Still active in the terminal: Aftermath will continue a copy of it."
+              : "Continues this session in Aftermath, as /resume would."}
           {preview !== null && preview.masked > 0 ? ` ${preview.masked} ${preview.masked === 1 ? "secret" : "secrets"} masked.` : ""}
         </p>
       </header>

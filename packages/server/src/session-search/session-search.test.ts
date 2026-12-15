@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AppSettings, SESSION_SEARCH_DEFAULTS, type SessionSearchPrefs } from "@aftermath/contracts";
-import { Effect, Layer, type Scope, Stream, SubscriptionRef } from "effect";
+import { Effect, Fiber, Layer, type Scope, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
@@ -10,6 +10,7 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { OUTSIDE_TURN_KIND } from "../db/session-search-schema.js";
 import { type IndexableSession, OutsideSessionsService } from "../outside-sessions/service.js";
+import { OutsideSessionsUnavailable } from "@aftermath/contracts";
 import type { SessionMessage } from "../outside-sessions/worker.js";
 import { buildMatchQuery } from "../search/query.js";
 import { SettingsService } from "../settings/settings-service.js";
@@ -22,7 +23,7 @@ import {
   type ExtractedSession,
 } from "./indexer.js";
 import { roleOf, sessionHits } from "./query.js";
-import { makeSessionSearch } from "./service.js";
+import { CODEX_NOTE, makeSessionSearch } from "./service.js";
 import { SEARCH_SESSIONS_TOOL, SESSIONS_SERVER_NAME, sessionSearchTurnTools, UNTRUSTED_NOTE } from "./agent-tool.js";
 
 const dirs: string[] = [];
@@ -242,8 +243,25 @@ const serviceHarness = Effect.gen(function* () {
   };
   const sessions: Array<IndexableSession> = [{ sessionId: "s-1", accountId: "acc", title: "Login work", lastModified: 10 }];
   const reads: Array<string> = [];
+  const codexSessions: Array<IndexableSession> = [];
+  const codexReads: Array<string> = [];
+  /** Each Codex read takes the next gate and waits for it, uninterruptibly (none left: answers at once). */
+  const gates: Array<Promise<void>> = [];
+  /** Codex is missing: its listing fails. */
+  const codex = { missing: false };
   const outside = {
     indexList: () => Effect.succeed(sessions),
+    codexIndexList: () =>
+      codex.missing ? Effect.fail(new OutsideSessionsUnavailable({ message: "codex missing" })) : Effect.succeed(codexSessions),
+    codexIndexTurns: (_p: string, _a: string, threadId: string) =>
+      Effect.uninterruptible(
+        Effect.promise(async () => {
+          codexReads.push(threadId);
+          const wait = gates.shift();
+          if (wait !== undefined) await wait;
+          return [{ id: "t1", at: null, user: "webhook retries drop after sleep", assistant: ["Codex made the webhook queue durable."] }];
+        }),
+      ),
     indexMessages: (_p: string, _a: string, sessionId: string) =>
       Effect.sync(() => {
         reads.push(sessionId);
@@ -263,7 +281,7 @@ const serviceHarness = Effect.gen(function* () {
       if (!(yield* service.status()).refreshing) return;
     }
   });
-  return { service, set, settle, sessions, reads, projectId: project.id };
+  return { service, set, settle, sessions, reads, codexSessions, codexReads, gates, codex, projectId: project.id };
 });
 
 test("nothing is indexed until enabled; refresh is incremental; disabling deletes the outside rows", () =>
@@ -374,3 +392,75 @@ test("search_sessions scopes to the chat's project by default, returns snippets 
   expect(asked[1]).toEqual({ query: "x", projectIds: null, limit: 10 });
   expect((await Effect.runPromise(tool.call({ query: "  " }))).isError).toBe(true);
 });
+
+test("Codex threads are indexed through Codex's own listing: found as codex, incremental, and the note says when Codex cannot be read", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* serviceHarness;
+      h.codexSessions.push({ sessionId: "019a-cx-1", accountId: "codex-default", title: "Webhook durability", lastModified: 100 });
+      yield* h.set(true);
+      yield* Effect.sleep("10 millis");
+      yield* h.settle;
+      expect(h.codexReads).toEqual(["019a-cx-1"]);
+      const found = yield* h.service.search({ query: "webhook queue", projectIds: null });
+      expect(found.hits.map((x) => [x.id, x.source, x.agent, x.sessionId, x.accountId])).toEqual([
+        ["codex:019a-cx-1", "codex", "codex", "019a-cx-1", "codex-default"],
+      ]);
+      // Only Codex: the agent filter keeps it, a Claude-only filter drops it.
+      expect((yield* h.service.search({ query: "webhook", projectIds: null, agents: ["codex"] })).hits).toHaveLength(1);
+      expect((yield* h.service.search({ query: "webhook", projectIds: null, agents: ["claude"] })).hits).toHaveLength(0);
+      let status = yield* h.service.status();
+      expect(status).toMatchObject({ codexSessions: 1, codexNote: null });
+      // Unchanged: not read again.
+      yield* h.service.refresh();
+      yield* h.settle;
+      expect(h.codexReads).toEqual(["019a-cx-1"]);
+      // Codex missing: nothing is dropped on a guess, and the note says why.
+      h.codex.missing = true;
+      yield* h.service.refresh();
+      yield* h.settle;
+      status = yield* h.service.status();
+      expect(status.codexSessions).toBe(1);
+      expect(status.codexNote).toBe(CODEX_NOTE);
+    }),
+  ));
+
+/** A gate and the function that opens it. */
+const gateOf = (): { readonly wait: Promise<void>; readonly open: () => void } => {
+  let open: () => void = () => undefined;
+  const wait = new Promise<void>((r) => (open = r));
+  return { wait, open };
+};
+
+test("a refresh asked for while a Clear waits for the old one never runs untracked: opting out leaves no outside rows", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* serviceHarness;
+      h.codexSessions.push({ sessionId: "019a-cx-2", accountId: "codex-default", title: "Slow", lastModified: 100 });
+      const a = gateOf();
+      const b = gateOf();
+      h.gates.push(a.wait, b.wait);
+      // Refresh A starts and blocks inside an uninterruptible read.
+      yield* h.set(true);
+      yield* Effect.sleep("10 millis");
+      expect(h.codexReads).toEqual(["019a-cx-2"]);
+      // Clear: it waits for A to end. Meanwhile a refresh is asked for.
+      const clearing = yield* Effect.forkChild(h.service.clear());
+      yield* Effect.sleep("5 millis");
+      yield* h.service.refresh();
+      yield* Effect.sleep("5 millis");
+      // A ends; the Clear completes.
+      a.open();
+      yield* Fiber.join(clearing);
+      // Opting out must stop whatever refresh runs now.
+      yield* h.set(false);
+      yield* Effect.sleep("20 millis");
+      // A refresh that slipped in (and was lost from tracking) would write its rows now.
+      b.open();
+      yield* Effect.sleep("30 millis");
+      const status = yield* h.service.status();
+      expect(status).toMatchObject({ enabled: false, refreshing: false, claudeCodeSessions: 0, codexSessions: 0 });
+      // The time of a pass cut short is never recorded.
+      expect(status.lastRefreshMs).toBeNull();
+    }),
+  ));

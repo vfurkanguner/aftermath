@@ -1,3 +1,4 @@
+import type { CodexHistoryTurn } from "@aftermath/agent-codex";
 import type { SessionSource } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -79,6 +80,26 @@ export const extractClaudeTurns = (messages: ReadonlyArray<SessionMessage>): Ext
     }
   }
   return { turns: turns.map((t) => ({ user: t.user, assistant: t.assistant.join(PART_SEPARATOR) })), messageCount, masked };
+};
+
+/** A Codex thread's turns (`thread/read`: user text and agent messages only, already). */
+export const extractCodexTurns = (history: ReadonlyArray<CodexHistoryTurn>): ExtractedSession => {
+  let masked = 0;
+  const clean = (text: string): string => {
+    const r = maskSecrets(stripMarkers(text));
+    masked += r.count;
+    return r.text.trim();
+  };
+  const turns: Array<OutsideTurn> = [];
+  let messageCount = 0;
+  for (const turn of history) {
+    const user = clean(turn.user);
+    const replies = turn.assistant.map(clean).filter((t) => t !== "");
+    if (user === "" && replies.length === 0) continue;
+    messageCount += (user === "" ? 0 : 1) + replies.length;
+    turns.push({ user, assistant: replies.join(PART_SEPARATOR) });
+  }
+  return { turns, messageCount, masked };
 };
 
 /** "User: …", blank line, "Assistant: …"; cut to `OUTSIDE_TURN_BODY_MAX_CHARS`. */

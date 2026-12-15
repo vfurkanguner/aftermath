@@ -47,7 +47,7 @@ export const HISTORY_SUBTITLE = "Indexed history";
 export const THIS_MAC = "This Mac";
 export const HISTORY_EMPTY_QUERY = "Search what was said in any past agent session.";
 export const HISTORY_NO_RESULTS = "No session matches.";
-export const HISTORY_OUTSIDE_OFF = "Terminal sessions are not searched.";
+export const HISTORY_OUTSIDE_OFF = "Claude Code terminal sessions and Codex sessions are not searched.";
 const SEARCH_DEBOUNCE_MS = 150;
 
 const SCOPE_LABEL: Record<SessionScope, string> = { workspace: "Workspace", project: "Project", all: "All" };
@@ -79,9 +79,11 @@ export const openSessionHit = (hit: SessionHit): void => {
     else openThreadTarget(hit.threadId, hit.projectId, { split: false });
     return;
   }
-  if (hit.source === "claude-code" && hit.sessionId !== null && hit.accountId !== null) {
+  // A terminal Claude Code session or a Codex thread: its read-only preview, with Continue.
+  if (hit.source !== "aftermath" && hit.sessionId !== null && hit.accountId !== null) {
     openOutsideSession(hit.projectId, {
       sessionId: hit.sessionId,
+      ...(hit.source === "codex" ? { source: "codex" as const } : {}),
       accountId: hit.accountId,
       title: hit.title,
       branch: null,
@@ -119,7 +121,7 @@ function ResultRow({ hit, projectName, now }: { readonly hit: SessionHit; readon
           {hit.messageCount > 0 ? <span className="tabular-nums">{messagesCopy(hit.messageCount)}</span> : null}
           {hit.atMs !== null ? <span aria-hidden="true">·</span> : null}
           {hit.atMs !== null ? <span className="tabular-nums">{compactAge(hit.atMs, now)}</span> : null}
-          {hit.source !== "aftermath" ? <span className="truncate">· Terminal</span> : null}
+          {hit.source === "claude-code" ? <span className="truncate">· Terminal</span> : null}
           {projectName !== null ? <span className="truncate">· {projectName}</span> : null}
         </span>
       </button>

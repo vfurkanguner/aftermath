@@ -16,6 +16,7 @@ import {
   clearOutsideIndex,
   dropOutsideSessions,
   extractClaudeTurns,
+  extractCodexTurns,
   indexedSessions,
   OUTSIDE_SESSION_MESSAGES_MAX,
   outsideCounts,
@@ -40,9 +41,9 @@ export const REFRESH_PAUSE_MS = 150;
 /** A search starts a refresh when the last one finished longer ago than this. */
 export const STALE_AFTER_MS = 5 * 60 * 1000;
 
-/** Codex has no session reader here yet: shown in the panel. */
+/** Shown when Codex's history could not be read on the last refresh. */
 export const CODEX_NOTE =
-  "Codex sessions are not indexed yet: Codex has no session listing Aftermath can read without opening its private session files.";
+  "Codex sessions could not be read: the Codex CLI is missing or did not answer. They are indexed on the next refresh once it does.";
 
 export interface SessionSearchShape {
   readonly search: (req: SearchSessionsRequest) => Effect.Effect<SearchSessionsResult, SearchFailed>;
@@ -78,34 +79,45 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
 
     const enabled = () => settings.get().sessionSearch.enabled;
     let running: Fiber.Fiber<void> | null = null;
+    /** Bumped by every start and stop: a refresh's finalizer clears `running` only while it is still its own. */
+    let generation = 0;
+    /** True while a Clear or an opt-out deletes the rows: no refresh starts meanwhile. */
+    let clearing = false;
     let lastRefreshMs: number | null = null;
 
-    /** One project's Claude Code sessions: new and changed ones read, vanished ones dropped. */
-    const refreshProject = (projectId: string) =>
+    /** Codex's history could not be read on the last refresh (Codex missing or not answering). */
+    let codexUnreadable = false;
+
+    /** One project's sessions of one source: new and changed ones read, vanished ones dropped. */
+    const refreshProject = (projectId: string, source: "claude-code" | "codex") =>
       Effect.gen(function* () {
-        const listed = yield* Effect.exit(outside.indexList(projectId));
+        const listed = yield* Effect.exit(source === "codex" ? outside.codexIndexList(projectId) : outside.indexList(projectId));
+        if (source === "codex") codexUnreadable = Exit.isFailure(listed);
         // Unreadable (or the project is gone): nothing is dropped on a guess.
         if (Exit.isFailure(listed)) return;
-        const indexed = yield* indexedSessions(projectId, "claude-code").pipe(withDb);
+        const indexed = yield* indexedSessions(projectId, source).pipe(withDb);
         const live = new Set<string>();
         for (const session of listed.value) {
           if (!enabled()) return;
-          const key = outsideKey("claude-code", session.sessionId);
+          const key = outsideKey(source, session.sessionId);
           live.add(key);
           const at = indexed.get(key);
           if (at !== undefined && at >= session.lastModified) continue;
-          const messages = yield* Effect.exit(
-            outside.indexMessages(projectId, session.accountId, session.sessionId, OUTSIDE_SESSION_MESSAGES_MAX),
-          );
-          if (Exit.isSuccess(messages)) {
+          const extracted =
+            source === "codex"
+              ? yield* Effect.exit(Effect.map(outside.codexIndexTurns(projectId, session.accountId, session.sessionId), extractCodexTurns))
+              : yield* Effect.exit(
+                  Effect.map(outside.indexMessages(projectId, session.accountId, session.sessionId, OUTSIDE_SESSION_MESSAGES_MAX), extractClaudeTurns),
+                );
+          if (Exit.isSuccess(extracted)) {
             yield* writeOutsideSession({
-              source: "claude-code",
+              source,
               sessionId: session.sessionId,
               projectId,
               accountId: session.accountId,
               title: session.title,
               lastModified: session.lastModified,
-              extracted: extractClaudeTurns(messages.value),
+              extracted: extracted.value,
             }).pipe(withDb);
           }
           yield* Effect.sleep(Duration.millis(pauseMs));
@@ -114,22 +126,42 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
         yield* dropOutsideSessions([...indexed.keys()].filter((key) => !live.has(key))).pipe(withDb);
       });
 
+    /** Claude Code's sessions, then Codex's: a failure of one never stops the other. */
+    const refreshProjectAll = (projectId: string) =>
+      Effect.gen(function* () {
+        const claude = yield* Effect.exit(refreshProject(projectId, "claude-code"));
+        if (!enabled()) return;
+        const codex = yield* Effect.exit(refreshProject(projectId, "codex"));
+        if (Exit.isFailure(claude)) return yield* Effect.failCause(claude.cause);
+        if (Exit.isFailure(codex)) return yield* Effect.failCause(codex.cause);
+      });
+
+    /** Every project's sessions; the time is recorded only for a pass that ran to its end. */
     const refreshAll = Effect.gen(function* () {
       const projects = yield* Projects.list().pipe(withDb);
       for (const project of projects) {
         if (!enabled()) return;
-        const done = yield* Effect.exit(refreshProject(project.id));
+        const done = yield* Effect.exit(refreshProjectAll(project.id));
         if (Exit.isFailure(done)) yield* log("session search: a project's sessions could not be indexed");
       }
-      lastRefreshMs = now();
+      if (enabled()) lastRefreshMs = now();
     });
 
     const startRefresh = Effect.suspend(() => {
-      if (!enabled() || running !== null) return Effect.void;
+      if (!enabled() || clearing || running !== null) return Effect.void;
+      generation += 1;
+      const mine = generation;
+      let finished = false;
       return refreshAll.pipe(
-        Effect.ensuring(Effect.sync(() => (running = null))),
+        // Only this refresh's own slot: a newer one started after a stop keeps its tracking.
+        Effect.ensuring(Effect.sync(() => {
+          finished = true;
+          if (generation === mine) running = null;
+        })),
         Effect.forkIn(scope),
-        Effect.tap((fiber) => Effect.sync(() => (running = fiber))),
+        Effect.tap((fiber) => Effect.sync(() => {
+          if (generation === mine && !finished) running = fiber;
+        })),
         Effect.asVoid,
       );
     });
@@ -137,10 +169,15 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
     const stopRefresh = Effect.suspend(() => {
       const fiber = running;
       running = null;
+      generation += 1;
       return fiber === null ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.asVoid);
     });
 
-    const clearAll = Effect.andThen(stopRefresh, clearOutsideIndex().pipe(withDb));
+    /** Stops the refresh (and waits for it), then deletes every outside row; no refresh starts in between. */
+    const clearAll = Effect.suspend(() => {
+      clearing = true;
+      return Effect.andThen(stopRefresh, clearOutsideIndex().pipe(withDb)).pipe(Effect.ensuring(Effect.sync(() => (clearing = false))));
+    });
 
     const status = () =>
       Effect.gen(function* () {
@@ -151,7 +188,7 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
           codexSessions: counts.codex,
           refreshing: running !== null,
           lastRefreshMs,
-          codexNote: CODEX_NOTE,
+          codexNote: codexUnreadable ? CODEX_NOTE : null,
         } satisfies SessionIndexStatus;
       }).pipe(Effect.catchCause(() => Effect.fail(new SearchFailed({ reason: "db" }))));
 

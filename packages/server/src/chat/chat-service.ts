@@ -768,6 +768,8 @@ export interface ChatServiceShape {
    */
   readonly importThread: (p: {
     readonly projectId: string;
+    /** The agent whose session it is (default `claude`); the account must be of its kind. */
+    readonly agent?: "claude" | "codex";
     readonly accountId: string;
     readonly title: string;
     readonly sessionId: string;
@@ -2073,13 +2075,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const project = yield* Projects.get(p.projectId).pipe(withDb);
         if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
-        const accountId = yield* accountFor("claude", p.accountId);
-        const models = registry.get("claude").info.models;
+        const agent = p.agent ?? "claude";
+        const accountId = yield* accountFor(agent, p.accountId);
+        const models = registry.get(agent).info.models;
         const row = yield* Threads.insertImported({
           id: randomUUID(),
           projectId: p.projectId,
           title: p.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX) || IMPORTED_FALLBACK_TITLE,
-          agent: "claude",
+          agent,
           // The CLI's default model when the agent offers it (the session picks its own), else its first.
           model: models.some((m) => m.id === DEFAULT_MODEL_ID) ? DEFAULT_MODEL_ID : (models[0]?.id ?? DEFAULT_MODEL_ID),
           permissionMode: "auto",

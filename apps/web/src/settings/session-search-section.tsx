@@ -15,7 +15,7 @@ import { RowNote } from "./row-note";
 
 /** Card 2026-12-14 copy. */
 const LABEL = "Search sessions started outside Aftermath";
-const HINT = `${SESSION_SEARCH_LEAD} Your own Aftermath chats are always searchable; this adds Claude Code sessions from the terminal.`;
+const HINT = `${SESSION_SEARCH_LEAD} Your own Aftermath chats are always searchable; this adds Claude Code sessions from the terminal and Codex sessions (read through Codex's own app-server).`;
 const PRIVACY =
   "Only user and assistant text is indexed, on this Mac: tool output is left out, secret-looking strings (API keys, tokens) are masked first, and nothing is sent anywhere. Turning it off deletes the index of outside sessions.";
 
