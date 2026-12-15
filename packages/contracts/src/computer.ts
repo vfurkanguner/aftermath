@@ -104,7 +104,7 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   "com.microsoft.VSCode*",
   "com.vscodium*",
   "com.todesktop.230313mzl4w4u92",
-  "com.exafunction.windsurf",
+  "com.exafunction.*",
   "com.apple.dt.Xcode",
   "com.jetbrains.*",
   "com.google.android.studio*",
@@ -116,8 +116,8 @@ export const COMPUTER_CLICK_ONLY_APPS: ReadonlyArray<string> = [
   "com.anthropic.claudefordesktop",
   "com.openai.chat",
   "com.openai.codex",
-  "com.stablyai.orca",
-  "com.t3tools.t3code",
+  "com.stablyai.*",
+  "com.t3tools.*",
 ];
 
 /**

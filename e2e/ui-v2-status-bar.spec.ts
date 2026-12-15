@@ -1,5 +1,5 @@
-// Status bar (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1 item 6; design
-// docs/design/ui-v2/StatusBar.dc.html). On the real built app with the demo workspace.
+// Status bar (Goal 1 item 6).
+// On the real built app with the demo workspace.
 //  - status-bar-layout: 30 px, the full window width at its bottom, under the rail, the sidebar
 //    and the content. "Used" shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
 //    keep awake, shortcuts, terminals, MCP servers and machines are there with their counts; no

@@ -8,8 +8,8 @@ import { DETAIL_TRIGGER, DetailRow } from "../board/card-drawer/detail-row";
 import { cn } from "../lib/utils";
 
 /*
- * UI v2 audit detail pass (docs/notes/ui-v2-design-audit-2026-12-14.md, §3 "Onboarding, Usage, Docs,
- * Machines and the card drawer"): the shared pieces and the tokens the screens take their sizes
+ * UI v2 audit detail pass (Onboarding, Usage, Docs, Machines and the card
+ * drawer): the shared pieces and the tokens the screens take their sizes
  * from. The screens themselves are measured with computed styles, in every theme, by their e2e specs
  * (sign-in-3-onboarding, ui-3-usage-plan-left, docs-panel, cloud-2-machines, phase-14-appearance,
  * phase-14-git-panel-2, ui-5-card-drawer, side-changes, phase-6).

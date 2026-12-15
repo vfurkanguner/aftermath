@@ -38,7 +38,7 @@ import {
 } from "./share-plan";
 
 /*
- * Goal 5, card 1: the Share board dialog (docs/design/ui-v2/ShareBoardDialog.dc.html, screens
+ * Goal 5, card 1: the Share board dialog (screens
  * V2ShareWhere and V2ShareInvite). Step 1 "Share this board": where it lives (an organization,
  * Personal, or a new organization), what moves to the cloud and what stays on this Mac. Step 2
  * "Who works on it" (organizations only; Personal is only you): invites with roles, "Everyone in

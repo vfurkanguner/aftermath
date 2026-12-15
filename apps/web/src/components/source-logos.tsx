@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 /*
  * The board's card sources as their real marks from the shared logo set (brand-logo.tsx; UI v2: no letter tiles): Aftermath's own sun over
  * the horizon (the shared `AftermathMark`, in the text colour), Jira's and Linear's logos in their
- * brand colours. Each sits on a small `surface-2` tile (docs/design/ui-v2/Sidebar.dc.html, the
+ * brand colours. Each sits on a small `surface-2` tile (the
  * Board card), so the three read as one set in every theme. Pictures only: the control that
  * holds one names the source.
  */

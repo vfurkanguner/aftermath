@@ -6,7 +6,7 @@ import { agedPriority } from "./card-fields.js";
  *
  * Pure — the engine gathers settings, the DB rows, git reachability (`Reachability`) and account
  * status outside the project lock, calls `pickNext`, then starts each pick under the lock after
- * re-checking it (`KanbanEngineShape.dispatch`). Spec: `docs/superpowers/specs/2026-12-05-c1-dispatcher-design.md`.
+ * re-checking it (`KanbanEngineShape.dispatch`).
  */
 
 /**

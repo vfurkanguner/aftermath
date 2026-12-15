@@ -32,7 +32,7 @@ import { addCard, depLabel, type DraftCard, draftChanged, editCard, moveCard, re
  * cards in To do; Discard drops the draft. A goal with cards offers "Re-plan". The planner's text
  * is shown as text only.
  *
- * UI v2 (`docs/design/ui-v2/GoalDrawer.dc.html`): an applied plan reads as its numbered steps, each
+ * UI v2: an applied plan reads as its numbered steps, each
  * number in the goal's hue once its card is done, with who approved it at the heading's end. The
  * project's "Approve goal plans automatically" is its own row at the drawer's end
  * (`GoalAutoApproveRow`).

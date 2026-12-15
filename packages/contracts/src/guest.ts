@@ -3,7 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import { DbError, NotFound } from "./errors.js";
 
 /*
- * Cloud 4c: per-chat guest links (cloud spec, UX decision 4; t3code's guest link). The chat's owner
+ * Cloud 4c: per-chat guest links. The chat's owner
  * makes a link for ONE chat. The first browser that opens it is bound to it (a browser secret the
  * host keeps only as a hash); every other browser is refused. A link expires (the owner picks how
  * long, 24 h by default) and can be revoked. A guest has no account.

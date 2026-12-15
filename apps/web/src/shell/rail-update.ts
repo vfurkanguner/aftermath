@@ -1,5 +1,5 @@
 /*
- * The rail's update tile (design docs/design/ui-v2/Sidebar.dc.html, under Settings) and the status
+ * The rail's update tile (under Settings) and the status
  * bar's update chip. They read the release update's state the host publishes in the settings
  * (`releaseUpdate`, written by packages/server/src/release-update) and nothing else.
  *

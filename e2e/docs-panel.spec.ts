@@ -7,7 +7,7 @@ import { addProject, launchChat, makeGitRepo } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 /*
- * Docs (UI v2, Goal 7: "Docs"; docs/design/ui-v2/Docs.dc.html): the sidebar's Docs opens one dock
+ * Docs (UI v2, Goal 7: "Docs"): the sidebar's Docs opens one dock
  * panel with every project's pages (its README and docs/**.md). A folder with a README is a page
  * with its pages under it; the chosen page reads with a breadcrumb and its own H1; search narrows
  * the list; Edit writes the file in the project's checkout; + makes a new page.

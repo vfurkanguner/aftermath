@@ -1,4 +1,4 @@
-// UI v2 audit follow-up (docs/notes/ui-v2-design-audit-2026-12-14.md §4): the remaining screens'
+// UI v2 audit follow-up: the remaining screens'
 // spacing tokens, measured with computed styles on the real app, in every theme of DS_THEMES.
 //  - ui-v2-spacing-usage-every-theme: Usage's range control is the design's `.seg.sm` (a 28 px
 //    track, 24 px segments, 12 px words); the chosen segment stands apart from the track (its fill

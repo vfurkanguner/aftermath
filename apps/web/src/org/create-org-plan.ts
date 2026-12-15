@@ -2,7 +2,7 @@ import { ORG_NAME_MAX, type ShareInvite } from "@/board/share/share-plan";
 
 /*
  * Goal 5 "Sharing and organizations", card 5: what the Create an organization dialog decides, as
- * plain data (design docs/design/ui-v2/CreateOrgDialog.dc.html, screens V2CreateOrgName,
+ * plain data (screens V2CreateOrgName,
  * V2CreateOrgInvite, V2CreateOrgConnect, V2CreateOrgDone).
  *
  * 1. Name and address: the name, its address (`getaftermath.co/<address>`, used in invite links,

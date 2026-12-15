@@ -1,4 +1,4 @@
-// iPhone M6 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §10): the iOS simulator rig.
+// iPhone M6: the iOS simulator rig.
 // The app and its XCUITest bundle are built once for the simulator (Debug: the soft device key and
 // the stand-in push token are its launch switches); one run-owned simulator is created, booted,
 // and deleted afterwards (`ios-devices.mjs`); each flow is one `xcodebuild test-without-building

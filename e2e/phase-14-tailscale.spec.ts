@@ -1,5 +1,4 @@
-// Phase 14 (remote access) follow-up: reach the host over Tailscale (2026-12-06 spec,
-// `docs/superpowers/specs/2026-12-06-remote-tailscale-design.md`).
+// Phase 14 (remote access) follow-up: reach the host over Tailscale.
 //
 // How this can fail (written before the code):
 // - the host does not show `Tailscale · encrypted by WireGuard` (with its MagicDNS name) when a

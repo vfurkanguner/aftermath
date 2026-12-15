@@ -1,5 +1,5 @@
-// Status bar › Resources (2026-12-15; reference docs/design/ui-v2/owner-refs/2026-12-15-status-bar-
-// resources.png). On the real built app with the demo workspace.
+// Status bar › Resources (2026-12-15).
+// On the real built app with the demo workspace.
 //  - resources-app-and-terminal: the memory item shows Aftermath's footprint; its popover shows the
 //    memory headline, the app's own row and, once a terminal is open, that terminal's row and the
 //    PTYs tab's count.

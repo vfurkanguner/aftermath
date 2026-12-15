@@ -88,7 +88,7 @@
 }
 
 /*
- * UI v2 tabs (`.dtab`, docs/design/ui-v2/ui.css, design sync 2026-12-14): quiet on the chrome, no
+ * UI v2 tabs (`.dtab`, design sync 2026-12-14): quiet on the chrome, no
  * strip border and no dividers, 2 px apart, all on one baseline at the strip's foot.
  *  - An inactive tab: 28 px with the 8 px radius, 5 px above the strip's foot; a hover washes the
  *    text in at 5 %.

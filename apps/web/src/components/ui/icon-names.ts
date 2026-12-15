@@ -1,5 +1,5 @@
 /*
- * The icon vocabulary (docs/superpowers/specs/2026-12-08-design-system.md, "Icons"): one semantic
+ * The icon vocabulary of the design system: one semantic
  * name per meaning, shared with the iPhone app's `Icon`. `icon.tsx` maps each name to its Phosphor
  * glyph; nothing else imports `@phosphor-icons/react`.
  */

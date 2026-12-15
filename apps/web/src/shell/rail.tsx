@@ -38,8 +38,7 @@ import { call } from "@/data/connection";
 import { updateTile } from "./rail-update";
 
 /*
- * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
- * docs/design/ui-v2/Sidebar.dc.html, shown by V2HomeWorkspaces and V2HomeBell). The 56 px column
+ * Sidebar rail v2 (Goal 1). The 56 px column
  * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
  * the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins, then
  * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the

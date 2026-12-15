@@ -1,5 +1,5 @@
 /*
- * The design-system guardrail (UI 0, docs/superpowers/specs/2026-12-08-design-system.md): pure
+ * The design-system guardrail (UI 0): pure
  * helpers for `token-check.test.ts`. Two scans of a `.tsx` source, and a small resolver for the
  * tokens of `styles.css`, so each theme's colours can be measured without a browser.
  */

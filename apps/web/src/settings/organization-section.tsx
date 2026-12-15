@@ -41,8 +41,7 @@ import {
 } from "./organization-words";
 
 /*
- * Settings › Organization (UI v2, docs/design/ui-v2/V2SettingsOrg.dc.html → SettingsModal, tab
- * "org"): the organization's members and their roles (presets of permissions), invites by email
+ * Settings › Organization (UI v2, the Settings tab "org"): the organization's members and their roles (presets of permissions), invites by email
  * with resend and withdraw, the invites waiting for this account with their consent screen
  * (Accept / Decline), the boards shared into it and the rules its agents follow (Cloud 4d's policy).
  * Everything comes from the auth Worker as this Mac's Aftermath account; nothing is kept here.

@@ -3,7 +3,7 @@ import type { IconName } from "@/components/ui/icon";
 
 /*
  * What a scheduled task does, for the icon tile its row starts with (UI v2 design sync
- * 2026-12-14, docs/design/ui-v2/Scheduled.dc.html): a test run, a dependency check, a report, an
+ * 2026-12-14): a test run, a dependency check, a report, an
  * audit, or any other saved prompt (a written report or summary included). A harness action says it outright; an agent task is read from
  * its title first, then its prompt (a prompt may mention tests in passing, a title rarely does).
  */

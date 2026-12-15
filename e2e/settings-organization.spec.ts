@@ -1,4 +1,4 @@
-// Settings › Organization (UI v2, docs/design/ui-v2/V2SettingsOrg.dc.html): invite → consent →
+// Settings › Organization (UI v2): invite → consent →
 // accept → the invitee reaches only the granted project, read-only, on the team's host. Against the
 // real auth Worker's teams routes (the fake issuer forwards `/cloud/teams…` and `/cloud/invites…` to
 // the Worker's own `handle`, `helpers/fake-teams.ts`).

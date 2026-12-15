@@ -10,7 +10,9 @@
 //      ad hoc; otherwise a name (or a part of one) or the SHA-1 hash of an identity in the keychain.
 //      One that is not found fails the build.
 //   2. A "Developer ID Application" identity in the keychain.
-//   3. The local self-signed one, `LOCAL_IDENTITY_NAME` (docs/notes/code-signing.md says how to make it).
+//   3. The local self-signed one, `LOCAL_IDENTITY_NAME` (make it in Keychain Access ›
+//      Certificate Assistant › Create a Certificate…: Self Signed Root, Code Signing; then set its
+//      Code Signing trust to "Always Trust").
 //   4. Ad hoc, with a warning: the build still works, but privacy grants reset on each update.
 // With `APPLE_TEAM_ID` set, the chosen identity must be that team's Developer ID (release signing,
 // 2026-12-15). The env is read by the builder config's `macSigningFromEnv`, the one definition.

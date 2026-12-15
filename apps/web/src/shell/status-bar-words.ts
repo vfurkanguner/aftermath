@@ -1,7 +1,7 @@
 import type { Machine, McpServersList } from "@aftermath/contracts";
 
 /*
- * The status bar's words and counts (design docs/design/ui-v2/StatusBar.dc.html). Every number is
+ * The status bar's words and counts. Every number is
  * read from a source the app already has; nothing here is stored.
  */
 

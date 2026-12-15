@@ -6,7 +6,7 @@ import { type BoardActions, BoardActionsContext } from "./board-context";
 import { ParentCard } from "./parent-card";
 
 /*
- * UI v2 audit (docs/notes/ui-v2-design-audit-2026-12-14.md §3 Board): the board card and the goal
+ * UI v2 audit: the board card and the goal
  * card take the spacing, size and type of `BoardCard.dc.html` and `ParentCard.dc.html`, in tokens.
  */
 

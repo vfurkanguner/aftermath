@@ -1,7 +1,7 @@
 import type { ConnectError, LocalNetworkState, MachineRoute, StageResult } from "@aftermath/contracts";
 
 /*
- * Staged connection diagnosis (Cloud 2; t3code's staged check is the bar): this device → network →
+ * Staged connection diagnosis: this device → network →
  * host → Aftermath on the host. Each stage says what was seen and, when it failed, what to do. The
  * first failed stage is the answer: the stages after it are `skipped` (they could not be checked), so
  * a vague "can't connect" never stands in for "macOS blocked us" (the 2026-12-11 pairing lesson).

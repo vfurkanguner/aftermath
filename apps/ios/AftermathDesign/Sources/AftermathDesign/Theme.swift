@@ -6,7 +6,7 @@ import AppKit
 #endif
 
 /// The iPhone app's design tokens: the desktop design system
-/// (`docs/superpowers/specs/2026-12-08-design-system.md`, `apps/web/src/styles.css`) in Swift.
+/// (`apps/web/src/styles.css`) in Swift.
 /// Views take every colour, length, font and animation from here; `ThemeLintTests` fails on a raw
 /// colour, a literal length or a glyph used directly anywhere in `App/`.
 public enum Theme {

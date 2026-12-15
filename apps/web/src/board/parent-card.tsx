@@ -30,7 +30,7 @@ import {
 } from "./goal-view";
 
 /*
- * UI 12 (owner 2026-12-12), redrawn for UI v2 (`docs/design/ui-v2/ParentCard.dc.html`): a goal on
+ * UI 12 (owner 2026-12-12), redrawn for UI v2: a goal on
  * the board as a parent card, at the top of its derived column, drawn as a stack of cards (two
  * layers peek out under it). Its head is tinted in the goal's own hue (`goalHue`, which its child
  * cards reuse on their goal chip): a filled goal icon on the hue, "Goal" and its title, how many

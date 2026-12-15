@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 export const offerOf = (sharing: BoardSharing | undefined): SharedBoard | null => (sharing?.mode === "local" ? sharing.offer : null);
 
 /**
- * The banner itself, from its offer (nothing without one). Design: `docs/design/ui-v2/Board.dc.html`
- * (scope "join"): the organization's tile, "Acme shares a board for this repo", the repo · people ·
+ * The join banner itself, from its offer (nothing without one): the organization's tile, "Acme shares a board for this repo", the repo · people ·
  * "Your 4 local cards come along", a few members' faces, Keep local and Join board.
  */
 export function BoardJoinBannerView({

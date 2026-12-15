@@ -20,7 +20,7 @@ import { SKILL_FILTERS, type SkillFilter, filterSkills, skillSourceLabel } from 
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
- * UI v2 Skills (docs/design/ui-v2/V2Skills.dc.html, its component Skills.dc.html): every skill the agent can load, read from disk
+ * UI v2 Skills (its component Skills.dc.html): every skill the agent can load, read from disk
  * by the server (`ListSkills`): the projects' `.claude/skills`, Personal (`~/.claude/skills`) and
  * the enabled plugins'. All / Project / Personal, a search, and a switch per skill that adds or
  * drops its `Skill(<name>)` deny rule in `~/.claude/settings.json`. New skill writes a SKILL.md.

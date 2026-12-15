@@ -1,5 +1,7 @@
-// The e2e run rewrites (and first wipes) the committed e2e/artifacts tree: 2,000+ files, ~240 MB.
-// This puts it back as it was before the run, in a way a kill at any instant cannot lose:
+// The e2e run rewrites (and first wipes) e2e/artifacts: its tracked JSON reports, and the screenshots,
+// which are run output (git-ignored, never committed; the board copies the ones it shows first).
+// This puts the tree back as it was before the run (its tracked files, with any uncommitted
+// change to them), in a way a kill at any instant cannot lose:
 //
 // - The state (a marker naming what to restore, and a copy of the tree when the card had changed
 //   it) lives in the worktree's own git dir (`git rev-parse --git-path board-e2e`): nothing the run,

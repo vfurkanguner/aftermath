@@ -6,7 +6,7 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 /*
- * Skills and Plugins (UI v2, Goal 7; docs/design/ui-v2/V2Skills.dc.html, V2Plugins.dc.html). The
+ * Skills and Plugins (UI v2, Goal 7). The
  * rail's Skills opens one dock panel with every skill the agent can load: the project's
  * .claude/skills, Personal (~/.claude/skills) and the enabled plugins'; All / Project / Personal,
  * search, a switch that writes a `Skill(<name>)` deny rule to ~/.claude/settings.json, and New

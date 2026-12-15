@@ -35,8 +35,7 @@ import {
 } from "./status-bar-words";
 
 /*
- * The status bar (UI v2; design docs/design/ui-v2/StatusBar.dc.html; spec
- * docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1 item 6). 30 px, muted 12 px text,
+ * The status bar (UI v2, Goal 1 item 6). 30 px, muted 12 px text,
  * the full window width under the sidebar and the content. Left: "Used", the Claude mark and the
  * 5-hour window's share (Usage), the sandbox's warnings, refresh. Right: keep this Mac awake
  * (Settings › General › Power), keyboard shortcuts (the Spotlight's commands, each with its

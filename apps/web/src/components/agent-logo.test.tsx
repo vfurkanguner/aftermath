@@ -10,7 +10,7 @@ import { AgentMark } from "./agent-mark";
  * mark in its blue-to-violet gradient (ui.css `.logo-gemini`). Never a letter tile or a generic icon.
  */
 
-/** The path of the Google AI mark (docs/design/ui-v2/ui.css `.logo-gemini`). */
+/** The path of the Google AI mark (the design's `.logo-gemini`). */
 const GOOGLE_AI_MARK = "M12 24A14.304 14.304 0 0 0 0 12 14.304 14.304 0 0 0 12 0a14.305 14.305 0 0 0 12 12 14.305 14.305 0 0 0-12 12";
 
 const pathOf = (html: string): string | undefined => /<path[^>]* d="([^"]+)"/.exec(html)?.[1];

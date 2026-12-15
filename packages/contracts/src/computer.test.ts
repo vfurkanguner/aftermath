@@ -18,7 +18,7 @@ describe("computerTierOf", () => {
     }
   });
   test("other coding agents' apps are click-only: a typed prompt there runs commands", () => {
-    for (const id of ["com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex", "com.stablyai.orca"]) {
+    for (const id of ["com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex", "com.stablyai.desktop"]) {
       expect(computerTierOf(id), id).toBe("click");
     }
   });
@@ -56,7 +56,7 @@ describe("tierAllows", () => {
 
 describe("computerAccessApps", () => {
   test("bundle ids, comma separated, deduplicated, junk dropped", () => {
-    expect(computerAccessApps({ apps: " com.linear, com.linear ,not an id, COM.LINEAR,com.stablyai.orca" })).toEqual(["com.linear", "com.stablyai.orca"]);
+    expect(computerAccessApps({ apps: " com.linear, com.linear ,not an id, COM.LINEAR,com.example.notes" })).toEqual(["com.linear", "com.example.notes"]);
     expect(computerAccessApps({ apps: ["com.linear", 3] })).toEqual(["com.linear"]);
     expect(computerAccessApps({})).toEqual([]);
     expect(computerAccessApps(null)).toEqual([]);

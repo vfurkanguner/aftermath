@@ -5,7 +5,7 @@ import type { ReleaseUpdateView } from "@aftermath/contracts";
 import { updateTile } from "./rail-update";
 
 /*
- * Sidebar rail v2, design sync 2026-12-14 (docs/design/ui-v2/Sidebar.dc.html): the bottom group
+ * Sidebar rail v2, design sync 2026-12-14: the bottom group
  * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the update tile, which
  * is active (lit, with a dot, clickable) only while a newer release is available.
  */

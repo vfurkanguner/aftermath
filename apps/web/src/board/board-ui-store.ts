@@ -67,7 +67,7 @@ export const matchesGoal = (parentId: string | undefined, goal: string | null): 
   goal === null || parentId === goal;
 
 /*
- * UI v2 "One board for Aftermath, Jira and Linear cards" (`docs/design/ui-v2/Board.dc.html`): the
+ * UI v2 "One board for Aftermath, Jira and Linear cards": the
  * board shows every source's cards at once (the 2026-12-14 design sync took the source chips out:
  * Jira and Linear tickets come in through one Import button). A shared board chooses whose cards
  * show: Everyone, Mine (the cards whose account is one of mine) or My agents (those of mine an
