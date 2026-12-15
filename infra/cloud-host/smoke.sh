@@ -6,7 +6,9 @@
 #   sh infra/cloud-host/smoke.sh            # from the repository root
 #
 # Needs Docker. The containers run with seccomp/AppArmor unconfined so bubblewrap can make its
-# user namespaces (see README.md, "Sandbox").
+# user namespaces, and with the system paths unmasked (`systempaths=unconfined`) so it can mount its
+# own /proc: the kernel refuses a new procfs while Docker's masks cover parts of /proc (see
+# README.md, "Sandbox").
 set -eu
 
 # The board's Test stage sets all three per run (scripts/board-e2e/outside-checks.mjs): parallel
@@ -14,7 +16,7 @@ set -eu
 IMAGE="${IMAGE:-aftermath-host:smoke}"
 NAME="${SMOKE_NAME:-aftermath-smoke-$$}"
 VOLUME="${SMOKE_VOLUME:-aftermath-smoke-$$}"
-SECURITY="--security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+SECURITY="--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined"
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
