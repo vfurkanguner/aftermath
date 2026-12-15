@@ -216,6 +216,9 @@ const mergeHeadOf = (git: HarnessGit, dir: string): Effect.Effect<string | null>
 /**
  * Begins merging `mainSha` into the card's worktree, under the caller's git lock, only while its
  * branch is still at `head`. True when a merge is left in progress (MERGE_HEAD is main's commit).
+ * Uninterruptible, as the branch move is: the caller's timeout (which counts the wait for the git
+ * lock) never kills git halfway through writing main's files, leaving a half-applied tree with no
+ * MERGE_HEAD that a later update would save as the agent's own leftovers.
  */
 const beginMerge = (git: HarnessGit, dir: string, cardRef: string, head: string, mainSha: string): Effect.Effect<boolean> =>
   Effect.gen(function* () {
@@ -226,7 +229,10 @@ const beginMerge = (git: HarnessGit, dir: string, cardRef: string, head: string,
       .test(dir, [...AFTERMATH_IDENTITY, "merge", "--no-ff", "--no-commit", "--no-autostash", "-q", mainSha], { timeoutMs: GIT_TIMEOUT_MS })
       .pipe(Effect.catch(() => Effect.void));
     return (yield* mergeHeadOf(git, dir)) === mainSha;
-  }).pipe(Effect.catch(() => Effect.succeed(false)));
+  }).pipe(
+    Effect.catch(() => Effect.succeed(false)),
+    Effect.uninterruptible,
+  );
 
 /** Updates the card's branch from main when it is behind (see the header). Never fails. */
 export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSyncResult> =>
@@ -253,10 +259,6 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
         : false;
       return baseOnMain ? ({ kind: "base-moved", baseSha: mainSha } as const) : ({ kind: "up-to-date" } as const);
     }
-    // The owner took the last update of this branch back: left alone until main moves on. The
-    // newest move of THIS branch is read: another card's update or a sync of main never ends the hold.
-    // The hold lasts only while main is still the commit that update merged in (the undone merge's
-    // second parent): once main has moved on, the branch takes the new main.
     // A merge of main already in progress (begun for an earlier run that did not finish it): the
     // agent goes on resolving it; nothing is saved or merged over it.
     const inProgress = yield* mergeHeadOf(git, dir);
@@ -265,6 +267,10 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
         ? ({ kind: "conflict", main: mainBranch, mainSha: inProgress, started: true } as const)
         : ({ kind: "conflict", main: mainBranch, mainSha: inProgress } as const);
     }
+    // The owner took the last update of this branch back: left alone until main moves on. The
+    // newest move of THIS branch is read: another card's update or a sync of main never ends the hold.
+    // The hold lasts only while main is still the commit that update merged in (the undone merge's
+    // second parent): once main has moved on, the branch takes the new main.
     const last = yield* input.moves.lastOnRef(input.projectId, cardRef);
     if (last !== null && last.reason === "undo" && last.ref === cardRef && last.newSha === head && FULL_SHA.test(last.oldSha)) {
       const undoneMain = sha(

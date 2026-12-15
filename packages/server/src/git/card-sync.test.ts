@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, test as plainTest } from "vite-plus/test";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -287,6 +287,43 @@ describe("updateCardFromMain", () => {
     git(p.path, "add", "shared.txt");
     git(p.path, "commit", "-q", "--no-edit");
     expect(out(p.path, "rev-parse", "HEAD^2")).toBe(mainHead);
+  });
+
+  test("the begun merge is uninterruptible: interrupted while git writes main's files, it still finishes with MERGE_HEAD", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "shared.txt", "card\n");
+    // Enough of main's files that git is still writing them when the interrupt comes.
+    mkdirSync(join(p.root, "many"));
+    for (let i = 0; i < 2000; i += 1) writeFileSync(join(p.root, "many", `f${i}.txt`), `${i}\n`);
+    git(p.root, "add", "many");
+    git(p.root, "commit", "-q", "-m", "many");
+    commit(p.root, "other.txt", "main\n");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
+    const { log } = memoryLog();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const locked = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          updateCardFromMain({
+            projectId: "p",
+            cardId: "c1",
+            root: p.root,
+            worktree: { path: p.path, branch: p.branch, baseRef: "main", baseSha: p.base },
+            moves: log,
+            startConflictedMerge: true,
+            // The caller's timeout fires just after the lock is taken, while git runs.
+            withGit: (effect) => Deferred.succeed(locked, undefined).pipe(Effect.andThen(effect)),
+          }),
+        );
+        yield* Deferred.await(locked);
+        yield* Effect.sleep("40 millis");
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(out(p.path, "rev-parse", "MERGE_HEAD")).toBe(mainHead);
+    expect(readFileSync(join(p.path, "other.txt"), "utf8")).toBe("main\n");
+    expect(readFileSync(join(p.path, "many/f1999.txt"), "utf8")).toBe("1999\n");
   });
 
   test("a conflict in a Review or Test run (no startConflictedMerge) leaves the worktree alone", async () => {
