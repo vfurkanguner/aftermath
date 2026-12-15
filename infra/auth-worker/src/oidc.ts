@@ -2,7 +2,8 @@ import { accountById, type Account, type Provider } from "./accounts.js";
 import { isClient, redirectAllowed, IOS_CLIENT } from "./clients.js";
 import type { AuthRequest, Ctx } from "./context.js";
 import { offered, providers, type WebProvider } from "./env.js";
-import { escapeHtml, formOf, headers, json, oauthError, page, redirect } from "./http.js";
+import { appleButton, googleButton } from "./brand.js";
+import { BACK_TO_APP, formOf, headers, json, oauthError, page, redirect } from "./http.js";
 import { randomToken, sameString, sha256b64url, signJwt, verifyJwt, type JwtPayload } from "./jose.js";
 
 /*
@@ -112,7 +113,7 @@ export const parseRequestJson = (text: string): AuthRequest | null => {
 
 /** Back to the app (RFC 9207 `iss` included). Only ever called with a redirect that passed the client's rules. */
 export const toClient = (ctx: Ctx, request: Pick<AuthRequest, "redirectUri" | "state" | "clientId">, params: Record<string, string>, cookies: string[] = []): Response => {
-  if (!redirectAllowed(request.clientId, request.redirectUri)) return page(400, "Sign-in refused", "<p>This sign-in cannot return to the app.</p>");
+  if (!redirectAllowed(request.clientId, request.redirectUri)) return page(400, { title: "Sign-in refused", icon: "alert", lead: "This sign-in cannot return to the app.", next: BACK_TO_APP });
   const target = new URL(request.redirectUri);
   for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
   if (request.state !== "") target.searchParams.set("state", request.state);
@@ -143,7 +144,7 @@ const LABELS: Record<WebProvider, string> = { apple: "Continue with Apple", goog
 
 export const authorize = async (ctx: Ctx, start: (ctx: Ctx, provider: "apple" | "google", request: AuthRequest) => Promise<Response>, emailForm: (ctx: Ctx, request: AuthRequest) => Promise<Response>): Promise<Response> => {
   const parsed = parseAuthorize(ctx.url.searchParams);
-  if (parsed.kind === "refused") return page(400, "Sign-in refused", `<p>${escapeHtml(parsed.message)}</p>`);
+  if (parsed.kind === "refused") return page(400, { title: "Sign-in refused", icon: "alert", lead: parsed.message, next: BACK_TO_APP });
   if (parsed.kind === "error") {
     return toClient(ctx, { clientId: ctx.url.searchParams.get("client_id") ?? "", redirectUri: parsed.redirectUri, state: parsed.state ?? "" }, { error: parsed.error, error_description: parsed.description });
   }
@@ -153,11 +154,27 @@ export const authorize = async (ctx: Ctx, start: (ctx: Ctx, provider: "apple" | 
   }
   const sealed = encodeURIComponent(await sealRequest(ctx, request));
   const available = (["apple", "google", "email"] as const).filter((p) => offered(ctx.env, p));
-  if (available.length === 0) return page(503, "Sign in to Aftermath", "<p>No way to sign in is set up on this server yet.</p>");
-  const buttons = available
-    .map((p) => (p === "email" ? `<a class="button" href="/email?request=${sealed}">${LABELS[p]}</a>` : `<a class="button" href="/start/${p}?request=${sealed}">${LABELS[p]}</a>`))
-    .join("\n");
-  return page(200, "Sign in to Aftermath", buttons);
+  if (available.length === 0) {
+    return page(503, {
+      title: "Sign in to Aftermath",
+      icon: "alert",
+      lead: "No way to sign in is set up on this server yet.",
+      next: "Go back to Aftermath and keep working without an account; try signing in again later.",
+    });
+  }
+  const buttons = available.map((p) =>
+    p === "apple"
+      ? appleButton(`/start/apple?request=${sealed}`, LABELS[p])
+      : p === "google"
+        ? googleButton(`/start/google?request=${sealed}`, LABELS[p])
+        : `${available.length > 1 ? `<div class="or">or</div>\n` : ""}<a class="btn" href="/email?request=${sealed}">${LABELS[p]}</a>`,
+  );
+  return page(200, {
+    title: "Sign in to Aftermath",
+    lead: "Your phone, the cloud and shared boards need an account. Choose how to sign in.",
+    body: `<div class="actions">\n${buttons.join("\n")}\n</div>`,
+    note: `By continuing you agree to the <a href="https://getaftermath.co/terms">Terms</a> and the <a href="https://getaftermath.co/privacy">Privacy Policy</a>.`,
+  });
 };
 
 // ---- tokens -------------------------------------------------------------------------------
