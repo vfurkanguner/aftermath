@@ -35,8 +35,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serverRuntimeChunks } from "./check-externals.mjs";
-import { codesignArg, LOCAL_IDENTITY_NAME, resolveSigningIdentity, SIGN_IDENTITY_ENV, signatureOf } from "./signing.mjs";
+import { codesignArg, codesignTimestampArg, LOCAL_IDENTITY_NAME, resolveSigningIdentity, SIGN_IDENTITY_ENV, signatureOf, teamIdentifierOf } from "./signing.mjs";
 import { bundleComputerUse, COMPUTER_USE_APP, COMPUTER_USE_BUNDLE_ID } from "./bundle-computer-use.mjs";
+import { APPLE_TEAM_ID_ENV, macSigningFromEnv } from "../apps/desktop/electron-builder.config.mjs";
 
 export const STAGE_DIR = "apps/desktop/.stage";
 export const RELEASE_DIR = "apps/desktop/release";
@@ -376,7 +377,7 @@ const stageDeviceHelper = async (signing) => {
   cpSync(from, to);
   chmodSync(to, EXEC_MODE);
   if (DEVICE_HELPER_ENTITLEMENTS.length > 0) fail("the helper's entitlements need a plist (none are expected)");
-  run("codesign", ["--force", "--sign", codesignArg(signing), "--options", "runtime", "--timestamp=none", to]);
+  run("codesign", ["--force", "--sign", codesignArg(signing), "--options", "runtime", codesignTimestampArg(signing), to]);
   ok("stage device helper", `${DEVICE_HELPER_BUILD} → ${relative(ROOT, to)} (0755, arm64), notices → app.asar${DEVICE_HELPER_NOTICES_ASAR}`);
   return to;
 };
@@ -395,7 +396,7 @@ const stageComputerUse = async (signing) => {
   const to = join(EXTRA_RESOURCES_DIR, COMPUTER_USE_APP);
   rmSync(to, { recursive: true, force: true });
   cpSync(built, to, { recursive: true });
-  run("codesign", ["--force", "--sign", codesignArg(signing), "--identifier", COMPUTER_USE_BUNDLE_ID, "--options", "runtime", "--timestamp=none", to]);
+  run("codesign", ["--force", "--sign", codesignArg(signing), "--identifier", COMPUTER_USE_BUNDLE_ID, "--options", "runtime", codesignTimestampArg(signing), to]);
   ok("stage computer use", `${relative(ROOT, built)} → ${relative(ROOT, to)} (${COMPUTER_USE_BUNDLE_ID})`);
   return to;
 };
@@ -580,7 +581,11 @@ export const postChecks = async (stamp, expectedFuses) => {
   const ents = capture("codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   const entKeys = [...`${ents.stdout}`.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
   if (!isDeepStrictEqual(entKeys, [...ENTITLEMENTS].sort())) fail(`entitlements are ${entKeys.join(", ")}`);
-  ok("1 codesign", `--verify --deep --strict passes; signed ${signature === "adhoc" ? "ad hoc" : `by ${signature}`}; flags ${flags.join(",")}; entitlements ${entKeys.join(", ")}`);
+  // Release signing: with APPLE_TEAM_ID set, the app is that team's (signing.mjs chose its identity).
+  const team = teamIdentifierOf(detailText);
+  const { teamId: wantTeam } = macSigningFromEnv(process.env);
+  if (wantTeam !== undefined && team !== wantTeam) fail(`codesign -dv: TeamIdentifier ${team ?? "not set"}, ${APPLE_TEAM_ID_ENV}=${wantTeam}`);
+  ok("1 codesign", `--verify --deep --strict passes; signed ${signature === "adhoc" ? "ad hoc" : `by ${signature}`}${team === undefined ? "" : ` (team ${team})`}; flags ${flags.join(",")}; entitlements ${entKeys.join(", ")}`);
 
   // 2. Fuses.
   const fuses = await import(pathToFileURL(createRequire(join(ROOT, "package.json")).resolve("@electron/fuses")).href);
@@ -665,6 +670,7 @@ export const postChecks = async (stamp, expectedFuses) => {
   const helperFlags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(helperText)?.[1]?.split(",") ?? [];
   const helperSignature = signatureOf(helperText);
   if (helperSignature !== signature) fail(`codesign -dv ${DEVICE_HELPER}: signed ${helperSignature ?? "by nothing known"}, the app ${signature}`);
+  if (teamIdentifierOf(helperText) !== team) fail(`codesign -dv ${DEVICE_HELPER}: TeamIdentifier ${teamIdentifierOf(helperText) ?? "not set"}, the app's ${team ?? "not set"}`);
   if (!helperFlags.includes("runtime")) fail(`codesign -dv ${DEVICE_HELPER}: no runtime flag (flags ${helperFlags.join(",")})`);
   if (helperFlags.includes("linker-signed")) fail(`${DEVICE_HELPER} still carries only the linker's signature (the staging step did not sign it)`);
   const helperEnts = capture("codesign", ["-d", "--entitlements", "-", "--xml", helper]);
@@ -684,7 +690,7 @@ export const postChecks = async (stamp, expectedFuses) => {
   if (!notices.equals(readFileSync(abs(DEVICE_HELPER_NOTICES)))) fail(`app.asar${DEVICE_HELPER_NOTICES_ASAR} differs from ${DEVICE_HELPER_NOTICES}`);
   ok(
     "7 device helper",
-    `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; Signature=adhoc, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ") || "none"}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
+    `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; signed ${helperSignature === "adhoc" ? "ad hoc" : `by ${helperSignature}`}, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ") || "none"}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
   );
 
   // 7b. Computer use (decision 2026-12-12): "Aftermath Computer Use.app" ships beside the helper with
@@ -698,6 +704,12 @@ export const postChecks = async (stamp, expectedFuses) => {
   const cuText = `${cuDetails.stdout}${cuDetails.stderr}`;
   const cuIdentifier = /^Identifier=(.+)$/m.exec(cuText)?.[1]?.trim();
   if (cuIdentifier !== COMPUTER_USE_BUNDLE_ID) fail(`${COMPUTER_USE_APP} is signed as ${cuIdentifier ?? "nothing"}, want ${COMPUTER_USE_BUNDLE_ID}`);
+  // Signed by the app's own identity (and team), with the hardened runtime: a release must be notarizable whole.
+  const cuSignature = signatureOf(cuText);
+  if (cuSignature !== signature) fail(`codesign -dv ${COMPUTER_USE_APP}: signed ${cuSignature ?? "by nothing known"}, the app ${signature}`);
+  if (teamIdentifierOf(cuText) !== team) fail(`codesign -dv ${COMPUTER_USE_APP}: TeamIdentifier ${teamIdentifierOf(cuText) ?? "not set"}, the app's ${team ?? "not set"}`);
+  const cuFlags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(cuText)?.[1]?.split(",") ?? [];
+  if (!cuFlags.includes("runtime")) fail(`codesign -dv ${COMPUTER_USE_APP}: no runtime flag (flags ${cuFlags.join(",")})`);
   const cuPlist = capture("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", join(cuApp, "Contents/Info.plist")]);
   if (cuPlist.stdout.trim() !== COMPUTER_USE_BUNDLE_ID) fail(`${COMPUTER_USE_APP}'s bundle id is ${cuPlist.stdout.trim()}, want ${COMPUTER_USE_BUNDLE_ID}`);
   ok("7b computer use", `Contents/Resources/${COMPUTER_USE_APP} signed as ${COMPUTER_USE_BUNDLE_ID} (its own TCC identity)`);
