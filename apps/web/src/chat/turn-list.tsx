@@ -11,6 +11,7 @@ import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
 import { Turn } from "./turn";
+import { turnEndMarker } from "./turn-end";
 import { useVisibleRangePublisher } from "./turn-rail/use-visible-range";
 
 /**
@@ -61,11 +62,13 @@ const NEAR_BOTTOM_PX = 70;
 const GUARD_RELEASE_UP_PX = 1;
 
 /**
- * A settled turn that is not failed is never retryable, whatever follows it: its prop does not
- * change when a new turn is appended, so it does not re-render (phase 4b).
+ * Only the thread's last turn offers Retry, when its end marker does (`turnEndMarker`: an error, a
+ * restart, the watchdog or no reply; never the owner's own Stop). A turn that replied is never
+ * retryable, whatever follows it: its prop does not change when a new turn is appended, so it
+ * does not re-render (phase 4b).
  */
 const isRetryable = (turn: TurnView, isLast: boolean): boolean =>
-  isLast && turn.state === "failed" && turn.failureReason !== "account-removed" && turn.userText !== "";
+  isLast && turn.userText !== "" && turnEndMarker(turn)?.retry === true;
 
 type StickContext = ReturnType<typeof useStickToBottomContext>;
 

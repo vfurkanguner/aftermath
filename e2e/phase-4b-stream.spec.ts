@@ -44,7 +44,7 @@ const STOP_AFTER_MS = 2_000;
 const HANG_TEXT_MAX_MS = 500;
 /** Compacted replay: at most this many events per seeded turn (user, started, session, text, usage, end). */
 const EVENTS_PER_SEEDED_TURN = 6;
-const INTERRUPTED_BY_USER = "Interrupted";
+const INTERRUPTED_BY_USER = "Stopped";
 const HANG_TEXT = "Working on it…";
 const INTERLEAVE_FIXTURE = "interleave";
 /** Fast text, then the adapter STREAM fails (not `turn-failed`) while the last window is open. */
@@ -435,7 +435,7 @@ test("stream-failure-keeps-text", async () => {
   const threadId = await firstThreadId(page);
   await idle(page);
   const live = assistantOf(page, threadId);
-  await expect(live.getByTestId("turn-error")).toHaveText(CRASH_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(live.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(live).toContainText(CRASH_TAIL);
   const liveText = await live.innerText();
   await screenshot(page, "stream-failure-keeps-text", "failed");
@@ -454,7 +454,7 @@ test("stream-failure-keeps-text", async () => {
 
   await reopen(page, threadId);
   const replayed = assistantOf(page, threadId);
-  await expect(replayed.getByTestId("turn-error")).toHaveText(CRASH_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(replayed.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(replayed).toHaveText(liveText, { useInnerText: true });
   await screenshot(page, "stream-failure-keeps-text", "replayed");
 
