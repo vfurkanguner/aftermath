@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import { ensureElectron } from "./electron.mjs";
 import { failedKeys, passedKeys } from "./report.mjs";
 import { grepOf, isSerialSpec } from "./select.mjs";
+import { signalPids, treeOf } from "./tree.mjs";
 import { needsWebFixture, prepareWebFixture } from "./web-fixture.mjs";
 
 const PERF_GREP_INVERT = "@perf(?![\\w-])";
@@ -243,13 +244,31 @@ export function rerunPlan(tests, specExists, isSerial = () => false) {
   return { specs: run.map((r) => r.name), grep: run.length === 0 ? null : grepOf({ run }) };
 }
 
-const step = (command, args, { cwd, env = {} }) =>
+/** How long a step stopped at its limit gets between SIGTERM and SIGKILL. */
+const STOP_WAIT_MS = 2_000;
+
+/**
+ * Runs a step; its exit code, null when it did not start. `limitMs` (null: none): then its tree
+ * (e2e/run.mjs, Playwright, Electron) is stopped and `onTimeUp` called, as board-e2e.mjs `run` does.
+ */
+const step = (command, args, { cwd, env = {}, limitMs = null, onTimeUp = () => {} }) =>
   new Promise((done) => {
     console.log(`\n[main check] $ ${[command, ...args].join(" ")}`);
     const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, ...env } });
     const closed = new Promise((settle) => child.on("close", settle));
     stepClosed = closed;
+    const timer =
+      limitMs === null
+        ? null
+        : setTimeout(() => {
+            console.log(`[main check] the step ran out of its ${Math.round(limitMs / 60_000)} min; stopping it`);
+            const tree = treeOf(child.pid);
+            signalPids(tree, "SIGTERM");
+            setTimeout(() => signalPids(tree, "SIGKILL"), STOP_WAIT_MS).unref();
+            onTimeUp();
+          }, Math.max(0, limitMs));
     void closed.then(() => {
+      if (timer !== null) clearTimeout(timer);
       if (stepClosed === closed) stepClosed = null;
     });
     child.on("error", () => done(null));
@@ -269,13 +288,56 @@ const readLanes = (dir) => {
   return lanes;
 };
 
-/**
- * Runs `tests` at main's head. Resolves `{ sha, onMain, passedOnMain }` (`onMain`: the tests that
- * failed there too, key → failure signature; report.mjs `failedKeys`; `passedOnMain`: the keys of
- * those that ran there and passed, `passedKeys`) or `{ error }` (why no failure could be
- * attributed to main). A test in neither never ran at main.
+/*
+ * Harness 2026-12-15 (card "a test that also fails on main never counts against the card"): two
+ * cards failed only on tests red on main, but main's run left those tests without a result ("did not
+ * run there"), so they counted against the cards, cost a fix round and kept them in Test for hours.
+ * Now each such failure runs once more at main, alone, before the card is blamed: one that fails
+ * there is main's (`failedAlone`), one that passes there is the card's.
  */
-export async function failuresOnMain({ root, base, tests, env = {} }) {
+/** At most this many failures run alone at main (more: the rest still count). */
+export const ALONE_MAX = 5;
+/** Less of the run's time left than this: no further test runs alone at main. */
+export const ALONE_MIN_MS = 5 * 60_000;
+/** The run's time an alone run leaves for what follows it (the report, the board's write-up). */
+export const ALONE_RESERVE_MS = 2 * 60_000;
+
+/**
+ * The failed tests main's run left without a result whose spec main has (`specExists`) and is not
+ * serial (`isSerial`). A serial spec's test never runs alone (review: as `rerunPlan`, its tests build
+ * on the ones before them): main's run skipped it because an earlier one failed there, and run alone
+ * it would fail for want of their setup, putting a regression of the card's on main.
+ */
+export const unseenAtMain = (tests, onMain, passedOnMain, specExists, isSerial = () => false) =>
+  tests.filter((t) => !onMain.has(t.key) && !passedOnMain.has(t.key) && specExists(t.file) && !isSerial(t.file));
+
+/**
+ * Runs each test of `tests` alone at main (`runOne(test, i, limitMs)` → its Playwright lanes; an
+ * alone run stopped at `limitMs`, null for no deadline, gives none), at most `ALONE_MAX`, while
+ * `remainingMs()` allows. Resolves `{ failed, passed }`: the keys that failed there (any failure:
+ * main's run had no result to compare with) and those that passed there.
+ */
+export async function checkAlone({ tests, runOne, remainingMs = () => null }) {
+  const failed = new Set();
+  const passed = new Set();
+  for (const [i, t] of tests.slice(0, ALONE_MAX).entries()) {
+    const left = remainingMs();
+    if (left !== null && left < ALONE_MIN_MS) break;
+    const lanes = await runOne(t, i, left === null ? null : left - ALONE_RESERVE_MS);
+    if (failedKeys(lanes).has(t.key)) failed.add(t.key);
+    else if (passedKeys(lanes).has(t.key)) passed.add(t.key);
+  }
+  return { failed, passed };
+}
+
+/**
+ * Runs `tests` at main's head. Resolves `{ sha, onMain, passedOnMain, failedAlone }` (`onMain`: the
+ * tests that failed there too, key → failure signature; report.mjs `failedKeys`; `passedOnMain`:
+ * the keys of those that ran there and passed, `passedKeys`; `failedAlone`: the keys of those main's
+ * run left without a result that then failed there run alone, `checkAlone`) or `{ error }` (why no
+ * failure could be attributed to main). A test in none never ran at main.
+ */
+export async function failuresOnMain({ root, base, tests, env = {}, remainingMs = () => null }) {
   const sha = headOf(root, base);
   if (sha === null) return { error: `no ${base} to compare with` };
   const dir = addMainCheckWorktree(root, sha);
@@ -286,7 +348,7 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
       (file) => existsSync(join(dir, "e2e", file)),
       (file) => isSerialSpec(readFileSync(join(dir, "e2e", file), "utf8")),
     );
-    if (plan.specs.length === 0) return { sha, onMain: new Map(), passedOnMain: new Set() };
+    if (plan.specs.length === 0) return { sha, onMain: new Map(), passedOnMain: new Set(), failedAlone: new Set() };
     // One main check's install and build at a time across the repo's runs (review 2026-12-14).
     const lock = prepLockPath(root);
     if (lock !== null) await takePrepLock(lock);
@@ -322,7 +384,34 @@ export async function failuresOnMain({ root, base, tests, env = {} }) {
     );
     const lanes = readLanes(jsonDir);
     if (lanes.length === 0) return { error: "the run at main's head wrote no report" };
-    return { sha, onMain: failedKeys(lanes), passedOnMain: passedKeys(lanes) };
+    const onMain = failedKeys(lanes);
+    const passedOnMain = passedKeys(lanes);
+    // Harness 2026-12-15: a failure main's run left without a result is run alone there, in this
+    // same worktree, before the card is blamed for it.
+    const alone = await checkAlone({
+      tests: unseenAtMain(
+        tests,
+        onMain,
+        passedOnMain,
+        (file) => existsSync(join(dir, "e2e", file)),
+        (file) => isSerialSpec(readFileSync(join(dir, "e2e", file), "utf8")),
+      ),
+      remainingMs,
+      runOne: async (t, i, limitMs) => {
+        const aloneDir = join(dir, ".aftermath", `main-check-alone-${i}`);
+        mkdirSync(aloneDir, { recursive: true });
+        let timedOut = false;
+        await step(
+          process.execPath,
+          [join(dir, "e2e", "run.mjs"), "--all", t.file, "--grep", grepOf({ run: [{ name: t.file, tests: [{ title: t.titlePath.at(-1) ?? "" }] }] }), "--grep-invert", PERF_GREP_INVERT],
+          { cwd: dir, env: { ...env, AFTERMATH_E2E_TARGET: "dev", AFTERMATH_E2E_JSON_DIR: aloneDir }, limitMs, onTimeUp: () => (timedOut = true) },
+        );
+        // Stopped at its limit: whatever it wrote says nothing about main.
+        return timedOut ? [] : readLanes(aloneDir);
+      },
+    });
+    for (const key of alone.passed) passedOnMain.add(key);
+    return { sha, onMain, passedOnMain, failedAlone: alone.failed };
   } finally {
     abandonMainCheck();
   }
