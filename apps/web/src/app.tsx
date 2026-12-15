@@ -31,9 +31,12 @@ import { dismissLaunchScreen } from "@/launch/launch-screen";
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
 const DOCK_INSET_STYLE = { paddingRight: `var(${DOCK_INSET_VAR}, 0px)` } as const;
 
+/** The title strip with the sidebar hidden: down to the sidebar card's top row's foot. */
+const TITLE_STRIP_HIDDEN_STYLE = { height: "calc(var(--shell-card-gap) + var(--sidebar-top-row))" } as const;
+
 export function App() {
   const app = useAppInfo();
-  const { rightMaximised } = useSideLayout();
+  const { rightMaximised, leftOpen } = useSideLayout();
   useEffect(startStore, []);
   // The desktop launch screen (in index.html) fades out once the server has answered, or failed to:
   // the app behind it then shows its real state (its content, or the connection banner).
@@ -78,9 +81,19 @@ export function App() {
           </div>
           {/* The content: the title strip and the dock's tabs on the chrome, the panels in the content card (dock.css). */}
           <main className="relative flex min-w-0 flex-1 flex-col">
-            {/* The title bar; on a host, its "{n} connected: {names}" chip (remote access). */}
-            <div className="drag-region flex h-7 shrink-0 items-center justify-end pr-3">
-              <RemoteChip />
+            {/*
+              The title bar; on a host, its "{n} connected: {names}" chip (remote access). With the
+              sidebar hidden it is as tall as the sidebar card's top row, down to its foot: the
+              traffic lights and the sidebar toggle stand in it, above the dock's tabs.
+            */}
+            <div
+              data-testid="title-strip"
+              style={leftOpen ? undefined : TITLE_STRIP_HIDDEN_STYLE}
+              className="drag-region flex h-7 shrink-0 items-start justify-end pr-3 transition-[height] duration-(--motion-base) ease-(--motion-easing)"
+            >
+              <div className="flex h-7 items-center">
+                <RemoteChip />
+              </div>
             </div>
             {/* A paired host's window: its chip, link overlay and `Access to {project} was removed` (remote access). */}
             <RemoteChrome />
