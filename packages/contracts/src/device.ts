@@ -98,6 +98,8 @@ export const IosDevice = Schema.Struct({
   memory: Schema.optionalKey(Schema.String),
   /** simslim failed on Aftermath's last boot of it: it booted stock. */
   lightweightFailed: Schema.optionalKey(Schema.Boolean),
+  /** `simslim off` failed on Aftermath's last boot of it: Lightweight is off, but it booted slim still. */
+  lightweightOffFailed: Schema.optionalKey(Schema.Boolean),
 });
 export type IosDevice = typeof IosDevice.Type;
 
