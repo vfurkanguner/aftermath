@@ -7,17 +7,19 @@ import Security
 // it (an agent's Bash, a card agent, a terminal) is refused before anything is done.
 //
 // - The launcher serves only when its parent is the Aftermath server: a validly signed process with
-//   the server's code identifier (Electron's utility helper, `local.aftermath.desktop.helper`), signed
+//   the server's code identifier (Electron's utility helper, `co.getaftermath.helper`), signed
 //   by the same certificate as this app; an ad hoc build (no certificate) instead requires the server
 //   to run from inside the same Aftermath.app; a workspace build (dev) accepts Electron's dev helper.
 // - The worker (`--serve`) serves only when its parent is this very executable (same code hash):
 //   the launcher, which checked its own caller. Nothing else can start a worker that serves.
 
-/// The Aftermath server's code identifier (electron-builder names the utility helper `<appId>.helper`).
-let serverIdentifiers: Set<String> = ["local.aftermath.desktop.helper"]
+/// The Aftermath server's code identifier (electron-builder names the utility helper `<appId>.helper`;
+/// scripts/app-identity.mjs `APP_HELPER_ID`, checked by scripts/package.mjs).
+let serverIdentifiers: Set<String> = ["co.getaftermath.helper"]
 /// A workspace build's server: stock Electron's helper (dev only: this app is then not in an Aftermath.app).
 let devServerIdentifiers: Set<String> = ["com.github.Electron.helper"]
-let computerUseIdentifier = "local.aftermath.computer-use"
+/// scripts/app-identity.mjs `COMPUTER_USE_BUNDLE_ID` (checked by scripts/package.mjs).
+let computerUseIdentifier = "co.getaftermath.computer-use"
 
 struct Signer {
     let identifier: String?

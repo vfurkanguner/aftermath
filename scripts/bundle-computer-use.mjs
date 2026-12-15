@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Computer use (owner decision 2026-12-12): wraps the built `aftermath-computer-use` executable in
-// "Aftermath Computer Use.app" (bundle id local.aftermath.computer-use), the separate identity that
+// "Aftermath Computer Use.app" (bundle id co.getaftermath.computer-use), the separate identity that
 // alone holds Screen Recording and Accessibility. Signed ad hoc here (dev); scripts/package.mjs signs
 // the copy it ships again with the app's identity and the hardened runtime.
 //
@@ -9,11 +9,12 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COMPUTER_USE_BUNDLE_ID } from "./app-identity.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const COMPUTER_USE_APP = "Aftermath Computer Use.app";
 export const COMPUTER_USE_EXECUTABLE = "aftermath-computer-use";
-export const COMPUTER_USE_BUNDLE_ID = "local.aftermath.computer-use";
+export { COMPUTER_USE_BUNDLE_ID };
 const RELEASE = join(ROOT, "apps/device-helper/.build/release");
 const PLIST = join(ROOT, "apps/device-helper/ComputerUse/Info.plist");
 

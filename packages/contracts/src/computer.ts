@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { APP_BUNDLE_ID } from "./app-identity.js";
 import { DbError } from "./errors.js";
 
 /*
@@ -48,6 +49,9 @@ const matches = (bundleId: string, pattern: string): boolean => {
 
 /** Never granted: Claude could approve itself, change macOS permissions, or read secrets. */
 export const COMPUTER_NEVER_APPS: ReadonlyArray<string> = [
+  // Aftermath, its Electron helpers and its computer-use app; and an older install's ids.
+  APP_BUNDLE_ID,
+  `${APP_BUNDLE_ID}.*`,
   "local.aftermath.*",
   // A workspace (dev) build of Aftermath runs as stock Electron: the same app, the same risk.
   "com.github.Electron*",
