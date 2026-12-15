@@ -131,9 +131,12 @@ test("self-update-status", async () => {
   await section.getByTestId("self-update-save").click();
   await expect(status).toHaveText("Up to date", { timeout: UI_MS });
   await page.screenshot({ path: join(SHOTS, "up-to-date.png") });
-  // Up to date is no update: the rail's self-update tile has no dot.
+  // Up to date is no update: the rail's self-update tile has no dot nor update label, and the
+  // status bar has no update chip.
   await expect(page.getByTestId("rail-self-update")).toHaveAttribute("data-update", "false");
   await expect(page.getByTestId("rail-self-update-dot")).toHaveCount(0);
+  await expect(page.getByTestId("rail-self-update")).toHaveAttribute("aria-label", "Self-update");
+  await expect(page.getByTestId("status-update")).toHaveCount(0);
 
   // A path git cannot read (missing: a temp folder may itself sit inside a repo, the card's worktree).
   const notRepo = join(tempDir("not-a-repo"), "missing");
