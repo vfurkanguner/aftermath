@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { SESSION_SEARCH_DEFAULTS, SessionSearchPrefs } from "./session-search.js";
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
@@ -242,6 +243,8 @@ export const AppSettings = Schema.Struct({
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
   /** Attachment size caps (owner request 2026-12-10); absent from an older host: the defaults. */
   attachments: AttachmentPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AttachmentPrefs>(ATTACHMENT_DEFAULTS))),
+  /** Agent session search's opt-in (card 2026-12-14); absent from an older host: off, not asked. */
+  sessionSearch: SessionSearchPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Desktop onboarding's progress; absent from an older host: nothing to show. */
@@ -293,6 +296,7 @@ export const SettingsRpcs = RpcGroup.make(
       power: Schema.optionalKey(PowerPrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),
       onboarding: Schema.optionalKey(OnboardingPrefs),
+      sessionSearch: Schema.optionalKey(SessionSearchPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

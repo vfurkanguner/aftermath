@@ -14,7 +14,7 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "browser" | "editor" | "changes" | "notes" | "metrics";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics";
 
 export const NEW_TAB_TITLE = "New tab";
 
@@ -29,6 +29,9 @@ const NOTES_KIND_TITLE = "Notes";
 const NotesTab = lazy(() => import("./notes/notes-tab").then((m) => ({ default: m.NotesTab })));
 /** Metrics 2: the board's numbers and daily reports load with their first tab. */
 const METRICS_KIND_TITLE = "Metrics";
+/** Agent Session History (card 2026-12-14): loads with its first tab. */
+const HISTORY_KIND_TITLE = "Agent Session History";
+const HistoryTab = lazy(() => import("./history/history-tab").then((m) => ({ default: m.HistoryTab })));
 const MetricsTab = lazy(() => import("./metrics/metrics-tab").then((m) => ({ default: m.MetricsTab })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
@@ -69,6 +72,18 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // Read-only, from the thread's own stream: any chat (a draft shows the empty state).
     enabled: () => true,
     render: ({ chat }) => <TasksTab chat={chat} />,
+  },
+  {
+    id: "history",
+    title: HISTORY_KIND_TITLE,
+    icon: "history",
+    // Every past session, found by what was said in it: any chat, a draft too.
+    enabled: () => true,
+    render: ({ chat }) => (
+      <Suspense fallback={null}>
+        <HistoryTab chat={chat} />
+      </Suspense>
+    ),
   },
   {
     id: "browser",

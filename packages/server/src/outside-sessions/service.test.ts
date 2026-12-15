@@ -12,6 +12,7 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { elsewhereOf, FORKED_NOTICE, IMPORT_MESSAGES_MAX, makeOutsideSessions, TRUNCATED_NOTICE } from "./service.js";
 import type { ReaderAccount, SessionInfo, SessionMessage, SessionReader } from "./worker.js";
+import type { CodexHistoryTurn, CodexThreadSummary } from "@aftermath/agent-codex";
 
 /** Agent import (spec §4): list filters, preview masking, import in place or forked, idempotent. */
 
@@ -36,11 +37,35 @@ const ON_BROKEN = "77777777-7777-4777-8777-777777777777";
 /** Longer than an import keeps. */
 const LONG = "88888888-8888-4888-8888-888888888888";
 
-const account = (id: string, configDir: string | null): Account =>
-  ({ id, kind: "claude", name: id, configDir }) as unknown as Account;
+const account = (id: string, configDir: string | null, kind: "claude" | "codex" = "claude"): Account =>
+  ({ id, kind, name: id, configDir }) as unknown as Account;
+
+/** Codex threads (agent session search): idle in the root, in a subfolder, outside, live, held, a card's. */
+const CX_IDLE = "019a0000-0000-7000-8000-000000000001";
+const CX_SUB = "019a0000-0000-7000-8000-000000000002";
+const CX_OUTSIDE = "019a0000-0000-7000-8000-000000000003";
+const CX_LIVE = "019a0000-0000-7000-8000-000000000004";
+const CX_HELD = "019a0000-0000-7000-8000-000000000005";
+const CX_CARD = "019a0000-0000-7000-8000-000000000006";
+
+const codexThreads = (root: string, dir: string): ReadonlyArray<CodexThreadSummary> => [
+  { id: CX_IDLE, cwd: root, title: `Fix login ${KEY}`, updatedAtMs: NOW - 60 * 60_000 },
+  { id: CX_SUB, cwd: join(root, "web"), title: "web work", updatedAtMs: NOW - 50 * 60_000 },
+  { id: CX_OUTSIDE, cwd: join(dir, "elsewhere"), title: "other repo", updatedAtMs: NOW - 40 * 60_000 },
+  { id: CX_LIVE, cwd: root, title: "busy", updatedAtMs: NOW - 30_000 },
+  { id: CX_HELD, cwd: root, title: "held", updatedAtMs: NOW - 60 * 60_000 },
+  { id: CX_CARD, cwd: join(root, ".aftermath", "worktrees", "card-y"), title: "card", updatedAtMs: NOW - 60 * 60_000 },
+];
+
+const codexHistory: ReadonlyArray<CodexHistoryTurn> = [
+  { id: "t1", at: "2026-12-06T10:00:00.000Z", user: `why does login time out? ${KEY}`, assistant: ["Raised the login timeout to 30s.", "Done."] },
+];
 
 interface Calls {
   readonly listed: Array<string | null>;
+  /** Codex listings and reads (by account id, thread id). */
+  readonly codexListed: string[];
+  readonly codexRead: string[];
   readonly forked: string[];
   /** Sessions read whole for an import (`tail`) and from the start (`messages`, the preview). */
   readonly tailed: string[];
@@ -83,7 +108,7 @@ const run = <A>(
   const dir = mkdtempSync(join(tmpdir(), "outside-service-"));
   dirs.push(dir);
   const root = join(dir, "repo");
-  const calls: Calls = { listed: [], forked: [], tailed: [], read: [] };
+  const calls: Calls = { listed: [], forked: [], tailed: [], read: [], codexListed: [], codexRead: [] };
   const program = Effect.gen(function* () {
     const project = yield* Projects.insertOrGet({ name: "repo", path: root });
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -91,6 +116,9 @@ const run = <A>(
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
       VALUES ('own', ${project.id}, 'own', 'claude', 'default', 'auto', ${LINKED}, '2026-01-01', '2026-01-01')`;
+    // An Aftermath Codex chat already holding CX_HELD.
+    yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
+      VALUES ('own-codex', ${project.id}, 'own codex', 'codex', 'default', 'auto', ${CX_HELD}, '2026-01-01', '2026-01-01')`;
     // Another project whose chat holds OTHER_PROJECT.
     const other = yield* Projects.insertOrGet({ name: "other", path: join(dir, "other") });
     yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
@@ -114,7 +142,7 @@ const run = <A>(
           id: `t-${p.originSessionId.slice(0, 4)}`,
           projectId: p.projectId,
           title: p.title,
-          agent: "claude",
+          agent: p.agent ?? "claude",
           model: "default",
           permissionMode: "auto",
           accountId: p.accountId,
@@ -125,7 +153,7 @@ const run = <A>(
         }).pipe(Effect.provideContext(db), Effect.map((row) => ({ ...row, status: "idle" as const }))),
     } as unknown as ChatServiceShape;
     // `broken` is listed but a chat cannot be made on it (its context fails, as a removed one's does).
-    const all = [account("claude-default", null), account("work", "/cfg/work"), account("broken", "/cfg/broken")];
+    const all = [account("claude-default", null), account("work", "/cfg/work"), account("broken", "/cfg/broken"), account("codex-default", null, "codex")];
     const accounts = {
       list: () => Effect.succeed(all),
       get: (id: string) => {
@@ -135,9 +163,19 @@ const run = <A>(
       contextFor: (id: string) =>
         id === "broken"
           ? Effect.fail(new AccountInvalid({ reason: "removed" }))
-          : Effect.succeed({ id, kind: "claude" as const, configDir: all.find((a) => a.id === id)?.configDir ?? null }),
+          : Effect.succeed({ id, kind: all.find((a) => a.id === id)?.kind ?? "claude", configDir: all.find((a) => a.id === id)?.configDir ?? null }),
     } as unknown as AccountServiceShape;
-    const svc = yield* makeOutsideSessions({ reader: fakeReader(root, calls, sessions), now: () => NOW }).pipe(
+    const codex = {
+      list: async (a: { readonly id: string }) => {
+        calls.codexListed.push(a.id);
+        return codexThreads(root, dir);
+      },
+      read: async (_a: unknown, threadId: string) => {
+        calls.codexRead.push(threadId);
+        return codexHistory;
+      },
+    };
+    const svc = yield* makeOutsideSessions({ reader: fakeReader(root, calls, sessions), codex, now: () => NOW }).pipe(
       Effect.provide(Layer.mergeAll(Layer.succeed(ChatService, ChatService.of(chat)), Layer.succeed(AccountService, AccountService.of(accounts)))),
     );
     return yield* body(svc, { projectId: project.id, root, calls });
@@ -333,3 +371,59 @@ test("elsewhereOf: the root (through symlinks) and a session without a cwd are h
   expect(elsewhereOf(root, join(dir, "repo-feat"))).toBe("../repo-feat");
   expect(elsewhereOf(root, join(root, "packages", "web"))).toBe("packages/web");
 });
+
+test("Codex: its own listing, filtered to the project (root and folders under it), held threads and card worktrees left out", () =>
+  run((svc, { projectId, calls }) =>
+    Effect.gen(function* () {
+      const listed = yield* svc.codexIndexList(projectId);
+      expect(listed.map((s) => s.sessionId).sort()).toEqual([CX_IDLE, CX_SUB, CX_LIVE].sort());
+      const idle = listed.find((s) => s.sessionId === CX_IDLE)!;
+      expect(idle).toMatchObject({ accountId: "codex-default", lastModified: NOW - 60 * 60_000 });
+      expect(idle.title).toBe("Fix login ghp_…");
+      // Only the Codex account is asked; the Claude accounts never go to Codex.
+      expect(calls.codexListed).toEqual(["codex-default"]);
+      expect(yield* svc.codexIndexTurns(projectId, "codex-default", CX_IDLE)).toEqual(codexHistory);
+    }),
+  ));
+
+test("Codex: the preview is the thread's text as chat events, masked", () =>
+  run((svc, { projectId }) =>
+    Effect.gen(function* () {
+      const p = yield* svc.preview(projectId, "codex-default", CX_IDLE, "codex");
+      expect(p.events.map((e) => e.body.type)).toEqual(["user-message", "turn-started", "text-delta", "text-delta", "turn-completed"]);
+      expect(p.events[1]?.body).toMatchObject({ type: "turn-started", agent: "codex" });
+      expect(p.masked).toBe(1);
+      expect(JSON.stringify(p.events)).not.toContain(KEY);
+      expect(p.live).toBe(false);
+      // A Codex thread of another folder is not this project's.
+      expect((yield* Effect.flip(svc.preview(projectId, "codex-default", CX_OUTSIDE, "codex")))._tag).toBe("NotFound");
+      // A Claude account cannot read Codex threads.
+      expect((yield* Effect.flip(svc.preview(projectId, "claude-default", CX_IDLE, "codex")))._tag).toBe("NotFound");
+    }),
+  ));
+
+test("Codex: Continue makes a Codex chat resuming the thread; a live, a subfolder or a held thread is refused", () =>
+  run((svc, { projectId }) =>
+    Effect.gen(function* () {
+      const r = yield* svc.importSession(projectId, "codex-default", CX_IDLE, "codex");
+      expect(r.forked).toBe(false);
+      const thread = yield* Threads.get(r.threadId);
+      expect(thread._tag).toBe("Some");
+      if (thread._tag === "Some") {
+        expect(thread.value.agent).toBe("codex");
+        expect(thread.value.accountId).toBe("codex-default");
+      }
+      const sql = yield* SqlClient.SqlClient;
+      const row = yield* sql<{ s: string; o: string }>`SELECT agent_session_id AS s, origin_session_id AS o FROM threads WHERE id = ${r.threadId}`;
+      expect(row[0]).toEqual({ s: CX_IDLE, o: CX_IDLE });
+      // Again: the same chat (never a second writer).
+      expect((yield* svc.importSession(projectId, "codex-default", CX_IDLE, "codex")).threadId).toBe(r.threadId);
+      const live = yield* Effect.flip(svc.importSession(projectId, "codex-default", CX_LIVE, "codex"));
+      expect(live).toMatchObject({ _tag: "OutsideSessionRefused", reason: "live" });
+      const sub = yield* Effect.flip(svc.importSession(projectId, "codex-default", CX_SUB, "codex"));
+      expect(sub).toMatchObject({ _tag: "OutsideSessionRefused", reason: "elsewhere", where: "web" });
+      const held = yield* Effect.flip(svc.importSession(projectId, "codex-default", CX_HELD, "codex"));
+      // Held by a chat of another account: refused, and that chat is not handed back.
+      expect(held).toMatchObject({ _tag: "OutsideSessionRefused", reason: "taken", threadId: null });
+    }),
+  ));

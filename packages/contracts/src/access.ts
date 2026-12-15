@@ -566,6 +566,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListOutsideSessions: OWNER_REMOTE,
   PreviewOutsideSession: OWNER_REMOTE,
   ImportOutsideSession: OWNER_REMOTE,
+  // Agent session search: the owner's own history (terminal and Codex transcripts), never a grantee's.
+  SearchSessions: OWNER_REMOTE,
+  RefreshSessionIndex: OWNER_REMOTE,
+  GetSessionIndexStatus: OWNER_REMOTE,
+  ClearSessionIndex: OWNER_REMOTE,
   // git panel: the owner's Source Control (reads show file contents; writes run the owner's git)
   ScmGetStatus: OWNER_REMOTE,
   ScmTargets: OWNER_REMOTE,

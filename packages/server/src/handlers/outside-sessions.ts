@@ -9,10 +9,10 @@ export const outsideSessionsHandlersLayer = OutsideSessionRpcs.toLayer(
     const outside = yield* OutsideSessionsService;
     return {
       ListOutsideSessions: ({ projectId }) => outside.list(projectId).pipe(dbBoundary("ListOutsideSessions")),
-      PreviewOutsideSession: ({ projectId, accountId, sessionId }) =>
-        outside.preview(projectId, accountId, sessionId).pipe(dbBoundary("PreviewOutsideSession")),
-      ImportOutsideSession: ({ projectId, accountId, sessionId }) =>
-        outside.importSession(projectId, accountId, sessionId).pipe(dbBoundary("ImportOutsideSession")),
+      PreviewOutsideSession: ({ projectId, accountId, sessionId, source }) =>
+        outside.preview(projectId, accountId, sessionId, source).pipe(dbBoundary("PreviewOutsideSession")),
+      ImportOutsideSession: ({ projectId, accountId, sessionId, source }) =>
+        outside.importSession(projectId, accountId, sessionId, source).pipe(dbBoundary("ImportOutsideSession")),
     };
   }),
 );

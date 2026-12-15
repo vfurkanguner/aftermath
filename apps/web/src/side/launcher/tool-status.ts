@@ -66,6 +66,9 @@ export const changesStatus = (totals: { readonly files: number; readonly additio
 
 export const NOTES_STATUS: ToolStatus = still("Card and chat notes");
 
+/** Agent Session History: every past session, searchable (card 2026-12-14). */
+export const HISTORY_STATUS: ToolStatus = still("Search past agent sessions");
+
 /** Metrics: the chat's tokens and cost so far. */
 export const metricsStatus = (usage: { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd: number | null; readonly partial: boolean } | null): ToolStatus => {
   const tokens = usage === null ? 0 : usage.inputTokens + usage.outputTokens;

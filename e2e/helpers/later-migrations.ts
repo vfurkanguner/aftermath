@@ -9,8 +9,14 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+<<<<<<< HEAD
  * - 0080_card_keys: the indexes `cards_project_number` and `projects_card_key`, then `cards.number`,
  *   `projects.card_key`, `projects.next_card_number`;
+=======
+ * - 0080_session_search: the trigger `projects_outside_session_index_ad`, the outside-session rows of
+ *   `search_entries` (kinds `outside-session`, `outside-turn`), then `outside_session_index` (its
+ *   index goes with it);
+>>>>>>> fe41d196360d5eeda1e03663d0d8f5f961bc4047
  * - 0079_agent_credential: `agent_credential`;
  * - 0078_antigravity_default: nothing (its `antigravity-default` account row and setting are
  *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
@@ -107,7 +113,11 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
+<<<<<<< HEAD
 /** The newest migration this helper undoes (`0080_card_keys`). */
+=======
+/** The newest migration this helper undoes (`0080_session_search`). */
+>>>>>>> fe41d196360d5eeda1e03663d0d8f5f961bc4047
 export const UNDONE_THROUGH_MIGRATION_ID = 80;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
@@ -131,6 +141,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+<<<<<<< HEAD
   // 0080: the two indexes, then the columns (card keys).
   db.exec("DROP INDEX IF EXISTS cards_project_number");
   db.exec("DROP INDEX IF EXISTS projects_card_key");
@@ -139,6 +150,16 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       db.exec(`ALTER TABLE ${table} DROP COLUMN "${column}"`);
       dropped.push(`${table}.${column}`);
     }
+=======
+  // 0080: agent session search's trigger, its rows in the search index, then its table.
+  db.exec("DROP TRIGGER IF EXISTS projects_outside_session_index_ad");
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'search_entries'").get() !== undefined) {
+    db.exec("DELETE FROM search_entries WHERE kind IN ('outside-session', 'outside-turn')");
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outside_session_index'").get() !== undefined) {
+    db.exec('DROP TABLE "outside_session_index"');
+    dropped.push("outside_session_index");
+>>>>>>> fe41d196360d5eeda1e03663d0d8f5f961bc4047
   }
   // 0079: the table (Settings › Agent account).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_credential'").get() !== undefined) {

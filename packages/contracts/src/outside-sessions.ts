@@ -16,8 +16,14 @@ export const OUTSIDE_SESSION_LIVE_MS = 2 * 60 * 1000;
 /** The most sessions one project lists (newest first). */
 export const OUTSIDE_SESSIONS_MAX = 50;
 
+/** Which agent's own history a session comes from (absent: Claude Code, the "From terminal" list). */
+export const OUTSIDE_SOURCES = ["claude-code", "codex"] as const;
+export type OutsideSource = (typeof OUTSIDE_SOURCES)[number];
+
 export const OutsideSession = Schema.Struct({
   sessionId: Schema.String,
+  /** Absent: a Claude Code session. `codex`: a Codex thread (opened from agent session search). */
+  source: Schema.optionalKey(Schema.Literals(OUTSIDE_SOURCES)),
   /** The Aftermath account whose config dir holds the transcript. */
   accountId: Schema.String,
   /** The session's custom title, else its summary or first prompt; secrets masked. */
@@ -65,7 +71,8 @@ export class OutsideSessionsUnavailable extends Schema.TaggedError<OutsideSessio
  * that chat when it is in this project on this account (open it), else null.
  */
 export class OutsideSessionRefused extends Schema.TaggedError<OutsideSessionRefused>()("OutsideSessionRefused", {
-  reason: Schema.Literals(["elsewhere", "taken"]),
+  /** `live`: a Codex thread still being written; it is continued once it is idle (no fork is made). */
+  reason: Schema.Literals(["elsewhere", "taken", "live"]),
   where: Schema.NullOr(Schema.String),
   threadId: Schema.NullOr(Schema.String),
 }) {}
@@ -74,7 +81,12 @@ const SessionRef = {
   projectId: Schema.String,
   accountId: Schema.String,
   sessionId: Schema.String,
+  /** Absent: Claude Code. `codex`: a Codex thread, read through Codex's own app-server. */
+  source: Schema.optionalKey(Schema.Literals(OUTSIDE_SOURCES)),
 };
+
+/** The UI's copy for a Codex thread that is still being written (`live`). */
+export const CODEX_LIVE_COPY = "Still active in Codex: continue it here once it has been idle for two minutes.";
 
 export const OutsideSessionRpcs = RpcGroup.make(
   /** The project's outside sessions over every live Claude account, newest first. */

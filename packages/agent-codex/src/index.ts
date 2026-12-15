@@ -66,6 +66,7 @@ import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
 export * from "./map.js";
 export * from "./protocol.js";
 export { RpcClient, RpcError, type Transport } from "./rpc.js";
+export * from "./history.js";
 // The loopback MCP bridge and Aftermath's proxied servers, shared with the ACP client.
 export { type BridgeGate, startToolBridge, type ToolBridge } from "./tool-bridge.js";
 export { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
@@ -184,6 +185,9 @@ const defaultSpawn = (req: SpawnRequest): CodexChild => {
     ...(child.pid === undefined ? {} : { pid: child.pid }),
   };
 };
+
+/** Starts `codex app-server` in `req.cwd` with `req.env` (the adapter's own spawn, for history reads). */
+export const spawnCodexAppServer = (req: SpawnRequest): CodexChild => defaultSpawn(req);
 
 /** Permission profiles (a sandboxed turn's confinement, read denies included) need this Codex. */
 export const MIN_PROFILE_VERSION: ReadonlyArray<number> = [0, 138, 0];

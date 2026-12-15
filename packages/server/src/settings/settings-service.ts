@@ -32,6 +32,9 @@ import {
   type SandboxMode,
   type SandboxPathIssue,
   SandboxPrefs,
+  SESSION_SEARCH_DEFAULTS,
+  SESSION_SEARCH_SETTINGS_KEY,
+  SessionSearchPrefs,
   SettingsInvalid,
   parseAllowlistEntry,
   lockedSettingChanged,
@@ -67,6 +70,7 @@ export interface SettingsPatch {
   readonly power?: PowerPrefs;
   readonly attachments?: AttachmentPrefs;
   readonly onboarding?: OnboardingPrefs;
+  readonly sessionSearch?: SessionSearchPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -151,6 +155,7 @@ const decodeComputer = Schema.decodeUnknownOption(Schema.fromJsonString(Computer
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
+const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
@@ -280,6 +285,7 @@ export const settingsServiceLayer = (
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
+        sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
         keepingAwake: false,
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
@@ -362,6 +368,7 @@ export const settingsServiceLayer = (
               power: patch.power ?? current.power,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
+              sessionSearch: patch.sessionSearch ?? current.sessionSearch,
               keepingAwake: current.keepingAwake ?? false,
               ...(current.releaseUpdate === undefined ? {} : { releaseUpdate: current.releaseUpdate }),
               // Every accepted path was just validated; untouched paths keep their last check.
@@ -405,6 +412,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.onboarding !== undefined) {
                       yield* Settings.set(ONBOARDING_SETTINGS_KEY, encodeJson(next.onboarding));
+                    }
+                    if (patch.sessionSearch !== undefined) {
+                      yield* Settings.set(SESSION_SEARCH_SETTINGS_KEY, encodeJson(next.sessionSearch));
                     }
                   }),
                 )
