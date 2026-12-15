@@ -11,6 +11,7 @@ export * from "./rpc.js";
 export * from "./search.js";
 export * from "./resources.js";
 export * from "./terminal.js";
+export * from "./ports.js";
 export * from "./usage.js";
 export * from "./usage-math.js";
 export * from "./zoned-days.js";
