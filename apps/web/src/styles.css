@@ -114,7 +114,19 @@
   /* The Boards menu under it (the canvas's popover shadow). */
   --board-menu-shadow: 0 18px 44px rgb(0 0 0 / 0.45);
   --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
-  /* The content surface's top light: a touch of the text at its top, gone by 320 px (`content-surface`). */
+  /*
+   * The window frame (README "The window layout", HomeV2/Board.dc.html with `merged`): on the
+   * chrome, the sidebar (rail and panel in one) and the content surface are two cards, 22 px
+   * corners, 8 px from the window's edges and from each other, each with a faint ring and a soft
+   * shadow. The status bar's row runs under both (`--status-bar-height`).
+   */
+  --shell-card-radius: 22px;
+  --shell-card-gap: var(--space-2);
+  --shell-card-ring: color-mix(in srgb, var(--text) 7%, transparent);
+  --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
+  --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
+  --status-bar-height: 30px;
+  /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
   /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
   --primary-lit: #ffffff;
@@ -458,6 +470,9 @@
 :root[data-scheme="light"] {
   color-scheme: light;
   --shell-chrome: var(--sidebar);
+  /* On a light chrome the cards keep their ring; the shadow is softer (a dark one reads as grime). */
+  --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 12px 32px rgb(0 0 0 / 0.08);
+  --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 12px 32px rgb(0 0 0 / 0.1);
   --tint: #007aff;
   --danger: #c4000f;
   --danger-text: var(--danger);
@@ -597,6 +612,8 @@
   --color-sidebar-current: var(--sidebar-current);
   --shadow-board-menu: var(--board-menu-shadow);
   --color-shell-chrome: var(--shell-chrome);
+  --radius-shell-card: var(--shell-card-radius);
+  --shadow-shell-sidebar: var(--shell-sidebar-shadow);
   --color-signal-soft: var(--signal-soft);
   --color-primary-lit: var(--primary-lit);
   --color-primary-lit-foreground: var(--primary-lit-foreground);
@@ -727,9 +744,6 @@
   box-shadow:
     var(--tw-inset-shadow), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
     var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
-}
-@utility content-surface {
-  background-image: var(--content-top-light);
 }
 @utility primary-lit-fill {
   background-image: var(--primary-lit-fill);

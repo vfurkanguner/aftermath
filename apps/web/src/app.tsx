@@ -63,13 +63,21 @@ export function App() {
     <MotionRoot>
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
-        <div className="relative flex h-full w-full flex-col bg-bg text-text">
-          {/* The window's row (rail, sidebar, content); the status bar runs full width under it (UI v2). */}
-          <div className="flex min-h-0 w-full flex-1">
-          <Rail />
-          <Sidebar app={app} />
-          {/* The content surface: its top light (UI v2) comes from the theme's tokens, in every theme. */}
-          <main className="content-surface relative flex min-w-0 flex-1 flex-col">
+        {/*
+          The window frame (README "The window layout"): the chrome holds two cards, the sidebar
+          (rail and panel in one) and the content surface; the status bar runs full width under both.
+        */}
+        <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
+          <div className="flex min-h-0 flex-1">
+          <div
+            data-testid="sidebar-card"
+            className="my-(--shell-card-gap) ml-(--shell-card-gap) flex shrink-0 overflow-hidden rounded-shell-card bg-sidebar shadow-shell-sidebar"
+          >
+            <Rail />
+            <Sidebar app={app} />
+          </div>
+          {/* The content: the title strip and the dock's tabs on the chrome, the panels in the content card (dock.css). */}
+          <main className="relative flex min-w-0 flex-1 flex-col">
             {/* The title bar; on a host, its "{n} connected: {names}" chip (remote access). */}
             <div className="drag-region flex h-7 shrink-0 items-center justify-end pr-3">
               <RemoteChip />
@@ -95,6 +103,7 @@ export function App() {
             <OverlayRootSlot />
           </main>
           </div>
+          {/* The status bar: full width on the chrome under both cards (its 30 px is --status-bar-height). */}
           <StatusBar />
           <SideToggles />
           <ToastMount />

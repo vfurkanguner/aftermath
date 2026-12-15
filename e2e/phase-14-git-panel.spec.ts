@@ -17,6 +17,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { git } from "./helpers/board";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
+import { openScmFromSidebar } from "./helpers/scm";
 
 const { screenshot, record, writeReport } = p14;
 const tr = newP13Tracker();
@@ -61,12 +62,10 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 /** Opens the panel from the sidebar's git line; waits for its status. */
-async function openPanel(page: Page) {
-  // UI 2: Source Control opens from the sidebar's git line (the only project's).
-  await page.getByTestId("project-git").first().click({ timeout: UI_MS });
-  const panel = page.getByTestId("scm-panel");
-  await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
-  return panel;
+async function openPanel(page: Page, projectId: string) {
+  // UI 2: Source Control opens from the sidebar header's git line, which shows in the project's
+  // view only (Sidebar panel v2): the rail starts at All, so pick the project first.
+  return openScmFromSidebar(page, projectId, UI_MS);
 }
 
 const row = (page: Page, group: string, path: string) =>
@@ -82,7 +81,7 @@ test("git-panel-stage-commit-undo", async () => {
   writeFileSync(join(e.repo, "src/app.ts"), "export const a = 2;\n");
   writeFileSync(join(e.repo, "notes.md"), "hello\n");
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await expect(row(page, "changes", "src/app.ts")).toBeVisible({ timeout: UI_MS });
   await expect(row(page, "untracked", "notes.md")).toBeVisible();
   await expect(page.getByTestId("scm-header")).toHaveText("main → origin/main");
@@ -124,7 +123,7 @@ test("git-panel-discard-and-undo", async () => {
   writeFileSync(join(e.repo, "src/app.ts"), "export const a = 3;\n");
   writeFileSync(join(e.repo, "scratch.txt"), "keep me\n");
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await expect(row(page, "untracked", "scratch.txt")).toBeVisible({ timeout: UI_MS });
 
   await page.getByTestId("scm-group-changes").getByTestId("scm-group-discard").click();
@@ -155,7 +154,7 @@ test("git-panel-branch-publish-push", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, ENV, makeClonedRepo);
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
 
   // A new branch from the menu: created and checked out.
   await page.getByTestId("scm-branch-button").click();

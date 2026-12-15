@@ -1269,6 +1269,15 @@ export const BoardCard = Schema.Struct({
    * since it was requested (ms; "Needs you" flags it from `TEST_QUEUED_LONG_MS`). Absent otherwise.
    */
   testQueuedMs: Schema.optionalKey(NonNegativeInt),
+  /**
+   * Harness 2026-12-15: while the project's main is red, the card's e2e run waiting for a test slot:
+   * `first` (the "main is red" card's own Test run or `board_run_e2e`, first in line; "Needs you"
+   * flags it from `MAIN_RED_SLOT_WAIT_LONG_MS`), `held` (another card's Test run, held until main is
+   * green: never "Needs you" for that wait), with how long it has waited (ms). Absent otherwise.
+   */
+  mainRedSlot: Schema.optionalKey(
+    Schema.Struct({ standing: Schema.Literals(["first", "held"]), waitingMs: NonNegativeInt }),
+  ),
   /** Only while `starting`, or `queued` within its undo window. */
   undoRunId: Schema.NullOr(Schema.String),
   undoRemainingMs: Schema.NullOr(NonNegativeInt),
