@@ -472,11 +472,13 @@ async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
   expect(timeline.at(-1)).toBe("review:");
   await screenshot(page, name, "review");
 
-  const wt = worktreePath(r, "card-write-task");
+  // Card keys (2026-12-15): the branch starts with the card's key ("aftermath/aft-1-card-write-task").
+  const slug = `${((await cardDetail(page, id)).card as { key?: string }).key!.toLowerCase()}-card-write-task`;
+  const wt = worktreePath(r, slug);
   const brs = branches(r);
-  expect(brs).toEqual(["aftermath/card-write-task"]);
+  expect(brs).toEqual([`aftermath/${slug}`]);
   const listed = worktrees(r).find((w) => w.path === wt);
-  expect(listed?.branch).toBe("aftermath/card-write-task");
+  expect(listed?.branch).toBe(`aftermath/${slug}`);
   const excludeLines = readFileSync(join(r, ".git/info/exclude"), "utf8").split("\n").filter((l) => l === "/.aftermath/").length;
   expect(excludeLines).toBe(1);
   expect(readFileSync(join(r, ".gitignore")).equals(gitignoreBefore)).toBe(true);
@@ -488,7 +490,7 @@ async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
   expect(detail.worktree?.path).toBe(wt);
   const threadId = detail.card.threadId!;
   const thread = threadsOf(await workspace(page), projectId).find((t) => t.id === threadId);
-  expect(thread?.worktree?.branch).toBe("aftermath/card-write-task");
+  expect(thread?.worktree?.branch).toBe(`aftermath/${slug}`);
 
   const chat = panelOf(page, threadId);
   await expect(chat).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -496,7 +498,7 @@ async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
   const chatBox = (await chat.boundingBox())!;
   expect(chatBox.x).toBeGreaterThanOrEqual(boardBox.x + boardBox.width - 2);
   await expect(chat.getByTestId("chat-worktree-badge")).toHaveText("worktree");
-  await expect(chat.getByTestId("chat-branch")).toContainText("aftermath/card-write-task", { timeout: UI_TIMEOUT_MS });
+  await expect(chat.getByTestId("chat-branch")).toContainText(`aftermath/${slug}`, { timeout: UI_TIMEOUT_MS });
   await expect(chat.getByTestId("chat-diff-stat")).toHaveText(/\+1\s*−0/, { timeout: UI_TIMEOUT_MS });
   const stat = await statText(chat);
   await screenshot(page, name, "chat");
@@ -1152,7 +1154,11 @@ test("worktree-edge-cases", async () => {
   await rpcMove(page, dup2.id, "in_progress", 1);
   const d1 = await waitDetail(page, dup1.id, inReview, WITHIN_START_MS + RUN_DONE_MS);
   const d2 = await waitDetail(page, dup2.id, inReview, WITHIN_START_MS + RUN_DONE_MS);
-  expect([d1.worktree?.branch, d2.worktree?.branch].sort()).toEqual(["aftermath/card-write-dup", "aftermath/card-write-dup-2"]);
+  // Card keys: each branch starts with its card's key, so the same title never collides.
+  const keyOf = (c: unknown) => (c as { key?: string }).key!.toLowerCase();
+  expect([d1.worktree?.branch, d2.worktree?.branch].sort()).toEqual(
+    [`aftermath/${keyOf(dup1)}-card-write-dup`, `aftermath/${keyOf(dup2)}-card-write-dup`].sort(),
+  );
   table["same-title"] = { branches: [d1.worktree?.branch, d2.worktree?.branch].sort() };
   await screenshot(page, "worktree-edge-cases", "same-title");
 
@@ -2465,8 +2471,9 @@ test("removal-edges-and-slug-reuse", async () => {
   expect(branches(r)).not.toContain(stale.worktree!.branch);
   facts.staleOrphan = { listedAs: "missing", branchDeleted: true };
 
-  // Delete a card, remove its worktree and branch, then a new card with the same title reuses
-  // the slug (and its path) without tripping the removed row's UNIQUE path.
+  // Delete a card, remove its worktree and branch, then a new card with the same title gets its
+  // own worktree without tripping the removed row's UNIQUE path. Card keys (2026-12-15): its
+  // branch starts with its own key, so it is a new slug, not the deleted card's.
   const first = await startRpc(page, projectId, "echo reuse slug", inReview);
   const firstPath = first.worktree!.path;
   await rpcMove(page, first.card.id, "done", 0);
@@ -2482,11 +2489,12 @@ test("removal-edges-and-slug-reuse", async () => {
   await expect(list.getByTestId("board-orphans-note")).toHaveText("Worktree and branch removed.", { timeout: UI_TIMEOUT_MS });
   await page.keyboard.press("Escape");
   const second = await startRpc(page, projectId, "echo reuse slug", inReview);
-  expect(second.worktree?.path).toBe(firstPath);
-  expect(second.worktree?.branch).toBe(first.worktree!.branch);
+  const secondKey = (second.card as { key?: string }).key!.toLowerCase();
+  expect(second.worktree?.path).toBe(join(dirname(firstPath), `${secondKey}-echo-reuse-slug`));
+  expect(second.worktree?.branch).toBe(`aftermath/${secondKey}-echo-reuse-slug`);
   expect(second.worktree?.state).toBe("active");
   await screenshot(page, "removal-edges-and-slug-reuse", "slug-reused");
-  facts.slugReuse = { samePath: true, sameBranch: true, state: "active", run: second.card.column };
+  facts.slugReuse = { ownKeySlug: true, state: "active", run: second.card.column };
   evidence("removal-edges-and-slug-reuse", facts);
 });
 

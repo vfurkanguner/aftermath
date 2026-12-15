@@ -124,6 +124,10 @@ test("card-keys-search-opens-the-card-and-a-renamed-project-key-follows", async 
   // Spotlight: typing the key opens that card's drawer.
   await openSpotlight(e.page);
   await spotlightInput(e.page).fill(`${key}-2`);
+  // The key's own row, first in the list (it names the card by its key).
+  const keyRow = e.page.getByTestId("spotlight-group-card-key").getByTestId("spotlight-item");
+  await expect(keyRow).toBeVisible({ timeout: UI_MS });
+  await expect(keyRow).toContainText(`${key}-2`);
   await e.page.keyboard.press("Enter");
   const drawer = e.page.getByTestId("card-drawer");
   await expect(drawer).toHaveAttribute("data-card-id", two.id, { timeout: UI_MS });
