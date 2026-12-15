@@ -347,13 +347,13 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
           </TooltipTrigger>
           <TooltipContent side="bottom">{names.switch}</TooltipContent>
         </Tooltip>
-        {/* As wide as the whole card (the panel less its 12 px sides), its right edge on the caret's. */}
+        {/* As wide as the whole card (--board-card-width), its right edge on the caret's. */}
         <DropdownMenuContent
           data-testid="sidebar-boards-menu"
           aria-label="Boards"
           align="end"
           sideOffset={6}
-          className="flex w-[calc(var(--sidebar-width)-1.5rem)] flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
+          className="flex w-(--board-card-width) flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
         >
           <DropdownMenuLabel className="flex h-6.5 items-center px-2 py-0 text-ui-sm font-normal text-text-muted">Boards</DropdownMenuLabel>
           {rows.map((row) => (
