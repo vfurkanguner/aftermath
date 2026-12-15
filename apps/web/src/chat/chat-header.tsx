@@ -239,6 +239,11 @@ export const ChatHeader = memo(function ChatHeader({
       data-project-name={projectName}
       className="flex h-12 shrink-0 items-center gap-3 overflow-hidden border-b border-sidebar-line pr-4 pl-5 whitespace-nowrap text-ui-sm text-text-muted"
     >
+      {meta?.card?.key !== undefined ? (
+        <span data-testid="chat-card-key" className="shrink-0 font-mono text-ui-xs text-text-muted">
+          {meta.card.key}
+        </span>
+      ) : null}
       <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-md font-semibold text-text">
         {title}
       </h2>

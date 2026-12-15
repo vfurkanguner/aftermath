@@ -39,6 +39,7 @@ import {
 import { PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
 
 const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
+import { parseCardKey } from "@aftermath/contracts";
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
@@ -46,6 +47,7 @@ import { ChatService, type TurnCaller, type TurnOrigin } from "../chat/chat-serv
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
+import * as CardKeys from "../db/card-keys.js";
 import type { CardRow } from "../db/cards.js";
 import { boardMetrics } from "../db/card-metrics.js";
 import { metricsToolResult, parseSince } from "./metrics.js";
@@ -210,6 +212,7 @@ const dependsOnArg = (input: Readonly<Record<string, unknown>>): ReadonlyArray<s
 type ToolCard = Pick<
   CardRow,
   | "id"
+  | "key"
   | "projectId"
   | "column"
   | "title"
@@ -227,10 +230,80 @@ type ToolCard = Pick<
  * One card as the tools show it. Goals: `kind` and `parentId` when set; given the board's cards, a
  * goal shows its derived column and its progress (`goalStatusOf`), as the board does.
  */
+/** The tool params that name cards: one card each, and `dependsOn`, a comma-separated list. */
+const CARD_REF_PARAMS = ["cardId", "goalId", "parentId"] as const;
+
+/**
+ * Card keys: every param that names a card takes its key ("AFT-12") as well as its uuid; a key
+ * becomes the uuid here, before any tool reads it. A key no card holds is left as it is (the tool
+ * then answers that no such card is on the board); a card of another project is refused by the
+ * tool's own project check.
+ */
+export const resolveCardKeys = (input: Readonly<Record<string, unknown>>) =>
+  Effect.gen(function* () {
+    let out: Record<string, unknown> | null = null;
+    const set = (name: string, value: unknown) => {
+      out ??= { ...input };
+      out[name] = value;
+    };
+    for (const name of CARD_REF_PARAMS) {
+      const value = input[name];
+      if (typeof value !== "string" || parseCardKey(value) === null) continue;
+      const id = yield* CardKeys.cardIdByKey(value);
+      if (id !== null) set(name, id);
+    }
+    const deps = input.dependsOn;
+    if (typeof deps === "string" && deps.split(",").some((d) => parseCardKey(d) !== null)) {
+      const ids: string[] = [];
+      for (const part of deps.split(",")) {
+        const id = parseCardKey(part) === null ? null : yield* CardKeys.cardIdByKey(part);
+        ids.push(id ?? part.trim());
+      }
+      set("dependsOn", ids.join(","));
+    }
+    return out ?? input;
+  });
+
+/**
+ * Card keys in `board_propose_plan`'s cards: each entry's `cardId` (a re-plan) and the entries of
+ * its `dependsOn` that name an existing card by its key ("AFT-12") become that card's uuid. A
+ * plan's own handles ("1", "2", or any handle an entry uses as its `key`) are left as they are, as
+ * is anything no card holds; the planner checks the rest. Not an array: returned unchanged.
+ */
+export const resolvePlanCardKeys = (cards: unknown) =>
+  Effect.gen(function* () {
+    if (!Array.isArray(cards)) return cards;
+    const handles = new Set(
+      cards.flatMap((c) => (c !== null && typeof c === "object" && "key" in c ? [String((c as { key: unknown }).key)] : [])),
+    );
+    const idOf = (ref: unknown) =>
+      Effect.gen(function* () {
+        if (typeof ref !== "string" || handles.has(ref) || parseCardKey(ref) === null) return ref;
+        return (yield* CardKeys.cardIdByKey(ref)) ?? ref;
+      });
+    const out: unknown[] = [];
+    for (const c of cards) {
+      if (c === null || typeof c !== "object") {
+        out.push(c);
+        continue;
+      }
+      const entry = { ...(c as Record<string, unknown>) };
+      if ("cardId" in entry) entry.cardId = yield* idOf(entry.cardId);
+      if (Array.isArray(entry.dependsOn)) {
+        const deps: unknown[] = [];
+        for (const d of entry.dependsOn) deps.push(yield* idOf(d));
+        entry.dependsOn = deps;
+      }
+      out.push(entry);
+    }
+    return out;
+  });
+
 const cardView = (card: ToolCard, callerThreadId: string, cards?: ReadonlyArray<ToolCard>) => {
   const goal = isGoal(card) && cards !== undefined ? goalStatusOf(childrenOf(cards, card.id)) : null;
   return {
     id: card.id,
+    key: card.key,
     title: card.title,
     column: goal !== null && !(card.column === "backlog" && card.attention === "cancelled") ? goal.column : card.column,
     thisCard: card.threadId === callerThreadId,
@@ -519,6 +592,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           const needs = needsYouOf(c, maxRounds);
           return {
             id: c.id,
+            ...(c.key === undefined ? {} : { key: c.key }),
             title: c.title,
             column: c.column,
             archived: isArchived(c),
@@ -528,11 +602,11 @@ export const agentToolsLayer = Layer.effectDiscard(
           };
         });
         return ok({
-          goal: { id: goal.id, title: goal.title, column: goal.column, archived: isArchived(goal) },
+          goal: { id: goal.id, ...(goal.key === undefined ? {} : { key: goal.key }), title: goal.title, column: goal.column, archived: isArchived(goal) },
           progress: goal.progress ?? { done: 0, total: 0 },
           childCounts: goal.childCounts,
           children: childViews,
-          needsYou: childViews.flatMap((c) => (c.needsYou === undefined ? [] : [{ id: c.id, title: c.title, ...c.needsYou }])),
+          needsYou: childViews.flatMap((c) => (c.needsYou === undefined ? [] : [{ id: c.id, ...(c.key === undefined ? {} : { key: c.key }), title: c.title, ...c.needsYou }])),
         });
       });
 
@@ -747,6 +821,7 @@ export const agentToolsLayer = Layer.effectDiscard(
               r ??
               ({
                 id: made.card.id,
+                key: made.card.key ?? made.card.id.slice(0, 8),
                 projectId: made.card.projectId,
                 column: made.card.column,
                 title: made.card.title,
@@ -1302,6 +1377,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             return refused(PLAN_CARDS_JSON);
           }
         }
+        cards = yield* resolvePlanCardKeys(cards).pipe(withDb);
         const result = yield* planner.propose(turn.threadId, { cards, reasons: input.reasons }, caller.label);
         if ("refused" in result) return refused(result.refused);
         const plan = result.plan;
@@ -1338,7 +1414,9 @@ export const agentToolsLayer = Layer.effectDiscard(
       ) =>
       (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
         Effect.suspend(() =>
-          always || engine.agentSettings().agentsManageCards ? run(input) : Effect.succeed(refused(TOOLS_OFF)),
+          always || engine.agentSettings().agentsManageCards
+            ? Effect.flatMap(resolveCardKeys(input).pipe(withDb), run)
+            : Effect.succeed(refused(TOOLS_OFF)),
         ).pipe(
           Effect.tap((r) => log(`board tool ${name} ${r.isError ? "refused" : "ok"}`)),
           Effect.catchCause((cause) =>
@@ -1355,12 +1433,12 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
     const CARD_ID_PARAM = {
       name: "cardId",
-      description: "The card's id (from board_list_cards). Omit it for this turn's own card.",
+      description: "The card's id or key (AFT-12; from board_list_cards). Omit it for this turn's own card.",
       required: false,
     } as const;
     const DEPENDS_ON_PARAM = {
       name: "dependsOn",
-      description: `Ids of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done.`,
+      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done.`,
       required: false,
     } as const;
 
@@ -1453,7 +1531,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_list_cards",
           description:
-            "Lists the cards of this project's board (read-only): id, title, column, kind (goal, …) and parentId (the card's goal) when set, a goal's progress (done/total; its column follows its cards), and whether it is this turn's own card or one it created.",
+            "Lists the cards of this project's board (read-only): id, key (AFT-12: every tool takes it in place of the id), title, column, kind (goal, …) and parentId (the card's goal) when set, a goal's progress (done/total; its column follows its cards), and whether it is this turn's own card or one it created.",
           params: [{ ...COLUMN_PARAM, description: `Only this column (${BOARD_COLUMNS.join(", ")}).`, required: false }],
           call: guarded("board_list_cards", (input) => listCards(turn, input)),
         },
@@ -1468,7 +1546,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           name: "board_goal_status",
           description:
             "One goal's status (read-only): its column (derived from its cards: backlog while all are in backlog, in_progress once any is in todo…merge, done when all are done or archived), its progress (done/total), its cards per column, each card with its column and state, and the cards that need the owner (why, and the action that unblocks it).",
-          params: [{ name: "goalId", description: "The goal's id (from board_list_cards: kind goal).", required: true }],
+          params: [{ name: "goalId", description: "The goal's id or key (AFT-12; from board_list_cards: kind goal).", required: true }],
           call: guarded("board_goal_status", (input) => goalStatus(turn, input)),
         },
         {
@@ -1588,7 +1666,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           name: "board_plan_goal",
           description:
             "Only the owner's own chat, when the owner asks for it: starts a goal's planning run (\"Plan this goal\"; on a goal with cards, a re-plan). A read-only agent turn in the goal's own chat reads the goal's brief, the repo and the docs it names and proposes the goal's cards (1 to 7, with dependencies); the owner approves the plan in the goal drawer, unless the project approves goal plans automatically. It counts as one started run. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
-          params: [{ name: "goalId", description: "The goal's id (from board_list_cards: kind goal).", required: true }],
+          params: [{ name: "goalId", description: "The goal's id or key (AFT-12; from board_list_cards: kind goal).", required: true }],
           call: guarded("board_plan_goal", (input) => planGoal(turn, input)),
         },
         {
@@ -1642,7 +1720,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             {
               name: "cards",
               description:
-                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's brief as the owner writes them: the goal, why, and done when, with the tests that prove it), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids of the goal's existing cards, it waits on), and on a re-plan only cardId (the id of an existing card that has not started, to adjust it).",
+                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's brief as the owner writes them: the goal, why, and done when, with the tests that prove it), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids or keys (AFT-12) of the goal's existing cards, it waits on), and on a re-plan only cardId (the id or key of an existing card that has not started, to adjust it).",
               required: true,
             },
             { name: "reasons", description: "Why the goal is split so, or why it stays one card.", required: true },

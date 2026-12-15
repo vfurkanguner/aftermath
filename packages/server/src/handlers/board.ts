@@ -10,10 +10,12 @@ import {
   MERGE_PAUSED_KEY_PREFIX,
   MergeRefused,
   NotFound,
+  ProjectKeyRefused,
   OwnerOnlySetting,
   touchesOwnerOnlyTestSettings,
 } from "@aftermath/contracts";
 import * as Cards from "../db/cards.js";
+import * as CardKeys from "../db/card-keys.js";
 import { boardMetrics } from "../db/card-metrics.js";
 import { listReports } from "../db/board-reports.js";
 import { actionTask } from "../scheduled/store.js";
@@ -39,6 +41,7 @@ import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { importTickets } from "../kanban/ticket-import.js";
 import { GoalPlanner } from "../kanban/goal-planner.js";
+import { ChatService } from "../chat/chat-service.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { riskRaisedLine } from "../kanban/risk-policy.js";
@@ -63,6 +66,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const reports = yield* TestReportCaps;
     const worktreeChats = yield* worktreeChatBoardHandlers;
     const planner = yield* GoalPlanner;
+    // Card keys: a new project key reaches every window through the workspace (its projects).
+    const chat = yield* Effect.serviceOption(ChatService);
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -215,6 +220,20 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // Card fields (owner only): the card's priority (Urgent included) and type.
       ImportTickets: ({ projectId, tickets, column }) =>
         importTickets(board, { projectId, tickets, column }).pipe(Effect.provideContext(db), dbBoundary("ImportTickets")),
+      SetProjectKey: ({ projectId, key }) =>
+        Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(projectId));
+          if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          yield* CardKeys.setProjectKey(projectId, key).pipe(
+            Effect.catchTags({
+              ProjectKeyInvalid: () => Effect.fail(new ProjectKeyRefused({ reason: "invalid" })),
+              ProjectKeyTaken: () => Effect.fail(new ProjectKeyRefused({ reason: "taken" })),
+            }),
+          );
+          yield* engine.changed(projectId);
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          return yield* Effect.fromOption(yield* Projects.get(projectId)).pipe(Effect.orDie);
+        }).pipe(Effect.provideContext(db), dbBoundary("SetProjectKey")),
       SetCardFields: ({ cardId, priority, type }) =>
         board
           .setFields({ cardId, priority, type, by: "by the owner" })

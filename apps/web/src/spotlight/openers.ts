@@ -1,5 +1,5 @@
 import type { SearchHit } from "@aftermath/contracts";
-import { requestCardDrawer } from "@/board/card-drawer-request";
+import { requestCardDrawer, requestCardDrawerByKey } from "@/board/card-drawer-request";
 import { insertIntoComposer } from "@/chat/composer";
 import { requestReveal } from "@/chat/reveal";
 import { countRevealDropped } from "./diagnostics";
@@ -66,6 +66,12 @@ export const openTurnTarget = (
 export const openCardTarget = (cardId: string, projectId: string): void => {
   openBoard(projectId);
   requestCardDrawer(projectId, cardId);
+};
+
+/** Card keys: opens the project's board and the drawer of its card with `cardKey` ("AFT-12"). */
+export const openCardKeyTarget = (cardKey: string, projectId: string): void => {
+  openBoard(projectId);
+  requestCardDrawerByKey(projectId, cardKey);
 };
 
 /**

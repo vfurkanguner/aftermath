@@ -216,7 +216,7 @@ struct CardList: View {
                     ForEach(cards) { card in
                         if let threadId = card.threadId {
                             NavigationLink {
-                                ThreadScreen(host: host, threadId: threadId)
+                                ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
                             } label: {
                                 CardRow(card: card, goalTitle: board.goal(of: card)?.title)
                             }
@@ -244,10 +244,19 @@ struct CardRow: View {
     var body: some View {
         Card(tone: card.badge?.tone == .failed ? .danger : nil, inset: Theme.Space.s3) {
             VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                Text(card.title.isEmpty ? "Untitled card" : card.title)
-                    .font(Theme.Typeface.body)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                    if let key = card.key {
+                        Text(key)
+                            .font(Theme.Typeface.monoSmall)
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("card-key")
+                    }
+                    Text(card.title.isEmpty ? "Untitled card" : card.title)
+                        .font(Theme.Typeface.body)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                }
                 HStack(spacing: Theme.Space.s3) {
                     if let text = card.badgeText, let badge = card.badge {
                         BadgeChip(text: text, tone: badge.tone)

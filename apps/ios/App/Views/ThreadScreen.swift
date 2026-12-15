@@ -7,12 +7,15 @@ import SwiftUI
 struct ThreadScreen: View {
     let host: HostModel
     let threadId: String
+    /// Card keys: the card's key ("AFT-12") when opened from a board card; shown above the title.
+    let cardKey: String?
     @State private var model: ThreadModel
     @State private var toast: String?
 
-    init(host: HostModel, threadId: String, unsent: String? = nil, unsentError: String? = nil) {
+    init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
         self.threadId = threadId
+        self.cardKey = cardKey
         let m = ThreadModel(threadId: threadId)
         if let unsent { m.restoreUnsent(unsent, error: unsentError) }
         _model = State(initialValue: m)
@@ -45,6 +48,22 @@ struct ThreadScreen: View {
         .themedScreen()
         .navigationTitle(host.thread(threadId)?.title ?? "Thread")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let cardKey {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text(cardKey)
+                            .font(Theme.Typeface.monoSmall)
+                            .foregroundStyle(Theme.textMuted)
+                            .accessibilityIdentifier("thread-card-key")
+                        Text(host.thread(threadId)?.title ?? "Thread")
+                            .font(Theme.Typeface.title)
+                            .foregroundStyle(Theme.text)
+                    }
+                    .lineLimit(1)
+                }
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             ComposerBar(host: host, model: model)

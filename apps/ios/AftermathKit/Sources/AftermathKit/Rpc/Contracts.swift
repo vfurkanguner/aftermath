@@ -75,6 +75,8 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
     public let name: String
     public let path: String?
     public let createdAt: String?
+    /// Card keys: the project's key ("AFT"), its cards' keys' prefix; nil from an older server.
+    public let cardKey: String?
 }
 
 public enum ThreadStatus: String, Codable, Equatable, Sendable {

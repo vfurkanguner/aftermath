@@ -6,6 +6,7 @@ import { bookmarksMigration } from "./bookmarks-schema.js";
 import { notesMigration } from "./notes-schema.js";
 import { projectEnvironmentsMigration } from "./environments-schema.js";
 import { agentCredentialMigration } from "./agent-credential-schema.js";
+import { cardKeysMigration } from "./card-keys.js";
 import { cardCommentsMigration } from "./card-comments.js";
 import { grantPermissionsMigration } from "./remote-grants.js";
 import { testQuarantineMigration } from "./test-quarantine.js";
@@ -1426,4 +1427,5 @@ export const migrations = {
   "0078_antigravity_default": antigravityDefaultAccountMigration,
   "0079_agent_credential": agentCredentialMigration,
   "0080_session_search": sessionSearchMigration,
+  "0081_card_keys": cardKeysMigration,
 };

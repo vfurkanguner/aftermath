@@ -47,7 +47,8 @@ import {
   emptyText,
   indexingText,
 } from "./constants";
-import { type OpenOptions, openHit, openThreadTarget } from "./openers";
+import { cardKeyTarget, isKeyHit } from "./card-key-target";
+import { type OpenOptions, openCardKeyTarget, openHit, openThreadTarget } from "./openers";
 import { BookmarksGroup } from "@/chat/turn-rail/spotlight-bookmarks";
 import { ResultRow } from "./result-row";
 import { useSearch } from "./use-search";
@@ -103,6 +104,8 @@ const ROW_ID = {
   recent: (threadId: string) => `recent:${threadId}`,
   command: (commandId: string) => `command:${commandId}`,
   hit: (hit: SearchHit) => `${hit.kind}:${hit.id}`,
+  /** Under the `card:` prefix (an own row); a server hit's id is a uuid, never `key:...`. */
+  cardKey: (key: string) => `card:key:${key.toLowerCase()}`,
 };
 const groupTestId = (group: string): string => `spotlight-group-${group}`;
 /** Every row (this file's and the Bookmarks group's) carries its id here (`ResultRow`). */
@@ -148,6 +151,11 @@ function SpotlightBody({
     [workspace],
   );
   const recent = useMemo(() => recentThreads(workspace), [workspace]);
+  // Card keys: "AFT-123" (any case) offers that card first, in every scope that holds cards.
+  const keyTarget =
+    parsed.scope === "all" || parsed.scope === "cards"
+      ? cardKeyTarget(parsed.query, (workspace?.projects ?? []).map((e) => e.project))
+      : null;
   const hostOwner = useIsHostOwner();
   const ctx: CommandContext = {
     activeProjectId: dock.activeProjectId,
@@ -164,12 +172,16 @@ function SpotlightBody({
     : [];
   // Hits of kinds this input no longer asks for (a reply that raced a prefix change) are not shown.
   const hits = kinds.length === 0 ? [] : (result?.hits ?? []).filter((h) => kinds.includes(h.kind));
+  // Card keys: the server's own exact hit for the key (its snippet starts with the key) is the
+  // card row itself, opened by its id; the local key row only stands in until it arrives.
+  const keyRow = keyTarget !== null && !hits.some((h) => isKeyHit(h, keyTarget.key)) ? keyTarget : null;
   const groups = SEARCH_KINDS.map((kind) => ({ kind, hits: hits.filter((h) => h.kind === kind) })).filter(
     (g) => g.hits.length > 0,
   );
 
   const rowIds = [
     ...(emptyQuery ? recent.map((t) => ROW_ID.recent(t.id)) : []),
+    ...(keyRow !== null ? [ROW_ID.cardKey(keyRow.key)] : []),
     ...commands.map((c) => ROW_ID.command(c.id)),
     ...groups.flatMap((g) => g.hits.map(ROW_ID.hit)),
   ];
@@ -260,6 +272,18 @@ function SpotlightBody({
           </CommandGroup>
         ) : null}
         {emptyQuery ? <BookmarksGroup query="" pick={pick} options={options} onRowPointerDown={onRowPointerDown} /> : null}
+        {keyRow !== null ? (
+          <CommandGroup data-testid={groupTestId("card-key")} heading={SEARCH_GROUP_LABELS.card}>
+            <ResultRow
+              value={ROW_ID.cardKey(keyRow.key)}
+              kind="card"
+              title={keyRow.key}
+              projectName={keyRow.projectName}
+              onPointerDown={onRowPointerDown}
+              onSelect={() => pick(() => openCardKeyTarget(keyRow.key, keyRow.projectId))}
+            />
+          </CommandGroup>
+        ) : null}
         {commands.length > 0 ? (
           <CommandGroup data-testid={groupTestId("command")} heading={COMMANDS_GROUP_LABEL}>
             {commands.map((command) => (

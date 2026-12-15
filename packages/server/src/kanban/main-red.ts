@@ -240,7 +240,7 @@ export interface MainRedFromCardsInput {
   readonly sha: string;
   readonly failures: ReadonlyArray<TestFailure>;
   /** The cards whose test runs hit it (this one included), at most a few named. */
-  readonly cards: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly cards: ReadonlyArray<{ readonly id: string; readonly title: string; readonly key?: string; readonly number?: number }>;
   readonly at: string;
   readonly agent: AgentId;
   readonly model: string;
@@ -262,7 +262,7 @@ export const mainRedCardsDescription = (p: Pick<MainRedFromCardsInput, "sha" | "
     "Fix main so these tests pass again. Never skip a test, add retries, or raise a timeout to hide a failure.",
   ].join("\n\n");
   const failures = ["", "## Failing tests", ...p.failures.map((f) => `- ${f.name} · ${firstLine(f.message)}`)].join("\n");
-  const cards = ["", "## Seen on", ...p.cards.slice(0, 10).map((c) => `- ${clip(c.title, 200)} (${c.id.slice(0, 8)})`)].join("\n");
+  const cards = ["", "## Seen on", ...p.cards.slice(0, 10).map((c) => `- ${clip(c.title, 200)} (${c.key !== undefined && (c.number ?? 1) > 0 ? c.key : c.id.slice(0, 8)})`)].join("\n");
   let out = head;
   for (const part of [failures, cards]) {
     if (Buffer.byteLength(`${out}\n${part}`, "utf8") > CARD_DESCRIPTION_MAX_BYTES) continue;

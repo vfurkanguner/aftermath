@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0081_card_keys: the indexes `cards_project_number` and `projects_card_key`, then `cards.number`,
+ *   `projects.card_key`, `projects.next_card_number`;
  * - 0080_session_search: the trigger `projects_outside_session_index_ad`, the outside-session rows of
  *   `search_entries` (kinds `outside-session`, `outside-turn`), then `outside_session_index` (its
  *   index goes with it);
@@ -108,8 +110,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0080_session_search`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 80;
+/** The newest migration this helper undoes (`0081_card_keys`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 81;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -132,6 +134,15 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0081: the two indexes, then the columns (card keys).
+  db.exec("DROP INDEX IF EXISTS cards_project_number");
+  db.exec("DROP INDEX IF EXISTS projects_card_key");
+  for (const [table, column] of [["cards", "number"], ["projects", "card_key"], ["projects", "next_card_number"]] as const) {
+    if (hasColumn(db, table, column)) {
+      db.exec(`ALTER TABLE ${table} DROP COLUMN "${column}"`);
+      dropped.push(`${table}.${column}`);
+    }
+  }
   // 0080: agent session search's trigger, its rows in the search index, then its table.
   db.exec("DROP TRIGGER IF EXISTS projects_outside_session_index_ad");
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'search_entries'").get() !== undefined) {

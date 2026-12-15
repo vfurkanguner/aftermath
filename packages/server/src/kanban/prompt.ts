@@ -11,6 +11,7 @@ import {
   type TestReport,
 } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
+import { cardRefText, type CardRefFields } from "./card-ref.js";
 import type { CardRow } from "../db/cards.js";
 import { reviewRiskSection } from "./risk-policy.js";
 
@@ -330,12 +331,12 @@ const FOLLOW_UP_DATA_NOTICE =
  * at `FOLLOW_UP_TEXT_MAX`).
  */
 export const followUpsSection = (
-  card: Pick<CardRow, "id" | "title">,
+  card: Pick<CardRow, "id" | "title"> & Omit<CardRefFields, "id">,
   findings: ReadonlyArray<ReviewFinding>,
   ids?: ReadonlyArray<string>,
 ): string =>
   [
-    `The review approved “${card.title.replace(UNSAFE_IN_LINE, " ")}” (card ${card.id}) with these findings open. Address the ones still worth doing.${
+    `The review approved “${card.title.replace(UNSAFE_IN_LINE, " ")}” (card ${cardRefText(card)}) with these findings open. Address the ones still worth doing.${
       ids === undefined ? "" : ` ${FINDING_OUTCOME_ASK}`
     }`,
     "",

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
 import { cn } from "@/lib/utils";
+import { pushNoticeToast } from "../toast-store";
 import type { DrawerStatus } from "./drawer-status";
 
 /** Each column's mark: the same one wherever a column is named in the board. */
@@ -36,6 +37,8 @@ export interface DrawerHeaderProps {
   readonly goal?: ReactNode;
   /** Where the card lives, after the goal chip: the project's name and the board's kind. */
   readonly place?: string | null;
+  /** Card keys: the card's key ("AFT-12"), first on the top row; a click copies it. */
+  readonly cardKey?: string | undefined;
   /** Who works the card (agent and owner), on the status line. */
   readonly agent?: ReactNode;
   /** Under the status line: the last error, the last action's notes. */
@@ -46,6 +49,14 @@ export interface DrawerHeaderProps {
 
 const OPEN_THREAD = "Open thread";
 const CLOSE = "Close card";
+const COPY_KEY = "Copy key";
+
+const copyCardKey = (key: string): void => {
+  void navigator.clipboard.writeText(key).then(
+    () => pushNoticeToast(`${key} copied`, "done"),
+    () => pushNoticeToast("Could not copy the key"),
+  );
+};
 
 /**
  * The drawer's fixed top (UI v2): a row with the goal chip, the project and board, then Open
@@ -66,6 +77,7 @@ export function DrawerHeader({
   primary,
   goal = null,
   place = null,
+  cardKey,
   agent = null,
   children,
   className,
@@ -73,6 +85,18 @@ export function DrawerHeader({
   return (
     <header className={cn("flex shrink-0 flex-col gap-3 pt-4 pr-4 pb-3 pl-6", className)}>
       <div className="flex min-h-7 items-center gap-2">
+        {cardKey !== undefined ? (
+          <button
+            type="button"
+            data-testid="drawer-card-key"
+            title={COPY_KEY}
+            aria-label={`${cardKey}, ${COPY_KEY.toLowerCase()}`}
+            onClick={() => copyCardKey(cardKey)}
+            className="shrink-0 rounded-md px-1 font-mono text-ui-sm text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            {cardKey}
+          </button>
+        ) : null}
         {goal}
         {place !== null ? (
           <span data-testid="drawer-place" className="min-w-0 truncate font-mono text-ui-sm text-text-muted">

@@ -3,6 +3,7 @@ import {
   SEARCH_QUERY_MAX_CHARS,
   SEARCH_SNIPPET_TOKENS,
   SEARCH_TOKENS_MAX,
+  parseCardKey,
   type SearchHit,
   type SearchKind,
   SNIPPET_HIT_CLOSE,
@@ -213,4 +214,37 @@ export const fileHits = (raw: string, key: string | null, projectId: string | nu
     const statement = key !== null ? FILE_STATEMENT_PROJECT : scope !== undefined ? FILE_STATEMENT_IN_SCOPE : FILE_STATEMENT_ALL;
     const rows = yield* sql.unsafe<Row>(statement, params);
     return rows.map((row) => fileHit(key === null || projectId === null ? row : { ...row, project_id: projectId }, needle));
+  });
+
+/**
+ * Card keys (2026-12-15): a query that is a card's key ("AFT-123", any case) finds that card first,
+ * as an exact hit, within the same project filters as every other hit. Null: no card holds it.
+ */
+export const cardKeyHit = (raw: string, projectId: string | null, scope?: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const parsed = parseCardKey(raw);
+    if (parsed === null) return null;
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly projectId: string; readonly threadId: string | null; readonly title: string; readonly updatedAt: string }>`
+      SELECT c.id, c.project_id AS projectId, c.thread_id AS threadId, c.title, c.updated_at AS updatedAt
+      FROM cards c JOIN projects p ON p.id = c.project_id
+      WHERE p.card_key = ${parsed.projectKey} AND c.number = ${parsed.number}`;
+    const row = rows[0];
+    if (row === undefined) return null;
+    if (projectId !== null && row.projectId !== projectId) return null;
+    if (scope !== undefined && !scope.includes(row.projectId)) return null;
+    const key = `${parsed.projectKey}-${parsed.number}`;
+    const hit: SearchHit = {
+      kind: "card",
+      id: row.id,
+      projectId: row.projectId,
+      threadId: row.threadId,
+      turnId: null,
+      cardId: row.id,
+      path: null,
+      atMs: Date.parse(row.updatedAt) || null,
+      title: row.title,
+      snippet: toSegments(`${SNIPPET_HIT_OPEN}${key}${SNIPPET_HIT_CLOSE} ${row.title}`),
+    };
+    return hit;
   });

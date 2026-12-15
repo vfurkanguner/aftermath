@@ -23,6 +23,8 @@ export const STATUS_ACTIVITY_MAX = 15;
 
 export interface CardStatus {
   readonly id: string;
+  /** Card keys: "AFT-12" (absent from a card read before 0081). */
+  readonly key?: string;
   readonly title: string;
   readonly column: CardDetail["card"]["column"];
   /** The card's live state as the board shows it (`running`, `queued`, an attention, …); null: idle. */
@@ -86,6 +88,7 @@ export const cardStatusOf = (
   const tests = detail.testReport;
   return {
     id: card.id,
+    ...(card.key === undefined ? {} : { key: card.key }),
     title: card.title,
     column: card.column,
     badge: card.badge,

@@ -763,6 +763,15 @@ export const findBoardCardByTitle = (projectId: string, title: string): BoardCar
   return undefined;
 };
 
+/** Card keys: the board's card with this key ("aft-12" finds "AFT-12"), else undefined. */
+export const findBoardCardByKey = (projectId: string, key: string): BoardCard | undefined => {
+  const cards = entries.get(projectId)?.cards;
+  if (cards === undefined) return undefined;
+  const wanted = key.trim().toUpperCase();
+  for (const card of cards.values()) if (card.key !== undefined && card.key.toUpperCase() === wanted) return card;
+  return undefined;
+};
+
 export const getShownLists = (projectId: string): ColumnLists => entries.get(projectId)?.shown ?? emptyLists();
 
 export const getDropIndicator = (projectId: string): DropIndicator | null => entries.get(projectId)?.indicator ?? null;

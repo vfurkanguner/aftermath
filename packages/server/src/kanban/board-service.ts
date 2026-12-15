@@ -543,6 +543,7 @@ export const boardServiceLayer = (
       return {
         id: card.id,
         projectId: card.projectId,
+        ...(card.number > 0 ? { key: card.key } : {}),
         column: card.column,
         rank: card.rank,
         title: card.title,
@@ -853,6 +854,7 @@ export const boardServiceLayer = (
           column: card.column,
           title: card.title,
           attention: card.attention,
+          ...(card.number > 0 ? { key: card.key } : {}),
         });
       }
       return states;
