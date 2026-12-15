@@ -1390,7 +1390,7 @@ export interface MergeQueue {
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
-  /** Self-update: a pass (or the boot reconcile) is running in some project. */
+  /** Release updates: a pass (or the boot reconcile) is running in some project. */
   readonly busy: () => boolean;
 }
 
@@ -1450,7 +1450,7 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return drain(projectId).pipe(Effect.forkIn(scope), Effect.asVoid);
     });
 
-  /** Self-update: reverts running now (a revert moves the target like a merge). */
+  /** Release updates: reverts running now (a revert moves the target like a merge). */
   let reverting = 0;
   const revert: MergeQueue["revert"] = (cardId, reason) =>
     Effect.gen(function* () {

@@ -116,6 +116,7 @@ const HOST_ONLY: Record<string, unknown> = {
   WatchRemoteHost: {},
   WatchShellEvents: {},
   SendTestNotification: {},
+  InstallReleaseUpdate: {},
   SetGrants: { accountId: NO_ID, projectIds: [] },
 };
 const OWNER_REMOTE: Record<string, unknown> = {

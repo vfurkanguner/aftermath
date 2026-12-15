@@ -49,7 +49,7 @@ have no settings file of your own. The token is NAME's alone (0600), so run `pai
 | `aftermath service status\|restart\|uninstall` | Running or stopped, version, health (`/healthz`), port, paired. Uninstall keeps the data (and the Docker volume). |
 | `aftermath pair [--new]` | The running server's current pair link, one-time claim code and a terminal QR code, read from the server (never its logs). `--new` makes a new code; the old one stops working. Needs the direct endpoint. |
 | `aftermath status [--json]` | How clients reach it (loopback, direct endpoint host:port, TLS on/off, proxy), the paired account, whether the Claude Code CLI is signed in (its `auth status` exit code only; its credential files are never read) and free disk. |
-| `aftermath update [--channel NAME] [--yes]` | A new CLI and server from the channel, checked by SHA-256, then the service restarts (the old version stays in `versions/`). Docker: pulls the image (a registry image gets the channel as its tag) and recreates the container. The Mac app's self-update is never involved. |
+| `aftermath update [--channel NAME] [--yes]` | A new CLI and server from the channel, checked by SHA-256, then the service restarts (the old version stays in `versions/`). Docker: pulls the image (a registry image gets the channel as its tag) and recreates the container. The Mac app's release update is never involved. |
 | `aftermath doctor [--fix]` | git ≥ 2.46, bubblewrap (Linux), the Claude Code CLI, the secrets folder's permissions, the database size and free disk. `--fix` tightens loose secrets permissions and VACUUMs the database while the server is stopped. |
 
 Settings flags (`serve` and `service install`): `--data-dir`, `--port`, `--auth-url`,
@@ -285,7 +285,7 @@ K-R13).
 ## Not on Linux
 
 - **Not present:** keep-awake (a server does not sleep), desktop notifications, the browser pane,
-  self-update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
+  the Mac app's release update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
 - **Not started:** Bonjour, until remote access is turned on (Cloud 2).
 
 There is no telemetry. The server sends nothing anywhere except what you configure: the auth

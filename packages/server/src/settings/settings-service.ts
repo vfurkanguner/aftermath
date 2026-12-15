@@ -17,6 +17,7 @@ import {
   POWER_DEFAULTS,
   POWER_SETTINGS_KEY,
   PowerPrefs,
+  type ReleaseUpdateView,
   DEVICE_SETTINGS_KEY,
   DevicePrefs,
   NOTIFY_DEFAULTS,
@@ -31,9 +32,6 @@ import {
   type SandboxMode,
   type SandboxPathIssue,
   SandboxPrefs,
-  SELF_UPDATE_DEFAULTS,
-  SELF_UPDATE_SETTINGS_KEY,
-  SelfUpdatePrefs,
   SettingsInvalid,
   parseAllowlistEntry,
   lockedSettingChanged,
@@ -45,7 +43,6 @@ import {
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
-import { isAbsolute } from "node:path";
 import * as Settings from "../db/settings.js";
 import { setSandboxExtraWriteRoots } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
@@ -68,7 +65,6 @@ export interface SettingsPatch {
   readonly browser?: BrowserPrefs;
   readonly computer?: ComputerPrefs;
   readonly power?: PowerPrefs;
-  readonly selfUpdate?: SelfUpdatePrefs;
   readonly attachments?: AttachmentPrefs;
   readonly onboarding?: OnboardingPrefs;
 }
@@ -89,8 +85,12 @@ export interface SettingsServiceShape {
   readonly recheckPaths: () => Effect.Effect<ReadonlyArray<SandboxPathIssue | null>>;
   /** The keep-awake loop's decision, published with the settings (the sidebar shows it). Not stored. */
   readonly setKeepingAwake: (on: boolean) => Effect.Effect<void>;
-  /** The self-update loop's state line, published with the settings. Not stored. */
-  readonly setSelfUpdateStatus: (status: string) => Effect.Effect<void>;
+  /** The release update's state, published with the settings (the rail's update tile). Not stored. */
+  readonly setReleaseUpdate: (view: ReleaseUpdateView) => Effect.Effect<void>;
+  /** The release updater registers the owner's "Restart to update" here once it runs. */
+  readonly onInstallRelease: (install: () => void) => void;
+  /** `InstallReleaseUpdate`: hands the owner's consent to the release updater (none: a no-op). */
+  readonly installRelease: () => Effect.Effect<void>;
   /**
    * Cloud 4d: the team policy in force (its signature already checked), or null. Its locked
    * settings take their locked values (published, and in force for every reader of `get`), an
@@ -149,7 +149,6 @@ const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePref
 const decodeBrowser = Schema.decodeUnknownOption(Schema.fromJsonString(BrowserPrefs));
 const decodeComputer = Schema.decodeUnknownOption(Schema.fromJsonString(ComputerPrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
-const decodeSelfUpdate = Schema.decodeUnknownOption(Schema.fromJsonString(SelfUpdatePrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
@@ -226,8 +225,6 @@ export const settingsServiceLayer = (
      * chosen one, in place of `NEW_CHAT_SANDBOX_DEFAULT`.
      */
     readonly newChatSandboxDefault?: SandboxMode | undefined;
-    /** The commit the running app was packaged from (`ServerConfig.buildSha`); shown in Settings. */
-    readonly buildSha?: string | undefined;
     /**
      * E2E only (`ServerConfig.testOnboarding`): the onboarding state while none is stored, in
      * place of `ONBOARDING_DEFAULTS` (`done`: specs written before onboarding never see it).
@@ -281,11 +278,9 @@ export const settingsServiceLayer = (
         browser: yield* load(BROWSER_SETTINGS_KEY, decodeBrowser, BROWSER_DEFAULTS),
         computer: yield* load(COMPUTER_SETTINGS_KEY, decodeComputer, COMPUTER_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
-        selfUpdate: yield* load(SELF_UPDATE_SETTINGS_KEY, decodeSelfUpdate, SELF_UPDATE_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
         keepingAwake: false,
-        ...(opts.buildSha === undefined ? {} : { buildSha: opts.buildSha }),
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
@@ -296,6 +291,8 @@ export const settingsServiceLayer = (
       let policy: TeamPolicy | null = opts.policy ?? (yield* loadPolicy);
       const ref = yield* SubscriptionRef.make(effectiveSettings(initial, policy));
       const writes = yield* Semaphore.make(1);
+      /** The release updater's "Restart to update" (registered once it runs; never in a dev run). */
+      let releaseInstall: (() => void) | undefined;
       /** Sets `base` and publishes it as in force. */
       const publish = (next: AppSettings) => {
         base = next;
@@ -344,10 +341,6 @@ export const settingsServiceLayer = (
               const invalid = firstInvalidPath(patch.sandbox.extraWritePaths, validatePath);
               if (invalid !== undefined) return yield* Effect.fail(invalid);
             }
-            // The self-update repo must be an absolute path (or null: off).
-            if (patch.selfUpdate !== undefined && patch.selfUpdate.repoPath !== null && !isAbsolute(patch.selfUpdate.repoPath)) {
-              return yield* Effect.fail(new SettingsInvalid({ reason: "relative" }));
-            }
             const current = base;
             const patched: AppSettings = {
               notify: patch.notify ?? current.notify,
@@ -367,12 +360,10 @@ export const settingsServiceLayer = (
               browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
               computer: patch.computer ?? current.computer,
               power: patch.power ?? current.power,
-              selfUpdate: patch.selfUpdate ?? current.selfUpdate,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
               keepingAwake: current.keepingAwake ?? false,
-              ...(current.buildSha === undefined ? {} : { buildSha: current.buildSha }),
-              ...(current.selfUpdateStatus === undefined ? {} : { selfUpdateStatus: current.selfUpdateStatus }),
+              ...(current.releaseUpdate === undefined ? {} : { releaseUpdate: current.releaseUpdate }),
               // Every accepted path was just validated; untouched paths keep their last check.
               ...(patch.sandbox !== undefined
                 ? { sandboxPathIssues: patch.sandbox.extraWritePaths.map(() => null) }
@@ -409,9 +400,6 @@ export const settingsServiceLayer = (
                     if (patch.power !== undefined) {
                       yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));
                     }
-                    if (patch.selfUpdate !== undefined) {
-                      yield* Settings.set(SELF_UPDATE_SETTINGS_KEY, encodeJson(next.selfUpdate));
-                    }
                     if (patch.attachments !== undefined) {
                       yield* Settings.set(ATTACHMENTS_SETTINGS_KEY, encodeJson(next.attachments));
                     }
@@ -439,11 +427,17 @@ export const settingsServiceLayer = (
             writes,
             Effect.suspend(() => (base.keepingAwake === on ? Effect.void : publish({ ...base, keepingAwake: on }))),
           ),
-        setSelfUpdateStatus: (status) =>
+        setReleaseUpdate: (view) =>
           Semaphore.withPermit(
             writes,
-            Effect.suspend(() => (base.selfUpdateStatus === status ? Effect.void : publish({ ...base, selfUpdateStatus: status }))),
+            Effect.suspend(() =>
+              JSON.stringify(base.releaseUpdate) === JSON.stringify(view) ? Effect.void : publish({ ...base, releaseUpdate: view }),
+            ),
           ),
+        onInstallRelease: (install) => {
+          releaseInstall = install;
+        },
+        installRelease: () => Effect.sync(() => releaseInstall?.()),
         setPolicy: (next) =>
           Semaphore.withPermit(
             writes,

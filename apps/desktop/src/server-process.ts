@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -95,29 +95,18 @@ const childEnv = (version: string): Record<string, string> => {
   delete env[DATA_DIR_ENV];
   const builtAt = env[BUILT_AT_ENV] ?? BUILT_AT;
   delete env[BUILT_AT_ENV];
-  return { ...env, ...selfUpdateEnv(), AFTERMATH_VERSION: version, ...(builtAt === "" ? {} : { [BUILT_AT_ENV]: builtAt }) };
+  return { ...env, ...appLaunchEnv(), AFTERMATH_VERSION: version, ...(builtAt === "" ? {} : { [BUILT_AT_ENV]: builtAt }) };
 };
 
 /**
- * Self-update: a packaged app tells its server the commit it was built from (the asar
- * `package.json`'s `aftermathBuild.commit`, stamped by scripts/package.mjs), the `.app` it runs
- * from and its own pid (the swap script waits for it to exit). A dev run gets none: the server's
- * self-update stays off.
+ * Release updates: a packaged app tells its server the `.app` it runs from and its own pid (the
+ * swap script waits for it to exit). A dev run gets neither: the server checks for no update.
  */
-const selfUpdateEnv = (): Record<string, string> => {
+const appLaunchEnv = (): Record<string, string> => {
   if (!app.isPackaged) return {};
-  try {
-    const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as {
-      aftermathBuild?: { commit?: unknown };
-    };
-    const commit = manifest.aftermathBuild?.commit;
-    if (typeof commit !== "string") return {};
-    // …/Aftermath.app/Contents/MacOS/Aftermath → …/Aftermath.app
-    const bundle = path.resolve(process.execPath, "../../..");
-    return { AFTERMATH_BUILD_SHA: commit, AFTERMATH_APP_BUNDLE: bundle, AFTERMATH_APP_PID: String(process.pid) };
-  } catch {
-    return {};
-  }
+  // …/Aftermath.app/Contents/MacOS/Aftermath → …/Aftermath.app
+  const bundle = path.resolve(process.execPath, "../../..");
+  return { AFTERMATH_APP_BUNDLE: bundle, AFTERMATH_APP_PID: String(process.pid) };
 };
 
 /**

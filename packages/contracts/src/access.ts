@@ -458,6 +458,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchViewers: project("project"),
   WatchShellEvents: HOST_ONLY,
   SendTestNotification: HOST_ONLY,
+  InstallReleaseUpdate: HOST_ONLY,
   // search and bookmarks
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),

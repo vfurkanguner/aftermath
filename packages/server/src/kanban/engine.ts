@@ -1056,7 +1056,7 @@ export interface KanbanEngineShape {
   readonly acquireExternalSlot: (key: string) => Effect.Effect<boolean>;
   /** Frees `key`'s slot (a no-op when it holds none) and starts what can start now. */
   readonly releaseExternalSlot: (key: string) => Effect.Effect<void>;
-  /** True while self-update holds the dispatcher (`setDispatchHold`). */
+  /** True while a release update holds the dispatcher (`setDispatchHold`). */
   readonly dispatchHeld: () => boolean;
   /**
    * 2026-12-13 (main batch): test runs waiting now: card test runs queued for a slot, suites on
@@ -1080,12 +1080,12 @@ export interface KanbanEngineShape {
     reason: TurnFailureReason | null,
   ) => Effect.Effect<FailureClass>;
   /**
-   * Self-update: card runs going now (starting, running, in the undo window or stopping; agent,
+   * Release updates: card runs going now (starting, running, in the undo window or stopping; agent,
    * review, set-up and test runs). Queued runs are not live: they wait, and a restart requeues them.
    */
   readonly liveRunCount: () => number;
   /**
-   * Self-update: while held, nothing new starts (no promotion of queued runs, no auto-pull, no
+   * Release updates: while held, nothing new starts (no promotion of queued runs, no auto-pull, no
    * free slot for an owner's move: it queues). In memory only, so a restart clears it.
    */
   readonly setDispatchHold: (on: boolean) => Effect.Effect<void>;
@@ -2234,7 +2234,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         testSlotLimit: activeTests.limit,
       });
     };
-    /** Self-update's hold (`setDispatchHold`): no slot is free while it is on. */
+    /** The release update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
     const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
     const liveRunCount = () => {
@@ -8306,7 +8306,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         Effect.suspend(() => {
           if (dispatchHeld === on) return Effect.void;
           dispatchHeld = on;
-          return on ? log("dispatcher held (self-update)") : Effect.andThen(promoteQueue, requestDispatch());
+          return on ? log("dispatcher held (release update)") : Effect.andThen(promoteQueue, requestDispatch());
         }),
       maxRunning: () => maxRunning,
       acquireExternalSlot: (key) =>
