@@ -21,7 +21,7 @@
 //    label, the progress and the rows read (4.5:1), the body and footer share one inset; a PNG per
 //    theme and step.
 //
-// The frame (UI v2, docs/design/ui-v2/Onboarding.dc.html): a step list on the left (Sign in at its
+// The frame (UI v2): a step list on the left (Sign in at its
 // head once the build has a Worker, then a row per step; Welcome has none), "Step N of M" · Skip ·
 // Continue under the step. The projects step's repositories are checkboxes Continue adds.
 //

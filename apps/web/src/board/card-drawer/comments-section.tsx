@@ -229,8 +229,7 @@ export interface CommentsSectionProps {
 }
 
 /**
- * The card drawer's Comments tab (UI v2, Goal 4; `docs/design/ui-v2/CardDrawer.dc.html`,
- * tab="comments"): threads of comments by people and agents (an agent's with its logo, its owner's
+ * The card drawer's Comments tab (UI v2, Goal 4): threads of comments by people and agents (an agent's with its logo, its owner's
  * avatar and its role chips; a commit it attached), replies under their top comment, and the
  * composer pinned at the bottom of the tab. `@` opens the people and agents to mention; ⌘↩ sends.
  */

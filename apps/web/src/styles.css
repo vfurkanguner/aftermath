@@ -73,7 +73,7 @@
   --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
 
   /*
-   * UI v2 polish (docs/design/ui-v2/ui.css, "UI v2 · Dusk"), in every theme. Each value is built
+   * UI v2 polish ("UI v2 · Dusk" in the design), in every theme. Each value is built
    * from the theme's own --text, --bg and --tint, so it recolours with the theme; the light scheme
    * below swaps only the lit button (white on dark schemes, near-black on light ones).
    *
@@ -138,7 +138,7 @@
   --primary-lit-shadow: 0 0 0 1px rgb(255 255 255 / 0.2), 0 1px 2px rgb(0 0 0 / 0.4);
 
   /*
-   * Design system (UI 0, docs/superpowers/specs/2026-12-08-design-system.md). Every value a screen
+   * Design system (UI 0). Every value a screen
    * uses comes from here; `design/token-check.test.ts` fails on raw colours in `.tsx`.
    *
    * Spacing: one 4 px step. Tailwind's `p-1`, `gap-2`, `size-6` multiply `--spacing` (@theme
@@ -1372,7 +1372,7 @@
 }
 
 /*
- * Home v2 (UI v2, docs/design/ui-v2/HomeV2.dc.html): the empty dock. Every colour is a mix of
+ * Home v2 (UI v2): the empty dock. Every colour is a mix of
  * the theme's own tokens (the design's --signal and --afterglow are the app's --signal), so all
  * eleven themes, light ones included, draw it in their own palette.
  *  - the dot field: an 18 px grid of the text colour at 22 %, fading out toward the edges;
@@ -1422,7 +1422,7 @@
   padding-bottom: 2px;
 }
 
-/* Docs (UI v2, docs/design/ui-v2/Docs.dc.html): a page's title, larger than the UI type scale. */
+/* Docs (UI v2): a page's title, larger than the UI type scale. */
 .docs-page-title {
   font-size: 30px;
   line-height: 36px;

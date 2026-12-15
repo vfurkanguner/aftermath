@@ -32,7 +32,7 @@ export async function launchTerminalApp(
 ): Promise<Launched & { zdotdir: string }> {
   const zdotdir = mkdtempSync(join(tmpdir(), "aftermath-zdot-"));
   // Only a fixed prompt: macOS's /etc/zshrc prompt names the owner's user and host, which
-  // would end up in committed screenshots.
+  // would end up in the screenshots.
   writeFileSync(join(zdotdir, ".zshrc"), ZSHRC);
   const saved = new Map<string, string | undefined>();
   for (const key of RUNNER_SHELL_VARS) {

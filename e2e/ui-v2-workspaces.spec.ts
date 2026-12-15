@@ -1,9 +1,8 @@
-// Workspaces: Personal and organizations (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md,
-// Goal 5; artboard current-V2HomeWorkspaces). On the real built app with the demo workspace.
+// Workspaces: Personal and organizations (Goal 5; artboard current-V2HomeWorkspaces).
+// On the real built app with the demo workspace.
 // Organizations are seeded the way the "Create an organization" and "Share board" flows store them
 // (localStorage "aftermath.workspaces"): Acme (5 members) holds the comet board, Globex holds none.
-// Design: docs/design/ui-v2/Sidebar.dc.html (design sync 2026-12-14: one picker tile per workspace
-// in the rail, then "+"; no workspace menu).
+// Design sync 2026-12-14: one picker tile per workspace in the rail, then "+"; no workspace menu.
 //  - workspaces-switch: the rail has a tile for Acme, Globex, then Personal (its letter "P": signed
 //    out), Personal current (pressed, its bar shown), then "+"; no menu opens from a tile. Personal
 //    shows every local board but comet; a click on Acme makes it current (ring and bar move) and

@@ -27,7 +27,7 @@ import {
 } from "./create-org-plan";
 
 /*
- * Goal 5, card 5: Create an organization (docs/design/ui-v2/CreateOrgDialog.dc.html). Four steps
+ * Goal 5, card 5: Create an organization. Four steps
  * in one 560 px dialog: name and address (join by email domain), invite the team, connect tools,
  * move boards in. The dialog only decides: `onCreate` gets the plan and makes the organization.
  * Sending invites and connecting tools need the organization in the cloud; until then those steps

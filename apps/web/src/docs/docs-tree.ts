@@ -1,5 +1,5 @@
 /*
- * Docs (UI v2, docs/design/ui-v2/Docs.dc.html): a project's pages are its Markdown files, read
+ * Docs (UI v2): a project's pages are its Markdown files, read
  * from its checkout: the root README.md ("Overview") and every `.md` under `docs/`. A folder is a
  * page of its own when it holds a README.md or index.md; its other pages nest under it. Pure: the
  * panel feeds it the paths the editor's file list returns.

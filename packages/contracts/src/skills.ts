@@ -3,7 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import { DbError, NotFound } from "./errors.js";
 
 /*
- * Skills and Plugins (UI v2, docs/design/ui-v2/V2Skills.dc.html and V2Plugins.dc.html). Both read
+ * Skills and Plugins (UI v2). Both read
  * what the agent's CLI already loads; nothing is kept in the database.
  *
  * Skills: every `SKILL.md` under a project's `.claude/skills/`, the owner's `~/.claude/skills/`

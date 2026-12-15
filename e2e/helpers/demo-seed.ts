@@ -71,7 +71,7 @@ export type DemoWorkspace = {
   needles: Record<string, string>;
 };
 
-/** What the seed also hands back for the specs (a superset of `DemoWorkspace`). */
+/** What the seed also hands back for the specs (`DemoWorkspace` and more). */
 export type DemoSeed = DemoWorkspace & {
   repos: Record<string, string>;
   longThreadId: string;

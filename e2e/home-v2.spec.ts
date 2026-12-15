@@ -53,7 +53,7 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(home.getByTestId("empty-thread-action")).toHaveCount(0);
   await expect(home.getByTestId("home-recent")).toHaveCount(0);
   await expect(home.getByTestId("composer-send")).toBeDisabled();
-  // The design's copy (docs/design/ui-v2/HomeV2.dc.html): title, its line, the composer's placeholder.
+  // The design's copy: title, its line, the composer's placeholder.
   await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
   await expect(home.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
   await expect(home.getByTestId("composer-input")).toHaveAttribute("placeholder", "Message Claude");

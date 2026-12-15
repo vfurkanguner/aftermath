@@ -83,8 +83,7 @@ export interface Env {
   /**
    * `on`: managed hosts offer "Sign in with your Claude account" (the owner's own subscription,
    * signed in to the official Claude Code CLI on the host). Anything else, or unset: off. Turn it on
-   * only after Anthropic confirmed in writing that this Agent SDK use is approved, and record that
-   * in `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`.
+   * only after Anthropic confirmed in writing that this Agent SDK use is approved.
    */
   CLOUD_SUBSCRIPTION_SIGNIN?: string;
 }

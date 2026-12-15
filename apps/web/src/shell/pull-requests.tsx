@@ -48,7 +48,7 @@ import {
 } from "./pull-requests-view";
 
 /*
- * UI v2 Pull requests (docs/design/ui-v2/PullRequests.dc.html): the owner's pull requests in every
+ * UI v2 Pull requests: the owner's pull requests in every
  * project, read through `gh` by the server (`ScmPrList`). Open, Merged or Closed; one project or
  * all. A row opens the pull request on GitHub. Read again every minute while open, and on Refresh.
  * Design sync 2026-12-14: Refresh beside the tabs; Filter and Sort on the summary row, kept per project.

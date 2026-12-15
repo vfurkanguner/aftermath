@@ -12,7 +12,7 @@ import { RichMarkdown } from "@/markdown/rich-markdown";
 import { type DocNode, buildDocTree, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 /*
- * Docs (UI v2, docs/design/ui-v2/Docs.dc.html; spec Goal 7, card 5): every project's Markdown
+ * Docs (UI v2, spec Goal 7, card 5): every project's Markdown
  * pages in one dock panel. The left column lists each project's pages (its README and `docs/`,
  * docs-tree.ts) with a search over them; the right column shows the chosen page, rendered, with
  * a breadcrumb, its read time and Edit. Pages are files in the project's checkout, read and

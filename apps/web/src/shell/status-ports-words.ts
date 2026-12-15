@@ -1,8 +1,7 @@
 import type { ListeningPort, PortWorkspace } from "@aftermath/contracts";
 
 /*
- * The status bar's Ports (2026-12-15; owner reference docs/design/ui-v2/owner-refs/
- * 2026-12-15-status-bar-ports.png): the words, the counts and the groups. The server says which
+ * The status bar's Ports (2026-12-15): the words, the counts and the groups. The server says which
  * workspace each port is in (`ListPorts`); nothing here decides it again.
  */
 

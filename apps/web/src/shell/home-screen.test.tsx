@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, test, vi } from "vite-plus/test";
 import type { HomeDraftTarget } from "./home-screen";
 
-/* Home v2 (UI v2, `docs/design/ui-v2/HomeV2.dc.html`): the screen every new chat shows. */
+/* Home v2 (UI v2): the screen every new chat shows. */
 
 const state = vi.hoisted(() => ({
   hasProjects: true,

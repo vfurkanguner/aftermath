@@ -2,8 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 
 /*
- * Joining a shared board from the repo (UI v2, Goal 5; spec
- * docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md). A board starts local. When one of the
+ * Joining a shared board from the repo (UI v2, Goal 5). A board starts local. When one of the
  * owner's organizations shares a board for the same git remote as this project, the board shows
  * "Acme shares a board for this repo" with Join board / Keep local. Joining keeps every local card
  * (they come along); chats, worktrees, code, accounts and keys stay on this Mac. Keep local hides

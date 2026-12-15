@@ -45,9 +45,8 @@ import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md §1): a project's saved prompts run
  * on a schedule, once, or by hand. One Scheduled entry (the rail) opens this dock panel, every
- * project's tasks in a collapsible section each. UI v2 (docs/design/ui-v2/Scheduled.dc.html,
- * ScheduledTaskDialog.dc.html): a 20 px title and its line, Nightly e2e and New task on the right;
- * a project's rows on one rounded surface. The form asks for the project ("In"), reads plain words
+ * project's tasks in a collapsible section each. UI v2: a 20 px title and its line, Nightly
+ * e2e and New task on the right; a project's rows on one rounded surface. The form asks for the project ("In"), reads plain words
  * (EN/TR) or cron and shows the next 3 runs as you type, with the same maths the server uses.
  */
 

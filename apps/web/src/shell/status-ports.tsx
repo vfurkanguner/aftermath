@@ -23,8 +23,7 @@ import {
 } from "./status-ports-words";
 
 /*
- * The status bar's Ports (2026-12-15; owner reference docs/design/ui-v2/owner-refs/
- * 2026-12-15-status-bar-ports.png): a plug and the number of ports listening in the owner's
+ * The status bar's Ports (2026-12-15): a plug and the number of ports listening in the owner's
  * workspaces; its popover lists every listening port, one group per project or worktree, then the
  * external ones (collapsed). A row opens `http://localhost:<port>` in the browser pane; its context
  * menu copies the address and shows the process's folder in Finder. The list is the server's

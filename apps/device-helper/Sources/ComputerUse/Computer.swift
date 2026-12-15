@@ -180,7 +180,7 @@ private func asElement(_ object: AnyObject?) -> AXUIElement? {
     return (object as! AXUIElement)
 }
 
-/// Electron (Linear, Slack, t3code, Orca…) builds its web pages' accessibility tree for a third-party
+/// Electron (Linear, Slack, VS Code…) builds its web pages' accessibility tree for a third-party
 /// client only once asked with `AXManualAccessibility`. True when the app took it (an Electron app).
 private func exposeWebTree(_ app: AXUIElement) -> Bool {
     AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success

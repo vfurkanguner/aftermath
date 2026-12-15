@@ -1,8 +1,7 @@
 /*
- * Which real logo a thing gets (UI v2: real app logos, never a letter tile or a generic icon;
- * docs/design/ui-v2/ui.css "Real app logos"). One map for every agent, AI provider, tracker,
- * sign-in service and plugin, so the agent picker, accounts, onboarding, sidebar, cards, import,
- * Skills/Plugins and usage all draw the same mark. `BrandLogo` (brand-logo.tsx) draws them.
+ * Which real logo a thing gets (UI v2: real app logos, never a letter tile or a generic icon).
+ * One map for every agent, AI provider, tracker, sign-in service and plugin, so the agent picker,
+ * accounts, onboarding, sidebar, cards, import, Skills/Plugins and usage all draw the same mark. `BrandLogo` (brand-logo.tsx) draws them.
  */
 
 /** Every logo the app ships. */

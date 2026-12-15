@@ -4,8 +4,7 @@ import { NonNegativeInt, PositiveInt } from "./domain.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 
 /*
- * The status bar's Resources (2026-12-15; reference docs/design/ui-v2/owner-refs/2026-12-15-
- * status-bar-resources.png). The server samples `ps` (pid, ppid, rss, %cpu, start time, name; no
+ * The status bar's Resources (2026-12-15). The server samples `ps` (pid, ppid, rss, %cpu, start time, name; no
  * shell) on request and attributes every process tree to an owner Aftermath already tracks: the
  * app itself, an agent run (card run or chat, `agent-pids`), a terminal (PTY), a test run the board
  * started (`ProcessTree`), or none ("orphan": an orphaned process naming a card worktree or an e2e

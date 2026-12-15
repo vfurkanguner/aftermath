@@ -1,9 +1,9 @@
-// UI v2 polish works in every theme (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1),
+// UI v2 polish works in every theme (Goal 1),
 // on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
 //  - ui-v2-polish-smoke: in one theme (graphite, the default) on the real app, one launch: the lit
 //    primary button is white, its words read (4.5:1); the selected row draws the gradient and its
 //    hairline; the content surface (the window frame's content card, dock.css) has its top light; running wears the signal (the
-//    theme's tint toward its text), as docs/design/ui-v2/ui.css draws them. Then every custom
+//    theme's tint toward its text), as the design draws them. Then every custom
 //    property the app's compiled stylesheets read with no fallback resolves on the root (the
 //    `--fail` case), apart from the ones set at run time, and the polish's own tokens are set.
 //    Every theme is measured by apps/web/src/design/theme-gallery.test.tsx and token-check.test.ts

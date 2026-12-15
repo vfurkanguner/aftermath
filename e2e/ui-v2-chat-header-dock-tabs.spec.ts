@@ -1,5 +1,5 @@
-// Chat header and dock tabs v2 match the design (docs/design/ui-v2/Chat.dc.html <header>,
-// DockTabs.dc.html and `.dtab` in docs/design/ui-v2/ui.css), in every theme, on the real built app.
+// Chat header and dock tabs v2 match the design
+// (the chat header, the dock tabs and their `.dtab` style), in every theme, on the real built app.
 //  - chat-header-dock-tabs-v2: in every theme the app ships (DS_THEMES: the design's eleven less
 //    dusk, which the app has not added yet) the chat header is 48 px with the
 //    sidebar-line hairline and the thread title as a 14/600 heading; the tab strip sits on the shell

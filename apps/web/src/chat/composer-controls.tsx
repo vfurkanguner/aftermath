@@ -21,7 +21,7 @@ import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 
 /*
- * The unified composer's controls row (UI v2, `docs/design/ui-v2/Composer.dc.html`): under the
+ * The unified composer's controls row (UI v2): under the
  * message box, small ghost chips: the project (a draft only), the account, the agent and model
  * pill, the machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a
  * draft only) and the permission mode on the right.

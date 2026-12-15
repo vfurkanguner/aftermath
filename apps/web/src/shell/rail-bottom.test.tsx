@@ -5,7 +5,7 @@ import { selfUpdatePendingStatus as pendingLine } from "@aftermath/contracts";
 import { idleHint, updateAvailable } from "./rail-update";
 
 /*
- * Sidebar rail v2, design sync 2026-12-14 (docs/design/ui-v2/Sidebar.dc.html): the bottom group
+ * Sidebar rail v2, design sync 2026-12-14: the bottom group
  * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the self-update
  * tile, whose dot shows only while the self-update loop says a new build is coming.
  */

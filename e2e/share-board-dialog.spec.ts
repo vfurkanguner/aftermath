@@ -1,5 +1,5 @@
-// Goal 5 "Sharing and organizations", card 1: the Share board dialog (docs/design/ui-v2/
-// ShareBoardDialog.dc.html), opened from the board's `…` menu. Step 1 "Share this board": where it
+// Goal 5 "Sharing and organizations", card 1: the Share board dialog,
+// opened from the board's `…` menu. Step 1 "Share this board": where it
 // lives (Personal, or a new organization by name) and what moves to the cloud and what stays on
 // this Mac. Step 2 "Who works on it" (organizations only): invites with roles, "Everyone in <org>
 // can join", which cards agents pick up, who approves merges. Sharing itself is not available yet,

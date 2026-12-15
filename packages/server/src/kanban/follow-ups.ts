@@ -50,7 +50,7 @@ import { rankAt } from "./ranks.js";
  * opens a follow-up card (`isFollowUpCard`): its in-scope findings go back to its own fix run.
  * 2026-12-12 (review precision): only minor findings go to a follow-up card; nits stay in the
  * reviewed card's progress note (`nitsWrite`). Each finding is counted in `review_findings`, and a
- * follow-up card's turn records its outcome by the id its description quotes (docs/notes/review-outcomes.md).
+ * follow-up card's turn records its outcome by the id its description quotes.
  */
 
 /** Between two approves' sections of one follow-up card. */

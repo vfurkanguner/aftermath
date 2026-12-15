@@ -1,5 +1,5 @@
 /*
- * The rail's self-update tile (design docs/design/ui-v2/Sidebar.dc.html, under Settings). It only
+ * The rail's self-update tile (under Settings). It only
  * reads the self-update loop's existing state: the status line the host already publishes in the
  * settings (`selfUpdateStatus`, written by packages/server/src/self-update). The mechanism itself is
  * not this tile's business (owner rule: "self update'i elleme").

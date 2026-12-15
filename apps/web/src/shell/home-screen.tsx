@@ -47,7 +47,7 @@ const newestOutside = (lists: ProjectLists<OutsideSession>): number | null => {
 };
 
 /**
- * Home v2 (UI v2, `docs/design/ui-v2/HomeV2.dc.html`): the screen of every new chat, before its
+ * Home v2 (UI v2): the screen of every new chat, before its
  * first message. Home (the dock with no chat open) and a project's draft chat both render it, so
  * the two cannot drift apart; only the composer's target differs (who keeps the project and
  * Worktree choices, and what happens once the chat exists).

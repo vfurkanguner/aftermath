@@ -1,4 +1,4 @@
-// Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
+// Sidebar rail v2 (Goal 1; artboards
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
 //  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here) and

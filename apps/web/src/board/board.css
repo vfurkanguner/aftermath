@@ -147,7 +147,7 @@
 }
 
 /*
- * UI v2 (`docs/design/ui-v2/ParentCard.dc.html`): a goal's parent card, in its goal's hue, drawn
+ * UI v2: a goal's parent card, in its goal's hue, drawn
  * as a stack of cards. `--goal-fg` / `--goal-bg` are the goal's hue tokens (`data-hue`); the goal's
  * drawer (`GoalDrawer.dc.html`) reads the same ones.
  */
@@ -228,7 +228,7 @@
 }
 
 /*
- * UI v2, Goal 5 (`docs/design/ui-v2/Board.dc.html`, scope "join"): the offer to join an
+ * UI v2, Goal 5 (scope "join"): the offer to join an
  * organization's board, a soft wash of the theme's accent with a hairline ring of it.
  */
 .board-join-banner {

@@ -6,7 +6,7 @@ import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 /*
- * Approval tray v2 (UI v2, Goal 2: "Approval tray v2", docs/design/ui-v2/ApprovalTray.dc.html): a
+ * Approval tray v2 (UI v2, Goal 2: "Approval tray v2"): a
  * pending request docked on the composer reads "<agent> wants to run <tool>" beside the needs-you
  * lamp, shows the call on its own code line ("$" before a shell command, the tool's icon otherwise),
  * and its answers sit on a row under it, right-aligned: Always allow, Deny, then Approve last. The

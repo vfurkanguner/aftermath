@@ -4,7 +4,7 @@ import { DbError } from "./errors.js";
 import { ROLE_PRESETS } from "./team-permissions.js";
 
 /*
- * Settings › Organization (UI v2, docs/design/ui-v2/V2SettingsOrg.dc.html): the teams this Mac's
+ * Settings › Organization (UI v2): the teams this Mac's
  * Aftermath account belongs to, their members and invites, and the invites waiting for the account,
  * each with its consent screen. Every call goes to the auth Worker's teams routes
  * (`infra/auth-worker/src/cloud/teams.ts`) with the signed-in account's token; nothing is kept here.

@@ -1,9 +1,9 @@
 import type { MachineKind, MachineProblem, MachineState, RemoteLinkState } from "@aftermath/contracts";
 
 /*
- * A machine's honest state (Cloud 2, spec "UX decisions" 1): only what was observed. A machine is
+ * A machine's honest state: only what was observed. A machine is
  * `done` only when it is reachable now and its workspace was seen with nothing running and nothing
- * waiting; a machine nobody reached is `unknown`, never `done` (Paseo's "unknown, never finished").
+ * waiting; a machine nobody reached is `unknown`, never `done`.
  */
 
 /** What the machine's workspace showed, the last time it was seen (threads and card runs). */

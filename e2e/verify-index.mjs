@@ -1,6 +1,7 @@
 // node e2e/verify-index.mjs [--allow-partial]
 // The judge of e2e/artifacts/phase-8/index.json: exits 1 naming the first offence, else prints
-// `index verified: <n> files, <phases> phases, <tests> tests`.
+// `index verified: <n> files, <phases> phases, <tests> tests`. Screenshots are run output (git-ignored):
+// one the index links is checked when it is on disk, and only counted when it is not.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
@@ -119,11 +120,17 @@ try {
 
 const linked = new Set();
 let files = 0;
-const check = (entry, what) => {
+/** Screenshots the index links that are not on disk: run output, never committed (a fresh checkout has none). */
+let screenshotsNotOnDisk = 0;
+const check = (entry, what, { runOutput = false } = {}) => {
   if (entry === null || typeof entry !== "object" || typeof entry.path !== "string" || typeof entry.sha256 !== "string") {
     fail(`${what} is not a { path, sha256 } link`);
   }
   const full = resolve(INDEX_DIR, entry.path);
+  if (runOutput && !existsSync(full)) {
+    screenshotsNotOnDisk += 1;
+    return;
+  }
   if (!existsSync(full) || !statSync(full).isFile()) fail(`${what}: linked file is missing: ${entry.path}`);
   const actual = createHash("sha256").update(readFileSync(full)).digest("hex");
   if (actual !== entry.sha256) fail(`${what}: sha256 differs for ${entry.path}`);
@@ -225,7 +232,7 @@ for (const phase of index.phases ?? []) {
   for (const t of phase.tests) {
     tests += 1;
     const live = phase.phase === LIVE_PHASE;
-    for (const s of t.screenshots) check(s, `${phase.phase}/${t.test} screenshot`);
+    for (const s of t.screenshots) check(s, `${phase.phase}/${t.test} screenshot`, { runOutput: true });
     for (const e of t.evidence) check(e, `${phase.phase}/${t.test} evidence`);
     if (t.status === PASSED) {
       if (checkPendingAnnotations(phase, t, PASSED).length > 0) passedWithPending += 1;
@@ -236,7 +243,7 @@ for (const phase of index.phases ?? []) {
     pendingSkipOrFail(phase, t);
     pendingSkips += 1;
   }
-  for (const s of phase.otherScreenshots ?? []) check(s, `${phase.phase} screenshot`);
+  for (const s of phase.otherScreenshots ?? []) check(s, `${phase.phase} screenshot`, { runOutput: true });
   for (const f of phase.otherFiles ?? []) check(f, `${phase.phase} file`);
 }
 if (!allowPartial && (index.phases ?? []).length === 0) fail("the index lists no phases");
@@ -278,4 +285,4 @@ for (const dir of readdirSync(ARTIFACTS)) {
   }
 }
 
-console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests${pendingSkips > 0 ? `, ${pendingSkips} pending-dependency skip(s)` : ""}${passedWithPending > 0 ? `, ${passedWithPending} passed with pending blocks` : ""}`);
+console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests${pendingSkips > 0 ? `, ${pendingSkips} pending-dependency skip(s)` : ""}${passedWithPending > 0 ? `, ${passedWithPending} passed with pending blocks` : ""}${screenshotsNotOnDisk > 0 ? `, ${screenshotsNotOnDisk} linked screenshot(s) not on disk (run output)` : ""}`);

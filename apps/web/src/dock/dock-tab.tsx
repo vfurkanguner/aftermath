@@ -36,7 +36,7 @@ const isPinned = (api: DockviewPanelApi): boolean =>
 /**
  * The one dock tab shell every panel kind uses: the active flag, the title, a close mark, a middle
  * click that closes, and (UI 6) the tab menu: a right click, Shift+F10 or the Menu key on the
- * focused tab. UI v2 (`.dtab`, docs/design/ui-v2/ui.css): no per-tab "…"; the close mark shows
+ * focused tab. UI v2 (`.dtab`): no per-tab "…"; the close mark shows
  * only on the active or hovered tab, which then narrows its right inset from 10 to 4 px (the
  * strip's look, dock.css). The shown tab (`data-shown`) is the surface rising into the strip: its
  * text at 500 and its icon in the text colour. A pinned tab shows its icon only. The phase-4 helpers find tabs by

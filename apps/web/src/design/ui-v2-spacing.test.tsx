@@ -7,7 +7,7 @@ import { SegmentedControl, SegmentedControlItem } from "../components/ui/segment
 import { cn } from "../lib/utils";
 
 /*
- * UI v2 audit follow-up (docs/notes/ui-v2-design-audit-2026-12-14.md §4): the remaining screens
+ * UI v2 audit follow-up: the remaining screens
  * take the design's spacing, size, radius and type from tokens. The shared pieces are rendered; the
  * screens that need the app's stores to render are read from source, one row of the gap list each.
  */
