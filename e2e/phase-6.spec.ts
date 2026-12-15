@@ -1444,7 +1444,9 @@ test("gate-media-terminal-in-worktree", async () => {
   const a = await cardDetail(page, aId);
   const aThread = a.card.threadId!;
   const wtA = a.worktree!.path;
-  expect(wtA).toBe(worktreePath(r, "card-write-target"));
+  // Card keys (2026-12-15): the worktree's folder starts with the card's key ("aft-1-card-write-target").
+  const aKey = (a.card as { key?: string }).key!.toLowerCase();
+  expect(wtA).toBe(worktreePath(r, `${aKey}-card-write-target`));
 
   // A worktree thread writing into the repo root (outside its worktree) is asked.
   const aChat = panelOf(page, aThread);
