@@ -188,4 +188,22 @@ test("ui1-from-terminal-grouped", async () => {
   await preview.getByTestId("from-terminal-preview-cancel").click();
   await expect(preview).toHaveCount(0);
   await expect(panel.getByTestId("from-terminal-pick")).toBeVisible();
+
+  // The Home screen's row (HomeV2) opens it too, with no rail entry: close every tab, then its row.
+  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
+  const tabs = page.getByTestId("dock-tab");
+  for (let i = 0; i < 10 && (await tabs.count()) > 0; i++) {
+    const before = await tabs.count();
+    await tabs.first().click();
+    await page.keyboard.press("Meta+KeyW");
+    await expect(tabs).toHaveCount(before - 1, { timeout: UI_MS });
+  }
+  await expect(tabs).toHaveCount(0);
+  const homeRow = page.getByTestId("home-terminal");
+  await expect(homeRow).toBeVisible({ timeout: UI_MS });
+  await expect(homeRow).toContainText("3 sessions from your terminal");
+  await screenshot(page, t, "home-row");
+  await homeRow.click();
+  await expect(page.getByTestId("from-terminal-panel").getByTestId("from-terminal-row")).toHaveCount(3, { timeout: UI_MS });
+  await expect(page.locator('[data-testid="dock-tab"][data-kind="from-terminal"]')).toHaveCount(1);
 });

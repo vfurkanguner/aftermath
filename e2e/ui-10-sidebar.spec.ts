@@ -6,7 +6,8 @@
 //    Open and Open in a split, as the dock tab menu leads with what the tab does. Sidebar panel v2
 //    (2026-12-13): the header reads the workspace ("Personal · N projects · N running"; the rail
 //    picks no project since 2026-12-15, so the panel always shows the whole workspace and each
-//    project is an accordion under Projects, a busy one with its running icon). Design sync
+//    project is an accordion under Projects, a busy one with its running icon; Reveal in sidebar
+//    on a chat's dock tab opens its project's accordion). Design sync
 //    2026-12-14: the Board card (56 px) sits between the header and New chat in both views and
 //    names the selected board; its Boards menu lists one row per project board with its counts,
 //    ticks the selected one and ends with Connect a tracker; picking a board opens it in the dock.
@@ -157,6 +158,19 @@ test("ui10-sidebar-details", async () => {
     await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await screenshot(page, "ui10-sidebar-details", "project-accordion");
+    // Reveal in sidebar opens the project's accordion (no rail tile to pick any more): close comet's,
+    // then reveal the waiting chat from its dock tab's menu.
+    await setProjectOpen(page, comet, false);
+    await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
+    await page.locator(`[data-testid="dock-tab"][data-thread-id="${waiting}"]`).click({ button: "right" });
+    const tabMenu = page.getByTestId("tab-menu");
+    await expect(tabMenu).toBeVisible({ timeout: UI_MS });
+    await tabMenu.getByTestId("tab-menu-reveal").click();
+    await expect(accordion).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+    await expect(accordion.getByTestId("sidebar-project-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(row(page, waiting)).toBeFocused({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // The Board card names the board picked in its Boards menu.
     await page.getByTestId("sidebar-board").click();
     await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).click();
