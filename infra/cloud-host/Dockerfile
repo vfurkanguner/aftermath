@@ -37,6 +37,12 @@ RUN cd "$(dirname "$(cd /out && node -p "require.resolve('node-pty/package.json'
 RUN cli="$(find /out/node_modules/.pnpm -path '*claude-agent-sdk-linux-*/claude' -type f ! -path '*musl*' | head -n1)" \
  && test -n "$cli" \
  && ln -s "${cli#/out/}" /out/claude
+# smoke.sh runs the Linux unit tests in this stage as an unprivileged user (uid 1000), and Vite
+# writes its bundled config (`.vite-temp`) and Vitest its cache (`.vite`) under the root-owned
+# node_modules: both open to that user (sticky, as /tmp). Nothing of it reaches the runtime image.
+RUN for d in packages/server/node_modules/.vite-temp packages/server/node_modules/.vite node_modules/.vite-temp node_modules/.vite; do \
+      mkdir -p "$d" && chmod 1777 "$d"; \
+    done
 
 # ------------------------------------------------------------------------------------------------
 # runtime

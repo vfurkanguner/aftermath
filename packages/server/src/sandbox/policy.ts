@@ -237,6 +237,17 @@ const isRootLike = (path: string): boolean => {
   );
 };
 
+/** Linux's own temp root: a top-level dir, yet the one every shell command may write. */
+const LINUX_TEMP_ROOT = "/tmp";
+
+/**
+ * Whether a temp root is refused as `root`. Linux's `/tmp` is a top-level dir, so `isRootLike`
+ * alone refused it, and with it every sandboxed policy on a Linux host (the cloud host's Docker
+ * smoke, 2026-12-15). macOS's `/tmp` resolves to `/private/tmp` and never met this. Only `/tmp`
+ * itself is waived: `/`, another top-level dir or a `TMPDIR` set to one stay refused.
+ */
+export const tempRootIsRootLike = (path: string): boolean => path !== LINUX_TEMP_ROOT && isRootLike(path);
+
 /**
  * Ruling R9-7c: every absolute directory on the PATH the server's children run with
  * (`login-path.ts` `childPathDirs`: the start PATH merged with the owner's login-shell PATH once
@@ -658,7 +669,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       // TMPDIR inside ~/Library, say) would open part of it.
       const { realHomes, realGuarded } = realHomeChecksOnce();
       const spellings = withRealpaths([path]);
-      if (spellings.some(isRootLike)) return "root";
+      if (spellings.some(tempRootIsRootLike)) return "root";
       if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h) || atOrUnder(p, h)))) {
         return "home";
       }
