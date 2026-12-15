@@ -175,7 +175,7 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
   const peers = new Set<string>();
   const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);

@@ -17,6 +17,7 @@
 //  - workspaces-themes: the picker tiles in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
@@ -160,6 +161,7 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await expect(page.getByTestId("rail").getByTestId("rail-add-project")).toHaveCount(0);
   const repo = repoOf(tr);
   await stubFolderDialog(app, repo);
+  await showSidebarTab(page, "projects");
   const plus = page.getByTestId("sidebar-projects").getByTestId("add-project");
   await expect(plus).toHaveAccessibleName("Add project");
   await plus.click();

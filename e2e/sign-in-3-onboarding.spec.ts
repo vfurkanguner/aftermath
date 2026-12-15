@@ -422,7 +422,7 @@ test("onboarding-existing-user-offer", async () => {
   tr.apps.splice(tr.apps.indexOf(upgraded), 1);
 
   const later = await launchFresh(h);
-  await expect(later.page.getByTestId("sidebar-project").first()).toBeVisible({ timeout: UI_MS });
+  await expect(later.page.getByTestId("sidebar-project").first()).toBeAttached({ timeout: UI_MS });
   await storedOnboarding(later.page, (o) => o.status === "done");
   await expect(later.page.getByTestId("onboarding-offer")).toHaveCount(0);
   await expect(dialog(later.page)).toHaveCount(0);

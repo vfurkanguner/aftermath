@@ -42,7 +42,8 @@ export const revealInSidebar = (target: SidebarRevealTarget): void => {
   let frames = 0;
   const attempt = (): void => {
     const el = document.querySelector<HTMLElement>(selectorOf(target));
-    if (el !== null && el.closest("[inert]") === null) {
+    // Not while inert, nor in the sidebar's other tab (`hidden` until the tab switch renders).
+    if (el !== null && el.closest("[inert],[hidden]") === null) {
       el.scrollIntoView({ block: "nearest" });
       el.focus({ preventScroll: true });
       el.setAttribute(REVEALED_ATTR, "true");

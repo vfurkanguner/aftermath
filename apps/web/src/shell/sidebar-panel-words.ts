@@ -132,14 +132,9 @@ export const pinnedCount = (pinned: ReadonlyArray<Thread>): number => {
 export const recentChats = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): ReadonlyArray<Thread> =>
   projects.length === 1 ? projects[0]!.threads : projects.flatMap(({ threads }) => threads);
 
-/** A chat that runs a turn, or waits for the owner in one: it sits at the top of Recent. */
-export const isRunning = (thread: Thread): boolean => thread.status === "running" || thread.status === "awaiting-approval";
-
 /** One Recent row, as the sort sees it. */
 export interface RecentItem {
   readonly id: string;
-  readonly running: boolean;
-  readonly pinned: boolean;
   /** Epoch ms of its latest activity. */
   readonly at: number;
 }
@@ -150,43 +145,37 @@ const msOf = (iso: string): number => {
 };
 
 /**
- * A root chat and its card chats as one Recent row: running when it or a card chat under it runs
- * (its newest running one's time), else its own time; pinned by its own pin.
+ * A root chat and its card chats as one Recent row, at the newest activity among them: a card
+ * chat that just ran brings the chat that made it up with it.
  */
-export const chatRecentItem = (root: Thread, children: ReadonlyArray<Thread>): RecentItem => {
-  const live = [root, ...children].filter(isRunning);
-  return {
-    id: root.id,
-    running: live.length > 0,
-    pinned: root.pinnedAt !== undefined,
-    at: live.length > 0 ? Math.max(...live.map((t) => msOf(t.updatedAt))) : msOf(root.updatedAt),
-  };
-};
+export const chatRecentItem = (root: Thread, children: ReadonlyArray<Thread>): RecentItem => ({
+  id: root.id,
+  at: Math.max(...[root, ...children].map((t) => msOf(t.updatedAt))),
+});
 
 /** A scheduled task's Recent id, apart from every chat's. */
 export const scheduledRecentId = (taskId: string): string => `scheduled:${taskId}`;
 
 /**
  * A scheduled task with a next run, as a Recent row (Sidebar.dc.html shows them there, "in 8h"):
- * never running or pinned, placed by its last run (else its last change).
+ * placed by its last run (else its last change).
  */
 export const scheduledRecentItem = (task: {
   readonly id: string;
   readonly lastRunAt: number | null;
   readonly updatedAt: number;
-}): RecentItem => ({ id: scheduledRecentId(task.id), running: false, pinned: false, at: task.lastRunAt ?? task.updatedAt });
+}): RecentItem => ({ id: scheduledRecentId(task.id), at: task.lastRunAt ?? task.updatedAt });
 
 /**
- * Recent's order (owner 2026-12-14): running chats first, newest activity first; then pinned ones;
- * then the rest by most recent activity. Equal times keep the input's order.
+ * Recents' order (owner 2026-12-15, the two-tab sidebar): every project's chats mixed, newest
+ * activity first. Pinned chats have their own list above (`splitPinned`), in the same order.
+ * Equal times keep the input's order.
  */
-export const recentOrder = (items: ReadonlyArray<RecentItem>): string[] => {
-  const rank = (i: RecentItem): number => (i.running ? 0 : i.pinned ? 1 : 2);
-  return items
+export const recentOrder = (items: ReadonlyArray<RecentItem>): string[] =>
+  items
     .map((item, index) => ({ item, index }))
-    .sort((a, b) => rank(a.item) - rank(b.item) || b.item.at - a.item.at || a.index - b.index)
+    .sort((a, b) => b.item.at - a.item.at || a.index - b.index)
     .map(({ item }) => item.id);
-};
 
 /**
  * The order shown while the list is held (the pointer on it, a row's menu, rename or delete open):
