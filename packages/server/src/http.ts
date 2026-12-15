@@ -113,6 +113,7 @@ import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
+import { resourceHandlersLayer } from "./handlers/resources.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { outsideSessionsHandlersLayer } from "./handlers/outside-sessions.js";
@@ -1196,6 +1197,12 @@ export const startServer = (
       makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
+      // The status bar's Resources: process sampling and attribution (2026-12-15).
+      resourceHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(terminals)),
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
+      ),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       // Git panel: the owner's Source Control (spec 2026-12-06-git-panel-design).
       makeScmHandlers({ testAllowFileProtocol: opts.testGitFileRemote === true }).pipe(
