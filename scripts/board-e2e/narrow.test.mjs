@@ -380,6 +380,29 @@ test("regression: a new variant of a shared UI primitive selects the screens ren
     ].sort(),
   );
   assert.match(s.run.find((r) => r.name === "machines.spec.ts").tests[0].why[0], /^renders <Button> with variant row \(components\/ui\/button\.tsx changed\) in machines\/machines\.tsx as machine-open$/);
+  // Review of 2026-12-15: a key added to `defaultVariants` (or `compoundVariants`) changes every
+  // render that does not pass the prop: a full change, every screen with a Button.
+  const withDefaults = VARIANT_BUTTON_SRC.replace(
+    "    },\n  },\n});",
+    '    },\n  },\n  compoundVariants: [\n    {\n      size: "sm",\n      class: "px-1",\n    },\n  ],\n  defaultVariants: {\n    variant: "ghost",\n    size: "sm",\n  },\n});',
+  );
+  const defaultLine = withDefaults.split("\n").indexOf('    size: "sm",') + 1;
+  assert.equal(addedVariants(withDefaults, `@@ -${defaultLine - 1},0 +${defaultLine} @@\n+    size: "sm",\n`), null);
+  const compoundLine = withDefaults.split("\n").indexOf('      class: "px-1",') + 1;
+  assert.equal(addedVariants(withDefaults, `@@ -${compoundLine - 1},0 +${compoundLine} @@\n+      class: "px-1",\n`), null);
+  const d = selectSpecs({
+    changed: [change("apps/web/src/components/ui/button.tsx", withDefaults, `@@ -${defaultLine - 1},0 +${defaultLine} @@\n+    size: "sm",\n`)],
+    specs: [
+      ...UI_SPECS,
+      spec("machines.spec.ts", 'test("opens", () => { getByTestId("machine-open"); });\ntest("adds", () => { getByTestId("machine-add"); });'),
+    ],
+    sources: [{ path: "apps/web/src/components/ui/button.tsx", source: withDefaults }, ...VARIANT_SOURCES.slice(1)],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(d.run.map((r) => r.name).sort(), [AUDIT_SPEC, "board.spec.ts", "machines.spec.ts"].sort());
+  // The new variant in the same file is still a new variant.
+  const rowLine = withDefaults.split("\n").indexOf('      row: "h-7 gap-1.5",') + 1;
+  assert.deepEqual(addedVariants(withDefaults, `@@ -${rowLine - 1},0 +${rowLine} @@\n+      row: "h-7 gap-1.5",\n`), ["row"]);
   // A changed variant (not an added one), or a change outside the table: every render, as before.
   assert.equal(addedVariants(VARIANT_BUTTON_SRC, `@@ -6 +6 @@\n-      sm: "h-5",\n+      sm: "h-6",\n`), null);
   assert.equal(addedVariants(VARIANT_BUTTON_SRC, `@@ -14 +14 @@\n-  return <button />;\n+  return <button className={buttonVariants({ size })} {...props} />;\n`), null);

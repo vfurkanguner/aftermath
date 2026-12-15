@@ -605,10 +605,43 @@ export function addedVariants(source, patch) {
       const line = h.start + i;
       const owner = statements.find((s) => line > s.first && line <= s.last);
       if (m === null || owner === undefined || !/\bcva\s*\(/.test(owner.text)) return null;
+      // Review of 2026-12-15: only an entry of `variants: { <dimension>: { … } }` is a new
+      // variant. One added to `defaultVariants` (a new default size) or `compoundVariants`, or
+      // anywhere else, changes every render that does not pass that prop: a full change.
+      const path = objectPathAt(owner.text.split("\n").slice(0, line - owner.first));
+      if (path.length < 2 || path[path.length - 2] !== "variants" || path[path.length - 1] === null) return null;
+      if (path.some((k) => k === "defaultVariants" || k === "compoundVariants")) return null;
       keys.push(m[1] ?? m[2] ?? m[3]);
     }
   }
   return keys.length === 0 ? null : keys;
+}
+
+/**
+ * The keys of the objects still open after `lines` (outermost first): `variants: {` pushes
+ * "variants", a `{` with no key before it (an array item, a call's argument) pushes null, and a
+ * bracket closes the innermost. Strings and comments are skipped.
+ */
+function objectPathAt(lines) {
+  const stack = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\/\/.*$/, "");
+    let i = 0;
+    while (i < line.length) {
+      const c = line[i];
+      if (c === '"' || c === "'" || c === "`") {
+        const end = line.indexOf(c, i + 1);
+        i = end === -1 ? line.length : end + 1;
+        continue;
+      }
+      if (c === "{" || c === "[" || c === "(") {
+        const key = c === "{" ? /(?:^|[{,\s])([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*:\s*$/.exec(line.slice(0, i)) : null;
+        stack.push(key === null ? null : key[1].replace(/^["']|["']$/g, ""));
+      } else if (c === "}" || c === "]" || c === ")") stack.pop();
+      i++;
+    }
+  }
+  return stack;
 }
 
 /** The design tokens (`--name`) a CSS diff declares on its changed lines. */
