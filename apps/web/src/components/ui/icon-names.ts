@@ -122,6 +122,7 @@ export const ICON_NAMES = [
   "theme",
   "alarm",
   "clock",
+  "filter",
   // Navigation and layout.
   "chevronDown",
   "chevronUpDown",
@@ -177,6 +178,7 @@ export const ICON_NAMES = [
   "feature",
   "chore",
   "mcp",
+  "ports",
   "stream",
   "computer",
   "monitor",
