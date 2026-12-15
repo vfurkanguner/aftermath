@@ -75,6 +75,8 @@ test("outside-checks-the-reporting-cards-changes-get-their-checks", async () => 
   const cli = m.outsideChecksFor(["packages/server/src/cli/main.ts", "packages/server/src/cli/main.test.ts", "infra/cloud-host/smoke.sh", "e2e/own-server-cli.spec.ts"]);
   expect(cli.map((p) => p.check.id)).toEqual(["cloud-host-smoke"]);
   expect(cli[0]?.because).toEqual(["infra/cloud-host/smoke.sh", "packages/server/src/cli/main.ts"]);
+  // The release workflow card: its workflow gets actionlint (missing, and Docker refused, in its sandbox).
+  expect(ids([".github/workflows/release-mac.yml"])).toEqual(["actionlint"]);
   // The smoke script takes the board's per-run names (parallel cards never share an image tag).
   const smoke = readFileSync(join(repoRoot, "infra/cloud-host/smoke.sh"), "utf8");
   expect(smoke).toContain('NAME="${SMOKE_NAME:-aftermath-smoke-$$}"');

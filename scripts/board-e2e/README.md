@@ -108,6 +108,7 @@ Harness 2026-12-15. A card's agent cannot build the iPhone app (`xcodebuild` can
 | `apps/ios/**`                                                                               | the app builds for the simulator, `xcodebuild` (20 min) |
 | `apps/ios/AftermathKit/**`                                                                  | `swift test` of AftermathKit (15 min)                   |
 | `infra/cloud-host/**`, `packages/server/src/{cli,headless}/**`, the suite's bubblewrap code | `sh infra/cloud-host/smoke.sh` in Docker (30 min)       |
+| `.github/workflows/*.yml`                                                                   | `actionlint`, local or its pinned Docker image (5 min)  |
 
 Each check is one result of the report, and a failure fails the card. A check is not counted when its tool is missing on the Mac (Docker not running, no Xcode) or when the suite's own sandbox refused it. It then shows as skipped in the card's Tests tab, with the reason, and the report's notes say the change's check did not run. The board reserves the time limits up front, so the tests keep their time. A check that runs out of its limit is stopped with its whole process tree (`tree.mjs`). The smoke builds its own image tag per run (`IMAGE`, `SMOKE_NAME` and `SMOKE_VOLUME`), so parallel runs never share one. Afterwards, even after a stop, its containers, volumes (the CLI stage's `-cli` one too) and images are removed. The suite is told the smoke's run ids (`AFTERMATH_E2E_SMOKE_RUNS`), so its leftovers test looks at those names only.
 

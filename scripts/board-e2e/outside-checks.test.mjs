@@ -17,6 +17,7 @@ import {
   runOutsideCheck,
   smokeNames,
   toolAvailable,
+  ACTIONLINT_IMAGE,
 } from "./outside-checks.mjs";
 import { toReportDocument } from "./report.mjs";
 
@@ -108,6 +109,24 @@ test("tool probes: Xcode only on macOS with the simulator SDK, Docker when its d
   const asked = [];
   toolAvailable(NEEDS.docker, { probe: (c, a) => (asked.push([c, ...a]), true) });
   assert.deepEqual(asked, [["docker", "info", "--format", "{{.ServerVersion}}"]]);
+});
+
+test("a workflow change gets actionlint: a local one, else its pinned image in Docker", () => {
+  // The release workflow card: actionlint missing and Docker refused in its sandbox.
+  assert.deepEqual(ids(outsideChecksFor([".github/workflows/release-mac.yml"])), ["actionlint"]);
+  assert.deepEqual(ids(outsideChecksFor([".github/workflows/deploy.yaml"])), ["actionlint"]);
+  assert.deepEqual(ids(outsideChecksFor([".github/dependabot.yml", ".github/workflows/README.md"])), []);
+  const [sh, [flag, script]] = byId("actionlint").command("/s");
+  assert.equal(sh, "sh");
+  assert.equal(flag, "-c");
+  assert.match(script, /^if command -v actionlint .*then exec actionlint; else exec docker run --rm -v "\$PWD:\/repo" -w \/repo rhysd\/actionlint:\d+\.\d+\.\d+; fi$/);
+  assert.equal(script.includes(ACTIONLINT_IMAGE), true);
+  // Either tool will do; neither: not run, with the reason.
+  const probes = (have) => (c) => have.includes(c);
+  assert.equal(toolAvailable(NEEDS.actionlint, { probe: probes(["actionlint"]) }), true);
+  assert.equal(toolAvailable(NEEDS.actionlint, { probe: probes(["docker"]) }), true);
+  assert.equal(toolAvailable(NEEDS.actionlint, { probe: probes([]) }), false);
+  assert.match(MISSING[NEEDS.actionlint], /neither actionlint nor Docker/);
 });
 
 test("running a check: a missing tool never starts it; its exit and output come back; the time limit stops it", async () => {

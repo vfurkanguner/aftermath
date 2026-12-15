@@ -42,6 +42,8 @@ const KIT_PACKAGE = "apps/ios/AftermathKit";
 export const NEEDS = {
   xcode: "xcode",
   docker: "docker",
+  /** A local `actionlint`, else Docker for its image. */
+  actionlint: "actionlint",
 };
 
 /**
@@ -114,7 +116,27 @@ export const OUTSIDE_CHECKS = [
       ];
     },
   },
+  {
+    // Harness 2026-12-15 (the release workflow card): no actionlint in the card's sandbox, and its
+    // Docker image refused there. A local actionlint, else the pinned image, outside it.
+    id: "actionlint",
+    title: "GitHub Actions workflows lint (actionlint)",
+    file: ".github/workflows",
+    needs: "actionlint",
+    limitMs: 5 * MIN,
+    triggers: [/^\.github\/workflows\/[^/]+\.ya?ml$/],
+    command: () => [
+      "sh",
+      [
+        "-c",
+        `if command -v actionlint >/dev/null 2>&1; then exec actionlint; else exec docker run --rm -v "$PWD:/repo" -w /repo ${ACTIONLINT_IMAGE}; fi`,
+      ],
+    ],
+  },
 ];
+
+/** The actionlint image used when no local actionlint is installed (pinned: its findings are its rules). */
+export const ACTIONLINT_IMAGE = "rhysd/actionlint:1.7.7";
 
 /** The smoke's own names for one run (`runId`: lowercase letters, digits, dashes). */
 export const smokeNames = (runId) => ({
@@ -147,6 +169,8 @@ export const MISSING = {
   [NEEDS.xcode]: "Xcode is not available on the machine that ran the tests (xcrun finds no iphonesimulator SDK)",
   [NEEDS.docker]:
     "Docker is not reachable on the machine that ran the tests (`docker info` failed: Docker is not running, or the suite runs in a sandbox)",
+  [NEEDS.actionlint]:
+    "neither actionlint nor Docker is available on the machine that ran the tests (install actionlint, or start Docker for its image)",
 };
 
 /**
@@ -207,6 +231,7 @@ export const newRunId = () => `${process.pid}-${Date.now().toString(36)}`;
 export function toolAvailable(needs, { platform = process.platform, probe = probeCommand } = {}) {
   if (needs === NEEDS.xcode) return platform === "darwin" && probe("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"]);
   if (needs === NEEDS.docker) return probe("docker", ["info", "--format", "{{.ServerVersion}}"]);
+  if (needs === NEEDS.actionlint) return probe("actionlint", ["-version"]) || probe("docker", ["info", "--format", "{{.ServerVersion}}"]);
   return false;
 }
 
