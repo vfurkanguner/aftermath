@@ -1,5 +1,6 @@
 import { normalizeEmail } from "../accounts.js";
 import type { Ctx } from "../context.js";
+import { emailHtml, emailList, emailParagraph } from "../brand.js";
 import { EMAIL_MAX, EMAIL_SHAPE, sender } from "../email.js";
 import type { D1Database } from "../env.js";
 import { offered } from "../env.js";
@@ -339,6 +340,28 @@ export const createTeam = async (ctx: Ctx): Promise<Response> => {
   return json(201, { team: { teamId: id, name: (body.name as string).trim(), role: "owner", permissions: expandRole("owner") } });
 };
 
+/** The invite email: the consent ("you can" / "you cannot") as a branded HTML part and the same words as plain text. */
+export const inviteEmail = (by: string, teamName: string, to: string, can: string[], cannot: string[]): { text: string; html: string } => {
+  const how = `To accept or decline, open Aftermath and sign in with ${to}. Nothing happens until you accept.`;
+  const get = "Don't have Aftermath yet? Get it at https://getaftermath.co";
+  const footer = `If you do not know ${by}, ignore this email.`;
+  const text =
+    `Join ${teamName} on Aftermath\n\n${by} invited you to ${teamName} on Aftermath.\n\nIf you accept, you can:\n${can.map((l) => `- ${l}`).join("\n")}\n\nYou cannot:\n${cannot.map((l) => `- ${l}`).join("\n")}\n\n` +
+    `${how}\n\n${get}\n\n${footer}\n`;
+  const html = emailHtml({
+    preheader: `${by} invited you to ${teamName}. Nothing happens until you accept.`,
+    heading: `Join ${teamName} on Aftermath`,
+    body:
+      emailParagraph(`${escapeHtml(by)} invited you to <strong>${escapeHtml(teamName)}</strong> on Aftermath.`) +
+      emailList("If you accept, you can:", can, "✓") +
+      emailList("You cannot:", cannot, "✕") +
+      emailParagraph(escapeHtml(how)),
+    after: emailParagraph(`Don't have Aftermath yet? Get it at <a href="https://getaftermath.co" style="color:inherit">getaftermath.co</a>`, true),
+    footer: escapeHtml(footer),
+  });
+  return { text, html };
+};
+
 /** Sends (or sends again) an invite's email. False when email is not set up or it failed. */
 const sendInvite = async (ctx: Ctx, row: InviteRow, sentBy: string): Promise<boolean> => {
   if (!offered(ctx.env, "email") || row.by_email !== 1) return false;
@@ -348,13 +371,7 @@ const sendInvite = async (ctx: Ctx, row: InviteRow, sentBy: string): Promise<boo
   const { allows: lines, doesNotAllow } = consentLines(permissions, projectsOf(row).map((p) => p.name));
   const teamName = team?.name ?? "a team";
   const by = inviter?.email ?? "Someone";
-  const text =
-    `${by} invited you to ${teamName} on Aftermath.\n\nIf you accept, you can:\n${lines.map((l) => `- ${l}`).join("\n")}\n\nYou cannot:\n${doesNotAllow.map((l) => `- ${l}`).join("\n")}\n\n` +
-    `To accept or decline, open Aftermath and sign in with ${row.email}. Nothing happens until you accept. If you do not know ${by}, ignore this email.\n`;
-  const html =
-    `<p>${escapeHtml(by)} invited you to <strong>${escapeHtml(teamName)}</strong> on Aftermath.</p><p>If you accept, you can:</p><ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>` +
-    `<p>You cannot:</p><ul>${doesNotAllow.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>` +
-    `<p>To accept or decline, open Aftermath and sign in with ${escapeHtml(row.email)}. Nothing happens until you accept. If you do not know ${escapeHtml(by)}, ignore this email.</p>`;
+  const { text, html } = inviteEmail(by, teamName, row.email, lines, doesNotAllow);
   try {
     await ctx.env.EMAIL!.send({ to: row.email, from: sender(ctx.env.EMAIL_FROM!), subject: `${by} invited you to ${teamName} on Aftermath`, text, html });
   } catch {
