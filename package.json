@@ -1,6 +1,7 @@
 {
   "name": "aftermath",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vp run --filter @aftermath/desktop dev",
