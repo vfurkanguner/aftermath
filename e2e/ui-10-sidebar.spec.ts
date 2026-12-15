@@ -26,7 +26,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
-import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame, STATUS_ROW_HEIGHT } from "./helpers/window-frame";
+import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame, STATUS_ROW_HEIGHT, TOP_ROW_HEIGHT } from "./helpers/window-frame";
 import {
   closeApp,
   createThread,
@@ -279,7 +279,8 @@ test("ui10-sidebar-keyboard", async () => {
 
 /*
  * UI v2 audit follow-up (2026-12-14, §3 Sidebar, Sidebar.dc.html), read from computed styles and
- * boxes: the rail's and the panel's top chrome are 36 px; the Board card has 12 px corners and a
+ * boxes: the rail's and the panel's top chrome are the card's 48 px top row (the traffic lights
+ * and the sidebar toggle in it, owner 2026-12-15); the Board card has 12 px corners and a
  * 10 px gap; New chat and chat rows have 8 px corners; the list starts 20 px below New chat; the
  * footer buttons and the account button have 9 px corners, the account avatar is 26 px; the rail's
  * Needs you badge is 15 px tall. (A child row's 30 px is checked in subchat-row-under-parent.)
@@ -293,8 +294,8 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const style = (l: Locator, prop: "borderTopLeftRadius" | "columnGap") => l.evaluate((el, p) => getComputedStyle(el)[p], prop);
     const box = async (l: Locator) => (await l.boundingBox())!;
     // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
-    expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(36);
-    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(36);
+    expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(TOP_ROW_HEIGHT);
+    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(TOP_ROW_HEIGHT);
     // The Board card: 56 px, 12 px corners, 10 px between the fan and the words.
     const board = page.getByTestId("sidebar-board");
     expect(Math.round((await box(board)).height)).toBe(56);
@@ -318,7 +319,7 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     await expect(badge).toHaveText("1", { timeout: UI_MS });
     expect(Math.round((await box(badge)).height)).toBe(15);
     await screenshot(page, "ui10-sidebar-spacing-ui-v2", "sidebar");
-    evidence("ui10-sidebar-spacing-ui-v2", { chrome: 36, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
+    evidence("ui10-sidebar-spacing-ui-v2", { chrome: TOP_ROW_HEIGHT, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);
