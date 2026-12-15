@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SCM_PR_POLL_MS, type ScmPrList, type ScmPrListItem, type ScmPrListState } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -15,31 +18,60 @@ import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusDot } from "@/components/ui/status";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/use-now";
 import { errorText } from "@/scm/scm-view";
-import { agoShort, checksLine, openSummary, PR_STATES, reviewLine, troubleText, unavailableLines } from "./pull-requests-view";
+import { usePrView } from "./pull-requests-prefs";
+import {
+  activeFilterCount,
+  agoShort,
+  checksLine,
+  matchesPrFilter,
+  NO_PR_FILTER,
+  openSummary,
+  PR_CHECKS,
+  PR_OPENERS,
+  PR_REVIEWS,
+  PR_SORTS,
+  PR_STATES,
+  type PrFilter,
+  type PrOpener,
+  type PrSort,
+  reviewLine,
+  sortPrs,
+  troubleText,
+  unavailableLines,
+  updatedAgo,
+} from "./pull-requests-view";
 
 /*
  * UI v2 Pull requests (docs/design/ui-v2/PullRequests.dc.html): the owner's pull requests in every
- * project, read through `gh` by the server (`ScmPrList`), newest first. Open, Merged or Closed; one
- * project or all. A row opens the pull request on GitHub. Read again every minute while open.
+ * project, read through `gh` by the server (`ScmPrList`). Open, Merged or Closed; one project or
+ * all. A row opens the pull request on GitHub. Read again every minute while open, and on Refresh.
+ * Design sync 2026-12-14: Refresh beside the tabs; Filter and Sort on the summary row, kept per project.
  */
 
 const ALL = "all";
 
-type Loaded = { readonly list: ScmPrList | null; readonly error: string | null };
+type Loaded = { readonly list: ScmPrList | null; readonly error: string | null; readonly at: number | null };
 
-/** The pull requests of `state`, read now and every `SCM_PR_POLL_MS`; the last good list stays on a failed read. */
-const usePrList = (state: ScmPrListState): Loaded & { readonly loading: boolean } => {
+/**
+ * The pull requests of `state`, read now and every `SCM_PR_POLL_MS`; the last good list stays on a
+ * failed read. `refresh` reads again at once (`refreshing` while it runs); `at`: the last good read.
+ */
+const usePrList = (state: ScmPrListState) => {
   const [byState, setByState] = useState<Partial<Record<ScmPrListState, Loaded>>>({});
+  const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
     const r = await call((c) => c.ScmPrList({ state }));
     setByState((prev) => ({
       ...prev,
-      [state]: r.ok ? { list: r.value, error: null } : { list: prev[state]?.list ?? null, error: errorText(r.error) },
+      [state]: r.ok
+        ? { list: r.value, error: null, at: Date.now() }
+        : { list: prev[state]?.list ?? null, error: errorText(r.error), at: prev[state]?.at ?? null },
     }));
   }, [state]);
   useEffect(() => {
@@ -47,8 +79,20 @@ const usePrList = (state: ScmPrListState): Loaded & { readonly loading: boolean 
     const id = setInterval(() => void load(), SCM_PR_POLL_MS);
     return () => clearInterval(id);
   }, [load]);
+  const busy = useRef(false);
+  const refresh = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      busy.current = false;
+      setRefreshing(false);
+    }
+  }, [load]);
   const got = byState[state];
-  return { list: got?.list ?? null, error: got?.error ?? null, loading: got === undefined };
+  return { list: got?.list ?? null, error: got?.error ?? null, at: got?.at ?? null, loading: got === undefined, refreshing, refresh };
 };
 
 export function PullRequestsPanel() {
@@ -56,15 +100,23 @@ export function PullRequestsPanel() {
   const projects = useMemo(() => (workspace?.projects ?? []).map(({ project }) => ({ id: project.id, name: project.name })), [workspace]);
   const [state, setState] = useState<ScmPrListState>("open");
   const [projectId, setProjectId] = useState<string>(ALL);
-  const { list, error, loading } = usePrList(state);
+  const { list, error, at, loading, refreshing, refresh } = usePrList(state);
   const now = useNow();
 
   const picked = projects.find((p) => p.id === projectId);
   const inScope = <T extends { readonly projectId: string }>(rows: ReadonlyArray<T>): T[] =>
     rows.filter((r) => picked === undefined || r.projectId === picked.id);
-  const items = inScope(list?.items ?? []);
+  const [view, setView] = usePrView(picked?.id ?? ALL);
+  const all = inScope(list?.items ?? []);
+  const items = sortPrs(
+    all.filter((pr) => matchesPrFilter(pr, view.filter)),
+    view.sort,
+  );
+  const filters = activeFilterCount(view.filter);
+  const setFilter = (filter: PrFilter) => setView({ ...view, filter });
+  const updated = at === null ? null : updatedAgo(at, Math.max(now, at));
   const hints = unavailableLines(inScope(list?.unavailable ?? []), picked === undefined ? projects.length : 1);
-  const summary = openSummary(items);
+  const summary = openSummary(all);
   const trouble = troubleText(summary);
 
   return (
@@ -97,23 +149,41 @@ export function PullRequestsPanel() {
           <SegmentedControl size="sm" aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
             {PR_STATES.map((s) => (
               <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-${s.value}`}>
-                {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${items.length}` : s.label}
+                {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${all.length}` : s.label}
               </SegmentedControlItem>
             ))}
           </SegmentedControl>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                data-testid="pull-requests-refresh"
+                variant="outline"
+                size="icon-sm"
+                className="size-7.5 rounded-md"
+                aria-label={updated === null ? "Refresh" : `Refresh, ${updated.toLowerCase()}`}
+                aria-busy={refreshing}
+                data-refreshing={refreshing ? "true" : undefined}
+                onClick={() => void refresh()}
+              >
+                {refreshing ? <Spinner /> : <Icon name="reload" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent data-testid="pull-requests-updated">{updated ?? "Refresh"}</TooltipContent>
+          </Tooltip>
         </header>
 
-        {state === "open" && (summary.needReview > 0 || trouble !== "") ? (
-          <div data-testid="pull-requests-summary" className="flex items-center gap-2">
-            {summary.needReview > 0 ? (
-              <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
-                <StatusDot tone="waiting" />
-                {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
-              </span>
-            ) : null}
-            {trouble === "" ? null : <span className="text-ui-sm text-text-muted">{trouble}</span>}
-          </div>
-        ) : null}
+        <div data-testid="pull-requests-summary" className="flex items-center gap-2">
+          {state === "open" && summary.needReview > 0 ? (
+            <span className="inline-flex h-7.5 items-center gap-2 rounded-md bg-surface-2 pr-1.5 pl-2.5 text-ui-sm font-medium text-text">
+              <StatusDot tone="waiting" />
+              {summary.needReview} {summary.needReview === 1 ? "needs" : "need"} your review
+            </span>
+          ) : null}
+          {state !== "open" || trouble === "" ? null : <span className="text-ui-sm text-text-muted">{trouble}</span>}
+          <span className="flex-1" />
+          <FilterMenu filter={view.filter} count={filters} onChange={setFilter} />
+          <SortMenu sort={view.sort} onChange={(sort) => setView({ ...view, sort })} />
+        </div>
 
         {error !== null ? (
           <p data-testid="pull-requests-error" role="alert" className="text-ui-sm text-status-danger">
@@ -135,6 +205,18 @@ export function PullRequestsPanel() {
               ))}
             </ul>
           </Card>
+        ) : list !== null && all.length > 0 ? (
+          <EmptyState
+            data-testid="pull-requests-filtered-empty"
+            icon="filter"
+            title="No pull requests match the filter"
+            description="Clear the filter to see every one."
+            action={
+              <Button variant="outline" size="compact" onClick={() => setFilter(NO_PR_FILTER)}>
+                Clear filter
+              </Button>
+            }
+          />
         ) : list !== null ? (
           <EmptyState
             data-testid="pull-requests-empty"
@@ -144,7 +226,7 @@ export function PullRequestsPanel() {
           />
         ) : null}
 
-        {hints.length > 0 && items.length > 0 ? (
+        {hints.length > 0 && all.length > 0 ? (
           <ul data-testid="pull-requests-unavailable" className="flex flex-col gap-1 text-ui-sm text-text-muted">
             {hints.map((h) => (
               <li key={h}>{h}</li>
@@ -153,6 +235,99 @@ export function PullRequestsPanel() {
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** Filter: the review, the checks and who opened it; the button counts the filters that are on. */
+function FilterMenu({ filter, count, onChange }: { readonly filter: PrFilter; readonly count: number; readonly onChange: (f: PrFilter) => void }) {
+  const toggle = <K extends "review" | "checks">(key: K, value: PrFilter[K][number]) => {
+    const now = filter[key] as ReadonlyArray<string>;
+    onChange({ ...filter, [key]: now.includes(value) ? now.filter((v) => v !== value) : [...now, value] });
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button data-testid="pull-requests-filter" data-count={count} variant="outline" size="compact">
+          <Icon name="filter" size="sm" />
+          Filter
+          {count > 0 ? (
+            <span data-testid="pull-requests-filter-count" className="inline-flex h-4 items-center rounded-md bg-sidebar-hover px-1.25 font-mono text-ui-xs text-text-muted tabular-nums">
+              {count}
+            </span>
+          ) : null}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">Review</DropdownMenuLabel>
+        {PR_REVIEWS.map((r) => (
+          <DropdownMenuCheckboxItem
+            key={r.value}
+            data-testid="pull-requests-filter-review"
+            data-value={r.value}
+            checked={filter.review.includes(r.value)}
+            onSelect={(e) => e.preventDefault()}
+            onCheckedChange={() => toggle("review", r.value)}
+          >
+            {r.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">Checks</DropdownMenuLabel>
+        {PR_CHECKS.map((c) => (
+          <DropdownMenuCheckboxItem
+            key={c.value}
+            data-testid="pull-requests-filter-checks"
+            data-value={c.value}
+            checked={filter.checks.includes(c.value)}
+            onSelect={(e) => e.preventDefault()}
+            onCheckedChange={() => toggle("checks", c.value)}
+          >
+            {c.label}
+          </DropdownMenuCheckboxItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">Opened by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={filter.opener} onValueChange={(v) => onChange({ ...filter, opener: v as PrOpener })}>
+          {PR_OPENERS.map((o) => (
+            <DropdownMenuRadioItem key={o.value} value={o.value} data-testid="pull-requests-filter-opener" data-value={o.value} onSelect={(e) => e.preventDefault()}>
+              {o.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        {count > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem data-testid="pull-requests-filter-clear" onSelect={() => onChange(NO_PR_FILTER)}>
+              Clear filters
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Sort: Recently updated (the default), Newest or Oldest. */
+function SortMenu({ sort, onChange }: { readonly sort: PrSort; readonly onChange: (s: PrSort) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button data-testid="pull-requests-sort" data-sort={sort} variant="outline" size="compact">
+          <span className="text-text-muted">Sort</span>
+          {PR_SORTS.find((s) => s.value === sort)?.label}
+          <Icon name="chevronDown" size="sm" className="text-text-muted" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup value={sort} onValueChange={(v) => onChange(v as PrSort)}>
+          {PR_SORTS.map((s) => (
+            <DropdownMenuRadioItem key={s.value} value={s.value} data-testid="pull-requests-sort-item" data-value={s.value}>
+              {s.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

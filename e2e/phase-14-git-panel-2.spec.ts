@@ -347,7 +347,7 @@ test("pull-requests-screen", async () => {
   const bin = join(dir, "gh");
   const seen = join(dir, "args.txt");
   const pr = (n: number, title: string, extra: string) =>
-    `{"number":${n},"url":"https://github.com/o/r/pull/${n}","title":"${title}","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefName":"me/b${n}","baseRefName":"main","additions":${n * 10},"deletions":${n},"updatedAt":"2026-12-13T00:00:0${n}Z",${extra}}`;
+    `{"number":${n},"url":"https://github.com/o/r/pull/${n}","title":"${title}","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefName":"me/b${n}","baseRefName":"main","additions":${n * 10},"deletions":${n},"updatedAt":"2026-12-13T00:00:0${n}Z","createdAt":"2026-12-0${3 - n}T00:00:00Z",${extra}}`;
   writeFileSync(
     bin,
     `#!/bin/sh
@@ -381,6 +381,98 @@ esac
   await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 needs your review");
   await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 has failing checks");
   await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
+
+  // Design sync 2026-12-14: Refresh reads the list again and says when it last did.
+  const refresh = screen.getByTestId("pull-requests-refresh");
+  await expect(refresh).toHaveAttribute("aria-label", "Refresh, updated just now");
+  const reads = () => readFileSync(seen, "utf8").split("\n").filter((l) => l.includes("--state open")).length;
+  const before = reads();
+  await refresh.click();
+  await expect.poll(reads, { timeout: UI_MS }).toBeGreaterThan(before);
+  await expect(refresh).not.toHaveAttribute("data-refreshing", "true", { timeout: UI_MS });
+  await expect(rows).toHaveCount(2);
+
+  // Filter: Approved keeps #2 and counts one filter; a filter nothing passes says so and clears.
+  const filter = screen.getByTestId("pull-requests-filter");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
+  await filter.click();
+  await page.locator('[data-testid="pull-requests-filter-review"][data-value="approved"]').click();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
+  // What the list asks of the owner still counts every open pull request.
+  await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
+  await filter.click();
+  await page.locator('[data-testid="pull-requests-filter-checks"][data-value="pending"]').click();
+  await page.keyboard.press("Escape");
+  await expect(screen.getByTestId("pull-requests-filtered-empty")).toBeVisible();
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("2");
+  await screen.getByTestId("pull-requests-filtered-empty").getByRole("button", { name: "Clear filter" }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
+
+  // Sort: Newest is by when it was opened (#1 is newer, though #2 was updated last); Oldest reverses it.
+  const sort = screen.getByTestId("pull-requests-sort");
+  await expect(sort).toContainText("Recently updated");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="newest"]').click();
+  await expect(sort).toContainText("Newest");
+  await expect(rows.first()).toHaveAttribute("data-number", "1");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="oldest"]').click();
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  await filter.click();
+  // Opened by: You (neither branch is a card's) keeps both.
+  await page.locator('[data-testid="pull-requests-filter-opener"][data-value="you"]').click();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(2);
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
+  await screenshot(page, "pull-requests-screen", "filter-sort");
+  // Kept per project: stored under "All projects"; the default is not stored.
+  const storedView = () => page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.pullRequests.view") ?? "{}") as Record<string, unknown>);
+  expect(await storedView()).toEqual({ all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
+  // The project's own scope starts from the default and keeps its own choice.
+  const projectPicker = screen.getByTestId("pull-requests-project");
+  await projectPicker.click();
+  const projectItem = page.getByTestId("pull-requests-project-item").first();
+  const projectId = await projectItem.getAttribute("data-project-id");
+  expect(projectId).toBeTruthy();
+  await projectItem.click();
+  await expect(sort).toContainText("Recently updated");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="newest"]').click();
+  await expect(rows.first()).toHaveAttribute("data-number", "1");
+  expect(await storedView()).toEqual({
+    all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } },
+    [projectId ?? ""]: { sort: "newest", filter: { review: [], checks: [], opener: "anyone" } },
+  });
+  // Back on All projects, its own choice is read back.
+  await projectPicker.click();
+  await page.getByRole("menuitemradio", { name: "All projects" }).click();
+  await expect(sort).toContainText("Oldest");
+  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
+  await expect(rows.first()).toHaveAttribute("data-number", "2");
+  // Put both back to the default: nothing stays stored.
+  await projectPicker.click();
+  await page.locator(`[data-testid="pull-requests-project-item"][data-project-id="${projectId}"]`).click();
+  await expect(sort).toContainText("Newest");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
+  await expect(sort).toContainText("Recently updated");
+  await projectPicker.click();
+  await page.getByRole("menuitemradio", { name: "All projects" }).click();
+  await expect(sort).toContainText("Oldest");
+  await sort.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
+  await filter.click();
+  await page.locator('[data-testid="pull-requests-filter-opener"][data-value="anyone"]').click();
+  await page.keyboard.press("Escape");
+  await expect(page.evaluate(() => window.localStorage.getItem("aftermath.pullRequests.view"))).resolves.toBe("{}");
+
   await screen.getByTestId("pull-requests-merged").click();
   await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: UI_MS });
   await expect(rows).toHaveCount(0);

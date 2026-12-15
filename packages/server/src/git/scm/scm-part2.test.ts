@@ -384,6 +384,7 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
     additions: 88,
     deletions: 6,
     updatedAt: "2026-12-13T10:00:00Z",
+    createdAt: "2026-12-12T10:00:00Z",
     statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }],
   };
   fakeGh(`echo "$@" >> ${seen}; echo '${JSON.stringify([pr])}'`);
@@ -407,6 +408,7 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
         additions: 88,
         deletions: 6,
         updatedAt: pr.updatedAt,
+        createdAt: pr.createdAt,
         byAgent: true,
       },
     ],
@@ -434,8 +436,8 @@ test("gh pr list: the checks rollup and the agent's branches", () => {
   expect(rollupOf([{ status: "IN_PROGRESS", conclusion: "" }, { status: "COMPLETED", conclusion: "SUCCESS" }])).toEqual({ checks: "pending", failing: 0 });
   expect(rollupOf([{ state: "PENDING" }])).toEqual({ checks: "pending", failing: 0 });
   expect(rollupOf([{ status: "IN_PROGRESS" }, { state: "ERROR" }, { status: "COMPLETED", conclusion: "FAILURE" }])).toEqual({ checks: "failing", failing: 2 });
-  const [one] = parsePrList('[{"number":2,"headRefName":"me/x","additions":-1}]', { id: "p", name: "n" }, new Set(["other"]));
-  expect(one).toMatchObject({ number: 2, head: "me/x", byAgent: false, additions: 0, checks: "none", isDraft: false });
+  const [one] = parsePrList('[{"number":2,"headRefName":"me/x","additions":-1,"createdAt":"2026-12-01T00:00:00Z"}]', { id: "p", name: "n" }, new Set(["other"]));
+  expect(one).toMatchObject({ number: 2, head: "me/x", byAgent: false, additions: 0, checks: "none", isDraft: false, createdAt: "2026-12-01T00:00:00Z" });
   expect(parsePrList("{}", { id: "p", name: "n" }, new Set())).toEqual([]);
 });
 
