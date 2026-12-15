@@ -443,7 +443,7 @@ test("review: a renamed or deleted helper export selects the specs that still ca
 
 // ---------------------------------------------------------------- the reason shown
 
-test("a selection over 60 % of the suite names the changed files that bring it in", () => {
+test("a selection over 60 % of the suite names the changed files that bring it in, and still never takes the whole-suite slot", () => {
   const specs = Array.from({ length: 5 }, (_, i) => ({
     name: `s${i}.spec.ts`,
     source: `import { addProject } from "./helpers/project";\ntest.beforeEach(() => addProject());\ntest("t", () => {});\n`,
@@ -461,7 +461,11 @@ test("a selection over 60 % of the suite names the changed files that bring it i
   });
   assert.deepEqual(s.whole, []);
   assert.deepEqual(s.triggers, [{ path: "e2e/helpers/project.ts", tests: 5 }]);
-  const [reason] = wholeSuiteSlotReasons(s);
-  assert.equal(reason, "the affected tests are 83 % of the suite (over 60 %), mostly from e2e/helpers/project.ts (5 tests)");
-  assert.ok(selectionNotes(s).some((n) => /Most of it comes from: e2e\/helpers\/project\.ts \(5 tests\)\.$/.test(n)));
+  // Two tiers (2026-12-15): a card's run is never in the whole-suite slot, however much it affects.
+  assert.deepEqual(wholeSuiteSlotReasons(s), []);
+  assert.ok(
+    selectionNotes(s).some((n) =>
+      n.endsWith("in a test slot (a card never takes the whole-suite slot). Most of it comes from: e2e/helpers/project.ts (5 tests)."),
+    ),
+  );
 });
