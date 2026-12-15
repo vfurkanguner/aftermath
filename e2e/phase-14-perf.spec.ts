@@ -387,7 +387,7 @@ async function rig(o: { c: boolean; aEnv?: Record<string, string> }): Promise<Ri
 const FIRST_ROW_SCRIPT = `(() => {
   const mark = () => {
     if (window.__aftermathFirstRow !== undefined) return true;
-    if (document.querySelector('[data-testid="rail-project"]') === null) return false;
+    if (document.querySelector('[data-testid="sidebar-project"]') === null) return false;
     window.__aftermathFirstRow = performance.timeOrigin + performance.now();
     return true;
   };

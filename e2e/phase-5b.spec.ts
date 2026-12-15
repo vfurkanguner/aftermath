@@ -691,7 +691,7 @@ test("panel-opens-by-shortcut", async () => {
   await screenshot(page, "panel-opens-by-shortcut", "second-press-activates");
 
   // Carry-over (Task 5): ⌘J on the Usage panel opens a terminal on the first project.
-  const firstProjectId = await page.getByTestId("rail-project").first().getAttribute("data-project-id");
+  const firstProjectId = await page.getByTestId("sidebar-project").first().getAttribute("data-project-id");
   const termTabs = page.locator('[data-testid="dock-tab"][data-kind="terminal"]');
   await press(page, "Meta+KeyJ");
   await expect(termTabs).toHaveCount(1, { timeout: UI_TIMEOUT_MS });

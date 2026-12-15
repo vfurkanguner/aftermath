@@ -1,8 +1,8 @@
 import { getSideLayout, toggleLeft } from "@/side/side-layout-store";
 
 /*
- * UI 6: a dock tab's "Reveal in sidebar": the sidebar opens if it was hidden, shows the entry's
- * project when the rail picked another (a card chat's parent opens too), scrolls it into view and
+ * UI 6: a dock tab's "Reveal in sidebar": the sidebar opens if it was hidden, opens the entry's
+ * project accordion under Projects (a card chat's parent opens too), scrolls it into view and
  * focuses it.
  */
 
@@ -12,7 +12,7 @@ export type SidebarRevealTarget =
   | { readonly kind: "project"; readonly projectId: string }
   | { readonly kind: "usage" };
 
-/** Sent on `window`; the mounted sidebar shows the entry's project and opens its parent. */
+/** Sent on `window`; the mounted sidebar opens the entry's project accordion and its parent. */
 export const SIDEBAR_REVEAL_EVENT = "am:sidebar-reveal";
 /** Set on the revealed entry for a moment, so the eye finds it (and a test can see it). */
 export const REVEALED_ATTR = "data-revealed";
@@ -28,8 +28,8 @@ const selectorOf = (t: SidebarRevealTarget): string => {
       // The one Board card, once it names the revealed board (the sidebar switches it on the event).
       return `[data-testid="sidebar-board"][data-project-id="${CSS.escape(t.projectId)}"]`;
     case "project":
-      // A project is its rail tile (the panel lists chats, not projects).
-      return `[data-testid="rail-project"][data-project-id="${CSS.escape(t.projectId)}"]`;
+      // A project is its accordion row under the panel's Projects (the rail has no project tiles).
+      return `[data-testid="sidebar-project"][data-project-id="${CSS.escape(t.projectId)}"] [data-testid="sidebar-project-toggle"]`;
     case "usage":
       return '[data-testid="open-usage"]';
   }

@@ -7,6 +7,7 @@ import { writeFixtureSession } from "../packages/server/src/test-support/outside
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/project";
+import { openFromTerminal } from "./helpers/spotlight";
 
 /*
  * Agent import (spec 2026-12-06-agent-import-design.md), on the real built app (scripted agent).
@@ -99,7 +100,7 @@ test("agent-import-continue-in-place", async () => {
   const hourAgo = new Date(Date.now() - 60 * 60_000);
   utimesSync(file, hourAgo, hourAgo);
 
-  await page.getByTestId("open-from-terminal").click();
+  await openFromTerminal(page);
   const row = page.locator(`[data-testid="from-terminal-row"][data-session-id="${IDLE_ID}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   await expect(row).toContainText("Deploy with ghp_…");
@@ -132,9 +133,9 @@ test("agent-import-continue-in-place", async () => {
   await screenshot(page, t, "imported");
 
   // The session left the list (it is linked to the chat now).
-  await page.getByTestId("open-from-terminal").click();
+  await openFromTerminal(page);
   await expect(page.getByTestId("from-terminal-empty")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("from-terminal-count")).toHaveCount(0);
+  await expect(page.getByTestId("from-terminal-row")).toHaveCount(0);
 });
 
 test("agent-import-live-forks", async () => {
@@ -143,7 +144,7 @@ test("agent-import-live-forks", async () => {
   const { page, dataDir, configDir, cwd } = await setup();
   writeFixtureSession({ configDir, cwd, sessionId: LIVE_ID, prompt: "Refactor the parser", reply: "Still working on it.", at: new Date() });
 
-  await page.getByTestId("open-from-terminal").click();
+  await openFromTerminal(page);
   const row = page.locator(`[data-testid="from-terminal-row"][data-session-id="${LIVE_ID}"]`);
   await expect(row).toBeVisible({ timeout: UI_MS });
   await expect(row.getByTestId("from-terminal-live")).toBeVisible();
@@ -176,7 +177,7 @@ test("agent-import-elsewhere-and-retry", async () => {
   const retryFile = writeFixtureSession({ configDir, cwd, sessionId: RETRY_ID, prompt: "Tidy the README", reply: "Tidied." });
   utimesSync(retryFile, old, old);
 
-  await page.getByTestId("open-from-terminal").click();
+  await openFromTerminal(page);
   const siblingRow = page.locator(`[data-testid="from-terminal-row"][data-session-id="${SIBLING_ID}"]`);
   await expect(siblingRow).toBeVisible({ timeout: UI_MS });
   await expect(siblingRow).toBeDisabled();

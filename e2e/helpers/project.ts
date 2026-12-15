@@ -48,24 +48,31 @@ export const launchChat = (opts: { dataDir?: string } = {}): Promise<Launched> =
   launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }, opts);
 
 /**
- * A project's tile in the rail, by name (Sidebar panel v2: the panel lists chats, not projects;
- * a project is its rail tile).
+ * A project's accordion under the sidebar panel's Projects, by name (owner 2026-12-15: the rail has
+ * no project tiles; projects live only in the panel's accordions).
  */
 export const projectTile = (page: Page, name: string): Locator =>
-  page.locator(`[data-testid="rail-project"][data-project-name="${name}"]`);
+  page.locator(`[data-testid="sidebar-project"][data-project-name="${name}"]`);
 
-/** A project's rail tile, by id. */
+/** A project's accordion, by id. */
 export const projectTileById = (page: Page, projectId: string): Locator =>
-  page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`);
+  page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`);
 
-/** Every project's rail tile (one per project in the current workspace). */
-export const projectTiles = (page: Page): Locator => page.getByTestId("rail-project");
+/** Every project's accordion (one per project in the current workspace). */
+export const projectTiles = (page: Page): Locator => page.getByTestId("sidebar-project");
 
-/** A new chat in `projectId`: its rail tile narrows the panel to it, then the panel's New chat. */
+/** Opens `projectId`'s accordion under Projects (its caret row), when it is not open already. */
+export async function openProjectAccordion(page: Page, projectId: string, timeout = UI_TIMEOUT_MS): Promise<void> {
+  const accordion = projectTileById(page, projectId);
+  await expect(accordion).toBeVisible({ timeout });
+  if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").click({ timeout });
+  await expect(accordion).toHaveAttribute("data-open", "true", { timeout });
+}
+
+/** A new chat in `projectId`: its accordion row's right-click menu, New chat. */
 export async function newChatIn(page: Page, projectId: string): Promise<void> {
-  await projectTileById(page, projectId).click();
-  await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`)).toBeVisible();
-  await page.getByTestId("new-chat").click();
+  await page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`).click({ button: "right" });
+  await page.locator(`[data-testid="project-menu"][data-project-id="${projectId}"]`).getByTestId("project-menu-new-chat").click();
 }
 
 /** The Boards menu's row for `projectId`'s board (the Board card opens the menu). */
@@ -78,13 +85,12 @@ export async function openBoardFromCard(page: Page, projectId: string): Promise<
   await boardOption(page, projectId).click();
 }
 
-/** Opens `projectId`'s board from the sidebar: its rail tile, then the Board card's menu. */
+/** Opens `projectId`'s board from the sidebar: the Board card's Boards menu lists every board of the workspace. */
 export async function openBoardIn(page: Page, projectId: string): Promise<void> {
-  await projectTileById(page, projectId).click();
   await openBoardFromCard(page, projectId);
 }
 
-/** Adds `repo` through the sidebar and waits for its rail tile and the draft view. */
+/** Adds `repo` through the sidebar and waits for its accordion under Projects and the draft view. */
 export async function addProject(launched: Launched, repo: string): Promise<void> {
   const { app, page } = launched;
   await stubFolderDialog(app, repo);
