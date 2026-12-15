@@ -354,15 +354,9 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const style = (l: Locator, prop: "borderTopLeftRadius" | "columnGap") => l.evaluate((el, p) => getComputedStyle(el)[p], prop);
     const box = async (l: Locator) => (await l.boundingBox())!;
     // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
-<<<<<<< HEAD
     expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(TOP_ROW_HEIGHT);
     expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(TOP_ROW_HEIGHT);
-    // The Board card: 56 px, 12 px corners, 10 px between the fan and the words.
-=======
-    expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(36);
-    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(36);
     // The Board card: 56 px, 12 px corners, 10 px between the fan and the words (in its main part).
->>>>>>> ba9a52aec32d82e92ae56cb37cfa6875bc004270
     const board = page.getByTestId("sidebar-board");
     expect(Math.round((await box(board)).height)).toBe(56);
     expect(await style(board, "borderTopLeftRadius")).toBe("12px");
