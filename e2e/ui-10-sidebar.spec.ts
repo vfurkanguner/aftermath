@@ -23,6 +23,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
+import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame, STATUS_ROW_HEIGHT } from "./helpers/window-frame";
 import {
   closeApp,
   createThread,
@@ -263,12 +264,29 @@ test("ui10-sidebar-themes", async () => {
           return inner.scrollWidth - inner.clientWidth;
         });
         expect(overflow, `${theme.id} at ${size.name}`).toBeLessThanOrEqual(1);
-        // The panel is an inset card: radius 14, an 8 px margin right and below.
-        const card = await page.getByTestId("sidebar-panel").evaluate((el) => {
-          const st = getComputedStyle(el);
-          return { radius: st.borderTopLeftRadius, right: st.marginRight, bottom: st.marginBottom };
-        });
-        expect(card, `${theme.id} card`).toEqual({ radius: "14px", right: "8px", bottom: "8px" });
+        // The window frame: on the chrome, the sidebar is one card (rail and panel merged, one
+        // --sidebar fill, no inner box), 22 px corners, a ring, 8 px in from the left and top and
+        // 8 px above the status bar's 30 px row; the content card 8 px to its right.
+        const f = await measureWindowFrame(page);
+        const at = `${theme.id} at ${size.name}`;
+        expect(f.frameBg, `${at}: the chrome`).toBe(f.chrome);
+        expect(
+          { radius: f.sidebar.radius, bg: f.sidebar.bg, ring: f.sidebar.ring, left: f.sidebar.left, top: f.sidebar.top, bottomGap: f.sidebar.bottomGap },
+          `${at}: the sidebar card`,
+        ).toEqual({ radius: FRAME_RADIUS, bg: f.sidebar.sidebarToken, ring: true, left: FRAME_GAP, top: FRAME_GAP, bottomGap: FRAME_GAP });
+        expect(
+          { railBg: f.sidebar.railBg, panelBg: f.sidebar.panelBg, panelRadius: f.sidebar.panelRadius, panelShadow: f.sidebar.panelShadow },
+          `${at}: rail and panel merged`,
+        ).toEqual({ railBg: "rgba(0, 0, 0, 0)", panelBg: "rgba(0, 0, 0, 0)", panelRadius: "0px", panelShadow: "none" });
+        expect(f.statusRow, `${at}: the status bar's row`).toEqual({ height: STATUS_ROW_HEIGHT, bottom: 0 });
+        if (f.content !== null) {
+          expect(
+            { radius: f.content.radius, shadow: f.content.shadow, gap: f.content.gapFromSidebar, bottomGap: f.content.bottomGap },
+            `${at}: the content card`,
+          ).toEqual({ radius: FRAME_RADIUS, shadow: true, gap: FRAME_GAP, bottomGap: FRAME_GAP });
+          // 8 px from the window's right edge, when no side panel stands beside it.
+          if (!f.content.sidePanelOpen) expect(f.content.right, `${at}: the content card's right inset`).toBe(FRAME_GAP);
+        }
         await screenshot(page, "ui10-sidebar-themes", `${theme.id}--${view}--${size.name}`);
         }
       }
