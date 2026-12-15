@@ -35,6 +35,16 @@ const panelOf = (page: Page, threadId: string): Locator => page.locator(`[data-t
 const card = (page: Page, kind: string): Locator => page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`);
 const status = (page: Page, kind: string): Locator => card(page, kind).getByTestId("side-kind-status");
 const pin = (page: Page, kind: string): Locator => page.locator(`[data-testid="side-kind-pin"][data-kind="${kind}"]`);
+/** Waits for colour transitions (the cards' hover fade) to finish after a theme change. */
+const settled = (page: Page) =>
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
 const kindsOf = async (page: Page): Promise<(string | null)[]> => (await sideTabsOf(page)).map((x) => x.kind);
 
 test("side-open-page", async () => {
@@ -115,6 +125,7 @@ test("side-open-page", async () => {
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
     await expect(launcher).toBeVisible();
+    await settled(page);
     await screenshot(page, t, `theme-${theme.id}`);
   }
   await pin(page, "notes").click();
