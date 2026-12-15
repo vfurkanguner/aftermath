@@ -18,6 +18,7 @@ import {
   TYPE_TOOL_NAME,
 } from "@aftermath/contracts";
 import type { ChangeRisk } from "./risk-policy.js";
+import { isTestPath } from "./test-paths.js";
 
 /*
  * Card fields (owner decisions 2026-12-11): a card's priority (Urgent · High · Medium · Low · None)
@@ -160,13 +161,79 @@ export const bugApproveRefusal = (p: {
   readonly type: CardType | null;
   readonly proof: BugProof | null;
   readonly changedPaths: ReadonlyArray<string> | null;
+  /** Harness 2026-12-15: a tests-only fix for a red main (`testStageProofApplies`): its Test stage records the proof. */
+  readonly testStageProof?: boolean;
 }): string | null => {
   if (p.type !== "bug") return null;
-  if (p.proof === null) return BUG_PROOF_MISSING_COPY;
+  if (p.proof === null) return p.testStageProof === true ? null : BUG_PROOF_MISSING_COPY;
   if (p.changedPaths !== null && !p.changedPaths.includes(normalTestPath(p.proof.testFile))) {
     return bugProofNotInChangeCopy(p.proof.testFile);
   }
   return null;
+};
+
+/*
+ * Harness 2026-12-15 (shortcut for tests-only fixes): a bug card that is the project's open "main is
+ * red" card, with a light change of only test files (specs, helpers), needs no separate
+ * `board_run_e2e` for its regression test: the red-on-main record is its failing run at the base,
+ * and its own Test run, once passed, is the passing one. The review approves it without a recorded
+ * proof; the light path does not skip its Test stage; the passed Test run records the proof.
+ */
+
+/** Whether a red main's fix may take its bug proof from its Test stage (no proof recorded yet). */
+export const testStageProofApplies = (p: {
+  readonly type: CardType | null;
+  readonly proof: BugProof | null;
+  /** The card is its project's open "main is red" card. */
+  readonly mainRedCard: boolean;
+  readonly light: boolean;
+  /** The card's changed paths (null: not read, so it does not apply). */
+  readonly changedPaths: ReadonlyArray<string> | null;
+}): boolean =>
+  p.type === "bug" &&
+  p.proof === null &&
+  p.mainRedCard &&
+  p.light &&
+  p.changedPaths !== null &&
+  p.changedPaths.length > 0 &&
+  p.changedPaths.every((path) => isTestPath(normalTestPath(path)));
+
+/** The failing tests a "main is red" card's description names (its `## Failing tests` list). */
+export const redTestsOf = (description: string): ReadonlyArray<string> => {
+  const lines = description.split("\n");
+  const at = lines.findIndex((l) => l.trim() === "## Failing tests");
+  if (at === -1) return [];
+  const out: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    if (line.startsWith("## ")) break;
+    const m = /^- (.+?)(?: · .*)?$/.exec(line.trim());
+    if (m !== null && !m[1]!.startsWith("and ")) out.push(m[1]!);
+  }
+  return out;
+};
+
+/** The proof a passed Test run of such a fix records (exact copy), or null when its change has no test file. */
+export const testStageBugProof = (p: {
+  readonly changedPaths: ReadonlyArray<string>;
+  readonly description: string;
+  readonly runId: string;
+  readonly passed: number;
+  readonly nowIso: string;
+}): BugProof | null => {
+  const tests = p.changedPaths.map(normalTestPath).filter(isTestPath);
+  const file = tests.find((t) => /\.(spec|test)\.[cm]?[jt]sx?$/.test(t)) ?? tests[0];
+  if (file === undefined) return null;
+  const red = redTestsOf(p.description);
+  return {
+    testFile: file,
+    testName: cut(red.length === 0 ? "the tests failing on main" : red.join(", ")),
+    command: "The card's Test stage (its affected e2e tests)",
+    failedBefore: cut(
+      `Fails at the base: the red-on-main record (this card's description)${red.length === 0 ? "" : `: ${red.join("; ")}`}`,
+    ),
+    passedAfter: cut(`Passes after: this Test run (${p.runId}), ${p.passed} passed, 0 failed`),
+    recordedAt: p.nowIso,
+  };
 };
 
 /** A stored `cards.bug_proof` (JSON `BugProof`), or null when absent or not one. */
@@ -234,7 +301,15 @@ export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | nul
     : null;
 
 /** The review prompt's bug section, given the fenced proof (`fence` quotes agent output as data). */
-export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string): string => {
+/**
+ * Harness 2026-12-15: the review section of a red main's light tests-only bug fix with no proof yet
+ * (`testStageProofApplies`): its Test stage records the proof, so the missing one is no finding.
+ */
+export const REVIEW_BUG_TEST_STAGE_SECTION =
+  "This card is a bug: it is the project's open \"main is red\" card, and its change is light and touches only test files (specs, helpers). Its regression test needs no separate recorded run: the red-on-main record in its description is the failure at the base, and its Test stage, which runs after your approve, is the passing run; the board records that proof when the Test run passes. A missing recorded regression test is therefore not a finding: do not ask for one. Review the change itself: check that it fixes the failing tests named in the description without skipping a test, adding retries, or raising a timeout to hide a failure.";
+
+export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string, testStageProof = false): string => {
+  if (proof === null && testStageProof) return REVIEW_BUG_TEST_STAGE_SECTION;
   if (proof === null) {
     return `This card is a bug, and its agent recorded no regression test: you cannot approve it. Submit "changes" with a major finding asking for a test that fails without the fix and passes with it (recorded with ${BUG_TEST_TOOL_NAME}).`;
   }

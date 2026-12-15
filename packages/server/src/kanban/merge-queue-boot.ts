@@ -201,7 +201,9 @@ export const startMergeQueue = (
         landMergedWrite(cardId, how).pipe(
           withDb,
           Effect.orDie,
-          Effect.tap((moved) => (moved ? board.requestDispatch() : Effect.void)),
+          // Harness 2026-12-15: a landed "main is red" card turns main green: the Test runs held for
+          // it start now (the promotion reads main's state again, then dispatches).
+          Effect.tap((moved) => (moved ? board.promoteQueued : Effect.void)),
         ),
       // 2026-12-07: a reverted card leaves Done for Backlog; dependents waiting on it stay waiting.
       parkReverted: (cardId) => parkRevertedWrite(cardId).pipe(withDb, Effect.orDie),
