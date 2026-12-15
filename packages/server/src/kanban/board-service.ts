@@ -56,6 +56,9 @@ import {
   MAIN_BATCH_HOURS_MAX,
   MAIN_BATCH_HOURS_MIN,
   BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
+  BOARD_FLAKY_REPEAT_KEY_PREFIX,
+  FLAKY_REPEAT_MAX,
+  FLAKY_REPEAT_MIN,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -385,6 +388,7 @@ export interface BoardServiceShape {
     readonly appUrl?: string;
     readonly timeoutMin?: number;
     readonly quarantineReleaseAfter?: number;
+    readonly flakyRepeat?: number;
     readonly mainBatchHours?: number;
     readonly suiteUnsandboxed?: boolean;
     readonly testTurn?: TestTurnMode;
@@ -1815,6 +1819,10 @@ export const boardServiceLayer = (
         ) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
         }
+        const flakyRepeat = p.flakyRepeat;
+        if (flakyRepeat !== undefined && (!Number.isInteger(flakyRepeat) || flakyRepeat < FLAKY_REPEAT_MIN || flakyRepeat > FLAKY_REPEAT_MAX)) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
         const batchHours = p.mainBatchHours;
         if (
           batchHours !== undefined &&
@@ -1828,6 +1836,8 @@ export const boardServiceLayer = (
         if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
         if (release !== undefined)
           yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, p.projectId), String(release)).pipe(withDb);
+        if (flakyRepeat !== undefined)
+          yield* Settings.set(projectKey(BOARD_FLAKY_REPEAT_KEY_PREFIX, p.projectId), String(flakyRepeat)).pipe(withDb);
         if (batchHours !== undefined)
           yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
         if (p.suiteUnsandboxed !== undefined) {

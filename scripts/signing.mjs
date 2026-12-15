@@ -6,17 +6,27 @@
 // (identifier + certificate) that stays the same from build to build, so the grants are kept.
 //
 // The identity is, in order:
-//   1. `AFTERMATH_SIGN_IDENTITY`: `-` (or `adhoc`) for ad hoc; otherwise a name (or a part of one) or
-//      the SHA-1 hash of an identity in the keychain. One that is not found fails the build.
+//   1. `AFTERMATH_MAC_SIGN_IDENTITY` (or the older `AFTERMATH_SIGN_IDENTITY`): `-` (or `adhoc`) for
+//      ad hoc; otherwise a name (or a part of one) or the SHA-1 hash of an identity in the keychain.
+//      One that is not found fails the build.
 //   2. A "Developer ID Application" identity in the keychain.
 //   3. The local self-signed one, `LOCAL_IDENTITY_NAME` (docs/notes/code-signing.md says how to make it).
 //   4. Ad hoc, with a warning: the build still works, but privacy grants reset on each update.
+// With `APPLE_TEAM_ID` set, the chosen identity must be that team's Developer ID (release signing,
+// 2026-12-15). The env is read by the builder config's `macSigningFromEnv`, the one definition.
 import { spawnSync } from "node:child_process";
+import {
+  APPLE_TEAM_ID_ENV,
+  DEVELOPER_ID_PREFIX,
+  LEGACY_SIGN_IDENTITY_ENV,
+  MAC_SIGN_IDENTITY_ENV,
+  macSigningFromEnv,
+} from "../apps/desktop/electron-builder.config.mjs";
 
-export const SIGN_IDENTITY_ENV = "AFTERMATH_SIGN_IDENTITY";
+/** The env that names the identity (the older AFTERMATH_SIGN_IDENTITY is still read after it). */
+export const SIGN_IDENTITY_ENV = MAC_SIGN_IDENTITY_ENV;
+export { LEGACY_SIGN_IDENTITY_ENV };
 export const LOCAL_IDENTITY_NAME = "Aftermath Local Signing";
-const DEVELOPER_ID_PREFIX = "Developer ID Application: ";
-const ADHOC_VALUES = new Set(["-", "adhoc", "ad-hoc"]);
 /** `  1) 0123…CDEF "Name"` from `security find-identity -v -p codesigning`. */
 const IDENTITY_LINE = /^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"\s*$/;
 const HASH = /^[0-9A-Fa-f]{40}$/;
@@ -64,23 +74,50 @@ const identity = (found, source) => ({
 
 /**
  * The identity to sign with, from the environment and the keychain's valid identities. Throws when
- * `AFTERMATH_SIGN_IDENTITY` names one that is not there (never silently ad hoc then).
+ * `AFTERMATH_MAC_SIGN_IDENTITY` names one that is not there (never silently ad hoc then), and when
+ * `APPLE_TEAM_ID` is set and the identity is not that team's Developer ID.
  */
 export const chooseIdentity = ({ env, identities }) => {
-  const asked = env[SIGN_IDENTITY_ENV]?.trim();
-  if (asked !== undefined && asked !== "") {
-    if (ADHOC_VALUES.has(asked.toLowerCase())) return { kind: "adhoc", source: "env" };
-    const found = HASH.test(asked) ? identities.find((i) => i.hash === asked.toUpperCase()) : identities.find((i) => i.name === asked) ?? identities.find((i) => i.name.includes(asked));
-    if (found === undefined) {
-      throw new Error(`${SIGN_IDENTITY_ENV}=${asked}: no valid code-signing identity by that name or hash in the keychain (security find-identity -v -p codesigning)`);
+  const { requested: asked, adhoc, teamId } = macSigningFromEnv(env);
+  const choice = (() => {
+    if (adhoc) return { kind: "adhoc", source: "env" };
+    if (asked !== undefined) {
+      const found = HASH.test(asked) ? identities.find((i) => i.hash === asked.toUpperCase()) : identities.find((i) => i.name === asked) ?? identities.find((i) => i.name.includes(asked));
+      if (found === undefined) {
+        const named = env[MAC_SIGN_IDENTITY_ENV]?.trim() ? MAC_SIGN_IDENTITY_ENV : LEGACY_SIGN_IDENTITY_ENV;
+        throw new Error(`${named}=${asked}: no valid code-signing identity by that name or hash in the keychain (security find-identity -v -p codesigning)`);
+      }
+      return identity(unique(found, identities), "env");
     }
-    return identity(unique(found, identities), "env");
+    // A team asked for picks that team's Developer ID among several.
+    const developerId = identities.find((i) => i.name.startsWith(DEVELOPER_ID_PREFIX) && (teamId === undefined || i.name.endsWith(`(${teamId})`)));
+    if (developerId !== undefined) return identity(unique(developerId, identities), "developer-id");
+    const local = identities.find((i) => i.name === LOCAL_IDENTITY_NAME);
+    if (local !== undefined) return identity(unique(local, identities), "local");
+    return { kind: "adhoc", source: "fallback" };
+  })();
+  if (teamId !== undefined && !(choice.kind === "identity" && isDeveloperId(choice) && choice.name.endsWith(`(${teamId})`))) {
+    throw new Error(
+      `${APPLE_TEAM_ID_ENV}=${teamId}: the signing identity is ${choice.kind === "identity" ? `"${choice.name}"` : "ad hoc"}, not a "${DEVELOPER_ID_PREFIX}… (${teamId})" one (is the certificate in the login keychain? security find-identity -v -p codesigning)`,
+    );
   }
-  const developerId = identities.find((i) => i.name.startsWith(DEVELOPER_ID_PREFIX));
-  if (developerId !== undefined) return identity(unique(developerId, identities), "developer-id");
-  const local = identities.find((i) => i.name === LOCAL_IDENTITY_NAME);
-  if (local !== undefined) return identity(unique(local, identities), "local");
-  return { kind: "adhoc", source: "fallback" };
+  return choice;
+};
+
+/** Whether the choice is an Apple Developer ID Application identity (the one Gatekeeper and notarization accept). */
+export const isDeveloperId = (choice) => choice.kind === "identity" && choice.name.startsWith(DEVELOPER_ID_PREFIX);
+
+/**
+ * `codesign`'s time-stamp option: Apple's secure time stamp for a Developer ID (notarization
+ * refuses a signature without one), none for a local certificate or ad hoc (as electron-builder
+ * signs the app itself: `identity`'s `timestamp`).
+ */
+export const codesignTimestampArg = (choice) => (isDeveloperId(choice) ? "--timestamp" : "--timestamp=none");
+
+/** The `TeamIdentifier=` `codesign -dvv` prints; undefined for "not set" (ad hoc, a local certificate). */
+export const teamIdentifierOf = (codesignDvText) => {
+  const team = /^TeamIdentifier=(.+)$/m.exec(codesignDvText)?.[1]?.trim();
+  return team === undefined || team === "not set" ? undefined : team;
 };
 
 /** What `codesign` takes for `--sign`: the identity's hash, or `-` for ad hoc. */

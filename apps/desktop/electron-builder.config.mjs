@@ -79,8 +79,66 @@ export const ELECTRON_DEFAULT_FUSES = {
   wasmTrapHandlers: true,
 };
 
-/** @type {import("electron-builder").Configuration} */
-export default {
+/**
+ * Release signing (owner 2026-12-15): the build's code-signing and notarization options come from
+ * the environment, never from this file (no team id, certificate name or key is committed).
+ *
+ *   AFTERMATH_MAC_SIGN_IDENTITY  the identity: `-` for ad hoc, or a name (e.g. "Developer ID
+ *                                Application: <Company> (<TEAMID>)"), a part of one or its SHA-1.
+ *                                AFTERMATH_SIGN_IDENTITY is the older name, still read after it.
+ *   APPLE_TEAM_ID                when set, the identity must be that team's Developer ID
+ *                                (scripts/signing.mjs checks the keychain's, the release script the
+ *                                signed app's TeamIdentifier).
+ *   AFTERMATH_NOTARIZE=1         scripts/release-mac.mjs notarizes and staples (never `vp run package`).
+ *   AFTERMATH_NOTARY_PROFILE     the notarytool keychain profile (`xcrun notarytool store-credentials`),
+ *                                default DEFAULT_NOTARY_PROFILE: no password or key goes through the env.
+ *
+ * All unset, the build is exactly as before: `identity: "-"` here, which scripts/signing.mjs
+ * replaces with the keychain's Developer ID or "Aftermath Local Signing" when there is one.
+ */
+export const MAC_SIGN_IDENTITY_ENV = "AFTERMATH_MAC_SIGN_IDENTITY";
+export const LEGACY_SIGN_IDENTITY_ENV = "AFTERMATH_SIGN_IDENTITY";
+export const APPLE_TEAM_ID_ENV = "APPLE_TEAM_ID";
+export const NOTARIZE_ENV = "AFTERMATH_NOTARIZE";
+export const NOTARY_PROFILE_ENV = "AFTERMATH_NOTARY_PROFILE";
+export const DEFAULT_NOTARY_PROFILE = "aftermath-notary";
+export const DEVELOPER_ID_PREFIX = "Developer ID Application: ";
+const ADHOC_VALUES = new Set(["-", "adhoc", "ad-hoc"]);
+/** An Apple team id: ten upper-case letters and digits. */
+const TEAM_ID = /^[A-Z0-9]{10}$/;
+
+/**
+ * The signing and notarization options the environment asks for (pure: no keychain lookup).
+ * `requested` is the identity as written (undefined when unset); `identity` is what
+ * electron-builder's `mac.identity` takes: `-`, or the name without the "Developer ID Application: "
+ * prefix, which electron-builder refuses and adds itself. Throws on a contradiction (a malformed
+ * team id, a team or notarization with ad hoc, an AFTERMATH_NOTARIZE that is neither 0 nor 1).
+ */
+export const macSigningFromEnv = (env = process.env) => {
+  const pick = (key) => {
+    const value = env[key]?.trim();
+    return value === undefined || value === "" ? undefined : value;
+  };
+  const requested = pick(MAC_SIGN_IDENTITY_ENV) ?? pick(LEGACY_SIGN_IDENTITY_ENV);
+  const adhoc = requested !== undefined && ADHOC_VALUES.has(requested.toLowerCase());
+  const teamId = pick(APPLE_TEAM_ID_ENV);
+  if (teamId !== undefined && !TEAM_ID.test(teamId)) throw new Error(`${APPLE_TEAM_ID_ENV}=${teamId}: a team id is 10 upper-case letters and digits`);
+  if (teamId !== undefined && adhoc) throw new Error(`${APPLE_TEAM_ID_ENV} is set but the identity is ad hoc (${requested}): an ad hoc signature has no team`);
+  const notarizeValue = pick(NOTARIZE_ENV);
+  if (notarizeValue !== undefined && notarizeValue !== "0" && notarizeValue !== "1") throw new Error(`${NOTARIZE_ENV}=${notarizeValue}: use 1 to notarize, 0 or unset not to`);
+  const notarize = notarizeValue === "1" ? { profile: pick(NOTARY_PROFILE_ENV) ?? DEFAULT_NOTARY_PROFILE } : undefined;
+  if (notarize !== undefined && adhoc) throw new Error(`${NOTARIZE_ENV}=1 needs a Developer ID identity, not ad hoc (${requested})`);
+  const identity = requested === undefined || adhoc ? "-" : requested.startsWith(DEVELOPER_ID_PREFIX) ? requested.slice(DEVELOPER_ID_PREFIX.length) : requested;
+  return { requested, adhoc, identity, teamId, notarize };
+};
+
+/**
+ * The configuration for an environment. `mac.notarize` stays false whatever the env says:
+ * scripts/release-mac.mjs notarizes with `notarytool` and a keychain profile itself, so it can
+ * staple the app and the DMG and print notarytool's log when Apple refuses the upload.
+ * @returns {import("electron-builder").Configuration}
+ */
+export const builderConfig = (env = process.env) => ({
   appId: APP_ID,
   productName: PRODUCT_NAME,
   // The plan's `.stage` and `release`, below apps/desktop, written absolute: package.mjs runs
@@ -129,7 +187,7 @@ export default {
     target: [{ target: "dir", arch: ["arm64"] }],
     // Made from build/icon.svg by scripts/make-icon.mjs.
     icon: join(BUILD_RESOURCES, "icon.icns"),
-    identity: "-",
+    identity: macSigningFromEnv(env).identity,
     hardenedRuntime: true,
     gatekeeperAssess: false,
     notarize: false,
@@ -162,4 +220,6 @@ export default {
       force: true,
     });
   },
-};
+});
+
+export default builderConfig();

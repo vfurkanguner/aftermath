@@ -28,8 +28,110 @@ export function readInstructions(env) {
   if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return null;
   const specs = Array.isArray(doc.specs) ? doc.specs.filter((s) => typeof s === "string" && s.trim() !== "") : [];
   const n = Number.isInteger(doc.repeatEach) ? doc.repeatEach : 1;
-  return { specs: [...new Set(specs.map((s) => s.trim()))], repeatEach: Math.min(REPEAT_MAX, Math.max(1, n)) };
+  const out = { specs: [...new Set(specs.map((s) => s.trim()))], repeatEach: Math.min(REPEAT_MAX, Math.max(1, n)) };
+  // A "Flaky: <spec › test>" card's own tests (harness 2026-12-15): repeated alone, never the selection.
+  const tests = Array.isArray(doc.repeatTests) ? doc.repeatTests.flatMap((t) => (typeof t === "string" ? [splitRepeatName(t)] : [])).filter((t) => t !== null) : [];
+  if (tests.length === 0) return out;
+  const each = Number.isInteger(doc.repeatTestsEach) ? doc.repeatTestsEach : FLAKY_REPEAT_DEFAULT;
+  const unique = [...new Map(tests.map((t) => [`${t.spec}\u0000${t.title}`, t])).values()];
+  return { ...out, repeatTests: unique, repeatTestsEach: Math.min(FLAKY_REPEAT_MAX, Math.max(1, each)) };
 }
+
+/**
+ * Harness 2026-12-15: a "Flaky: <spec › test>" card proves its fix by running that test many times
+ * on its own (`--repeat-each N --retries 0`), plus once the specs its change affects. The review's
+ * repeat never multiplies the selection there: the cards that did ran the suite 5× over and always
+ * ran out of time. The board's default N (contracts' `FLAKY_REPEAT_DEFAULT`) and the cap here.
+ */
+export const FLAKY_REPEAT_DEFAULT = 20;
+export const FLAKY_REPEAT_MAX = 100;
+const REPEAT_NAME_SEPARATOR = " › ";
+
+/** `spec › … › title` (the quarantine's name) → `{ spec, title }`, or null. */
+function splitRepeatName(name) {
+  const parts = name.split(REPEAT_NAME_SEPARATOR);
+  if (parts.length < 2) return null;
+  const spec = (parts[0] ?? "").trim().split("/").pop() ?? "";
+  const title = (parts.at(-1) ?? "").trim();
+  return /\.spec\.ts$/.test(spec) && title !== "" ? { spec, title } : null;
+}
+
+/**
+ * A flaky card's own tests, split from the selection: the selection without them (a spec run by
+ * test drops them from its list; a spec run whole runs less them, `grepInvert`), and the tests to
+ * repeat alone, those of e2e/ only (a test renamed or gone is said in the notes, not run).
+ * `instructions` without `repeatTests`: null (the run is as before).
+ * @param {(spec: string) => string[]} p.titlesOf the titles of a spec's tests
+ */
+export function splitRepeatTests(selection, instructions, { specs, titlesOf, captureBrowserInstalled }) {
+  if (instructions === null || !Array.isArray(instructions.repeatTests) || instructions.repeatTests.length === 0) return null;
+  const known = new Map(specs.map((s) => [s.name, s]));
+  const notes = [];
+  const tests = [];
+  for (const t of instructions.repeatTests) {
+    const spec = known.get(t.spec);
+    if (spec === undefined || !titlesOf(t.spec).includes(t.title)) {
+      notes.push(`The card's flaky test ${t.spec} › ${t.title} is not a test of e2e/ (renamed or removed?): not repeated.`);
+      continue;
+    }
+    const reason = unrunnableReason(t.spec, spec.source, { captureBrowserInstalled });
+    if (reason !== null) {
+      notes.push(`The card's flaky test ${t.spec} › ${t.title} cannot run here (${reason}): not repeated.`);
+      continue;
+    }
+    tests.push(t);
+  }
+  const each = instructions.repeatTestsEach;
+  if (tests.length === 0) return { selection, tests, each, grepInvert: null, notes };
+  const bySpec = new Map();
+  for (const t of tests) bySpec.set(t.spec, [...(bySpec.get(t.spec) ?? []), t.title]);
+  const run = [];
+  let invert = false;
+  for (const r of selection.run) {
+    const out = bySpec.get(r.name);
+    if (out === undefined) {
+      run.push(r);
+      continue;
+    }
+    if (r.tests !== null) {
+      const keep = r.tests.filter((x) => !out.includes(x.title));
+      if (keep.length > 0) run.push({ ...r, tests: keep, count: keep.length });
+      continue;
+    }
+    const present = titlesOf(r.name).filter((title) => out.includes(title)).length;
+    if (r.count - present > 0) {
+      run.push({ ...r, count: r.count - present });
+      invert = true;
+    }
+  }
+  // The smoke set exists to run something: the repeated test is that something.
+  const rest = selection.smoke ? [] : run;
+  notes.push(
+    `Ran ${tests.map((t) => `${t.spec} › ${t.title}`).join("; ")} ${each} times on its own (--repeat-each ${each}, no retry): the card fixes this flaky test, so every run must pass on its first attempt.`,
+  );
+  if (instructions.repeatEach > 1)
+    notes.push(`The review asked to run the tests ${instructions.repeatEach} times; on a flaky test's card only that test is repeated, the other selected tests run once.`);
+  return {
+    selection: { ...selection, run: rest, smoke: selection.smoke && rest.length > 0 },
+    tests,
+    each,
+    grepInvert: invert ? repeatTestsGrep(tests) : null,
+    notes,
+  };
+}
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The `--grep` that picks exactly these tests (Playwright matches "<project> <file> <describe…>
+ * <title> <tags>"): each title pinned to its spec and ending there (or before a tag).
+ */
+export function repeatTestsGrep(tests) {
+  return tests.map((t) => `(?:^| )${escapeRegExp(t.spec)} (?:.* )?${escapeRegExp(t.title)}(?= @|$)`).join("|");
+}
+
+/** The Playwright args of the flaky test's own run: every repeat counts, none retried. */
+export const repeatTestsArgs = (each) => ["--repeat-each", String(each), "--retries", "0"];
 
 /** A requested path as a spec name of `e2e/` (`e2e/a.spec.ts`, `./e2e/a.spec.ts`, `a.spec.ts`). */
 const specNameOf = (path) => path.replace(/^\.\//, "").replace(/^e2e\//, "");
@@ -40,6 +142,8 @@ const specNameOf = (path) => path.replace(/^\.\//, "").replace(/^e2e\//, "");
  */
 export function applyInstructions(selection, instructions, { specs, captureBrowserInstalled, suiteTests = null, uncapped = false }) {
   if (instructions === null) return { selection, notes: [], repeatEach: 1 };
+  // A flaky test's card: its test is repeated alone (`splitRepeatTests`); the selection runs once.
+  if (Array.isArray(instructions.repeatTests) && instructions.repeatTests.length > 0) instructions = { ...instructions, repeatEach: 1 };
   const known = new Map(specs.map((s) => [s.name, s]));
   const run = selection.run.map((r) => ({ ...r, why: [...r.why] }));
   const notes = [];

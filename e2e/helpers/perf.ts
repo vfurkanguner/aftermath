@@ -572,8 +572,15 @@ export type RendererDiagnostics = {
     idle: number;
     /** Approximate bytes (UTF-16 text) of the idle views, and of the hidden tabs' views. */
     idleBytes: number;
+    /** Idle views kept as a tail (trimmed under the idle byte budget). */
+    idleTrimmed: number;
     hidden: number;
+    /** The bytes the hidden-tab budget counts: every hidden tab but the most recently hidden one. */
     hiddenBytes: number;
+    /** The most recently hidden tab's view, kept whole outside the budget. */
+    hiddenNewestBytes: number;
+    /** Hidden tabs trimmed to their tail under the hidden-tab byte budget. */
+    hiddenTrimmed: number;
     /** Hidden tabs that let go of their view under the hidden-tab byte budget. */
     hiddenDropped: number;
   };

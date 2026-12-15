@@ -9,6 +9,10 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
+  BOARD_FLAKY_REPEAT_KEY_PREFIX,
+  FLAKY_REPEAT_DEFAULT,
+  FLAKY_REPEAT_MAX,
+  FLAKY_REPEAT_MIN,
   QUARANTINE_RELEASE_AFTER_DEFAULT,
   QUARANTINE_RELEASE_AFTER_MAX,
   QUARANTINE_RELEASE_AFTER_MIN,
@@ -161,6 +165,8 @@ export interface TestSettingValues {
   readonly timeoutMin: number;
   /** Passes on main in a row that release a quarantined test (automatic quarantine, 2026-12-13). */
   readonly quarantineReleaseAfter: number;
+  /** How many times a "Flaky: <spec › test>" card's Test stage runs that test alone (harness 2026-12-15). */
+  readonly flakyRepeat: number;
   /** The whole suite on main at least this often (hours) while the queue is busy (harness 2026-12-14). */
   readonly mainBatchHours: number;
   /** The owner let this project's suite run outside the card's sandbox. */
@@ -237,6 +243,13 @@ export const parseQuarantineReleaseAfter = (raw: string): number => {
   return Math.min(QUARANTINE_RELEASE_AFTER_MAX, Math.max(QUARANTINE_RELEASE_AFTER_MIN, n));
 };
 
+/** A stored flaky-test repeat count, clamped; the default (20) when unset or unreadable. */
+export const parseFlakyRepeat = (raw: string): number => {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isInteger(n)) return FLAKY_REPEAT_DEFAULT;
+  return Math.min(FLAKY_REPEAT_MAX, Math.max(FLAKY_REPEAT_MIN, n));
+};
+
 /** A stored "whole suite on main every N hours", clamped; the default (3) when unset or unreadable. */
 export const parseMainBatchHours = (raw: string): number => {
   const n = Number.parseInt(raw.trim(), 10);
@@ -256,6 +269,7 @@ export const readTestSettings = (projectId: string) =>
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
       quarantineReleaseAfter: parseQuarantineReleaseAfter(yield* text(BOARD_QUARANTINE_RELEASE_KEY_PREFIX)),
+      flakyRepeat: parseFlakyRepeat(yield* text(BOARD_FLAKY_REPEAT_KEY_PREFIX)),
       mainBatchHours: parseMainBatchHours(yield* text(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),

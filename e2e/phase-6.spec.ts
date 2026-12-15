@@ -285,7 +285,6 @@ test("board-open-key-and-button", async () => {
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   // The sidebar opens a board from its Board card: the card, then the board's row in the Boards menu.
-  await page.locator(`[data-testid="rail-project"][data-project-id="${p1}"]`).click();
   await openBoardFromCard(page, p1);
   await expect(readyBoard(page, p1)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // The card names the open board, and its menu ticks it.
