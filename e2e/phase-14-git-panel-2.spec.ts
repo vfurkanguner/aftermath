@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { git } from "./helpers/board";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
 import { openScmFromSidebar } from "./helpers/scm";
@@ -369,6 +370,12 @@ esac
   await expect(rows.first()).toHaveAttribute("data-number", "2");
   await expect(rows.first().getByTestId("pull-requests-review")).toHaveText("Approved");
   await expect(rows.nth(1).getByTestId("pull-requests-checks")).toHaveText("1 check failing");
+  // UI v2 audit detail pass (PullRequests.dc.html): the page is at most 880 wide, a row's status
+  // column 150, in every theme.
+  await expectCssInEveryTheme(page, [
+    [screen.locator(":scope > div").first(), "max-width", "880px"],
+    [rows.first().getByTestId("pull-requests-checks").locator(".."), "width", "150px"],
+  ]);
   await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Needs your review");
   await expect(rows.nth(1)).toHaveAttribute("href", "https://github.com/o/r/pull/1");
   await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 needs your review");

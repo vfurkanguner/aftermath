@@ -159,7 +159,7 @@ function Body({
           data-metric={metric}
           role="region"
           aria-label={`Spend, ${RANGE_WORDS[range]}`}
-          className="min-w-0 gap-5 px-5 pt-5 pb-4 @3xl/usage:col-span-5"
+          className="min-w-0 gap-5 rounded-2xl px-5 pt-5 pb-4 @3xl/usage:col-span-5"
         >
           <div className="flex items-start gap-3">
             <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -189,7 +189,7 @@ function Body({
             visible={visible}
             accountNames={lists.accountNames}
           />
-          <Card role="region" aria-label="Totals" className="px-5 pt-2 pb-1">
+          <Card role="region" aria-label="Totals" className="rounded-2xl px-5 pt-2 pb-1">
             {/* The ranges the spend card is not showing, so every range's total stays in view. */}
             {RANGES.filter((r) => r.value !== range).map((r) => {
               const t = tileTotals(summary, r.value);
@@ -267,7 +267,7 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
           </div>
           {summary !== null && summary.byAccount.length > 0 ? (
             <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
-              <SelectTrigger data-testid="usage-account-filter" aria-label="Account" size="sm" className="min-w-0 max-w-48">
+              <SelectTrigger data-testid="usage-account-filter" aria-label="Account" size="xs" className="min-w-0 max-w-48">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

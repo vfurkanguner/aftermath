@@ -353,7 +353,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
             )}
           </TabsContent>
 
-          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-6 py-5 data-[state=inactive]:hidden">
+          <TabsContent value="tests" forceMount data-testid="drawer-tab-tests" className="flex flex-col gap-6 px-6 pt-5 pb-7 data-[state=inactive]:hidden">
             {detail !== null && live !== undefined ? (
               <CardTests
                 card={live}
