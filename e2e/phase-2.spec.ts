@@ -768,6 +768,10 @@ test("interrupt", async () => {
   await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_USER, {
     timeout: INTERRUPT_TIMEOUT_MS,
   });
+  // The owner's own Stop: "Stopped", no error, no Retry nag.
+  await expect(page.getByTestId("turn-interrupted")).toHaveAttribute("data-kind", "stopped");
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
+  await expect(page.getByTestId("turn-error")).toHaveCount(0);
   await expect(page.getByTestId("composer-send")).toBeVisible();
   await screenshot(page, "interrupt", "interrupted");
   await send(page, "echo again");
@@ -798,6 +802,8 @@ test("turn-failed", async () => {
     timeout: UI_TIMEOUT_MS,
   });
   await expect(assistant(page)).toContainText("Starting.");
+  // The failed last turn offers Retry, after its reason.
+  await expect(page.getByTestId("turn-retry")).toHaveText(RETRY_LABEL);
   await expect(page.getByTestId("turn-running")).toHaveCount(0);
   await expect(page.getByTestId("turn-interrupted")).toHaveCount(0);
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
@@ -810,6 +816,8 @@ test("turn-failed", async () => {
   await expect(page.getByText("You said: echo ok")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
+  // Only the last turn offers Retry, and it replied.
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
   expect(threadFacts(launched.dataDir, id).terminalsPerTurn).toEqual([1, 1]);
   await screenshot(page, "turn-failed", "follow-up");
 });
