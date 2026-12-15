@@ -8,76 +8,93 @@
 // - the sidebar row keeps a hollow dot for a chat whose last turn errored, or keeps ⊗ after Retry;
 // - a turn that completes with nothing from the agent (reasoning only) stays silent, as in the
 //   owner's screenshot.
-import { expect, test } from "@playwright/test";
-import { sendAndWait } from "./helpers/phase10";
-import { disposeTracker, newTracker, openThreadPanel, p11, setupP10, threadOf, UI_MS } from "./helpers/phase11";
+import { dirname } from "node:path";
+import { rmSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import type { Launched } from "./helpers/launch";
+import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
+import { createReporter } from "./helpers/report";
 
-const { screenshot, record, writeReport } = p11;
-const tr = newTracker();
+const { screenshot, record, writeReport } = createReporter("chat-turn-error");
+
+const UI_TIMEOUT_MS = 10_000;
 /** Mirrors `SESSION_ERROR_COPY` / `NO_REPLY_COPY` in apps/web/src/chat/turn-end.ts. */
 const SESSION_ERROR = "The session ended with an error";
 const NO_REPLY = "The session ended without a reply";
+/** e2e/fixtures/agent/turn-fail-once.json: fails mid-turn the first time, answers on the retry. */
 const FAIL_PROMPT = "turn-fail-once";
 const FAIL_MESSAGE = "API Error: 500 Internal server error";
+const RECOVERED = "Recovered: the tabs are in.";
+
+let apps: Launched[] = [];
+let tempDirs: string[] = [];
 
 // Playwright rejects a hook whose first parameter is not an object pattern.
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
-  const last = tr.apps.at(-1);
+  const last = apps.at(-1);
   if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  await disposeTracker(tr);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    apps = [];
+    tempDirs = [];
+  }
 });
 test.afterAll(() => writeReport());
 
-test("chat-turn-error-shows-reason-and-retry", async () => {
-  test.setTimeout(120_000);
-  const e = await setupP10(tr);
-  const title = "turn error";
-  const thread = await threadOf(e.page, e.projectId, title);
-  const panel = await openThreadPanel(e.page, thread);
-  const row = e.page.getByTestId("thread-row").filter({ hasText: title }).first();
+/** A launched chat app with one project added and its draft open. */
+async function chatWithProject(): Promise<Page> {
+  const launched = await launchChat();
+  apps.push(launched);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  return launched.page;
+}
 
-  const end = await sendAndWait(e.page, e.dataDir, panel, thread.id, FAIL_PROMPT);
-  expect(end.type).toBe("turn-failed");
+const lastTurn = (page: Page) => page.locator("[data-turn-state]").last();
+const failedGlyph = (page: Page) => page.getByTestId("thread-row").first().locator('[data-status-glyph="failed"]');
+
+test("chat-turn-error-shows-reason-and-retry", async () => {
+  const page = await chatWithProject();
+  await send(page, FAIL_PROMPT);
   // The reason, in place under the owner's message, and Retry.
-  const error = panel.getByTestId("turn-error");
-  await expect(error).toHaveText(`${SESSION_ERROR}: ${FAIL_MESSAGE}`, { timeout: UI_MS });
+  const error = page.getByTestId("turn-error");
+  await expect(error).toHaveText(`${SESSION_ERROR}: ${FAIL_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(error).toHaveAttribute("data-kind", "failed");
-  await expect(panel.getByTestId("message-user-text")).toHaveText(FAIL_PROMPT);
-  const retry = panel.getByTestId("turn-retry");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
+  await expect(page.getByTestId("message-user-text")).toHaveText(FAIL_PROMPT);
+  const retry = page.getByTestId("turn-retry");
   await expect(retry).toBeVisible();
   // The sidebar row: ⊗.
-  await expect(row.locator('[data-status-glyph="failed"]')).toBeVisible({ timeout: UI_MS });
-  await screenshot(e.page, "chat-turn-error-shows-reason-and-retry", "failed");
+  await expect(failedGlyph(page)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "chat-turn-error-shows-reason-and-retry", "failed");
 
   // Retry sends the same message again; this time the agent answers.
   await retry.click();
-  await expect(panel.getByTestId("message-user-text")).toHaveCount(2, { timeout: UI_MS });
-  await expect(panel.getByTestId("message-user-text").last()).toHaveText(FAIL_PROMPT);
-  await expect(panel.getByText("Recovered: the tabs are in.")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("message-user-text")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("message-user-text").last()).toHaveText(FAIL_PROMPT);
+  await expect(page.getByText(RECOVERED)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
   // The failed turn keeps its marker; only the last turn offers Retry, and it replied.
-  await expect(panel.getByTestId("turn-error")).toHaveCount(1);
-  await expect(panel.getByTestId("turn-retry")).toHaveCount(0);
-  await expect(row.locator('[data-status-glyph="failed"]')).toHaveCount(0, { timeout: UI_MS });
-  await screenshot(e.page, "chat-turn-error-shows-reason-and-retry", "retried");
+  await expect(page.getByTestId("turn-error")).toHaveCount(1);
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
+  await expect(failedGlyph(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "chat-turn-error-shows-reason-and-retry", "retried");
 });
 
 test("chat-turn-without-reply-says-so", async () => {
-  test.setTimeout(120_000);
-  const e = await setupP10(tr);
-  const title = "no reply";
-  const thread = await threadOf(e.page, e.projectId, title);
-  const panel = await openThreadPanel(e.page, thread);
-  const row = e.page.getByTestId("thread-row").filter({ hasText: title }).first();
-
+  const page = await chatWithProject();
   // The agent thinks, then the turn completes with no text and no tool call: the screenshot's case.
-  const end = await sendAndWait(e.page, e.dataDir, panel, thread.id, "turn-no-reply");
-  expect(end.type).toBe("turn-completed");
-  const marker = panel.getByTestId("turn-error");
-  await expect(marker).toHaveText(NO_REPLY, { timeout: UI_MS });
+  await send(page, "turn-no-reply");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  const marker = page.getByTestId("turn-error");
+  await expect(marker).toHaveText(NO_REPLY, { timeout: UI_TIMEOUT_MS });
   await expect(marker).toHaveAttribute("data-kind", "no-reply");
-  await expect(panel.getByTestId("turn-retry")).toBeVisible();
-  await expect(row.locator('[data-status-glyph="failed"]')).toBeVisible({ timeout: UI_MS });
-  await screenshot(e.page, "chat-turn-without-reply-says-so", "no-reply");
+  await expect(page.getByTestId("turn-retry")).toBeVisible();
+  await expect(failedGlyph(page)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "chat-turn-without-reply-says-so", "no-reply");
 });

@@ -57,6 +57,8 @@ const OUTSIDE_PREFIX = "Writes outside the project: ";
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 /** The chat's prefix for a failed turn's error (turn-end.ts). */
 const SESSION_ERROR = "The session ended with an error";
+/** The Retry under a turn that ended without a reply, inside the assistant message. */
+const RETRY_LABEL = "Retry";
 const ABSOLUTE_OUTSIDE = "/tmp/aftermath-e2e-abs-outside.txt";
 /** Shown verbatim: the gate fails closed on a target it cannot resolve. */
 const N1_TARGET = "L/../missing/../dang";
@@ -156,8 +158,11 @@ async function exactlyOneInterruptedHang(page: Page, text: string): Promise<void
   await expect(page.getByTestId("message-user")).toHaveText("hang");
   await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
   await expect(page.getByTestId("turn-error")).toHaveCount(0);
+  // A restart offers Retry; the owner's own Stop does not (turn-end.ts).
+  const retry = text === INTERRUPTED_BY_USER ? "" : RETRY_LABEL;
+  await expect(page.getByTestId("turn-retry")).toHaveCount(retry === "" ? 0 : 1);
   // The whole assistant message: a replayed or dropped delta changes this text.
-  await expect(assistant(page)).toHaveText(`${WORKING}${text}`);
+  await expect(assistant(page)).toHaveText(`${WORKING}${text}${retry}`);
 }
 
 /** A pending Ask-mode approval that a restart/respawn turned into Cancelled + Interrupted. */
