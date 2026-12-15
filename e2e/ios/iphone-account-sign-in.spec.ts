@@ -6,7 +6,8 @@
  * The review asked the Test stage to:
  *  1. run the AftermathKit unit tests, in particular the account ones (token store, PKCE, the Mac
  *     directory, admission over Noise, and `testAnAccountHostIsNeverDialedInPlaintext`);
- *  2. build the app target without `AFTERMATH_AUTH_URL` (QR only) and with it set.
+ *  2. build the app target without `AFTERMATH_AUTH_URL` (the app then uses auth.getaftermath.co)
+ *     and with it set.
  *
  * (1) runs `swift test` and reads the XCTest log suite by suite and test by test. (2) builds the
  * app twice for the simulator and reads the built Info.plist: unset, `AftermathAuthURL` is empty
@@ -80,6 +81,10 @@ test("iphone-account-kit-swift-tests", async () => {
       "AccountHostTests testAnAccountHostIsNeverDialedInPlaintext",
       "AccountHostTests testHelloWithoutAPinnedSigningKeyChecksTheIdOnly",
       "AccountHostTests testOldStoredHostsDecodeAsQRHosts",
+      // the Worker URL: unset is auth.getaftermath.co, a build setting overrides it, `none` is off
+      "AccountConfigTests testTheBuildSettingDefaultsToAftermathsWorker",
+      "AccountConfigTests testTheBuildSettingOverridesTheDefault",
+      "AccountConfigTests testUnsetOrUnsafeMeansNoAccountSignIn",
     ];
     for (const name of named) {
       const [suite, method] = name.split(" ");
