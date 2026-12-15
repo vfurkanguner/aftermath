@@ -3075,21 +3075,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       readonly baseRef: string | null;
     };
 
-    /**
-     * Harness 2026-12-15: the newest commit of the card's main branch the harness itself recorded
-     * (`git_ref_moves`), or null. The gates take the card's merge base with it, never with the
-     * live `refs/heads/<main>`, which a card turn can move.
-     */
-    const trustedMainOf = (w: GateWorktree) =>
-      w.baseRef === null || w.baseRef === ""
-        ? Effect.succeed(null)
-        : GitRefMoves.lastOnRef(
-            w.projectId,
-            w.baseRef.startsWith("refs/heads/") ? w.baseRef : `refs/heads/${w.baseRef}`,
-          ).pipe(
-            withDb,
-            Effect.map((m) => m?.newSha ?? null),
-          );
+    /** The newest main commit the harness recorded for the card (`GitRefMoves.trustedMainOf`). */
+    const trustedMainOf = (w: GateWorktree) => GitRefMoves.trustedMainOf(w.projectId, w.baseRef).pipe(withDb);
 
     const cardGates = (cardId: string, worktree?: GateWorktree) =>
       Effect.gen(function* () {

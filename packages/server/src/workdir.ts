@@ -2,10 +2,11 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { NotFound } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
+import * as GitRefMoves from "./db/git-ref-moves.js";
 import * as Projects from "./db/projects.js";
 import * as Threads from "./db/threads.js";
 import * as Worktrees from "./db/worktrees.js";
-import { branchPoint } from "./git/worktree.js";
+import { branchPoint, gatesBase } from "./git/worktree.js";
 
 /**
  * The one seam that decides where a project or thread works and what its diff is measured
@@ -61,9 +62,13 @@ export const workdirFor = (projectId: string, threadId?: string) =>
   });
 
 /**
- * HEAD of the project's checkout for a root thread. For a worktree thread, the card's recorded
- * fork sha (`branchPoint`: the merge-base when the branch was rebased); when git cannot answer
- * (a missing folder), the recorded base sha.
+ * HEAD of the project's checkout for a root thread. For a worktree thread, the base the diff
+ * gates judge the card by (`gatesBase`): the card's recorded fork sha (`branchPoint`: the
+ * merge-base when the branch was rebased), or, once the card has merged main, its merge base with
+ * the newest main commit the harness recorded, so main's own changes (the 2026-12-15 history
+ * cleanup's deleted docs) never count as the card's. The drawer's branch +/− and the Changes tab
+ * then match `git diff main...<branch>`. When git cannot answer (a missing folder), the recorded
+ * base sha.
  */
 export const diffBaseFor = (threadId: string) =>
   Effect.gen(function* () {
@@ -75,7 +80,9 @@ export const diffBaseFor = (threadId: string) =>
     const worktree = yield* Worktrees.byThread(threadId);
     if (workdir.kind === "worktree" && Option.isSome(worktree) && FULL_SHA.test(worktree.value.baseSha)) {
       const w = worktree.value;
-      const sha = yield* branchPoint(w.path, w.baseSha).pipe(
+      const trustedMain = yield* GitRefMoves.trustedMainOf(w.projectId, w.baseRef);
+      const sha = yield* gatesBase(w.path, w.baseSha, trustedMain).pipe(
+        Effect.catch(() => branchPoint(w.path, w.baseSha)),
         Effect.catch(() => Effect.succeed(w.baseSha)),
       );
       if (!FULL_SHA.test(sha)) return { workdir: workdir.path, base: { kind: "head" as const } };
