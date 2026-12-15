@@ -712,6 +712,13 @@ test("flaky-fix-card-repeats-only-its-test", async () => {
   expect(detail.activity.map((a) => a.text).filter((t) => t.startsWith("Flaky test fix merged"))).toEqual([]);
   await expect(card(e.page, "echo flaky fix proves itself")).toHaveAttribute("data-column", "done", { timeout: UI_MS });
   await screenshot(e.page, "flaky-fix-card-repeats-only-its-test", "board");
+  // What the owner sees: the Tests tab reads 21 of 21 passed (20 repeats + 1 affected), no failure.
+  const d = await openDrawer(e, "echo flaky fix proves itself", "tests");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-tests-counts")).toHaveText("21 / 21 passed");
+  await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
+  await screenshot(e.page, "flaky-fix-card-repeats-only-its-test", "drawer");
   evidence("flaky-fix-card-repeats-only-its-test", { column: "done", passed: report.passed, failed: report.failed, repeatedRuns: 20, cleanOnMain: 0 });
 });
 
