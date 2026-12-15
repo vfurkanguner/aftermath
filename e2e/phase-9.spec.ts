@@ -780,9 +780,10 @@ test("accounts-login-terminal", async () => {
   const panel = page.locator('[data-testid="terminal-panel"]').last();
   await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);
   const lines = await termLines(panel);
-  const joined = lines.join("");
-  const escaped = b.configDir!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  expect(joined).toMatch(new RegExp(`CONFIG=${escaped}\\s?ARGS=auth login`));
+  // A row break may fall anywhere in the long line (the terminal's width follows the window
+  // frame) and drops the space it falls on: compare with every space removed.
+  const squash = (s: string): string => s.replace(/\s+/g, "");
+  expect(squash(lines.join(""))).toContain(squash(`CONFIG=${b.configDir!}ARGS=auth login`));
   const keys = lines.filter((l) => l.startsWith("ENVKEY ")).map((l) => l.slice("ENVKEY ".length).trim());
   expect(keys.filter((k) => k.startsWith("AFTERMATH_"))).toEqual([]);
   expect(keys).not.toContain("ANTHROPIC_API_KEY");
@@ -841,8 +842,11 @@ test("accounts-add-opens-login", async () => {
   const panel = page.locator('[data-testid="terminal-panel"]').last();
   await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);
   const lines = await termLines(panel);
-  const escaped = second.configDir!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  expect(lines.join("")).toMatch(new RegExp(`CONFIG=${escaped}\\s?ARGS=auth login`));
+  // The terminal wraps the long line at its width (which follows the window frame's content card),
+  // and a row break drops the space it falls on: compare with every space removed, so the wrap may
+  // fall anywhere, inside "auth login" included.
+  const squash = (s: string): string => s.replace(/\s+/g, "");
+  expect(squash(lines.join(""))).toContain(squash(`CONFIG=${second.configDir!}ARGS=auth login`));
   const keys = lines.filter((l) => l.startsWith("ENVKEY ")).map((l) => l.slice("ENVKEY ".length).trim());
   expect(keys).toContain("CLAUDE_CONFIG_DIR");
   expect(keys).toContain("ANTHROPIC_CONFIG_DIR");
