@@ -1,7 +1,19 @@
 import { Option } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { sharedBoardOf } from "../auth/account-client.js";
-import { boardSharingOf, currentJoin, joinedRow, KEPT_LOCAL_MAX, parseJoined, parseJoinedAccount, parseKeptLocal, withKeptLocal } from "./board-sharing.js";
+import {
+  boardSharingOf,
+  currentJoin,
+  joinedRow,
+  KEPT_LOCAL_MAX,
+  parseJoined,
+  parseJoinedAccount,
+  parseKeptLocal,
+  parseShareOptions,
+  sharedBoardFromCreate,
+  shareOptionsRow,
+  withKeptLocal,
+} from "./board-sharing.js";
 
 const REMOTE = "github.com/acme/app";
 const acme = { boardId: "b-1", orgId: "t-1", orgName: "Acme", boardName: "app", remote: REMOTE, people: 4, members: ["ada@acme.test", "bob@acme.test"] };
@@ -74,5 +86,39 @@ describe("board sharing", () => {
     expect(next).toHaveLength(KEPT_LOCAL_MAX);
     expect(next[0]).toBe("b-1");
     expect(next.at(-1)).toBe("b-new");
+  });
+});
+
+describe("sharing a board (Share board…)", () => {
+  const options = { openToOrg: false, agentPickup: "any", mergeApprovers: "anyone" } as const;
+
+  it("the options are kept for the board they were saved for, and read back only for it", () => {
+    const row = Option.some(shareOptionsRow("b-1", options));
+    expect(parseShareOptions(row, "b-1")).toEqual(options);
+    expect(parseShareOptions(row, "b-2")).toBeUndefined();
+    expect(parseShareOptions(Option.none(), "b-1")).toBeUndefined();
+    expect(parseShareOptions(Option.some("{nope"), "b-1")).toBeUndefined();
+    expect(parseShareOptions(Option.some(JSON.stringify({ boardId: "b-1", openToOrg: true, agentPickup: "all", mergeApprovers: "owner" })), "b-1")).toBeUndefined();
+  });
+
+  it("a shared board carries its options; a local one never does", () => {
+    expect(boardSharingOf(acme, [], undefined, options)).toEqual({ mode: "shared", board: acme, offer: null, options });
+    expect(boardSharingOf(null, [], [lab], options)).toEqual({ mode: "local", board: null, offer: lab });
+  });
+
+  it("the Worker's new board, with its people from the lookup when listed, else the sharer alone", () => {
+    const body = { board: { boardId: "b-1", teamId: "t-1", teamName: "Acme", name: "app" } };
+    expect(sharedBoardFromCreate(body, REMOTE, [lab, acme], "me@acme.test")).toEqual(acme);
+    expect(sharedBoardFromCreate(body, REMOTE, undefined, "me@acme.test")).toEqual({
+      boardId: "b-1",
+      orgId: "t-1",
+      orgName: "Acme",
+      boardName: "app",
+      remote: REMOTE,
+      people: 1,
+      members: ["me@acme.test"],
+    });
+    expect(sharedBoardFromCreate({ board: { boardId: "b-1" } }, REMOTE, undefined, undefined)).toBeNull();
+    expect(sharedBoardFromCreate(null, REMOTE, undefined, undefined)).toBeNull();
   });
 });
