@@ -296,7 +296,11 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
       data-project-id={selected.project.id}
       className="group/board board-card-raised relative flex h-14 w-full items-stretch rounded-card"
     >
-      <Tooltip>
+      {/*
+        The two parts touch: with no hoverable content, leaving one part closes its tooltip at once
+        and the other's opens (Radix otherwise holds the first open while the pointer "travels" to it).
+      */}
+      <Tooltip disableHoverableContent>
         <TooltipTrigger asChild>
           <button
             type="button"
@@ -324,7 +328,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
       />
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
       <DropdownMenu modal={false}>
-        <Tooltip>
+        <Tooltip disableHoverableContent>
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <button

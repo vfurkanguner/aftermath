@@ -222,6 +222,7 @@ test("ui10-sidebar-details", async () => {
     await expect.poll(() => fill(switchPart)).not.toBe(rest);
     await expect.poll(() => fill(openPart)).toBe(rest);
     await expect(page.getByRole("tooltip").filter({ hasText: "Switch board" })).toBeVisible({ timeout: UI_MS });
+    await expect(page.getByRole("tooltip").filter({ hasText: "Open board" })).toHaveCount(0);
     await screenshot(page, "ui10-sidebar-details", "board-card-hover-caret");
     // The main part opens the board the card names, in one click and without the menu: a chat's tab
     // comes to the front first, so the board's tab (if open) is behind it.
