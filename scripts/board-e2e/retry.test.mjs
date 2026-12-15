@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn as rawSpawn } from "node:child_process";
 import { afterEach, test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
-import { ALONE_MAX, ALONE_MIN_MS, checkAlone, MAIN_CHECK_MIN_MS, unseenAtMain } from "./main-check.mjs";
+import { ALONE_MAX, ALONE_MIN_MS, ALONE_RESERVE_MS, checkAlone, MAIN_CHECK_MIN_MS, unseenAtMain } from "./main-check.mjs";
 import { failedKeys, passedKeys, toHtml, toReportDocument } from "./report.mjs";
 import {
   markRetried,
@@ -250,7 +250,18 @@ test("checkAlone: at most ALONE_MAX tests, none once the run's time is short, no
   const late = await checkAlone({ tests, runOne, remainingMs: () => ALONE_MIN_MS - 1 });
   assert.deepEqual(ran, []);
   assert.equal(late.failed.size, 0);
+  // Each alone run gets a limit inside the run's time (review: one started with 6 min left must not
+  // outlive the run's deadline); none without a deadline.
+  const limits = [];
+  await checkAlone({ tests: tests.slice(0, 1), runOne: async (_t, _i, limitMs) => (limits.push(limitMs), []) });
+  await checkAlone({ tests: tests.slice(0, 1), remainingMs: () => 6 * 60_000, runOne: async (_t, _i, limitMs) => (limits.push(limitMs), []) });
+  assert.deepEqual(limits, [null, 6 * 60_000 - ALONE_RESERVE_MS]);
   assert.deepEqual(unseenAtMain(tests.slice(0, 2), new Map(), new Set(), () => false), [], "a spec main lacks cannot be main's");
+  assert.deepEqual(
+    unseenAtMain(tests.slice(0, 2), new Map(), new Set(), () => true, () => true),
+    [],
+    "a serial spec's test never runs alone (its earlier tests' setup would be missing)",
+  );
   assert.deepEqual(
     unseenAtMain(tests.slice(0, 3), new Map([[tests[0].key, "x"]]), new Set([tests[1].key]), () => true).map((t) => t.titlePath[0]),
     ["t2"],

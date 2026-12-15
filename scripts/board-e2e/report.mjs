@@ -365,7 +365,7 @@ export function mainCheckNote(doc, base, short, passedOnMain = null) {
 /** What a failure that failed again run alone at main says (`markPreExisting`'s `failedAlone`). */
 export const alsoFailsOnMainText = (mainSha) => `also fails on main (checked ${String(mainSha).slice(0, 10)}), so not this change's`;
 
-const signatureOf = (r) =>failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
+const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
 
 /** The failed tests of a report that can be re-run by name (lane errors and checks cannot). */
 export function failedTests(doc) {
