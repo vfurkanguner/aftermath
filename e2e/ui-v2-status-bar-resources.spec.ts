@@ -106,6 +106,9 @@ test("resources-orphan-stop", async () => {
     await row.locator('[data-testid^="resources-stop-orphan:"]').click();
     await waitPidsDead([pid], PID_WAIT_MS);
     await expect(row).toHaveCount(0, { timeout: SAMPLE_WAIT_MS });
+    // Nothing of the test is left: the dummy is gone and so is the shell that started it.
+    if (sh.pid !== undefined) await waitPidsDead([sh.pid], PID_WAIT_MS);
+    expect(pidAlive(pid)).toBe(false);
   } finally {
     if (pid !== null && pidAlive(pid)) {
       try {
