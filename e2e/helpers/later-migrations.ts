@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0080_card_keys: the indexes `cards_project_number` and `projects_card_key`, then `cards.number`,
+ *   `projects.card_key`, `projects.next_card_number`;
  * - 0079_agent_credential: `agent_credential`;
  * - 0078_antigravity_default: nothing (its `antigravity-default` account row and setting are
  *   inserted with `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's);
@@ -105,8 +107,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0079_agent_credential`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 79;
+/** The newest migration this helper undoes (`0080_card_keys`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 80;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -129,6 +131,15 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  // 0080: the two indexes, then the columns (card keys).
+  db.exec("DROP INDEX IF EXISTS cards_project_number");
+  db.exec("DROP INDEX IF EXISTS projects_card_key");
+  for (const [table, column] of [["cards", "number"], ["projects", "card_key"], ["projects", "next_card_number"]] as const) {
+    if (hasColumn(db, table, column)) {
+      db.exec(`ALTER TABLE ${table} DROP COLUMN "${column}"`);
+      dropped.push(`${table}.${column}`);
+    }
+  }
   // 0079: the table (Settings › Agent account).
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_credential'").get() !== undefined) {
     db.exec('DROP TABLE "agent_credential"');

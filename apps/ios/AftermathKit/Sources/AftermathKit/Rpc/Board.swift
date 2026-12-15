@@ -91,6 +91,8 @@ public enum CardBadge: Equatable, Sendable {
 public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     public let id: String
     public let projectId: String
+    /// Card keys: the card's human key ("AFT-12"); nil from an older server.
+    public let key: String?
     /// The raw column; `columnKind` is nil for one this build doesn't know.
     public let column: String
     public let rank: String
@@ -120,12 +122,13 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
     /// Archived: in Backlog with the `cancelled` badge (contracts `isArchived`).
     public var isArchived: Bool { column == BoardColumn.backlog.rawValue && badge == .other("cancelled") }
 
-    enum CodingKeys: String, CodingKey { case id, projectId, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, createdByAccount, updatedAt, kind, parentId, progress }
+    enum CodingKeys: String, CodingKey { case id, projectId, key, column, rank, title, threadId, badge, queuePosition, liveKind, createdBy, createdByAccount, updatedAt, kind, parentId, progress }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         projectId = (try? c.decode(String.self, forKey: .projectId)) ?? ""
+        key = try? c.decodeIfPresent(String.self, forKey: .key)
         column = try c.decode(String.self, forKey: .column)
         rank = (try? c.decode(String.self, forKey: .rank)) ?? ""
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
@@ -152,10 +155,12 @@ public struct BoardCard: Decodable, Equatable, Sendable, Identifiable {
         rank: String = "",
         kind: String? = nil,
         parentId: String? = nil,
-        progress: GoalProgress? = nil
+        progress: GoalProgress? = nil,
+        key: String? = nil
     ) {
         self.id = id
         projectId = "p"
+        self.key = key
         self.column = column
         self.rank = rank
         self.title = title

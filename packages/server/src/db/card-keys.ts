@@ -58,16 +58,6 @@ export const takenKeys = () =>
     return rows.map((r) => r.k);
   }).pipe(Effect.orDie);
 
-/** Gives a project without a key (a new one) the key derived from its name. */
-export const ensureProjectKey = (projectId: string, name: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly k: string | null }>`SELECT card_key AS k FROM projects WHERE id = ${projectId}`;
-    if (rows.length === 0 || rows[0]!.k !== null) return;
-    const key = deriveProjectKey(name, yield* takenKeys());
-    yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${projectId} AND card_key IS NULL`;
-  }).pipe(Effect.orDie);
-
 export class ProjectKeyInvalid extends Data.TaggedError("ProjectKeyInvalid")<{}> {}
 export class ProjectKeyTaken extends Data.TaggedError("ProjectKeyTaken")<{}> {}
 

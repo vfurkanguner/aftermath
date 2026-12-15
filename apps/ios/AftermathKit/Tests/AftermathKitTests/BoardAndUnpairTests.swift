@@ -55,6 +55,27 @@ final class BoardAndUnpairTests: XCTestCase {
         XCTAssertNil(board.cards[1].createdByAccount)
     }
 
+    /// Card keys: a card carries its human key ("AFT-12"), a project its key prefix; an older
+    /// server sends neither, and both decode as nil.
+    func testCardKeysDecodeWhenPresentAndNilFromAnOlderServer() throws {
+        let json = #"""
+        {"projectId":"p1","cards":[
+          {"id":"c1","projectId":"p1","key":"AFT-12","column":"todo","rank":"a0","title":"Keyed","updatedAt":"x"},
+          {"id":"c2","projectId":"p1","column":"todo","rank":"a1","title":"Old server","updatedAt":"x"}
+        ]}
+        """#
+        let board = try JSONDecoder().decode(BoardSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(board.cards.map(\.id), ["c1", "c2"])
+        XCTAssertEqual(board.cards[0].key, "AFT-12")
+        XCTAssertNil(board.cards[1].key)
+
+        let projects = try JSONDecoder().decode([Project].self, from: Data(#"""
+        [{"id":"p1","name":"Aftermath","path":"/x","createdAt":"x","cardKey":"AFT"},
+         {"id":"p2","name":"Old","path":null,"createdAt":null}]
+        """#.utf8))
+        XCTAssertEqual(projects.map(\.cardKey), ["AFT", nil])
+    }
+
     /// Goals 2: a goal is no card in a column; a child card finds its goal; an archived goal is no goal.
     func testGoalsAreKeptOutOfTheColumnsAndNamedOnTheirCards() throws {
         let json = #"""

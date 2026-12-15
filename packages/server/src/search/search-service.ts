@@ -14,7 +14,7 @@ import { currentProjectScope } from "../remote/caller.js";
 import { makeTimingRing } from "../chat/hub.js";
 import { makeFileIndex } from "./file-index.js";
 import { indexChunk, queuePending, skipPoisonChunk } from "./indexer.js";
-import { buildMatchQuery, cutQuery, fileHits, textHits, type TextKind } from "./query.js";
+import { buildMatchQuery, cardKeyHit, cutQuery, fileHits, textHits, type TextKind } from "./query.js";
 
 /** Projects refreshed at once by an all-projects file search. */
 const FILE_REFRESH_CONCURRENCY = 4;
@@ -198,7 +198,11 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
               hits.push(...found.hits);
               filesTruncated = found.truncated;
             } else if (match !== null && TEXT_KINDS.includes(kind)) {
-              hits.push(...(yield* textHits(kind, match, req.projectId, scope).pipe(withDb)));
+              const text = yield* textHits(kind, match, req.projectId, scope).pipe(withDb);
+              // Card keys: "AFT-123" puts that card first (and once).
+              const exact = kind === "card" ? yield* cardKeyHit(req.query, req.projectId, scope).pipe(withDb) : null;
+              if (exact !== null) hits.push(exact);
+              hits.push(...(exact === null ? text : text.filter((h) => h.id !== exact.id)));
             }
           }
           const tookMs = performance.now() - started;
