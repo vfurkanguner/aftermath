@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vite-plus/test";
+import { selfUpdatePendingStatus as pendingLine } from "@aftermath/contracts";
 import { idleHint, updateAvailable } from "./rail-update";
 
 /*
@@ -96,7 +97,7 @@ test("no dot without an update; a dot and the update label while a new build is 
   expect(idle).not.toContain("rail-self-update-dot");
   expect(idle).toContain('aria-label="Self-update"');
 
-  state.settings = withSelfUpdate("/src/aftermath", "abc1234 waits for the board to be idle");
+  state.settings = withSelfUpdate("/src/aftermath", pendingLine.waitsForIdle("abc1234def"));
   const pending = render();
   expect(pending).toContain('data-update="true"');
   expect(pending).toContain('data-testid="rail-self-update-dot"');
@@ -105,10 +106,10 @@ test("no dot without an update; a dot and the update label while a new build is 
 
 describe("updateAvailable", () => {
   test.each([
-    ["abc1234 waits for the board to be idle", true],
-    ["abc1234 built; waits for the board to be idle", true],
-    ["Building abc1234…", true],
-    ["Restarting into abc1234…", true],
+    [pendingLine.waitsForIdle("abc1234def"), true],
+    [pendingLine.builtWaitsForIdle("abc1234def"), true],
+    [pendingLine.building("abc1234def"), true],
+    [pendingLine.restarting("abc1234def"), true],
     ["Up to date", false],
     ["Off", false],
     ["Cannot read HEAD of /src/aftermath", false],
@@ -120,7 +121,7 @@ describe("updateAvailable", () => {
   });
 
   test("off (no repo) or not loaded yet: no dot", () => {
-    expect(updateAvailable(null, "abc1234 waits for the board to be idle")).toBe(false);
+    expect(updateAvailable(null, pendingLine.waitsForIdle("abc1234def"))).toBe(false);
     expect(updateAvailable(undefined, undefined)).toBe(false);
     expect(updateAvailable("/src/aftermath", undefined)).toBe(false);
   });
