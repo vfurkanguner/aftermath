@@ -45,6 +45,12 @@ test(TEST, async () => {
       if (found === undefined) return route.abort();
       return route.fulfill({ status: found.status, headers: found.headers, body: found.body });
     });
+    // Every CSP violation the page reports (a blocked style, image or form target), not only the console's.
+    await context.addInitScript(() => {
+      const seen: string[] = [];
+      (window as unknown as { __cspViolations: string[] }).__cspViolations = seen;
+      document.addEventListener("securitypolicyviolation", (e) => seen.push(`${e.violatedDirective} ${e.blockedURI}`));
+    });
     const page = await context.newPage();
     const blocked: string[] = [];
     page.on("console", (m) => {
@@ -67,6 +73,15 @@ test(TEST, async () => {
           expect((await mark.boundingBox())?.width).toBe(18);
         }
       }
+      if (p.name === "14-email-sign-in") {
+        await expect(page.getByRole("heading", { level: 1, name: "Sign in to Aftermath" })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Sign in to Aftermath" })).toBeVisible();
+      }
+      if (p.name === "15-email-invite") {
+        await expect(page.getByRole("heading", { level: 1, name: "Join Lab on Aftermath" })).toBeVisible();
+        for (const text of ["If you accept, you can:", "You cannot:", "See projects you were not given"]) await expect(page.getByText(text, { exact: true })).toBeVisible();
+      }
+      expect(await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)).toEqual([]);
       await screenshot(page, TEST, `${p.name}--${scheme}`);
     }
     expect(blocked).toEqual([]);
