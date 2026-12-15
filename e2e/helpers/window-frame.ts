@@ -175,6 +175,10 @@ export const expectTopRow = (row: TopRow, sidebarOpen: boolean, at: string): voi
   // The toggle level with the lights.
   expect(Math.abs(centreY(row.toggle) - centreY(lights)), `${at}: the toggle level with the lights`).toBeLessThanOrEqual(1);
   if (sidebarOpen) {
+    // Clear of the card's rounded top-left corner: the first dot lies inside the corner's arc.
+    const radius = 22;
+    const dot = { x: lights.left + DOTS.height / 2 - row.card.left, y: lights.top + DOTS.height / 2 - row.card.top };
+    expect(Math.hypot(radius - dot.x, radius - dot.y) + DOTS.height / 2, `${at}: the red dot inside the rounded corner`).toBeLessThan(radius);
     // Wholly inside the card: the lights at its left end, the toggle at its right end.
     expect(lights.right, `${at}: the lights inside the card`).toBeLessThanOrEqual(row.card.right - LIGHTS_INSET);
     expect(lights.bottom, `${at}: the lights inside the top row`).toBeLessThanOrEqual(row.card.top + TOP_ROW_HEIGHT);
@@ -194,3 +198,25 @@ export const expectTopRow = (row: TopRow, sidebarOpen: boolean, at: string): voi
     }
   }
 };
+
+/**
+ * Page screenshots hold no native window buttons: this paints three outlined rings where the
+ * lights were placed (the set position and AppKit's button frame), so a screenshot shows them
+ * against the sidebar card's corner. Removed with `clearLightsOverlay`.
+ */
+export const showLightsOverlay = (page: Page, row: TopRow): Promise<void> =>
+  page.evaluate((lights) => {
+    if (lights === null) return;
+    const layer = document.createElement("div");
+    layer.dataset.testid = "lights-overlay";
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+    for (let i = 0; i < 3; i++) {
+      const ring = document.createElement("span");
+      ring.style.cssText = `position:absolute;left:${lights.left + i * 20}px;top:${lights.top}px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;border:1.5px solid ${["#ff5f57", "#febc2e", "#28c840"][i]}`;
+      layer.append(ring);
+    }
+    document.body.append(layer);
+  }, row.lights);
+
+export const clearLightsOverlay = (page: Page): Promise<void> =>
+  page.evaluate(() => document.querySelector('[data-testid="lights-overlay"]')?.remove());

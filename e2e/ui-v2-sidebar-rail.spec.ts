@@ -22,7 +22,7 @@ import { type ElectronApplication, expect, type Locator, type Page, test } from 
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
-import { expectTopRow, FRAME_GAP, FRAME_RADIUS, measureTopRow, measureWindowFrame } from "./helpers/window-frame";
+import { clearLightsOverlay, expectTopRow, FRAME_GAP, FRAME_RADIUS, measureTopRow, measureWindowFrame, showLightsOverlay } from "./helpers/window-frame";
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 import { openFromTerminal } from "./helpers/spotlight";
@@ -220,14 +220,19 @@ test("rail-v2-traffic-lights", async () => {
     expectTopRow(open, true, `${size.name}, sidebar open`);
     // The toggle is the existing icon button, and its tooltip names the shortcut.
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // The screenshots ring where the native lights were placed (page captures hold no window buttons).
+    await showLightsOverlay(page, open);
     await page.getByTestId("rail").screenshot({ path: test.info().outputPath(`top-row-open-${size.name}.png`) });
     await screenshot(page, "rail-v2-traffic-lights", `open--${size.name}`);
+    await clearLightsOverlay(page);
     await toggle.click();
     await settledSidebar(page, false);
     const hidden = await measureTopRow(app, page);
     expectTopRow(hidden, false, `${size.name}, sidebar hidden`);
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await showLightsOverlay(page, hidden);
     await screenshot(page, "rail-v2-traffic-lights", `hidden--${size.name}`);
+    await clearLightsOverlay(page);
     await toggle.click();
     await settledSidebar(page, true);
     facts[size.name] = { lights: open.lightsPosition, toggleOpen: open.toggle, toggleHidden: hidden.toggle, card: open.card };
