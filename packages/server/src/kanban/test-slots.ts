@@ -98,7 +98,9 @@ export const testClaimable = (p: {
   readonly wantsTurn: boolean;
   /** Its exclusive key (its app's URL), when known, is held by another run. */
   readonly keyHeld?: boolean;
-}): boolean => p.testSlotFree && p.keyHeld !== true && (p.agentSlotFree || !p.wantsTurn);
+  /** Harness 2026-12-15: its project's main is red and it is not the red card's run. */
+  readonly mainRedHeld?: boolean;
+}): boolean => p.testSlotFree && p.keyHeld !== true && p.mainRedHeld !== true && (p.agentSlotFree || !p.wantsTurn);
 
 /**
  * Why a waiting test run is not started (the engine's `waitingForOf`, shown on its card), in this
@@ -159,6 +161,56 @@ export const waitsForTestTurn = (run: {
 }): boolean =>
   run.kind === "test" &&
   ((run.phase === "queued" && run.wantsTurn === true && !run.held) || (run.phase === "starting" && run.slotless === true));
+
+// ---------------------------------------------------------------- main is red (harness 2026-12-15)
+
+/*
+ * The night of 2026-12-14/15: a "main is red" card's tests-only fix waited ~84 min three times for
+ * a test slot (its `board_run_e2e` timed out each time) while every slot ran other cards' Test
+ * runs, which could not merge anyway: the merge queue held them for the red main. So, while a
+ * project's main is red (it has an open "main is red" card, which is what holds its merges):
+ * - the red card's e2e requests (its Test stage and its `board_run_e2e`) go first in the slot queue;
+ * - no new Test run of another card of that project starts (running ones finish); once main is
+ *   green they start in their usual order.
+ */
+
+/** Where a test run stands while its project's main is red: `first` (the red card's own), `held` (another card's), or null (main is green). */
+export type MainRedStanding = "first" | "held" | null;
+
+/** A run's standing from its project's open "main is red" cards (an empty or absent set: main is green). */
+export const mainRedStanding = (redCards: ReadonlySet<string> | undefined, cardId: string): MainRedStanding =>
+  redCards === undefined || redCards.size === 0 ? null : redCards.has(cardId) ? "first" : "held";
+
+/** The test queue's order: the red card's runs first, then higher priority, then the oldest request. */
+export const testQueueOrder = (
+  a: { readonly standing: MainRedStanding; readonly priority: number; readonly requestedAt: string },
+  b: { readonly standing: MainRedStanding; readonly priority: number; readonly requestedAt: string },
+): number =>
+  (a.standing === "first" ? 0 : 1) - (b.standing === "first" ? 0 : 1) ||
+  a.priority - b.priority ||
+  (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0);
+
+/**
+ * A suite waiting outside the Test stage (a `board_run_e2e` run, the nightly) joins the line for a
+ * test slot: the red card's goes before every other waiting one (behind an earlier red one only),
+ * the rest first come first served. Returns whether it went ahead of anyone.
+ */
+export const joinSlotLine = <T extends { readonly mainRed?: boolean }>(line: T[], holder: T): boolean => {
+  if (holder.mainRed !== true) {
+    line.push(holder);
+    return false;
+  }
+  const at = line.findIndex((h) => h.mainRed !== true);
+  if (at === -1) {
+    line.push(holder);
+    return false;
+  }
+  line.splice(at, 0, holder);
+  return true;
+};
+
+/** The red card's activity line when its e2e run went ahead of others waiting for a slot (exact copy). */
+export const MAIN_RED_JUMP_LINE = "Main is red: this card's e2e run went to the front of the test-slot queue";
 
 /** The workers one suite uses alone (Aftermath's functional lane; scripts/board-e2e/workers.mjs). */
 export const LONE_RUN_WORKERS = 4;
