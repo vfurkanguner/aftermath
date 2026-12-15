@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { selfUpdatePendingStatus } from "@aftermath/contracts";
 import type { SelfUpdateLaunch } from "../config.js";
 import { IDLE_MS, nextIdleSince, parseBadShas, shouldUpdate, tailLines } from "./decide.js";
 import { swapScript } from "./swap-script.js";
@@ -157,7 +158,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
     const wt = join(repo, WORKTREE_REL);
     const logFile = join(stateDir, `build-${sha7}.log`);
     tryAppend(logFile, `self-update build of ${sha} in ${wt}\n`);
-    await deps.status(`Building ${sha7}…`);
+    await deps.status(selfUpdatePendingStatus.building(sha));
     deps.log(`self-update: building ${sha7}`);
     const fail = async (what: string, out: string) => {
       const tail = tailLines(`${out}\n${what}`, TAIL_LINES);
@@ -242,7 +243,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
     }
     swapping = true;
     deps.log(`self-update: swapping to ${sha.slice(0, 7)}; the app restarts now`);
-    await deps.status(`Restarting into ${sha.slice(0, 7)}…`);
+    await deps.status(selfUpdatePendingStatus.restarting(sha));
     // Still here long after: the swap never quit us. Release the board; never try this sha again.
     clearTimeout(giveUpTimer);
     giveUpTimer = setTimeout(() => {
@@ -295,10 +296,10 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
         await deps.status(`${d.sha.slice(0, 7)} failed before (not retried)`);
         return;
       case "busy":
-        await deps.status(`${d.sha.slice(0, 7)} waits for the board to be idle`);
+        await deps.status(selfUpdatePendingStatus.waitsForIdle(d.sha));
         return;
       case "wait-idle":
-        await deps.status(`${d.sha.slice(0, 7)} waits for the board to be idle`);
+        await deps.status(selfUpdatePendingStatus.waitsForIdle(d.sha));
         clearTimeout(idleTimer);
         idleTimer = setTimeout(kick, d.retryInMs + 1_000);
         idleTimer.unref();
@@ -326,7 +327,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
     if (d.kind === "update" && d.sha === sha) {
       await swap(sha, built.bundle);
     } else {
-      await deps.status(`${sha.slice(0, 7)} built; waits for the board to be idle`);
+      await deps.status(selfUpdatePendingStatus.builtWaitsForIdle(sha));
       if (d.kind === "wait-idle") {
         clearTimeout(idleTimer);
         idleTimer = setTimeout(kick, d.retryInMs + 1_000);
