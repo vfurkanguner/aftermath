@@ -81,8 +81,6 @@
    * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
    */
   --signal: var(--tint);
-  /* The signal's light chip: the update count (status bar) and the self-update tile (rail). */
-  --signal-wash: color-mix(in srgb, var(--signal) 16%, transparent);
   /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
   --selected-row: linear-gradient(
     90deg,
@@ -90,7 +88,8 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
-  /* The rail's self-update tile: the signal, light (design Sidebar.dc.html, `bg-signal-soft`). */
+  /* The signal's light chip: the rail's self-update tile (design Sidebar.dc.html) and the
+     status bar's update chip (`bg-signal-soft`). */
   --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*
    * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
@@ -620,7 +619,6 @@
   --color-tint: var(--tint);
   --color-tint-foreground: var(--tint-foreground);
   --color-tint-fill: var(--tint-fill);
-  --color-signal-wash: var(--signal-wash);
   --color-control: var(--control);
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);

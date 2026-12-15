@@ -272,7 +272,7 @@ export function StatusBar() {
             data-testid="status-update"
             aria-label={UPDATE_LABEL}
             onClick={() => openSettingsTab("general")}
-            className={cn(ITEM, "cursor-pointer bg-signal-wash px-1.75 text-tint", FOCUS)}
+            className={cn(ITEM, "cursor-pointer bg-signal-soft px-1.75 text-tint", FOCUS)}
           >
             <Icon name="download" size="sm" />
             <span className={COUNT}>1</span>
