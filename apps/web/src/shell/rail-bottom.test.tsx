@@ -1,16 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import { selfUpdatePendingStatus as pendingLine } from "@aftermath/contracts";
-import { idleHint, updateAvailable } from "./rail-update";
+import type { ReleaseUpdateView } from "@aftermath/contracts";
+import { updateTile } from "./rail-update";
 
 /*
  * Sidebar rail v2, design sync 2026-12-14 (docs/design/ui-v2/Sidebar.dc.html): the bottom group
- * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the self-update
- * tile, whose dot shows only while the self-update loop says a new build is coming.
+ * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the update tile, which
+ * is active (lit, with a dot, clickable) only while a newer release is available.
  */
 
-const state = vi.hoisted(() => ({ settings: null as unknown }));
+const state = vi.hoisted(() => ({ settings: null as unknown, call: () => Promise.resolve({ ok: true }) }));
 
 vi.mock("@/data/accounts", () => ({ useAppSettings: () => state.settings }));
 const project = (id: string, name: string) => ({ project: { id, name, path: `/src/${name}` }, threads: [] });
@@ -26,6 +26,7 @@ vi.mock("@/dock/dock-store", () => ({
   openSkills: () => {},
   openThread: () => {},
 }));
+vi.mock("@/data/connection", () => ({ call: state.call }));
 vi.mock("@/spotlight/spotlight-host", () => ({ openSpotlight: () => {} }));
 vi.mock("@/org/create-org-dialog", () => ({ CreateOrgDialog: () => null }));
 vi.mock("@/org/create-org", () => ({ createOrganization: () => ({ id: "org" }) }));
@@ -56,12 +57,9 @@ const render = (): string =>
 
 const testIds = (html: string): string[] => [...html.matchAll(/data-testid="([^"]+)"/g)].map((m) => m[1]!);
 
-const withSelfUpdate = (repoPath: string | null, selfUpdateStatus?: string): unknown => ({
-  selfUpdate: { repoPath },
-  ...(selfUpdateStatus === undefined ? {} : { selfUpdateStatus }),
-});
+const withRelease = (releaseUpdate?: ReleaseUpdateView): unknown => (releaseUpdate === undefined ? {} : { releaseUpdate });
 
-test("the rail's bottom group: Machines first, the self-update tile under Settings", () => {
+test("the rail's bottom group: Machines first, the update tile under Settings", () => {
   const ids = testIds(render());
   const bottom = [
     "open-machines",
@@ -71,10 +69,10 @@ test("the rail's bottom group: Machines first, the self-update tile under Settin
     "open-scheduled",
     "rail-needs-you",
     "open-settings",
-    "rail-self-update",
+    "rail-update",
   ];
   expect(ids.filter((id) => bottom.includes(id))).toEqual(bottom);
-  expect(ids.at(-1)).toBe("rail-self-update");
+  expect(ids.at(-1)).toBe("rail-update");
 });
 
 test("top to bottom: the logo, the workspace pickers and Create an organization; no project tiles, All, Add project or From terminal", () => {
@@ -90,44 +88,53 @@ test("top to bottom: the logo, the workspace pickers and Create an organization;
   expect(html).not.toContain("From terminal");
 });
 
-test("no dot without an update; a dot and the update label while a new build is coming", () => {
-  state.settings = withSelfUpdate("/src/aftermath", "Up to date");
-  const idle = render();
-  expect(idle).toContain('data-update="false"');
-  expect(idle).not.toContain("rail-self-update-dot");
-  expect(idle).toContain('aria-label="Self-update"');
+const NOW = Date.parse("2026-12-15T12:00:00Z");
 
-  state.settings = withSelfUpdate("/src/aftermath", pendingLine.waitsForIdle("abc1234def"));
-  const pending = render();
-  expect(pending).toContain('data-update="true"');
-  expect(pending).toContain('data-testid="rail-self-update-dot"');
-  expect(pending).toContain('aria-label="Update Aftermath: new build on main"');
+test("inactive without an update: dimmed, no dot, not clickable, \"Up to date\"", () => {
+  for (const view of [undefined, { state: "idle" as const }, { state: "idle" as const, checkedAt: NOW }]) {
+    state.settings = withRelease(view);
+    const html = render();
+    expect(html).toContain('data-update="false"');
+    expect(html).not.toContain("rail-update-dot");
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toContain("opacity-50");
+    expect(html).toContain('aria-label="Up to date"');
+  }
 });
 
-describe("updateAvailable", () => {
+test("active with a newer release: lit, a dot, clickable, \"Restart to update\"", () => {
+  state.settings = withRelease({ state: "available", version: "0.2.0", checkedAt: NOW });
+  const html = render();
+  expect(html).toContain('data-update="true"');
+  expect(html).toContain('data-testid="rail-update-dot"');
+  expect(html).not.toContain('aria-disabled="true"');
+  expect(html).toContain('aria-label="Restart to update to Aftermath 0.2.0"');
+});
+
+describe("updateTile", () => {
+  test("no release state (a dev run, an older host) or idle: inactive, up to date", () => {
+    expect(updateTile(undefined, NOW)).toMatchObject({ active: false, clickable: false, hint: "Up to date" });
+    expect(updateTile({ state: "idle" }, NOW)).toMatchObject({ active: false, clickable: false, hint: "Up to date" });
+  });
+
+  test("idle after a check: the tooltip says when it checked", () => {
+    expect(updateTile({ state: "idle", checkedAt: NOW - 3 * 60 * 60_000 }, NOW).hint).toBe("Up to date · checked 3h ago");
+    expect(updateTile({ state: "idle", checkedAt: NOW - 5_000 }, NOW).hint).toBe("Up to date · checked just now");
+  });
+
   test.each([
-    [pendingLine.waitsForIdle("abc1234def"), true],
-    [pendingLine.builtWaitsForIdle("abc1234def"), true],
-    [pendingLine.building("abc1234def"), true],
-    [pendingLine.restarting("abc1234def"), true],
-    ["Up to date", false],
-    ["Off", false],
-    ["Cannot read HEAD of /src/aftermath", false],
-    ["Build of abc1234 failed (not retried)", false],
-    ["abc1234 failed before (not retried)", false],
-    ["Restart into abc1234 did not happen (not retried)", false],
-  ])("%s → %s", (status, dot) => {
-    expect(updateAvailable("/src/aftermath", status)).toBe(dot);
+    ["available", true, true],
+    ["failed", true, true],
+    ["downloading", true, false],
+    ["waiting", true, false],
+    ["installing", true, false],
+  ] as const)("%s → active %s, clickable %s", (s, active, clickable) => {
+    expect(updateTile({ state: s, version: "0.2.0", checkedAt: NOW }, NOW)).toMatchObject({ active, clickable });
   });
 
-  test("off (no repo) or not loaded yet: no dot", () => {
-    expect(updateAvailable(null, pendingLine.waitsForIdle("abc1234def"))).toBe(false);
-    expect(updateAvailable(undefined, undefined)).toBe(false);
-    expect(updateAvailable("/src/aftermath", undefined)).toBe(false);
-  });
-
-  test("the tooltip without an update says the loop's state", () => {
-    expect(idleHint(null, undefined)).toBe("Self-update · Off");
-    expect(idleHint("/src/aftermath", "Up to date")).toBe("Self-update · Up to date");
+  test("a failed install says why and offers a retry", () => {
+    expect(updateTile({ state: "failed", version: "0.2.0", message: "the signature is not Aftermath's" }, NOW).hint).toBe(
+      "Update to 0.2.0 failed: the signature is not Aftermath's · click to try again",
+    );
   });
 });

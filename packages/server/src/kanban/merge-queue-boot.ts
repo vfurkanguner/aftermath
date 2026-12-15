@@ -47,8 +47,6 @@ export const startMergeQueue = (
   boardService: BoardServiceShape,
   chat: Pick<ChatServiceShape, "harnessSandbox">,
   scope: Scope.Scope,
-  /** Self-update: after each merge (read at call time, so it may be set after boot). */
-  afterMerge: () => void = () => {},
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
@@ -205,7 +203,6 @@ export const startMergeQueue = (
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
           }
-          yield* Effect.sync(afterMerge);
         }),
       changed: (projectId) => board.changed(projectId),
       // 2026-12-07: Merge → Done once the merge landed (or nothing to merge); dependents may start.

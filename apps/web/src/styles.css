@@ -88,7 +88,7 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
-  /* The signal's light chip: the rail's self-update tile (design Sidebar.dc.html) and the
+  /* The signal's light chip: the rail's update tile (design Sidebar.dc.html) and the
      status bar's update chip (`bg-signal-soft`). */
   --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*

@@ -34,7 +34,8 @@ import {
 } from "./workspace-store";
 import { useSignIn } from "@/settings/sign-in-section";
 import { useAppSettings } from "@/data/accounts";
-import { UPDATE_HINT, UPDATE_LABEL, idleHint, updateAvailable } from "./rail-update";
+import { call } from "@/data/connection";
+import { updateTile } from "./rail-update";
 
 /*
  * Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; design
@@ -42,7 +43,7 @@ import { UPDATE_HINT, UPDATE_LABEL, idleHint, updateAvailable } from "./rail-upd
  * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
  * the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins, then
  * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the
- * self-update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
+ * update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
  *
  * No project tiles, no All, no Add project and no From terminal (owner 2026-12-15): projects are
  * the panel's Projects accordions (with their own "+"), and From terminal opens from the Home
@@ -339,38 +340,43 @@ function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<str
 }
 
 /**
- * Self-update, under Settings: a download icon on the signal's light tile, a dot while a new build
- * on main is on its way (the self-update loop's own status line, `updateAvailable`). A click opens
- * Settings › General, where the self-update section shows that state and its source repo; the
- * loop itself rebuilds and restarts once the board is idle (it is not changed from here).
+ * The update tile, under Settings: a download icon, lit (the signal's light tile and a dot) only
+ * while a newer release is available (`updateTile`). A click is the owner's "Restart to update":
+ * the host downloads and verifies the release, then installs and relaunches once no card runs.
+ * Without an update it is dimmed and does nothing; its tooltip says "Up to date".
  */
-function SelfUpdateTile() {
+function UpdateTileButton() {
   const settings = useAppSettings();
-  const repoPath = settings?.selfUpdate.repoPath;
-  const status = settings?.selfUpdateStatus;
-  const available = updateAvailable(repoPath, status);
+  const tile = updateTile(settings?.releaseUpdate, Date.now());
   return (
     <Tooltip>
       <TooltipTrigger asChild>
+        {/* aria-disabled, not disabled: a disabled button gets no hover, and the tooltip must still show. */}
         <button
           type="button"
-          data-testid="rail-self-update"
-          data-update={available ? "true" : "false"}
-          aria-label={available ? UPDATE_LABEL : "Self-update"}
-          onClick={() => openSettingsTab("general")}
-          className={cn(TILE, "cursor-pointer bg-signal-soft text-tint", FOCUS)}
+          data-testid="rail-update"
+          data-update={tile.active ? "true" : "false"}
+          aria-label={tile.label}
+          aria-disabled={tile.clickable ? undefined : true}
+          onClick={tile.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
+          className={cn(
+            TILE,
+            tile.active ? "bg-signal-soft text-tint" : "cursor-default text-text-muted opacity-50",
+            tile.clickable ? "cursor-pointer" : "cursor-default",
+            FOCUS,
+          )}
         >
           <Icon name="download" size="lg" />
-          {available ? (
+          {tile.active ? (
             <span
-              data-testid="rail-self-update-dot"
+              data-testid="rail-update-dot"
               aria-hidden="true"
               className="absolute top-1.5 right-1.5 size-2 rounded-full bg-tint ring-2 ring-sidebar"
             />
           ) : null}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="right">{available ? UPDATE_HINT : idleHint(repoPath, status)}</TooltipContent>
+      <TooltipContent side="right">{tile.hint}</TooltipContent>
     </Tooltip>
   );
 }
@@ -436,7 +442,7 @@ export function Rail() {
         <NeedsYouBell waiting={waiting} />
         <RailButton testId="open-settings" label="Settings" hint="Settings ⌘," icon="settings" onClick={openSettings} />
         {/* This Mac's own app: a host's window does not update the host (as in Settings › General). */}
-        {isRemoteWindow() ? null : <SelfUpdateTile />}
+        {isRemoteWindow() ? null : <UpdateTileButton />}
       </div>
     </nav>
   );

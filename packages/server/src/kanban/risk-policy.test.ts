@@ -258,7 +258,6 @@ describe("Aftermath's own policy", () => {
     "packages/server/src/test-support/tools.ts",
     "scripts/package.mjs",
     "apps/desktop/electron-builder.json",
-    "packages/server/src/self-update/install.ts",
     "apps/desktop/electron-builder.config.mjs",
     "package.json",
   ])("%s is strict", (path) => {

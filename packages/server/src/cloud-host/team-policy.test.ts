@@ -48,7 +48,7 @@ test("a policy signed by another key, for another team, of another typ or with a
   expect(await verifyTeamPolicy(await t.sign({}, { key: other.privateKey }), t.check)).toBeNull();
   expect(await verifyTeamPolicy(await t.sign({ sub: "t-other000" }), t.check)).toBeNull();
   expect(await verifyTeamPolicy(await t.sign({}, { typ: "at+jwt" }), t.check)).toBeNull();
-  expect(await verifyTeamPolicy(await t.sign({ locked: { "selfUpdate.repoPath": "/x" } }), t.check)).toBeNull();
+  expect(await verifyTeamPolicy(await t.sign({ locked: { "unknown.setting": "/x" } }), t.check)).toBeNull();
   expect(await verifyTeamPolicy(await t.sign({}), { ...t.check, issuer: "https://evil.example" })).toBeNull();
 });
 

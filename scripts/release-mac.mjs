@@ -15,8 +15,9 @@
 //
 // --dry-run resolves the options and prints every step it would run, running none of them.
 //
-// Separate from the owner's manual update (/tmp/upd-build.sh) and the app's self-update, which
-// both run `package` alone: this script only adds steps after it, in apps/desktop/release.
+// Separate from the owner's manual update (/tmp/upd-build.sh), which runs `package` alone: this
+// script only adds steps after it, in apps/desktop/release. The app's release update installs the
+// zip and .sha256 this script makes.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

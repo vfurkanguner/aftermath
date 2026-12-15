@@ -59,6 +59,7 @@ export const notifyHandlersLayer = SettingsRpcs.toLayer(
         ),
       WatchShellEvents: () => notifier.shellEvents.pipe(dbBoundaryStream("WatchShellEvents")),
       SendTestNotification: () => notifier.sendTest.pipe(dbBoundary("SendTestNotification")),
+      InstallReleaseUpdate: () => settings.installRelease().pipe(dbBoundary("InstallReleaseUpdate")),
     };
   }),
 );
