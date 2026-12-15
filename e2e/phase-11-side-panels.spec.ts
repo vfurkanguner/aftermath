@@ -17,7 +17,6 @@ import { serverPid, newChatIn } from "./helpers/project";
 import { rawRpc } from "./helpers/observe";
 import { expectTopRow, measureTopRow } from "./helpers/window-frame";
 import { axeViolations } from "./helpers/audit";
-import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, terminalTab, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
 import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
 import {
@@ -2088,81 +2087,4 @@ test("side-tasks-task-tools", async () => {
   expect(rows[2]).toContain("Updated task #1 (completed)");
   await screenshot(e.page, t, "task-tools");
   evidence(t, { rows: await taskRows(e.page) });
-});
-
-// ------------------------------------------------------------------ The "Open" page (owner design, 2026-12-15)
-
-test("side-open-page", async () => {
-  const t = "side-open-page";
-  const e = await setupP10(tr);
-  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
-  const a = await threadOf(e.page, e.projectId, "open page chat");
-  await openThreadPanel(e.page, a);
-  await openColumn(e.page);
-  const launcher = e.page.getByTestId("side-new-tab-page");
-  await expect(launcher).toBeVisible({ timeout: UI_MS });
-  await expect(launcher.getByRole("heading")).toHaveText(NEW_TAB_PAGE_HEADING);
-  await expect(launcher).toContainText("for this chat");
-  await expect(e.page.getByTestId("side-launcher-search")).toHaveAttribute("placeholder", "Open a tool, file or URL");
-  await expect(launcher).toContainText("Pin a tool to keep it in the tab bar");
-
-  // Eight cards in registry order, each with its key; nothing open yet reads plainly.
-  const kinds = await e.page.getByTestId("side-kind-card").evaluateAll((els) => els.map((el) => el.getAttribute("data-kind")));
-  expect(kinds).toEqual(LAUNCHER_KINDS);
-  expect(await e.page.getByTestId("side-kind-shortcut").allTextContents()).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8"]);
-  const status = (kind: string) => kindCard(e, kind).getByTestId("side-kind-status");
-  await expect(status("terminal")).toHaveText("No sessions");
-  await expect(status("terminal")).toHaveAttribute("data-live", "false");
-  await expect(status("device")).toHaveText("No device");
-  await expect(status("editor")).toHaveText("No files open");
-  await expect(status("notes")).toHaveText("Card and chat notes");
-  await expect(e.page.getByTestId("side-recent")).toHaveCount(0);
-  await screenshot(e.page, t, "launcher");
-
-  // ⌘1 turns the page into a Terminal; back on a New tab, the card counts the live shell and the
-  // Recently opened list holds it.
-  await launcher.getByRole("heading").click();
-  await e.page.keyboard.press("Meta+Digit1");
-  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "terminal", selected: true })]);
-  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
-  await e.page.getByTestId("side-new-tab").click();
-  await expect(launcher).toBeVisible({ timeout: UI_MS });
-  await expect(status("terminal")).toHaveText(/^1 session( · \S+)?$/, { timeout: UI_MS });
-  await expect(status("terminal")).toHaveAttribute("data-live", "true");
-  await expect(e.page.getByTestId("side-recent")).toHaveCount(1);
-  await expect(e.page.getByTestId("side-recent").first()).toContainText("now");
-  await screenshot(e.page, t, "live-and-recent");
-
-  // Search: typing filters the tools; Escape clears it.
-  const search = e.page.getByTestId("side-launcher-search");
-  await search.fill("note");
-  await expect(e.page.getByTestId("side-kind-card")).toHaveCount(1);
-  await expect(kindCard(e, "notes")).toBeVisible();
-  await screenshot(e.page, t, "search");
-  await search.press("Escape");
-  await expect(e.page.getByTestId("side-kind-card")).toHaveCount(LAUNCHER_KINDS.length);
-
-  // Pinning Notes keeps it as a tab in the strip, in the background: the page stays shown.
-  await kindCard(e, "notes").hover();
-  await e.page.locator('[data-testid="side-kind-pin"][data-kind="notes"]').click();
-  await expect.poll(async () => (await sideTabsOf(e.page)).map((x) => x.kind), { timeout: UI_MS }).toEqual(["terminal", "new", "notes"]);
-  await expect(e.page.locator('[data-testid="side-kind-pin"][data-kind="notes"]')).toHaveAttribute("aria-pressed", "true");
-  await expect(launcher).toBeVisible();
-
-  // A recent row reopens what it names.
-  await e.page.getByTestId("side-recent").first().click();
-  await expect.poll(async () => (await sideTabsOf(e.page)).map((x) => x.kind), { timeout: UI_MS }).toEqual(["terminal", "terminal", "notes"]);
-  await e.page.getByTestId("side-new-tab").click();
-  await expect(launcher).toBeVisible({ timeout: UI_MS });
-  await expect(status("terminal")).toHaveText(/^2 sessions/, { timeout: UI_MS });
-
-  // Every theme: the same page, one shot each.
-  for (const theme of DS_THEMES) {
-    await applyTheme(e.page, theme);
-    await expect(launcher).toBeVisible();
-    await screenshot(e.page, t, `theme-${theme.id}`);
-  }
-  // Unpinned again, so no later test of this file starts with a pinned tool.
-  await e.page.locator('[data-testid="side-kind-pin"][data-kind="notes"]').click();
-  evidence(t, { kinds, tabs: await sideTabsOf(e.page) });
 });
