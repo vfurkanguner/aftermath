@@ -50,6 +50,9 @@ jobs:
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
+          # pnpm skips Electron's postinstall: fetch its binary for electron-builder's electronDist.
+          (cd apps/desktop && node node_modules/electron/install.js)
+          test -d "$(cd apps/desktop && node -p 'require("path").dirname(require.resolve("electron/package.json"))')/dist"
           echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH" # package.mjs runs vp
 
       # A throwaway keychain; the last step deletes it.
