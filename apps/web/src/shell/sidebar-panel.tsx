@@ -258,12 +258,27 @@ function BoardRowCounts({ projectId, threads }: { readonly projectId: string; re
   );
 }
 
+/** The Board card's main part: the selected board, in the dock (the same as picking it in the Boards menu). */
+export const openCardBoard = (projectId: string): void => {
+  openBoard(projectId);
+};
+
+/** The Board card's two buttons, named for what they do. */
+export const boardCardNames = (boardName: string) =>
+  ({ open: `Open ${boardName} board`, openTip: "Open board", switch: "Switch board" }) as const;
+
+/** Each half of the Board card: its own hover fill and focus ring, inside the card's corners. */
+const BOARD_CARD_PART =
+  "flex h-full items-center text-text outline-none transition-colors hover:bg-sidebar-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+
 /**
- * The Board card (Sidebar.dc.html, design sync 2026-12-14), between the header and New chat: 56 px,
- * raised (a soft fill, a top light and a shadow), the three card sources fanned (Aftermath, Jira,
- * Linear), "Board" with the selected board's name under it, and a caret-up-down. It opens the
+ * The Board card (Sidebar.dc.html, design sync 2026-12-14; split 2026-12-15, owner-refs
+ * 2026-12-15-board-card-split.png), between the header and New chat: 56 px, raised (a soft fill, a
+ * top light and a shadow). Two buttons share it. The main part (the three card sources fanned,
+ * "Board" and the selected board's name) opens that board in the dock. The caret part opens the
  * Boards menu: one row per project board with its card counts, the selected one ticked, then
- * "Connect a tracker" (the Import dialog). Picking a board opens it in the dock.
+ * "Connect a tracker" (the Import dialog). Each part lights on its own on hover; a thin line
+ * between them shows only then.
  */
 export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArray<BoardChoice>; readonly selectedId: string }) {
   const selected = boards.find(({ project }) => project.id === selectedId) ?? boards[0];
@@ -274,69 +289,98 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
   const threadsOf = new Map(boards.map(({ project, threads }) => [project.id, threads]));
   if (selected === undefined) return null;
   const name = selected.project.name;
+  const names = boardCardNames(name);
   return (
-    // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-testid="sidebar-board"
-          data-project-id={selected.project.id}
-          aria-label={`Board: ${name}. Choose a board`}
-          className={cn(
-            "board-card-raised flex h-14 w-full items-center gap-2.5 rounded-card pr-3 pl-2.5 text-left text-text outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          )}
-        >
-          <SourceFan />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-ui-md font-semibold">Board</span>
-            <span data-testid="sidebar-board-name" title={name} className="truncate text-ui-sm text-text-muted">
-              {name}
-            </span>
-          </span>
-          <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        data-testid="sidebar-boards-menu"
-        aria-label="Boards"
-        align="start"
-        sideOffset={6}
-        className="flex w-(--radix-dropdown-menu-trigger-width) flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
-      >
-        <DropdownMenuLabel className="flex h-6.5 items-center px-2 py-0 text-ui-sm font-normal text-text-muted">Boards</DropdownMenuLabel>
-        {rows.map((row) => (
-          <DropdownMenuItem
-            key={row.projectId}
-            role="menuitemradio"
-            aria-checked={row.checked}
-            data-testid="sidebar-board-option"
-            data-project-id={row.projectId}
-            data-checked={row.checked ? "true" : "false"}
-            onSelect={() => openBoard(row.projectId)}
-            className={cn("h-11 gap-2.5 rounded-lg px-2 py-0 text-text", row.checked && "bg-sidebar-current")}
+    <div
+      data-testid="sidebar-board"
+      data-project-id={selected.project.id}
+      className="group/board board-card-raised relative flex h-14 w-full items-stretch rounded-card"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="sidebar-board-open"
+            aria-label={names.open}
+            onClick={() => openCardBoard(selected.project.id)}
+            className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer gap-2.5 rounded-l-card pr-2 pl-2.5 text-left")}
           >
+            <SourceFan />
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span title={row.name} className="truncate text-ui-base">{row.name}</span>
-              <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
+              <span className="text-ui-md font-semibold">Board</span>
+              <span data-testid="sidebar-board-name" title={name} className="truncate text-ui-sm text-text-muted">
+                {name}
+              </span>
             </span>
-            <Icon name="check" size="sm" className={cn("shrink-0 text-text", !row.checked && "opacity-0")} />
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
-        <DropdownMenuItem
-          data-testid="sidebar-board-connect"
-          onSelect={() => {
-            openBoard(selected.project.id);
-            openTicketImport(selected.project.id);
-          }}
-          className="h-8 gap-2 rounded-lg px-2 py-0 text-text-muted"
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{names.openTip}</TooltipContent>
+      </Tooltip>
+      {/* The line between the two parts: on hover only. */}
+      <span
+        aria-hidden
+        data-testid="sidebar-board-divider"
+        className="my-3 w-px shrink-0 bg-sidebar-line opacity-0 transition-opacity group-hover/board:opacity-100"
+      />
+      {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
+      <DropdownMenu modal={false}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="sidebar-board-switch"
+                aria-label={names.switch}
+                className={cn(BOARD_CARD_PART, "w-9 shrink-0 cursor-pointer justify-center rounded-r-card")}
+              >
+                <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
+              </button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{names.switch}</TooltipContent>
+        </Tooltip>
+        {/* As wide as the whole card (the panel less its 12 px sides), its right edge on the caret's. */}
+        <DropdownMenuContent
+          data-testid="sidebar-boards-menu"
+          aria-label="Boards"
+          align="end"
+          sideOffset={6}
+          className="flex w-[calc(var(--sidebar-width)-1.5rem)] flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
         >
-          <Icon name="add" size="sm" className="text-text-muted" />
-          Connect a tracker
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <DropdownMenuLabel className="flex h-6.5 items-center px-2 py-0 text-ui-sm font-normal text-text-muted">Boards</DropdownMenuLabel>
+          {rows.map((row) => (
+            <DropdownMenuItem
+              key={row.projectId}
+              role="menuitemradio"
+              aria-checked={row.checked}
+              data-testid="sidebar-board-option"
+              data-project-id={row.projectId}
+              data-checked={row.checked ? "true" : "false"}
+              onSelect={() => openBoard(row.projectId)}
+              className={cn("h-11 gap-2.5 rounded-lg px-2 py-0 text-text", row.checked && "bg-sidebar-current")}
+            >
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span title={row.name} className="truncate text-ui-base">{row.name}</span>
+                <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
+              </span>
+              <Icon name="check" size="sm" className={cn("shrink-0 text-text", !row.checked && "opacity-0")} />
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+          <DropdownMenuItem
+            data-testid="sidebar-board-connect"
+            onSelect={() => {
+              openBoard(selected.project.id);
+              openTicketImport(selected.project.id);
+            }}
+            className="h-8 gap-2 rounded-lg px-2 py-0 text-text-muted"
+          >
+            <Icon name="add" size="sm" className="text-text-muted" />
+            Connect a tracker
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
