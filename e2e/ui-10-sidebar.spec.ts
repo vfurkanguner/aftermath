@@ -231,6 +231,54 @@ test("ui10-sidebar-keyboard", async () => {
   evidence("ui10-sidebar-keyboard", { walked: true });
 });
 
+/*
+ * UI v2 audit follow-up (2026-12-14, §3 Sidebar, Sidebar.dc.html), read from computed styles and
+ * boxes: the rail's and the panel's top chrome are 36 px; the Board card has 12 px corners and a
+ * 10 px gap; New chat and chat rows have 8 px corners; the list starts 20 px below New chat; the
+ * footer buttons and the account button have 9 px corners, the account avatar is 26 px; the rail's
+ * Needs you badge is 15 px tall. (A child row's 30 px is checked in subchat-row-under-parent.)
+ */
+test("ui10-sidebar-spacing-ui-v2", async () => {
+  test.setTimeout(180_000);
+  const { page, running, waiting } = await setup();
+  try {
+    const rail = page.getByTestId("rail");
+    const panel = page.getByTestId("sidebar-panel");
+    const style = (l: Locator, prop: "borderTopLeftRadius" | "columnGap") => l.evaluate((el, p) => getComputedStyle(el)[p], prop);
+    const box = async (l: Locator) => (await l.boundingBox())!;
+    // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
+    expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(36);
+    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(36);
+    // The Board card: 56 px, 12 px corners, 10 px between the fan and the words.
+    const board = page.getByTestId("sidebar-board");
+    expect(Math.round((await box(board)).height)).toBe(56);
+    expect(await style(board, "borderTopLeftRadius")).toBe("12px");
+    expect(await style(board, "columnGap")).toBe("10px");
+    // New chat (its frame carries the corners) and the chat rows: 8 px.
+    const newChat = page.getByTestId("new-chat");
+    expect(await newChat.evaluate((el) => getComputedStyle(el.parentElement!).borderTopLeftRadius)).toBe("8px");
+    expect(await style(row(page, waiting), "borderTopLeftRadius")).toBe("8px");
+    // The list's first row sits 20 px below New chat.
+    const below = (await box(page.getByTestId("sidebar-list"))).y - (await newChat.evaluate((el) => el.parentElement!.getBoundingClientRect().bottom));
+    expect(Math.round(below)).toBe(20);
+    // The footer: 9 px corners on the icon buttons and the account button; a 26 px avatar.
+    expect(await style(page.getByTestId("sidebar-docs"), "borderTopLeftRadius")).toBe("9px");
+    const account = page.getByTestId("sidebar-account");
+    expect(await style(account, "borderTopLeftRadius")).toBe("9px");
+    const avatar = await box(account.locator('[data-slot="avatar"]'));
+    expect([Math.round(avatar.width), Math.round(avatar.height)]).toEqual([26, 26]);
+    // The rail's Needs you badge (the waiting chat): 15 px tall.
+    const badge = rail.getByTestId("rail-needs-you-count");
+    await expect(badge).toHaveText("1", { timeout: UI_MS });
+    expect(Math.round((await box(badge)).height)).toBe(15);
+    await screenshot(page, "ui10-sidebar-spacing-ui-v2", "sidebar");
+    evidence("ui10-sidebar-spacing-ui-v2", { chrome: 36, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
+  } finally {
+    await stop(page, running);
+    await stop(page, waiting);
+  }
+});
+
 test("ui10-sidebar-themes", async () => {
   test.setTimeout(240_000);
   const { page, app, seed, running, waiting } = await setup();

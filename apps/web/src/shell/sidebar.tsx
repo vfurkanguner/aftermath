@@ -365,7 +365,7 @@ function ScheduledRow({ task, tree }: { task: ScheduledTask & { nextRunAt: numbe
         onFocus={tree.onFocus}
         onClick={openScheduled}
         className={cn(
-          "flex h-8 w-full items-center gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-ui-base text-text hover:bg-surface",
+          "flex h-8 w-full items-center gap-2 truncate rounded-md pr-2 pl-2 text-left text-ui-base text-text hover:bg-surface",
           ROW_FOCUS,
         )}
       >
@@ -434,7 +434,7 @@ function ThreadRow({
           else stop();
         }}
         className={cn(
-          "ml-3 h-8 w-[calc(100%-0.75rem)] rounded-[7px] border bg-surface px-2 text-[13px] text-text outline-none focus:border-ring",
+          "ml-3 h-8 w-[calc(100%-0.75rem)] rounded-md border bg-surface px-2 text-[13px] text-text outline-none focus:border-ring",
           invalid ? "border-danger" : "border-border",
         )}
       />
@@ -487,7 +487,7 @@ function ThreadRow({
       onDoubleClick={() => setEditing(true)}
       className={cn(
         // Sidebar.dc.html `.sb-row`: 32 px one-line rows; a running row grows to two lines.
-        "flex w-full gap-2 truncate rounded-[7px] pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
+        "flex w-full gap-2 truncate rounded-md pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
         twoLine ? "items-start py-2" : "h-8 items-center",
         ROW_FOCUS,
         // Room for the caret on the left.
@@ -718,7 +718,7 @@ function ChildRow({
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
         }
         className={cn(
-          "flex h-7 w-full items-center gap-2 rounded-[7px] pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
+          "flex h-7.5 w-full items-center gap-2 rounded-md pl-2 text-left text-[13px] text-text-muted hover:bg-surface hover:text-text",
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
@@ -1246,10 +1246,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
       {/*
         Merged with the rail (Sidebar.dc.html `merged`): no inner box, the panel lies on the sidebar
-        card's one fill (app.tsx).
+        card's one fill (app.tsx). The top chrome is 36 px, as the rail's.
       */}
       <div className="flex h-full w-(--sidebar-width) flex-col">
-      <div className="drag-region h-7 shrink-0" />
+      <div className="drag-region h-9 shrink-0" />
       <section
         data-testid="sidebar-panel"
         data-view={all ? "all" : "project"}
@@ -1291,7 +1291,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         />
       </div>
       {/* The same 8 px gutter as the rows above, so marks and names line up down the column. */}
-      <div className="mt-2 flex min-h-0 flex-1 flex-col px-2">
+      {/* With the list's own 8 px: 20 px from New chat to the first row (Sidebar.dc.html). */}
+      <div className="mt-3 flex min-h-0 flex-1 flex-col px-2">
         {error ? (
           <div data-testid="sidebar-error" className="mt-2 text-xs text-danger">
             {error}
