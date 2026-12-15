@@ -167,6 +167,12 @@ export const Thread = Schema.Struct({
    * from an older server or a payload that does not carry it: unknown, never "empty".
    */
   lastSeq: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The thread's last turn ended without a reply because of an error (it failed, it was cut by a
+   * restart or the watchdog, or it ended with nothing from the agent): the sidebar's ⊗. Absent
+   * otherwise, the owner's own Stop included.
+   */
+  lastTurnErrored: Schema.optionalKey(Schema.Literal(true)),
   /** Absent when the thread has no usage rows. */
   usage: Schema.optionalKey(UsageTotals),
   /**

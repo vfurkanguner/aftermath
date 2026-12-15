@@ -110,6 +110,7 @@ import {
   holdsForBackground,
   makeBackgroundTurns,
 } from "./background-turns.js";
+import { classifyFailure, limitResetFromText } from "../kanban/failure-class.js";
 
 /** The project secret that runs a Claude turn on the project's own key (BYOK, `projectEnvFor`). */
 const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
@@ -376,6 +377,8 @@ export const toThread = (
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
   ...(row.lastSeq === undefined ? {} : { lastSeq: row.lastSeq }),
+  // A running turn is not over: the row shows its spinner, never the previous turn's ⊗.
+  ...(row.lastTurnErrored === true && status === "idle" ? { lastTurnErrored: true as const } : {}),
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
@@ -999,6 +1002,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let released = false;
       /** Set once the agent wrote text, reasoning or a tool call in this turn. */
       let agentSpoke = false;
+      /** The reset time of a `rejected` rate-limit signal this turn saw (ISO); null when none. */
+      let rejectedUntil: string | null = null;
 
       /** Idle and free for the next turn; status goes first so a new turn's `running` wins. */
       const release = Effect.suspend(() => {
@@ -1604,9 +1609,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // out before coalescing, so it can never split a run of deltas into two rows.
               Stream.tap((event) =>
                 event.type === "rate-limit"
-                  ? usage
-                      .recordRateLimit(thread.agent, event, threadId)
-                      .pipe(Effect.catchCause(() => log("rate limit not stored (database)")))
+                  ? Effect.sync(() => {
+                      if (event.status === "rejected" && event.resetsAt !== null) rejectedUntil = event.resetsAt;
+                    }).pipe(
+                      Effect.andThen(usage.recordRateLimit(thread.agent, event, threadId)),
+                      Effect.catchCause(() => log("rate limit not stored (database)")),
+                    )
                   : Effect.void,
               ),
               Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal> => event.type !== "rate-limit"),
@@ -1688,7 +1696,23 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return failed(INTERNAL_FAILURE_MESSAGE);
       });
 
+      /**
+       * A failure on a rate limit carries when it resets, so the chat can say "Rate limited until
+       * 19:30": the rejected signal's time when this turn saw one, else the CLI's own "resets …".
+       */
+      const withLimitReset = (body: TerminalBody): TerminalBody => {
+        if (body.type !== "turn-failed" || body.reason !== undefined) return body;
+        const now = Date.now();
+        const limit = rejectedUntil === null ? null : { status: "rejected", resetsAt: rejectedUntil };
+        if (classifyFailure(body.message, null, limit, now) !== "rate-limit") return body;
+        const fromSignal = rejectedUntil !== null && Date.parse(rejectedUntil) > now ? rejectedUntil : null;
+        const fromText = limitResetFromText(body.message, now);
+        const until = fromSignal ?? (fromText === null ? null : new Date(fromText).toISOString());
+        return until === null ? body : { ...body, resetsAt: until };
+      };
+
       return produce.pipe(
+        Effect.map(withLimitReset),
         Effect.tap(() => (shuttingDown ? Effect.void : checkNestedRepos)),
         // An unprompted turn the agent streamed nothing for: say so, rather than leave a turn whose
         // notice claims work was picked up.
