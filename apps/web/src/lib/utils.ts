@@ -9,11 +9,7 @@ import { extendTailwindMerge } from "tailwind-merge";
 const twMerge = extendTailwindMerge({
   extend: {
     classGroups: {
-<<<<<<< HEAD
-      "font-size": [{ text: [{ ui: ["xs", "sm", "base", "md", "lg", "title", "page", "headline", "reading", "display"] }] }],
-=======
-      "font-size": [{ text: [{ ui: ["xs", "sm", "base", "md", "lg", "dialog", "title", "headline", "page", "tile", "display"] }] }],
->>>>>>> 4792e9b8b10b46fd0a252eee3b21f6742cb3bb5c
+      "font-size": [{ text: [{ ui: ["xs", "sm", "base", "md", "lg", "dialog", "title", "headline", "page", "tile", "moment", "reading", "display"] }] }],
       // The icon sizes (`size-icon-*`): a caller's `size-3` replaces `Icon`'s `size-icon-md`.
       size: [{ size: [{ icon: ["sm", "md", "lg"] }] }],
     },

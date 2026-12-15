@@ -52,12 +52,16 @@ describe("ui v2 detail pass: tokens", () => {
     expect(frame).toBeGreaterThan(dialogs);
   });
 
-  test("a headline is 22 px (onboarding Done, the drawer's test count); reading is 14/23 (Docs)", () => {
-    expect(px("--font-size-ui-headline")).toBe(22);
+  test("a moment is 22/28 (onboarding Done, the drawer's test count), main's headline stays 18; reading is 14/23 (Docs)", () => {
+    expect(px("--font-size-ui-moment")).toBe(22);
+    expect(px("--line-height-ui-moment")).toBe(28);
+    // Main's 18 px headline (Create org) is a different size: one declaration only, not overridden.
+    expect(css.match(/--font-size-ui-headline:/g)).toHaveLength(1);
+    expect(px("--font-size-ui-headline")).toBe(18);
     expect(px("--font-size-ui-reading")).toBe(14);
     expect(px("--line-height-ui-reading")).toBe(23);
     // Each is mapped to a `text-ui-*` utility, with its line height.
-    for (const name of ["headline", "reading"]) {
+    for (const name of ["moment", "reading"]) {
       expect(css).toContain(`--text-ui-${name}: var(--font-size-ui-${name});`);
       expect(css).toContain(`--text-ui-${name}--line-height: var(--line-height-ui-${name});`);
     }
@@ -66,23 +70,23 @@ describe("ui v2 detail pass: tokens", () => {
 
 describe("ui v2 detail pass: the type scale survives cn", () => {
   // tailwind-merge reads an unknown `text-ui-*` as a colour and drops it beside `text-text`.
-  test.each(["page", "headline", "reading", "display"])("text-ui-%s beats a component's default size and keeps text-text", (size) => {
+  test.each(["page", "headline", "moment", "reading", "display"])("text-ui-%s beats a component's default size and keeps text-text", (size) => {
     const merged = cn("text-lg leading-none font-semibold", `text-ui-${size} font-semibold text-text`).split(" ");
     expect(merged).toEqual(expect.arrayContaining([`text-ui-${size}`, "text-text"]));
     expect(merged).not.toContain("text-lg");
   });
 
-  test("the onboarding Done title renders with text-ui-headline, not the dialog's text-lg", () => {
+  test("the onboarding Done title renders with text-ui-moment, not the dialog's text-lg", () => {
     const html = renderToStaticMarkup(
       <Dialog open>
-        <DialogTitle className="text-ui-headline leading-(--line-height-ui-headline) font-semibold text-text">You are set</DialogTitle>
+        <DialogTitle className="text-ui-moment leading-(--line-height-ui-moment) font-semibold text-text">You are set</DialogTitle>
       </Dialog>,
     );
     const title = classesOf(html, "dialog-title");
-    expect(title).toEqual(expect.arrayContaining(["text-ui-headline", "text-text"]));
+    expect(title).toEqual(expect.arrayContaining(["text-ui-moment", "text-text"]));
     expect(title).not.toContain("text-lg");
     // The dialog title's own `leading-none` would beat the size's line height (e2e measured 22, not 28).
-    expect(title).toContain("leading-(--line-height-ui-headline)");
+    expect(title).toContain("leading-(--line-height-ui-moment)");
     expect(title).not.toContain("leading-none");
   });
 });

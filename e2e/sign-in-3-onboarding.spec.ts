@@ -324,7 +324,7 @@ test("onboarding-first-launch", async () => {
   await expect(again.page.getByTestId("onboarding-summary")).toContainText("2 projects added");
   await expect(again.page.getByTestId("onboarding-summary")).toContainText("Just me");
   await expect(again.page.getByTestId("onboarding-starter")).toHaveCount(3);
-  // UI v2 audit detail pass: the title "You are set" 22/28 at 600 (text-ui-headline survives cn beside
+  // UI v2 audit detail pass: the title "You are set" 22/28 at 600 (text-ui-moment survives cn beside
   // text-text), the summary and "Start with" stacks 10 apart, the starters 30 high at 12 px.
   const doneTitle = summary.getByRole("heading", { name: "You are set" });
   await expect(doneTitle).toBeVisible();
