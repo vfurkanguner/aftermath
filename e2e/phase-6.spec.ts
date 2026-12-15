@@ -5,7 +5,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { activeTab, panelOf, press, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
 import { type Launched, makeTempRoot, removeTempRoot } from "./helpers/launch";
 import { rawRpc, rpcSession } from "./helpers/observe";
-import { addProject, openBoardFromCard, realPath, serverPid } from "./helpers/project";
+import { addProject, boardCardOpen, openBoardFromCard, realPath, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { cspViolations, statText } from "./helpers/review";
 import { media } from "./helpers/media";
@@ -283,8 +283,9 @@ test("board-open-key-and-button", async () => {
 
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
-  // The sidebar opens a board from its Board card: the card, then the board's row in the Boards menu.
+  // The sidebar opens a board from its Board card: the caret, then the board's row in the Boards menu.
   await openBoardFromCard(page, p1);
+  await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
   await expect(readyBoard(page, p1)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // The card names the open board, and its menu ticks it.
   await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${p1}"]`)).toBeVisible();
@@ -294,6 +295,12 @@ test("board-open-key-and-button", async () => {
   expect(await tabCount(page)).toBe(tabsViaButton);
   await expect(boardTabs(page)).toHaveCount(1);
   await screenshot(page, "board-open-key-and-button", "sidebar-button");
+  // The card's main part opens the board it names in one click (no menu), and only once.
+  await boardCardOpen(page).click();
+  await sleep(NOTHING_HAPPENS_MS);
+  expect(await tabCount(page)).toBe(tabsViaButton);
+  await expect(boardTabs(page)).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "board-open-key-and-button", "closed");

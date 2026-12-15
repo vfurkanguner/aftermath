@@ -11,6 +11,8 @@
 //    2026-12-14: the Board card (56 px) sits between the header and New chat in both views and
 //    names the selected board; its Boards menu lists one row per project board with its counts,
 //    ticks the selected one and ends with Connect a tracker; picking a board opens it in the dock.
+//    Owner 2026-12-15: the card is split in two, its main part opens the named board in one click,
+//    its caret opens the Boards menu; each part lights on its own on hover.
 //    Owner 2026-12-14: no Running section; Recent is the one flat list with the running chats on
 //    top, each a two-line row whose second line is the project then what the chat does (the
 //    activity only in a project's view); idle rows are one 32 px line; a stopped chat goes back
@@ -191,14 +193,72 @@ test("ui10-sidebar-details", async () => {
     expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: false })).ok, "SetThreadPinned off").toBe(true);
     await expect(pinnedSection).toHaveCount(0, { timeout: UI_MS });
     await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(1, { timeout: UI_MS });
-    // The Board card names the board picked in its Boards menu.
-    await page.getByTestId("sidebar-board").click();
+    // The Board card names the board picked in its Boards menu (the caret part opens the menu).
+    const openPart = page.getByTestId("sidebar-board-open");
+    const switchPart = page.getByTestId("sidebar-board-switch");
+    await switchPart.click();
     await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).click();
     const boardCard = page.locator(`[data-testid="sidebar-board"][data-project-id="${comet}"]`);
     await expect(boardCard).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(cometName);
+    // Split in two (owner 2026-12-15): two named buttons, the main part ~90 % of the card.
+    await expect(openPart).toHaveAccessibleName(`Open ${cometName} board`);
+    await expect(switchPart).toHaveAccessibleName("Switch board");
+    const cardWidth = (await boardCard.boundingBox())!.width;
+    expect((await openPart.boundingBox())!.width / cardWidth).toBeGreaterThan(0.8);
+    // Hover lights only the part under the pointer; the line between them shows on hover only.
+    const divider = page.getByTestId("sidebar-board-divider");
+    const fill = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await page.mouse.move(0, 0);
+    const rest = await fill(openPart);
+    await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
+    await openPart.hover();
+    await expect.poll(() => fill(openPart)).not.toBe(rest);
+    expect(await fill(switchPart)).toBe(rest);
+    await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+    expect(await openPart.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
+    await expect(page.getByRole("tooltip").filter({ hasText: "Open board" })).toBeVisible({ timeout: UI_MS });
+    await switchPart.hover();
+    await expect.poll(() => fill(switchPart)).not.toBe(rest);
+    await expect.poll(() => fill(openPart)).toBe(rest);
+    await expect(page.getByRole("tooltip").filter({ hasText: "Switch board" })).toBeVisible({ timeout: UI_MS });
+    await expect(page.getByRole("tooltip").filter({ hasText: "Open board" })).toHaveCount(0);
+    await screenshot(page, "ui10-sidebar-details", "board-card-hover-caret");
+    // The main part opens the board the card names, in one click and without the menu: a chat's tab
+    // comes to the front first, so the board's tab (if open) is behind it.
+    await row(page, running).click();
+    const named = (await page.getByTestId("sidebar-board").getAttribute("data-project-id"))!;
+    await openPart.click();
+    await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${named}"]`)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    // And from the keyboard: Space on the focused main part (back on the chat first).
+    await row(page, running).click();
+    await openPart.focus();
+    await page.keyboard.press(" ");
+    await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${named}"]`)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+    // Enter on the main part does the same.
+    await row(page, running).click();
+    await openPart.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${named}"]`)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    // The caret opens the menu from the keyboard too: Enter, then Space.
+    await switchPart.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("sidebar-boards-menu")).toBeVisible({ timeout: UI_MS });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    // Escape hands the focus back to the caret, with its keyboard focus ring.
+    await expect(switchPart).toBeFocused({ timeout: UI_MS });
+    expect(await switchPart.evaluate((el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle)).toBe("solid");
+    await page.keyboard.press(" ");
+    await expect(page.getByTestId("sidebar-boards-menu")).toBeVisible({ timeout: UI_MS });
+    await expect(switchPart).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    await expect(switchPart).toHaveAttribute("aria-expanded", "false");
     // The Boards menu: one row per project board with its counts, the selected one ticked, then Connect a tracker.
-    await boardCard.click();
+    await switchPart.click();
     const options = page.getByTestId("sidebar-board-option");
     await expect(options).toHaveCount(projects.length, { timeout: UI_MS });
     await expect(page.locator('[data-testid="sidebar-board-option"][aria-checked="true"]')).toHaveCount(1);
@@ -215,7 +275,7 @@ test("ui10-sidebar-details", async () => {
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
     const otherName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(otherName);
-    await page.getByTestId("sidebar-board").click();
+    await switchPart.click();
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "false");
     await page.keyboard.press("Escape");
@@ -295,11 +355,11 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
     expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(36);
     expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(36);
-    // The Board card: 56 px, 12 px corners, 10 px between the fan and the words.
+    // The Board card: 56 px, 12 px corners, 10 px between the fan and the words (in its main part).
     const board = page.getByTestId("sidebar-board");
     expect(Math.round((await box(board)).height)).toBe(56);
     expect(await style(board, "borderTopLeftRadius")).toBe("12px");
-    expect(await style(board, "columnGap")).toBe("10px");
+    expect(await style(page.getByTestId("sidebar-board-open"), "columnGap")).toBe("10px");
     // New chat (its frame carries the corners) and the chat rows: 8 px.
     const newChat = page.getByTestId("new-chat");
     expect(await newChat.evaluate((el) => getComputedStyle(el.parentElement!).borderTopLeftRadius)).toBe("8px");

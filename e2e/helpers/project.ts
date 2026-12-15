@@ -75,19 +75,29 @@ export async function newChatIn(page: Page, projectId: string): Promise<void> {
   await page.locator(`[data-testid="project-menu"][data-project-id="${projectId}"]`).getByTestId("project-menu-new-chat").click();
 }
 
-/** The Boards menu's row for `projectId`'s board (the Board card opens the menu). */
+/** The Boards menu's row for `projectId`'s board (the Board card's caret opens the menu). */
 export const boardOption = (page: Page, projectId: string): Locator =>
   page.locator(`[data-testid="sidebar-board-option"][data-project-id="${projectId}"]`);
 
-/** Opens `projectId`'s board from the sidebar's Board card: the card, then the board's row in its Boards menu. */
+/** The Board card's main part: opens the board the card names. */
+export const boardCardOpen = (page: Page): Locator => page.getByTestId("sidebar-board-open");
+/** The Board card's caret part: opens the Boards menu. */
+export const boardCardSwitch = (page: Page): Locator => page.getByTestId("sidebar-board-switch");
+
+/** Picks `projectId`'s board from the sidebar's Board card: the caret, then the board's row in its Boards menu (which opens it). */
 export async function openBoardFromCard(page: Page, projectId: string): Promise<void> {
-  await page.getByTestId("sidebar-board").click();
+  await boardCardSwitch(page).click();
   await boardOption(page, projectId).click();
 }
 
-/** Opens `projectId`'s board from the sidebar: the Board card's Boards menu lists every board of the workspace. */
+/**
+ * Opens `projectId`'s board from the sidebar: the Board card's main part when the card already
+ * names it, else picked from the caret's Boards menu (every board of the workspace).
+ */
 export async function openBoardIn(page: Page, projectId: string): Promise<void> {
-  await openBoardFromCard(page, projectId);
+  const named = page.locator(`[data-testid="sidebar-board"][data-project-id="${projectId}"]`);
+  if ((await named.count()) > 0) await boardCardOpen(page).click();
+  else await openBoardFromCard(page, projectId);
 }
 
 /** Adds `repo` through the sidebar and waits for its accordion under Projects and the draft view. */
