@@ -3,6 +3,7 @@
 // build and the cloud host's Docker smoke, and the Test stage (and board_run_e2e) never ran them
 // either: an apps/ios or infra/cloud-host change selected nothing but the smoke set.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import {
   MISSING,
@@ -13,6 +14,7 @@ import {
   outsideChecksFor,
   outsideChecksReserveMs,
   runOutsideCheck,
+  smokeNames,
   toolAvailable,
 } from "./outside-checks.mjs";
 import { toReportDocument } from "./report.mjs";
@@ -114,7 +116,70 @@ test("running a check: a missing tool never starts it; its exit and output come 
   assert.equal(slow.timedOut, true);
   assert.equal(slow.exit, null);
 
-  const missing = await runOutsideCheck(check(["/nonexistent/tool-for-board-e2e", []]), { root: process.cwd(), available: () => true });
-  assert.equal(missing.exit, null);
-  assert.match(missing.output, /ENOENT/);
+  const missingTool = await runOutsideCheck(check(["/nonexistent/tool-for-board-e2e", []]), { root: process.cwd(), available: () => true });
+  assert.equal(missingTool.exit, null);
+  assert.match(missingTool.output, /ENOENT/);
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Whether this process may read the process table (a card's sandbox refuses `ps` and `pgrep`). */
+const processTableReadable = () => {
+  const ps = spawnSync("ps", ["-A", "-o", "pid="], { encoding: "utf8" });
+  if (ps.status === 0 && ps.stdout.trim() !== "") return true;
+  return spawnSync("pgrep", ["-P", "1"], { encoding: "utf8" }).status !== 3;
+};
+
+test("the time limit stops the whole tree: a parent that waits out TERM and a grandchild that ignores it, holding the pipes", async (t) => {
+  // As smoke.sh under its TERM trap, with `docker build` in the foreground: the parent ignores TERM
+  // and waits; its child ignores TERM and keeps stdout and stderr open.
+  const grandchild = "process.on('SIGTERM', () => {}); console.log('grandchild ' + process.pid); setInterval(() => {}, 1000)";
+  const parent = `process.on('SIGTERM', () => {}); require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' }); setInterval(() => {}, 1000)`;
+  const check = { ...byId("cloud-host-smoke"), limitMs: 500, command: () => [process.execPath, ["-e", parent]], env: undefined, cleanup: undefined };
+  const started = Date.now();
+  const r = await runOutsideCheck(check, { root: process.cwd(), available: () => true, killGraceMs: 300, drainMs: 300 });
+  assert.equal(r.timedOut, true);
+  assert.equal(r.exit, null);
+  assert.ok(Date.now() - started < 10_000, "the check ended soon after its limit");
+  const pid = Number(/grandchild (\d+)/.exec(r.output)?.[1]);
+  assert.ok(Number.isInteger(pid) && pid > 0, r.output);
+  // SIGKILL lands asynchronously.
+  if (!processTableReadable()) {
+    // A card's sandbox refuses `ps` and `pgrep`, so the tree cannot be walked here (the Test stage
+    // runs outside it). The check still ended; the grandchild is stopped by hand.
+    process.kill(pid, "SIGKILL");
+    t.diagnostic("grandchild-killed assertion skipped: ps and pgrep cannot read the process table here");
+    return;
+  }
+  for (let i = 0; i < 20 && alive(pid); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(alive(pid), false, "the grandchild was killed");
+});
+
+test("the Docker smoke builds its own image tag per run, and removes its containers, volume and images after", async () => {
+  const smoke = byId("cloud-host-smoke");
+  const env = smoke.env("123-abc");
+  assert.deepEqual(env, smokeNames("123-abc"));
+  assert.equal(env.IMAGE, "aftermath-host:smoke-123-abc");
+  assert.notEqual(smoke.env("456-def").IMAGE, env.IMAGE);
+
+  // The check's process gets the env; the cleanup runs with the same names, after it.
+  const steps = [];
+  const check = { ...smoke, command: () => [process.execPath, ["-e", "console.log('image=' + process.env.IMAGE + ' name=' + process.env.SMOKE_NAME)"]] };
+  const r = await runOutsideCheck(check, { root: process.cwd(), available: () => true, runId: "123-abc", cleanupRun: (step) => steps.push(step) });
+  assert.equal(r.exit, 0);
+  assert.match(r.output, /image=aftermath-host:smoke-123-abc name=aftermath-smoke-123-abc/);
+  const flat = steps.map(([c, a]) => [c, ...a].join(" "));
+  assert.ok(flat[0].includes("--filter ancestor=aftermath-host:smoke-123-abc --filter ancestor=aftermath-host:smoke-123-abc-build"), flat[0]);
+  assert.deepEqual(flat.slice(1), [
+    "docker rm -f aftermath-smoke-123-abc",
+    "docker volume rm -f aftermath-smoke-123-abc",
+    "docker image rm -f aftermath-host:smoke-123-abc aftermath-host:smoke-123-abc-build",
+  ]);
 });

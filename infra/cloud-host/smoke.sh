@@ -9,9 +9,11 @@
 # user namespaces (see README.md, "Sandbox").
 set -eu
 
+# The board's Test stage sets all three per run (scripts/board-e2e/outside-checks.mjs): parallel
+# runs never share an image tag, and it removes what a stopped run left behind.
 IMAGE="${IMAGE:-aftermath-host:smoke}"
-NAME="aftermath-smoke-$$"
-VOLUME="aftermath-smoke-$$"
+NAME="${SMOKE_NAME:-aftermath-smoke-$$}"
+VOLUME="${SMOKE_VOLUME:-aftermath-smoke-$$}"
 SECURITY="--security-opt seccomp=unconfined --security-opt apparmor=unconfined"
 
 cleanup() {

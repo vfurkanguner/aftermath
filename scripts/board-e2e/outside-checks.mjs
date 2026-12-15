@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { signalPids, treeOf } from "./tree.mjs";
 
 const MIN = 60_000;
 /** How much of a failed check's output its result carries. */
@@ -29,6 +30,10 @@ const TAIL_LINES = 40;
 const KILL_GRACE_MS = 10_000;
 /** A tool probe (`docker info`, `xcrun`) gives up after this. */
 const PROBE_MS = 30_000;
+/** After the check's process exits (or is killed), how long its output may still arrive. */
+const DRAIN_MS = 5_000;
+/** One cleanup step (`docker rm`, `docker image rm`) gives up after this. */
+const CLEANUP_MS = 60_000;
 
 const IOS_PROJECT = "apps/ios/Aftermath.xcodeproj";
 const KIT_PACKAGE = "apps/ios/AftermathKit";
@@ -92,8 +97,30 @@ export const OUTSIDE_CHECKS = [
       /^packages\/server\/src\/sandbox\/suite-sandbox\.ts$/,
     ],
     command: () => ["sh", ["infra/cloud-host/smoke.sh"]],
+    // Review: smoke.sh's default tag is shared, so a parallel card's build could re-point it under
+    // this run's `docker run`s. Its own tag, container and volume per run.
+    env: (runId) => smokeNames(runId),
+    // Whatever a stopped or failed run left (a TERM'd smoke never reaches its trap): the containers
+    // of this run's images, its volume, its images (so the disk does not fill).
+    cleanup: (runId) => {
+      const { IMAGE, SMOKE_NAME, SMOKE_VOLUME } = smokeNames(runId);
+      const images = [IMAGE, `${IMAGE}-build`];
+      return [
+        ["sh", ["-c", `ids=$(docker ps -aq ${images.map((i) => `--filter ancestor=${i}`).join(" ")}); [ -z "$ids" ] || docker rm -f $ids`]],
+        ["docker", ["rm", "-f", SMOKE_NAME]],
+        ["docker", ["volume", "rm", "-f", SMOKE_VOLUME]],
+        ["docker", ["image", "rm", "-f", ...images]],
+      ];
+    },
   },
 ];
+
+/** The smoke's own names for one run (`runId`: lowercase letters, digits, dashes). */
+export const smokeNames = (runId) => ({
+  IMAGE: `aftermath-host:smoke-${runId}`,
+  SMOKE_NAME: `aftermath-smoke-${runId}`,
+  SMOKE_VOLUME: `aftermath-smoke-${runId}`,
+});
 
 const UNIT_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
@@ -173,37 +200,70 @@ function probeCommand(command, args) {
  * Runs one check in `root` within its time limit, its output echoed and kept; resolves with what
  * `outsideCheckResult` takes.
  */
-export function runOutsideCheck(check, { root, available = toolAvailable }) {
+export function runOutsideCheck(
+  check,
+  { root, available = toolAvailable, killGraceMs = KILL_GRACE_MS, drainMs = DRAIN_MS, runId = defaultRunId(), cleanupRun = runCleanup },
+) {
   if (!available(check.needs)) return Promise.resolve({ skipped: MISSING[check.needs] });
   const scratch = mkdtempSync(join(tmpdir(), `board-e2e-${check.id}-`));
   const [command, args] = check.command(scratch);
-  console.log(`\n$ ${[command, ...args].join(" ")}`);
+  const env = check.env?.(runId) ?? {};
+  console.log(`\n$ ${[...Object.entries(env).map(([k, v]) => `${k}=${v}`), command, ...args].join(" ")}`);
   return new Promise((done) => {
     let output = "";
     let timedOut = false;
+    let exitCode = null;
     const keep = (chunk) => {
       process.stdout.write(chunk);
       output = `${output}${chunk}`.slice(-256 * 1024);
     };
-    const child = spawn(command, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.setEncoding("utf8").on("data", keep);
     child.stderr.setEncoding("utf8").on("data", keep);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      console.log(`board-e2e: ${check.title} ran out of its ${Math.round(check.limitMs / MIN)} min; stopping it`);
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS).unref();
-    }, check.limitMs);
     let finished = false;
+    const timers = [];
+    const later = (ms, fn) => timers.push(setTimeout(fn, ms));
     const finish = (exit, extra = "") => {
-      // A spawn error can be followed by `close`: one outcome.
+      // A spawn error can be followed by `close`, and `exit` by `close`: one outcome.
       if (finished) return;
       finished = true;
-      clearTimeout(timer);
+      for (const t of timers) clearTimeout(t);
+      // A grandchild that outlived the stop may still hold the pipes: let go of them.
+      child.stdout.destroy();
+      child.stderr.destroy();
       rmSync(scratch, { recursive: true, force: true });
+      for (const step of check.cleanup?.(runId) ?? []) cleanupRun(step, root);
       done({ exit: timedOut ? null : exit, output: `${output}${extra}`, timedOut });
     };
+    // Review: the limit stops the whole tree. smoke.sh traps TERM and waits for its foreground
+    // `docker` before acting on it, and a SIGKILL to `sh` alone left the docker client running with
+    // the pipes open, so the check never ended. The tree is taken when the stop begins (a child its
+    // killed parent leaves to pid 1 is still in it); the SIGKILL adds what started since.
+    later(check.limitMs, () => {
+      timedOut = true;
+      console.log(`board-e2e: ${check.title} ran out of its ${Math.round(check.limitMs / MIN)} min; stopping it`);
+      const tree = treeOf(child.pid);
+      signalPids(tree, "SIGTERM");
+      later(killGraceMs, () => {
+        signalPids([...new Set([...treeOf(child.pid), ...tree])], "SIGKILL");
+        // Whatever still holds the pipes, the check is over.
+        later(drainMs, () => finish(null));
+      });
+    });
     child.on("error", (e) => finish(null, String(e)));
-    child.on("close", (code) => finish(code));
+    // `close` waits for every holder of the pipes; `exit` is the check's own end. After it, the
+    // output still in flight gets `drainMs`.
+    child.on("exit", (code) => {
+      exitCode = code;
+      later(drainMs, () => finish(exitCode));
+    });
+    child.on("close", (code) => finish(code ?? exitCode));
   });
+}
+
+const defaultRunId = () => `${process.pid}-${Date.now().toString(36)}`;
+
+/** One cleanup step, best effort: its failure (nothing left to remove) is no failure of the check. */
+function runCleanup([command, args], root) {
+  spawnSync(command, args, { cwd: root, stdio: "ignore", timeout: CLEANUP_MS });
 }
