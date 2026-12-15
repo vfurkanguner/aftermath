@@ -693,6 +693,34 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       }
     },
   },
+  // UI v2 Pull requests: Refresh beside the tabs, Filter and Sort on the summary row (design sync
+  // 2026-12-14), in every theme: the default theme ("pull-requests") at every viewport, the others at
+  // the default one. The theme in force before is put back on leave, and nothing stays open or
+  // focused for the next screen (usage opens with ⌘U).
+  ...DS_THEMES.map(
+    (theme): AuditScreen => ({
+      name: theme.id === "graphite" ? "pull-requests" : `pull-requests-${theme.id}`,
+      ...(theme.id === "graphite" ? {} : { viewports: ["default"] }),
+      reach: async ({ page }) => {
+        dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
+        await applyTheme(page, theme);
+        // A dispatched click: the sidebar footer may sit under an earlier screen's overlay at a narrow viewport.
+        await page.getByTestId("sidebar-pull-requests").first().dispatchEvent("click");
+        const screen = page.getByTestId("pull-requests");
+        await expect(screen).toBeVisible({ timeout: UI_MS });
+        await expect(screen.getByTestId("pull-requests-refresh")).toBeVisible({ timeout: UI_MS });
+        await expect(screen.getByTestId("pull-requests-filter")).toBeVisible({ timeout: UI_MS });
+        await expect(screen.getByTestId("pull-requests-sort")).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        await resetScreen(page);
+        await expect(page.locator('[role="menu"]')).toHaveCount(0, { timeout: UI_MS });
+        const back = dsPrevious.theme;
+        dsPrevious.theme = null;
+        if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);
+      },
+    }),
+  ),
   {
     name: "usage",
     reach: async ({ page }) => {

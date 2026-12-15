@@ -39,6 +39,7 @@ import { SessionSearchRpcs } from "./session-search.js";
 import { SettingsRpcs } from "./settings.js";
 import { ResourceRpcs } from "./resources.js";
 import { TerminalRpcs } from "./terminal.js";
+import { PortRpcs } from "./ports.js";
 import { UsageRpcs } from "./usage.js";
 
 export { DbError, NotFound, StorageError } from "./errors.js";
@@ -311,6 +312,7 @@ export const AftermathRpcs = AppRpcs.merge(
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
+  PortRpcs,
   ResourceRpcs,
   ReviewRpcs,
   UsageRpcs,
