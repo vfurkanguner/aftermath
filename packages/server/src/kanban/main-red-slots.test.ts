@@ -1,8 +1,45 @@
 import { type BoardCard, MAIN_RED_SLOT_WAIT_LONG_MS, needsYouOf, TEST_QUEUED_KIND, TEST_QUEUED_LONG_MS } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { bugApproveRefusal, BUG_PROOF_MISSING_COPY, redTestsOf, testStageBugProof, testStageProofApplies } from "./card-fields.js";
+import {
+  bugApproveRefusal,
+  BUG_PROOF_MISSING_COPY,
+  redTestsOf,
+  REVIEW_BUG_TEST_STAGE_SECTION,
+  reviewBugSection,
+  testStageBugProof,
+  testStageProofApplies,
+} from "./card-fields.js";
 import { mainRedCardsDescription } from "./main-red.js";
-import { joinSlotLine, mainRedStanding, testClaimable, testQueueOrder, waitsForTestTurn } from "./test-slots.js";
+import { joinSlotLine, mainRedStanding, testClaimable, testQueueOrder, waitsForTestTurn, WholeSuiteSlot } from "./test-slots.js";
+
+test("shortcut: the review of a red main's tests-only fix is told the Test stage records the proof, never to ask for one", () => {
+  const fence = (t: string) => `\`\`\`\n${t}\n\`\`\``;
+  expect(reviewBugSection(null, fence, true)).toBe(REVIEW_BUG_TEST_STAGE_SECTION);
+  expect(REVIEW_BUG_TEST_STAGE_SECTION).toContain("not a finding");
+  expect(REVIEW_BUG_TEST_STAGE_SECTION).not.toContain('Submit "changes"');
+  // Without the shortcut: unchanged (no approve without a recorded test).
+  expect(reviewBugSection(null, fence)).toContain('Submit "changes"');
+  // A recorded proof is reviewed as such, shortcut or not.
+  const proof = { testFile: "e2e/a.spec.ts", testName: "a", command: "c", failedBefore: "f", passedAfter: "p", recordedAt: "t" };
+  expect(reviewBugSection(proof, fence, true)).toContain("Test: e2e/a.spec.ts — a");
+});
+
+test("the whole-suite slot's line: the red main's card's run goes before every waiting run but an earlier red one", () => {
+  const slot = new WholeSuiteSlot<string>();
+  expect(slot.request("running")).toBe(true);
+  expect(slot.request("a")).toBe(false);
+  expect(slot.request("b")).toBe(false);
+  expect(slot.request("red-1", true)).toBe(false);
+  expect(slot.request("red-2", true)).toBe(false);
+  slot.release("running");
+  const order: string[] = [];
+  for (let next = slot.next(); next !== null; next = slot.next()) {
+    order.push(next);
+    slot.grant(next);
+    slot.release(next);
+  }
+  expect(order).toEqual(["red-1", "red-2", "a", "b"]);
+});
 
 test("shortcut: a red main's light tests-only bug fix takes its proof from its Test stage; nothing else does", () => {
   const base = {

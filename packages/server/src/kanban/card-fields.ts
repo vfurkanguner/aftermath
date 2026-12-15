@@ -301,7 +301,15 @@ export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | nul
     : null;
 
 /** The review prompt's bug section, given the fenced proof (`fence` quotes agent output as data). */
-export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string): string => {
+/**
+ * Harness 2026-12-15: the review section of a red main's light tests-only bug fix with no proof yet
+ * (`testStageProofApplies`): its Test stage records the proof, so the missing one is no finding.
+ */
+export const REVIEW_BUG_TEST_STAGE_SECTION =
+  "This card is a bug: it is the project's open \"main is red\" card, and its change is light and touches only test files (specs, helpers). Its regression test needs no separate recorded run: the red-on-main record in its description is the failure at the base, and its Test stage, which runs after your approve, is the passing run; the board records that proof when the Test run passes. A missing recorded regression test is therefore not a finding: do not ask for one. Review the change itself: check that it fixes the failing tests named in the description without skipping a test, adding retries, or raising a timeout to hide a failure.";
+
+export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string, testStageProof = false): string => {
+  if (proof === null && testStageProof) return REVIEW_BUG_TEST_STAGE_SECTION;
   if (proof === null) {
     return `This card is a bug, and its agent recorded no regression test: you cannot approve it. Submit "changes" with a major finding asking for a test that fails without the fix and passes with it (recorded with ${BUG_TEST_TOOL_NAME}).`;
   }

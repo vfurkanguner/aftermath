@@ -2844,6 +2844,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const lastStarted = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
           // Resume of an In progress card whose suite failed, or whose rounds ran out after a
           // failed suite (decision 5): the latest test run's stored report is the prompt.
+          // Harness 2026-12-15: a red main's light tests-only bug fix with no proof yet: its review is
+          // told the Test stage records the proof (the same check its approve passes).
+          const testStageProof =
+            run.kind === "review" && run.review !== null && card.value.cardType === "bug" && card.value.bugProof === null
+              ? yield* Effect.gen(function* () {
+                  yield* refreshMainRed([card.value.projectId]);
+                  const review = run.review!;
+                  const paths = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
+                    Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+                    Effect.catchCause(() => Effect.succeed(null)),
+                  );
+                  return testStageProofApplies({
+                    type: card.value.cardType,
+                    proof: null,
+                    mainRedCard: mainRedOf({ projectId: card.value.projectId, cardId: card.value.id }) === "first",
+                    light: effectiveRisk(cardRiskOfRow(card.value)) === "light",
+                    changedPaths: paths,
+                  });
+                })
+              : false;
           const failedReport =
             run.kind === "resume" &&
             (run.clearedAttention?.attention === "tests-failed" || run.clearedAttention?.attention === "rounds-exhausted")
@@ -2863,7 +2883,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   // Card fields: a bug's review checks its recorded regression test; a chore's, that
                   // its light path (no e2e) is earned (its agent may have set the type itself).
                   card.value.cardType === "bug"
-                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced)
+                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
                     : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
                 )
               : run.kind === "fix" && run.fix !== null
@@ -3459,7 +3479,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
         const alive = runs.get(run.id) === run || mainSuites.get(run.id) === run;
-        if (!alive || !plan.wholeSuite || wholeSuite.request(run)) return go();
+        // Harness 2026-12-15: the red main's card's run (its Test run or its pre-review run) goes
+        // first in the whole-suite slot's line too.
+        const live = runs.get(run.id);
+        const redFirst =
+          (live !== undefined && live.kind === "test" && mainRedOf(live) === "first") || mainSuites.get(run.id)?.mainRed === true;
+        if (!alive || !plan.wholeSuite || wholeSuite.request(run, redFirst)) return go();
         run.wholeWait = go;
         queued();
         activeTests.release(run);

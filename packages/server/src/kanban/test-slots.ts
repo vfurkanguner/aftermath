@@ -279,15 +279,24 @@ export class WholeSuiteSlot<T> {
    * `run` asks for the slot: true when it holds it now (free and nobody waiting before it); false
    * when it waits in line (`next` / `grant`).
    */
-  request(run: T): boolean {
+  request(run: T, first = false): boolean {
     if (this.holder === run) return true;
     if (this.holder === null && this.queue.length === 0) {
       this.holder = run;
       return true;
     }
-    if (!this.queue.includes(run)) this.queue.push(run);
+    if (!this.queue.includes(run)) {
+      // Harness 2026-12-15: a red main's card's run goes before every waiting run but an earlier red one.
+      const at = first ? this.queue.findIndex((r) => !this.firsts.has(r)) : -1;
+      if (at === -1) this.queue.push(run);
+      else this.queue.splice(at, 0, run);
+      if (first) this.firsts.add(run);
+    }
     return false;
   }
+
+  /** The waiting runs that asked as the red main's card (`request`'s `first`). */
+  private readonly firsts = new Set<T>();
 
   /** The waiting run that may take the slot now (the earliest), or null (held, or none waits). */
   next(): T | null {
@@ -298,6 +307,7 @@ export class WholeSuiteSlot<T> {
   grant(run: T): void {
     const at = this.queue.indexOf(run);
     if (at !== -1) this.queue.splice(at, 1);
+    this.firsts.delete(run);
     this.holder = run;
   }
 
@@ -306,6 +316,7 @@ export class WholeSuiteSlot<T> {
     if (this.holder === run) this.holder = null;
     const at = this.queue.indexOf(run);
     if (at !== -1) this.queue.splice(at, 1);
+    this.firsts.delete(run);
   }
 }
 

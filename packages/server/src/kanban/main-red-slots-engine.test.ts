@@ -130,6 +130,9 @@ gitTest(
       return path;
     };
     const otherTree = tree("other");
+    // Its change has a test of its own: its Test run goes straight to the suite (no test-writing turn).
+    mkdirSync(join(otherTree, "e2e"));
+    writeFileSync(join(otherTree, "e2e", "ports.spec.ts"), "// the card's own test\n");
     const redTree = tree("red");
     const command = `FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`;
 
@@ -224,10 +227,28 @@ gitTest(
         expect(resultOf(yield* Fiber.join(other))).toMatchObject({ result: "passed" });
         expect(engine.testRunsRunning()).toBe(0);
 
-        // The fix merged (main green): the red card is Done and no longer first in anything.
+        // Another card's Test stage run while main is red: held, though the test slot is free.
+        yield* engine.move({ cardId: "other", toColumn: "test", toIndex: 0, confirmInterrupt: false });
+        yield* until(() => engine.mainRedSlotOf("other")?.standing === "held", "the other card's Test run queued and held");
+        yield* engine.promoteQueued;
+        yield* Effect.sleep(500);
+        expect(engine.mainRedSlotOf("other")).toMatchObject({ standing: "held" });
+        expect(engine.testRunsRunning()).toBe(0);
+        const planned = () => events().filter((e) => e.ev === "planned" && e.cwd === otherTree).length;
+        expect(planned()).toBe(1);
+
+        // The fix merged (main green): the red card is Done and no longer first in anything; the
+        // held Test run starts with the next promotion (the merge queue's land calls it).
         yield* Cards.move("red", "done", "a0");
         yield* engine.promoteQueued;
         expect(engine.mainRedSlotOf("red")).toBeNull();
+        yield* until(() => planned() === 2, "the held Test run's suite once main is green");
+        expect(engine.mainRedSlotOf("other")).toBeNull();
+        // Its suite ends (no process outlives it).
+        yield* until(() => (events().filter((e) => e.ev === "go" && e.cwd === otherTree).length === 2), "the Test run's go");
+        const testId = events().filter((e) => e.ev === "go" && e.cwd === otherTree)[1]!.id;
+        writeFileSync(join(gate, testId), "");
+        yield* until(() => engine.testRunsRunning() === 0, "the Test run's suite over");
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );
   },
