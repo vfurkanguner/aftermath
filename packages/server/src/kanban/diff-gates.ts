@@ -11,9 +11,9 @@ import { type SecretFixture, secretFixture } from "./harness-failures.js";
  * base, and its untracked files. Git work only (no DB, no lock): callers run it outside the
  * project lock and any transaction, and pass the result in.
  *
- * The base is `gatesBase`: the card's branch point, or its merge base with main once the card
- * has merged main (harness 2026-12-15), so files that reached the branch from main (a workflow
- * the owner committed there) never count as the card's change.
+ * The base is `gatesBase`: the card's branch point, or its merge base with a main commit the
+ * harness recorded once the card has merged main (harness 2026-12-15), so files that reached the
+ * branch from main (a workflow the owner committed there) never count as the card's change.
  */
 
 /** One secret the scanner found: where, which kind, and the secret masked (never the secret). */
@@ -127,15 +127,15 @@ export const maskSecrets = (text: string): { readonly text: string; readonly cou
 
 /**
  * C0 §3: the rule files and secrets in the card's change since its base (`gatesBase` of `baseSha`
- * and `mainBranch`, the worktree's `baseRef`).
+ * and `trustedMain`, the newest main commit the harness recorded in `git_ref_moves`).
  */
 export const checkDiffGates = (
   worktreePath: string,
   baseSha: string,
-  mainBranch: string | null = null,
+  trustedMain: string | null = null,
 ): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
-    const base = yield* gatesBase(worktreePath, baseSha, mainBranch);
+    const base = yield* gatesBase(worktreePath, baseSha, trustedMain);
     const files = yield* changedFiles(worktreePath, baseSha, { base });
     const ruleFileStates = files
       .filter((f) => isRuleFile(f.path))
@@ -169,12 +169,12 @@ export type GatesRead = DiffGates | { readonly unread: string };
 export const readDiffGates = (
   worktreePath: string,
   baseSha: string,
-  mainBranch: string | null = null,
+  trustedMain: string | null = null,
 ): Effect.Effect<GatesRead> =>
   untrackedNestedRepos(worktreePath).pipe(
     Effect.flatMap(
       (nested): Effect.Effect<GatesRead, WorktreeError> =>
-        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha, mainBranch),
+        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha, trustedMain),
     ),
     Effect.catch(() => Effect.succeed({ unread: DIFF_GATES_UNREAD_COPY })),
   );

@@ -36,7 +36,11 @@ const commitAll = (dir: string, message: string) => {
   git(dir, "commit", "-q", "-m", message);
 };
 
-/** Main gains three workflows and a secret after the card branched; the card then merges main. */
+/**
+ * Main gains three workflows and a secret after the card branched; the card then merges main.
+ * Returns main's commit, standing for the newest main commit the harness recorded
+ * (`git_ref_moves`: a later landing or sync).
+ */
 const mainMovesOnAndCardMergesIt = () => {
   write(root, ".github/workflows/deploy-auth-worker.yml", "on: push\n");
   write(root, ".github/workflows/release-mac.yml", "on: push\n");
@@ -44,6 +48,7 @@ const mainMovesOnAndCardMergesIt = () => {
   write(root, "ops/keys.txt", `token=${ghp}\n`);
   commitAll(root, "owner: workflows");
   git(tree, "merge", "-q", "--no-edit", "main");
+  return head(root);
 };
 
 beforeEach(() => {
@@ -64,24 +69,44 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 test("a card that merged main, with .github only on main's side, passes the gates", async () => {
-  mainMovesOnAndCardMergesIt();
+  const recorded = mainMovesOnAndCardMergesIt();
   write(tree, "src/b.ts", "export const b = 2;\n");
   commitAll(tree, "card: b");
-  const got = await Effect.runPromise(checkDiffGates(tree, baseSha, "main"));
+  const got = await Effect.runPromise(checkDiffGates(tree, baseSha, recorded));
   expect(got).toEqual({ ruleFiles: [], ruleFileStates: [], secrets: [] });
-  // `refs/heads/main` names the same branch.
-  expect((await Effect.runPromise(checkDiffGates(tree, baseSha, "refs/heads/main"))).ruleFiles).toEqual([]);
 });
 
 test("a card that edits a .github file itself, after merging main, is still held", async () => {
-  mainMovesOnAndCardMergesIt();
+  const recorded = mainMovesOnAndCardMergesIt();
   write(tree, ".github/workflows/release-mac.yml", "on: push\njobs: {}\n");
   write(tree, ".github/workflows/card.yml", "on: push\n");
   write(tree, "src/c.ts", `export const t = "${ghp}";\n`);
   commitAll(tree, "card: workflows");
-  const got = await Effect.runPromise(checkDiffGates(tree, baseSha, "main"));
+  const got = await Effect.runPromise(checkDiffGates(tree, baseSha, recorded));
   expect(got.ruleFiles).toEqual([".github/workflows/card.yml", ".github/workflows/release-mac.yml"]);
   expect(got.secrets.map((s) => s.file)).toEqual(["src/c.ts"]);
+});
+
+// Review finding 1: the live `refs/heads/main` is writable to a card turn; the gates never read it.
+test("a card that moves refs/heads/main onto its own commits is still held", async () => {
+  const recorded = mainMovesOnAndCardMergesIt();
+  write(tree, ".github/workflows/card.yml", "on: push\n");
+  write(tree, "src/c.ts", `export const t = "${ghp}";\n`);
+  commitAll(tree, "card: workflow");
+  git(tree, "update-ref", "refs/heads/main", "HEAD");
+  const got = await Effect.runPromise(checkDiffGates(tree, baseSha, recorded));
+  expect(got.ruleFiles).toEqual([".github/workflows/card.yml"]);
+  expect(got.secrets.map((s) => s.file)).toEqual(["src/c.ts"]);
+  // With nothing recorded for main, the gates judge from the card's base: still held.
+  expect((await Effect.runPromise(checkDiffGates(tree, baseSha, null))).ruleFiles).toContain(".github/workflows/card.yml");
+});
+
+test("main's commits the harness never recorded still count (fail closed)", async () => {
+  const recorded = head(root);
+  mainMovesOnAndCardMergesIt();
+  // The recorded main is older than what the card merged: the merge base stops there.
+  expect(await Effect.runPromise(gatesBase(tree, baseSha, recorded))).toBe(baseSha);
+  expect((await Effect.runPromise(checkDiffGates(tree, baseSha, recorded))).ruleFiles).toHaveLength(3);
 });
 
 test("a card that never merged main is judged from its base, as before", async () => {
@@ -90,24 +115,24 @@ test("a card that never merged main is judged from its base, as before", async (
   // Main moves on without the card merging it: nothing of main's is on the branch.
   write(root, ".github/workflows/release-mac.yml", "on: push\n");
   commitAll(root, "owner: workflow");
-  expect(await Effect.runPromise(gatesBase(tree, baseSha, "main"))).toBe(baseSha);
-  expect((await Effect.runPromise(checkDiffGates(tree, baseSha, "main"))).ruleFiles).toEqual([".github/workflows/card.yml"]);
+  const recorded = head(root);
+  expect(await Effect.runPromise(gatesBase(tree, baseSha, recorded))).toBe(baseSha);
+  expect((await Effect.runPromise(checkDiffGates(tree, baseSha, recorded))).ruleFiles).toEqual([".github/workflows/card.yml"]);
 });
 
 test("a recorded base that no longer exists falls back to the merge base with main", async () => {
-  mainMovesOnAndCardMergesIt();
+  const recorded = mainMovesOnAndCardMergesIt();
   write(tree, ".github/workflows/card.yml", "on: push\n");
   commitAll(tree, "card: workflow");
   const gone = "0123456789abcdef0123456789abcdef01234567";
-  const mergeBase = head(root);
-  expect(await Effect.runPromise(gatesBase(tree, gone, "main"))).toBe(mergeBase);
-  const got = await Effect.runPromise(readDiffGates(tree, gone, "main"));
+  expect(await Effect.runPromise(gatesBase(tree, gone, recorded))).toBe(recorded);
+  const got = await Effect.runPromise(readDiffGates(tree, gone, recorded));
   expect(got).toEqual({
     ruleFiles: [".github/workflows/card.yml"],
     ruleFileStates: [expect.objectContaining({ path: ".github/workflows/card.yml" })],
     secrets: [],
   });
-  // Neither a recorded base nor a main branch: the gates fail closed.
+  // Neither a recorded base nor a recorded main (none, or gone too): the gates fail closed.
   expect(await Effect.runPromise(readDiffGates(tree, gone, null))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
-  expect(await Effect.runPromise(readDiffGates(tree, gone, "no-such-branch"))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
+  expect(await Effect.runPromise(readDiffGates(tree, gone, gone))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
 });

@@ -1556,33 +1556,26 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
   });
 
 /**
- * A project's own branch name (`main`, `release/1.2`), read from the DB as the card's `baseRef`:
- * plain ref characters only, no `..`, `@{`, empty segment, leading `-` or `.lock` end. Card
- * branches have the stricter `isSafeBranchName`.
- */
-const isPlainBranchName = (name: string): boolean =>
-  /^[A-Za-z0-9._/-]{1,255}$/.test(name) &&
-  !name.startsWith("-") &&
-  !name.includes("..") &&
-  name.split("/").every((s) => s !== "" && !s.startsWith(".") && !s.endsWith(".lock"));
-
-/**
  * Harness 2026-12-15: the base the diff gates judge the card's change against, so that only what
  * the card itself changed counts. It is the later of two ancestors of the worktree's HEAD:
  *
  * - the card's branch point (`branchPoint` of `baseSha`), and
- * - the merge base of HEAD with its main branch (`refs/heads/<mainBranch>`).
+ * - the merge base of HEAD with `trustedMain`: a main commit the harness itself recorded (the
+ *   newest `git_ref_moves` entry of the card's main branch), never the live `refs/heads/<main>`,
+ *   which a sandboxed card turn can move (the common git dir is writable to it).
  *
  * Once the card has merged main, the merge base is the later one: what reached the branch with
- * main's commits is main's, not the card's. When `baseSha` is no longer a commit (a history
- * rewrite dropped it), the merge base alone. When the two are not in line (the card branched from
- * another branch and merged main), the branch point, as before. No main branch (null, not a
- * branch, not found): the branch point. Neither: fails (the gates fail closed).
+ * main's commits is main's, not the card's. When main moved on without the harness recording it
+ * (an owner's own commit) and the card merged that, the merge base stops at the recorded commit:
+ * the rest still counts as the card's change, so the gates hold the card (fail closed). When
+ * `baseSha` is no longer a commit (a history rewrite dropped it), the merge base alone. When the
+ * two are not in line (the card branched from another branch and merged main), the branch point,
+ * as before. No recorded main (null, not a commit): the branch point. Neither: fails.
  */
 export const gatesBase = (
   worktreePath: string,
   baseSha: string,
-  mainBranch: string | null,
+  trustedMain: string | null,
 ): Effect.Effect<string, WorktreeError> =>
   Effect.gen(function* () {
     const { dir, env } = yield* checkedWorktree(worktreePath);
@@ -1596,13 +1589,11 @@ export const gatesBase = (
         Effect.catchIf(isExit, () => Effect.succeed(null)),
         Effect.catch(toWorktreeError),
       );
-    const name = mainBranch === null ? null : mainBranch.replace(/^refs\/heads\//, "");
-    const mainSha =
-      name !== null && isPlainBranchName(name)
-        ? yield* shaOf(["rev-parse", "--verify", "-q", `${BRANCH_REF_PREFIX}${name}^{commit}`])
-        : null;
+    const commit = (sha: string | null) =>
+      sha !== null && FULL_SHA.test(sha) ? shaOf(["rev-parse", "--verify", "-q", `${sha}^{commit}`]) : Effect.succeed(null);
+    const mainSha = yield* commit(trustedMain);
     const mergeBase = mainSha === null ? null : yield* shaOf(["merge-base", mainSha, "HEAD"]);
-    const recorded = FULL_SHA.test(baseSha) ? yield* shaOf(["rev-parse", "--verify", "-q", `${baseSha}^{commit}`]) : null;
+    const recorded = yield* commit(baseSha);
     if (recorded === null) return mergeBase ?? (yield* fail("git-error", "base-missing"));
     const point = yield* branchPoint(worktreePath, recorded);
     if (mergeBase === null || mergeBase === point) return point;

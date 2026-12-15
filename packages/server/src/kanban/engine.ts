@@ -3068,14 +3068,34 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * the owner let through taken out; or why they could not be read (no worktree row, git failed,
      * a nested repository). Git, so never under the project lock.
      */
-    const cardGates = (
-      cardId: string,
-      worktree?: { readonly path: string; readonly baseSha: string; readonly baseRef: string | null },
-    ) =>
+    type GateWorktree = {
+      readonly projectId: string;
+      readonly path: string;
+      readonly baseSha: string;
+      readonly baseRef: string | null;
+    };
+
+    /**
+     * Harness 2026-12-15: the newest commit of the card's main branch the harness itself recorded
+     * (`git_ref_moves`), or null. The gates take the card's merge base with it, never with the
+     * live `refs/heads/<main>`, which a card turn can move.
+     */
+    const trustedMainOf = (w: GateWorktree) =>
+      w.baseRef === null || w.baseRef === ""
+        ? Effect.succeed(null)
+        : GitRefMoves.lastOnRef(
+            w.projectId,
+            w.baseRef.startsWith("refs/heads/") ? w.baseRef : `refs/heads/${w.baseRef}`,
+          ).pipe(
+            withDb,
+            Effect.map((m) => m?.newSha ?? null),
+          );
+
+    const cardGates = (cardId: string, worktree?: GateWorktree) =>
       Effect.gen(function* () {
         const w = worktree ?? Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return { unread: DIFF_GATES_UNREAD_COPY } as const;
-        const read = yield* readDiffGates(w.path, w.baseSha, w.baseRef);
+        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w));
         if ("unread" in read) return read;
         return withoutAcceptedRuleFiles(read, yield* Cards.ruleFilesAccepted(cardId).pipe(withDb));
       });
@@ -5796,7 +5816,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return null;
-        const read = yield* readDiffGates(w.path, w.baseSha, w.baseRef);
+        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w));
         return "unread" in read ? null : read.ruleFileStates;
       });
 
@@ -7065,7 +7085,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const configFile = yield* detectConfig(dir);
           if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
           // The card's code runs outside the sandbox only when its change passes the diff gates.
-          const gates = yield* cardGates(run.cardId, { path: w.path, baseSha: w.baseSha, baseRef: w.baseRef });
+          const gates = yield* cardGates(run.cardId, w);
           const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
           if (gateRefusal !== null) return { refused: gateRefusal };
           yield* Effect.promise(loginPathReady);
