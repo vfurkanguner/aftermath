@@ -224,6 +224,8 @@ export const ScmPrListItem = Schema.Struct({
   deletions: NonNegativeInt,
   /** ISO time of the last update. */
   updatedAt: Schema.String,
+  /** ISO time it was opened (Newest / Oldest); "" from a server that does not read it. */
+  createdAt: Schema.optionalKey(Schema.String),
   /** Its head branch is one of the project's card branches: an agent opened it. */
   byAgent: Schema.Boolean,
 });

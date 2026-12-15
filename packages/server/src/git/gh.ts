@@ -164,7 +164,7 @@ export const parseChecks = (text: string): ScmPrCheck[] => {
 };
 
 export const PR_LIST_FIELDS =
-  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,statusCheckRollup";
+  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
 
@@ -214,6 +214,7 @@ export const parsePrList = (
       additions: count(p.additions),
       deletions: count(p.deletions),
       updatedAt: str(p.updatedAt),
+      createdAt: str(p.createdAt),
       byAgent: agentBranches.has(head),
     };
   });
