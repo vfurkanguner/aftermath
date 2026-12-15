@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15 # arm64, as the app
+    runs-on: macos-26 # arm64 with the Xcode 26 SDK (SpeechAnalyzer in the device helper)
     timeout-minutes: 120
     permissions:
       contents: write
