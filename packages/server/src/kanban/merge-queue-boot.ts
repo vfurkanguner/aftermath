@@ -67,6 +67,7 @@ export const startMergeQueue = (
           id: row.id,
           projectId: row.projectId,
           title: row.title,
+          ...(row.number > 0 ? { key: row.key } : {}),
           column: row.column,
           mergeState: row.mergeState,
           mergeReason: row.mergeReason,

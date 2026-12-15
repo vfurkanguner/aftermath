@@ -27,6 +27,12 @@ export { CardAttention };
 export const CardRow = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
+  /**
+   * Card keys (0080): the card's number in its project (never reused) and its key, the project's
+   * key and that number ("AFT-12"; it follows a renamed project key).
+   */
+  number: Schema.Int,
+  key: Schema.String,
   column: BoardColumn,
   rank: Schema.String,
   title: Schema.String,
@@ -146,7 +152,10 @@ const typedUnique = <A, E, R>(self: Effect.Effect<A, E | SqlError, R>) =>
     }),
   );
 
-const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title, description,
+const COLUMNS = `id, project_id AS projectId,
+  COALESCE(number, 0) AS number,
+  COALESCE((SELECT p.card_key FROM projects p WHERE p.id = cards.project_id), 'CARD') || '-' || COALESCE(number, 0) AS key,
+  column_id AS "column", rank, title, description,
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
@@ -312,15 +321,22 @@ export const insert = (c: {
     const by = c.createdBy;
     const task = c.createdByTask;
     const account = c.createdByAccount;
-    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
+    // Card keys: the project's next number, taken in the same transaction as the insert (a failed
+    // insert gives it back; a deleted card never does).
+    yield* sql.withTransaction(Effect.gen(function* () {
+    const taken = yield* sql<{ readonly n: number }>`UPDATE projects SET next_card_number = next_card_number + 1
+      WHERE id = ${c.projectId} RETURNING next_card_number - 1 AS n`;
+    const number = taken[0]?.n ?? null;
+    yield* sql`INSERT INTO cards (id, project_id, number, column_id, rank, title, description, agent, model, permission_mode, account_id,
         created_by_run_id, created_by_thread_id, created_by_agent, created_by_label, created_by_task_run, kind, follow_up_keys,
         parent_id, priority, card_type, source, source_key, source_url, created_by_account_id, created_by_account_name, created_at, updated_at)
-      VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
+      VALUES (${c.id}, ${c.projectId}, ${number}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
         ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
         ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null},
         ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
+    }));
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 

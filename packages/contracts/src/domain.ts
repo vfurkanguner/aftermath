@@ -57,6 +57,12 @@ export const Project = Schema.Struct({
   name: Schema.String,
   path: Schema.String,
   createdAt: Schema.String,
+  /**
+   * Card keys (2026-12-15): the project's short uppercase key ("AFT"), its cards' keys are
+   * "AFT-1", "AFT-2"... Derived from the name on creation, editable in the board's settings.
+   * Absent only from an older server.
+   */
+  cardKey: Schema.optionalKey(Schema.String),
 });
 export type Project = typeof Project.Type;
 

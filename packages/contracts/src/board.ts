@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
 import { ImportColumn, ImportedTicket, ImportSummary } from "./ticket-import.js";
-import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
+import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, Project, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
 
 /**
  * A card's mode: Auto or Ask only. Card runs are unattended, so plan mode (which waits for the
@@ -1228,6 +1228,8 @@ export const CardSource = Schema.Literals(["aftermath", "jira", "linear"]);
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
+  /** Card keys (2026-12-15): the card's human key, "AFT-12" (`cardKeyOf`). Absent only from an older server. */
+  key: Schema.optionalKey(Schema.String),
   column: BoardColumn,
   /** `cards.kind` (2026-12-08); absent for an ordinary card. */
   kind: Schema.optionalKey(CardKindSchema),
@@ -1670,6 +1672,11 @@ export const BoardSettings = Schema.Struct({
   watchdog: WatchdogLimits,
 });
 export type BoardSettings = typeof BoardSettings.Type;
+
+/** `SetProjectKey`: the key is no valid project key, or another project holds it. */
+export class ProjectKeyRefused extends Schema.TaggedError<ProjectKeyRefused>()("ProjectKeyRefused", {
+  reason: Schema.Literals(["invalid", "taken"]),
+}) {}
 
 export class CardNotFound extends Schema.TaggedError<CardNotFound>()("CardNotFound", {
   cardId: Schema.String,
@@ -2380,6 +2387,16 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String, raised: Schema.NullOr(RiskLevel) },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * Card keys (the owner's only, 2026-12-15): sets the project's key ("aft" → AFT; an uppercase
+   * letter, then 1 to 9 letters or digits, unique across projects). The cards keep their numbers:
+   * "AFT-12" becomes "NEW-12". Branches already made keep their names.
+   */
+  Rpc.make("SetProjectKey", {
+    payload: { projectId: Schema.String, key: Schema.String },
+    success: Project,
+    error: Schema.Union([ProjectKeyRefused, NotFound, DbError]),
   }),
   /**
    * Card fields (the owner's only): sets the card's priority and/or type (absent: unchanged; a null

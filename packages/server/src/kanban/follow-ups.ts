@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { cardRefText, type CardRefFields } from "./card-ref.js";
 import {
   type AgentId,
   BOARD_CARDS_MAX,
@@ -175,8 +176,8 @@ const openFollowUp = (c: CardRow): boolean => c.kind !== null && c.column !== "d
 export const followUpSeenAgainLine = (title: string, count: number): string =>
   `${count === 1 ? "A finding" : `${count} findings`} of this card seen again by the review of “${title.replace(/\s+/g, " ").trim()}”`;
 /** A deduped finding's line in its holder's description: which card's review saw it again, and where. */
-export const alsoSeenLine = (card: Pick<CardRow, "id" | "title">, f: ReviewFinding): string =>
-  `Also seen by the review of “${card.title.replace(/\s+/g, " ").trim()}” (card ${card.id}): ${findingLabel(f)}`;
+export const alsoSeenLine = (card: Pick<CardRow, "id" | "title"> & Omit<CardRefFields, "id">, f: ReviewFinding): string =>
+  `Also seen by the review of “${card.title.replace(/\s+/g, " ").trim()}” (card ${cardRefText(card)}): ${findingLabel(f)}`;
 /** The reviewed card's activity when every finding was already open elsewhere (exact copy). */
 export const followUpsDedupedLine = (count: number): string =>
   `Review approved with ${count} minor/nit finding${count === 1 ? "" : "s"} already on a follow-up card`;
@@ -576,8 +577,8 @@ const BATCH_INTRO = `The open follow-up cards of this project, collected by the 
  * One collected card under its own heading: its title, then its description as it was. A card
  * that was started (it has a branch) names that branch: a stopped run may have left work there.
  */
-export const batchSection = (c: Pick<CardRow, "id" | "title" | "description" | "slug">): string =>
-  `## ${c.title.replace(/\s+/g, " ").trim()}\n\n(card ${c.id}${
+export const batchSection = (c: Pick<CardRow, "id" | "title" | "description" | "slug"> & Omit<CardRefFields, "id">): string =>
+  `## ${c.title.replace(/\s+/g, " ").trim()}\n\n(card ${cardRefText(c)}${
     c.slug === null ? "" : `; it was started: earlier work may be on its branch aftermath/${c.slug}`
   })\n\n${c.description.trim()}`;
 

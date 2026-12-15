@@ -2645,7 +2645,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           for (const held of yield* Worktrees.heldPaths(card.projectId).pipe(withDb)) taken.add(basename(held));
           let slug: string | null = null;
           for (let attempt = 0; attempt < SLUG_ATTEMPTS && slug === null; attempt += 1) {
-            const candidate = yield* pickSlug(root, card.slug ?? slugify(card.title), taken);
+            // Card keys: the branch starts with the card's key ("aftermath/aft-12-fix-the-login").
+            const candidate = yield* pickSlug(root, card.slug ?? slugify(card.number > 0 ? `${card.key} ${card.title}` : card.title), taken);
             const set = yield* Cards.setSlug(card.id, candidate).pipe(
               withDb,
               Effect.as(true),
@@ -3343,6 +3344,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           for (const c of others) cards.set(c.cardId, { id: c.cardId, title: c.title });
         }
         if (failures.length === 0) return;
+        // Card keys: the card says which cards it was seen on by their keys ("AFT-12").
+        const seenOn: Array<{ readonly id: string; readonly title: string; readonly key?: string; readonly number?: number }> = [];
+        for (const c of [...cards.values()].slice(0, 10)) {
+          const row = Option.getOrNull(yield* Cards.get(c.id).pipe(withDb));
+          seenOn.push(row === null ? c : { ...c, key: row.key, number: row.number });
+        }
+        for (const c of [...cards.values()].slice(10)) seenOn.push(c);
         const made = yield* withProject(
           run.projectId,
           Effect.gen(function* () {
@@ -3353,7 +3361,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   projectId: run.projectId,
                   sha,
                   failures,
-                  cards: [...cards.values()],
+                  cards: seenOn,
                   at: now(),
                   agent: self.agent,
                   model: self.model,
