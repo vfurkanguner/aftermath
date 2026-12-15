@@ -361,6 +361,7 @@ import {
   type SuiteOutcome,
   type SuitePlan,
   type SuiteSpec,
+  type FlakyRepeat,
   suiteStopOf,
   wholeSuitePlanLine,
 } from "./test-run.js";
@@ -408,7 +409,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
-import { autoQuarantineJson, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
+import { autoQuarantineJson, flakyFixProofWrite, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
@@ -3554,6 +3555,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Harness 2026-12-13: the catch-up's re-run of the failed tests, taken by this run only.
             const rerun = pendingRerun.get(run.id);
             pendingRerun.delete(run.id);
+            // Harness 2026-12-15: a "Flaky: …" fix card's own test, repeated alone.
+            const flakyRepeat = yield* flakyRepeatOf(run.projectId, run.cardId);
             // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             const suiteOutcome: SuiteOutcome =
@@ -3584,6 +3587,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               },
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
+              // Harness 2026-12-15: a flaky test's card repeats that test alone, not the selection.
+              ...(flakyRepeat === undefined ? {} : { repeatTests: flakyRepeat }),
               // Harness 2026-12-13: a runner silent (no output, no CPU use) this long is hung.
               idleMs: watchdogLimits().suiteIdleMs,
               ...(policy === null
@@ -3889,6 +3894,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 outcome.kind !== "error" && Option.isSome(current)
                   ? yield* flakyLedgerWrite(current.value, run.id, outcome.report, new Date(), outcome.flakyAll)
                   : null;
+              // Harness 2026-12-15: a "Flaky: …" fix card's test passed every repeat: it is one
+              // clean run on main short of leaving quarantine.
+              if (outcome.kind === "passed" && Option.isSome(current) && flakyFixTests(current.value.followUpKeys).length > 0) {
+                const settings = yield* readTestSettings(run.projectId);
+                yield* flakyFixProofWrite(current.value, outcome.report, {
+                  each: settings.flakyRepeat,
+                  releaseAfter: settings.quarantineReleaseAfter,
+                });
+              }
               const card =
                 Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
                   ? current.value
@@ -6818,6 +6832,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       }).pipe(
         withDb,
         Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
+      );
+
+    /**
+     * Harness 2026-12-15: a "Flaky: <spec › test>" fix card's own tests (its `flaky-fix:` keys),
+     * each run the project's `flakyRepeat` times alone; the selection runs once. Undefined: not such
+     * a card (or unreadable: the run is as for any card).
+     */
+    const flakyRepeatOf = (projectId: string, cardId: string): Effect.Effect<FlakyRepeat | undefined> =>
+      Effect.gen(function* () {
+        const card = Option.getOrNull(yield* Cards.get(cardId));
+        const tests = card === null ? [] : flakyFixTests(card.followUpKeys);
+        if (tests.length === 0) return undefined;
+        const settings = yield* readTestSettings(projectId);
+        return { tests, each: settings.flakyRepeat } satisfies FlakyRepeat;
+      }).pipe(
+        withDb,
+        Effect.orElseSucceed((): FlakyRepeat | undefined => undefined),
       );
 
     const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>

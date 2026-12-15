@@ -572,6 +572,15 @@ export const QUARANTINE_RELEASE_AFTER_DEFAULT = 5;
 export const QUARANTINE_RELEASE_AFTER_MIN = 1;
 export const QUARANTINE_RELEASE_AFTER_MAX = 50;
 export const BOARD_QUARANTINE_RELEASE_KEY_PREFIX = "board.quarantineReleaseAfter";
+/**
+ * Harness 2026-12-15: how many times a "Flaky: <spec › test>" card's Test stage runs that test on
+ * its own (`--repeat-each`, no retry), the project's setting. Only that test is repeated: the
+ * specs the change affects run once, and never the whole suite.
+ */
+export const FLAKY_REPEAT_DEFAULT = 20;
+export const FLAKY_REPEAT_MIN = 2;
+export const FLAKY_REPEAT_MAX = 100;
+export const BOARD_FLAKY_REPEAT_KEY_PREFIX = "board.flakyRepeat";
 /** The env var a suite is told the board's automatic quarantine list in (scripts/board-e2e reads it). */
 export const E2E_QUARANTINE_AUTO_ENV = "E2E_QUARANTINE_AUTO";
 /** A test's outcome as the Tests tab lists it (`timed-out` reads as `failed`). */
@@ -818,6 +827,8 @@ export const TestSettings = Schema.Struct({
   timeoutMin: PositiveInt,
   /** `BOARD_QUARANTINE_RELEASE_KEY_PREFIX`: passes on main in a row that release a quarantined test. */
   quarantineReleaseAfter: PositiveInt,
+  /** `BOARD_FLAKY_REPEAT_KEY_PREFIX`: how many times a flaky test's card runs that test (absent: the default). */
+  flakyRepeat: Schema.optionalKey(PositiveInt),
   /** `BOARD_MAIN_BATCH_HOURS_KEY_PREFIX`: the whole suite on main at least this often (hours) while the queue is busy. */
   mainBatchHours: PositiveInt,
   /** `BOARD_SUITE_UNSANDBOXED_KEY_PREFIX`: the suite runs outside the card's sandbox. */
@@ -2622,6 +2633,7 @@ export const BoardRpcs = RpcGroup.make(
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),
       quarantineReleaseAfter: Schema.optionalKey(Schema.Int),
+      flakyRepeat: Schema.optionalKey(Schema.Int),
       mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),

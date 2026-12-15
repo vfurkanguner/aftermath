@@ -159,6 +159,12 @@ export interface SuiteSpec {
    */
   readonly testInstructions?: ReadonlyArray<TestInstruction>;
   /**
+   * Harness 2026-12-15: a "Flaky: <spec › test>" card's tests (`spec › title`), each run `each`
+   * times on its own (`--repeat-each`, no retry), told in `E2E_TEST_INSTRUCTIONS_ENV`. The review's
+   * repeat then never multiplies the selection (`suiteInstructions`). Absent: not a flaky card.
+   */
+  readonly repeatTests?: FlakyRepeat;
+  /**
    * 2026-12-14: a card's pre-review run (`all`): the suite is told `E2E_KEEP_SCREENSHOTS=all` and
    * every screenshot its report lists is kept beside the report (`keepAllScreenshots`, the same
    * checks as a failure's). Absent: only the failures' screenshots (the Test stage).
@@ -175,11 +181,33 @@ export interface SuiteSpec {
  */
 export const E2E_TEST_INSTRUCTIONS_ENV = "E2E_TEST_INSTRUCTIONS";
 
-/** The suite's view of `instructions`, or null when they ask for no spec and no repeat. */
+/** A flaky test's card's own tests (`spec › title`) and how many times each runs alone. */
+export interface FlakyRepeat {
+  readonly tests: ReadonlyArray<string>;
+  readonly each: number;
+}
+
+/** What the suite is told in `E2E_TEST_INSTRUCTIONS_ENV` (scripts/board-e2e/instructions.mjs). */
+export interface SuiteInstructions {
+  readonly specs: ReadonlyArray<string>;
+  readonly repeatEach: number;
+  readonly repeatTests?: ReadonlyArray<string>;
+  readonly repeatTestsEach?: number;
+}
+
+/**
+ * The suite's view of `instructions`, or null when they ask for no spec and no repeat.
+ * Harness 2026-12-15: on a flaky test's card (`flaky`), that test is repeated alone and the
+ * selection runs once: the review's repeat used to apply to the whole selection there, and
+ * those cards ran thousands of tests until their time budget stopped them.
+ */
 export const suiteInstructions = (
   instructions: ReadonlyArray<TestInstruction>,
-): { readonly specs: ReadonlyArray<string>; readonly repeatEach: number } | null => {
+  flaky?: FlakyRepeat,
+): SuiteInstructions | null => {
   const specs = [...new Set(instructions.flatMap((t) => (t.spec === undefined ? [] : [t.spec])))];
+  if (flaky !== undefined && flaky.tests.length > 0)
+    return { specs, repeatEach: 1, repeatTests: [...new Set(flaky.tests)], repeatTestsEach: Math.max(1, flaky.each) };
   const repeatEach = Math.min(TEST_REPEAT_MAX, Math.max(1, ...instructions.map((t) => t.repeat ?? 1)));
   return specs.length === 0 && repeatEach === 1 ? null : { specs, repeatEach };
 };
@@ -1425,7 +1453,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         });
       }, PLAN_POLL_MS);
     };
-    const asked = suiteInstructions(spec.testInstructions ?? []);
+    const asked = suiteInstructions(spec.testInstructions ?? [], spec.repeatTests);
     const quarantineAuto = spec.extraEnv?.[E2E_QUARANTINE_AUTO_ENV];
     const appEnv: Record<string, string> = {
       ...shareEnv,

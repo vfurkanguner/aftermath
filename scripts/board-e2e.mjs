@@ -124,7 +124,14 @@ import {
   quarantinedInSelection,
   quarantineRunNote,
 } from "./board-e2e/quarantine.mjs";
-import { applyInstructions, readInstructions, repeatArgs } from "./board-e2e/instructions.mjs";
+import {
+  applyInstructions,
+  readInstructions,
+  repeatArgs,
+  repeatTestsArgs,
+  repeatTestsGrep,
+  splitRepeatTests,
+} from "./board-e2e/instructions.mjs";
 import { readRerun, rerunNote, rerunSelection } from "./board-e2e/rerun.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import {
@@ -463,13 +470,14 @@ function readRunLanes(since) {
 }
 
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false } = {}) {
+function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false, records: earlier = [] } = {}) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
   // A run the time budget cut before any lane started reports what it has (marked incomplete).
   const laneless = budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit);
   if (laneless === null) fail(noLaneReportCopy(runExit));
-  const records = readRecords();
+  // A flaky card runs the suite twice (its selection, then its test repeated): both runs' records.
+  const records = [...earlier, ...readRecords()];
   const own = ownScreenshots(records);
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,
@@ -534,6 +542,7 @@ const selected = selectSpecs({
   max: opts.max,
   nightly: opts.nightly,
 });
+const instructions = readInstructions(process.env);
 const asked = applyInstructions(
   rerun === null
     ? selected
@@ -541,7 +550,7 @@ const asked = applyInstructions(
         known: new Set(specs.map((s) => s.name)),
         countOf: (name, tests) => (tests === null ? testBlocksOf(specSources.get(name) ?? "").blocks.length : tests.length),
       }),
-  readInstructions(process.env),
+  instructions,
   { specs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
 );
 const { notes: askedNotes, repeatEach } = asked;
@@ -551,13 +560,20 @@ const quarantine = readQuarantineFile();
 const autoQuarantine = parseAutoQuarantine(process.env[QUARANTINE_AUTO_ENV]);
 const quarantined = mergeQuarantine(quarantine.tests, autoQuarantine.tests);
 const titlesOf = (name) => testBlocksOf(specSources.get(name) ?? "").blocks.map((b) => b.title);
-const grepInvert = null;
+// Harness 2026-12-15: a "Flaky: <spec › test>" card's test runs alone, repeated (`repeatTests`):
+// the selection runs once, less that test, and is never multiplied (instructions.mjs).
+const flaky = opts.nightly || opts.probe ? null : splitRepeatTests(asked.selection, instructions, { specs, titlesOf, captureBrowserInstalled });
+const repeated = flaky === null || flaky.tests.length === 0 ? null : flaky;
+const repeatedKeys = new Set((repeated?.tests ?? []).map((t) => `${t.spec}\u0000${t.title}`));
+const grepInvert = repeated?.grepInvert ?? null;
 const selection =
   opts.nightly || opts.probe
     ? { ...asked.selection, quarantined: [] }
-    : quarantinedInSelection(asked.selection, quarantined, { titlesOf });
+    : quarantinedInSelection(flaky?.selection ?? asked.selection, quarantined, { titlesOf });
 const grep = grepOf(selection);
-const notes = [...selectionNotes(selection), ...askedNotes];
+const notes = [...selectionNotes(selection), ...askedNotes, ...(flaky?.notes ?? [])];
+// The card's own flaky test counts there, whatever a quarantine list says of it.
+const quarantinedHere = quarantined.filter((q) => !repeatedKeys.has(`${q.spec}\u0000${q.title}`));
 if (autoQuarantine.error !== null) notes.push(`The board's quarantine list was not read: ${autoQuarantine.error}.`);
 const qNote = quarantineRunNote(selection.quarantined);
 if (qNote !== null) notes.push(qNote);
@@ -565,8 +581,8 @@ if (rerun !== null) notes.unshift(rerunNote(rerun.tests.length, rerun.sinceSha))
 if (mergeBase === null && !opts.nightly) notes.unshift(`No merge-base with ${opts.base}: the change is unknown.`);
 // Flaky-test policy: a failure is retried once on this branch, unless the run repeats its tests
 // on request ("run X 5×"): that run is the flakiness check itself, so a failed repeat counts.
-const retryFailures = opts.retry && repeatEach === 1;
-if (opts.retry && !retryFailures)
+const retryFailures = opts.retry && repeatEach === 1 && repeated === null;
+if (opts.retry && !retryFailures && repeated === null)
   notes.push(`Failures are not retried on this branch: the tests run ${repeatEach} times on request, so any failed repeat counts.`);
 if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
   notes.push(
@@ -577,6 +593,8 @@ if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
 
 const share = suiteShare(selection);
+/** The flaky card's own tests, repeated alone: tests × repeats (none: 0). */
+const repeatedTests = repeated === null ? 0 : repeated.tests.length * repeated.each;
 console.log(
   `board-e2e: ${opts.nightly ? "nightly run" : `${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}`}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${share === null ? "" : ` of the suite's ${selection.suite.tests} (${Math.round(share * 100)} %)`}${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
 );
@@ -590,6 +608,7 @@ for (const s of selection.run) {
     for (const t of s.tests) console.log(`          › ${t.title}  (${t.why.join("; ")})`);
   }
 }
+for (const t of repeated?.tests ?? []) console.log(`  repeat ${t.spec} › ${t.title}, ${repeated.each} times on its own (the card's flaky test; no retry)`);
 if (selection.whole.length > 0)
   console.log(`  whole suite: ${selection.whole.join("; ")}`);
 for (const n of selection.narrowed ?? []) console.log(`  narrowed: ${n}`);
@@ -609,6 +628,9 @@ if (opts.dryRun) {
         changed: changed.map((c) => c.path),
         tests: testCount(selection),
         repeatEach,
+        ...(repeated === null ? {} : { repeatTests: repeated.tests, repeatTestsEach: repeated.each }),
+        // What the board budgets for: the selection × its repeat, plus the flaky test's repeats.
+        planned: testCount(selection) * repeatEach + repeatedTests,
         grep,
         grepInvert,
         packagingCheck: packagingBecause,
@@ -621,7 +643,7 @@ if (opts.dryRun) {
   await new Promise((done) => process.stdout.write(json, done));
   process.exit(EXIT_PASSED);
 }
-if (selection.run.length === 0) fail("no spec to run (not even the smoke set)");
+if (selection.run.length === 0 && repeated === null) fail("no spec to run (not even the smoke set)");
 
 // The board's slot (scripts/board-e2e/slot.mjs): a whole-suite run waits for the one whole-suite
 // slot before it installs, builds or runs anything; the go says its workers and its deadline.
@@ -642,7 +664,8 @@ const go = await awaitSlot(
     reasons: wholeSuiteSlotReasons(selection),
     // Repeats count as tests: the board's budget grows with them, never past the whole suite's
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
-    tests: testCount(selection) * repeatEach,
+    // A flaky card's test counts once per repeat, its selection once (never multiplied).
+    tests: testCount(selection) * repeatEach + repeatedTests,
     suiteTests,
     // Reserved by the board up front: the retry of the failures on this branch (any run that
     // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
@@ -695,7 +718,7 @@ if (packagingBecause.length > 0) {
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);
 // Phase 13's test-run specs need the fixture web project and its WebKit: once, here, or not at all.
-if (needsWebFixture(selection.run.map((s) => specSources.get(s.name) ?? ""))) {
+if (needsWebFixture([...selection.run.map((s) => s.name), ...(repeated?.tests ?? []).map((t) => t.spec)].map((n) => specSources.get(n) ?? ""))) {
   const missing = prepareWebFixture({ root });
   if (missing !== null) fail(`the e2e-web fixture is not ready: ${missing}`);
 }
@@ -717,15 +740,15 @@ function guardFor(dir) {
  * Runs the suite on `specs` (narrowed by `testGrep`), its lanes' reports in `dir`: the first
  * attempt and the retry share `suiteCommand`, so the retry never runs with other settings.
  */
-const runSuite = (specs, testGrep, dir, limits, extraEnv = {}) => {
+const runSuite = (specs, testGrep, dir, limits, extraEnv = {}, { extraArgs = repeatArgs(repeatEach), invert = grepInvert } = {}) => {
   const { args, env } = suiteCommand({
     runMjs: join(E2E_DIR, "run.mjs"),
     specs,
     grep: testGrep,
     jsonDir: dir,
     workersEnv,
-    extraArgs: repeatArgs(repeatEach),
-    grepInvert,
+    extraArgs,
+    grepInvert: invert,
   });
   return run(process.execPath, args, { ...env, ...extraEnv }, limits);
 };
@@ -762,20 +785,45 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
 /** When e2e/run.mjs starts: an older lanes.json is not this run's. */
 const suiteStartedAt = Date.now();
 // Only the first run stops at the stop time: the retry runs inside the reserve after it.
-const runExit = await runSuite(
-  selection.run.map((s) => s.name),
-  grep,
-  jsonDir,
-  {},
-  stopAt === null ? {} : { [STOP_AT_ENV]: String(stopAt) },
-);
-const lanes = readLaneReports(jsonDir);
-// The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
-const budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
+const stopEnv = stopAt === null ? {} : { [STOP_AT_ENV]: String(stopAt) };
+let runExit = 0;
+let lanes = [];
+let budgetSkipped = [];
+let earlierRecords = [];
+if (selection.run.length > 0) {
+  runExit = await runSuite(
+    selection.run.map((s) => s.name),
+    grep,
+    jsonDir,
+    {},
+    stopEnv,
+  );
+  lanes = readLaneReports(jsonDir);
+  // The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
+  budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
+}
+// Harness 2026-12-15: a flaky card's test, alone, `each` times, no retry (its own Playwright run, so
+// the repeat never reaches the selection). Last, so its screenshots are the ones e2e/artifacts keeps.
+if (repeated !== null) {
+  if (lanes.length > 0) earlierRecords = readRecords();
+  const repeatDir = join(jsonDir, "repeat");
+  const repeatStartedAt = Date.now();
+  const repeatExit = await runSuite(
+    [...new Set(repeated.tests.map((t) => t.spec))],
+    repeatTestsGrep(repeated.tests),
+    repeatDir,
+    {},
+    stopEnv,
+    { extraArgs: repeatTestsArgs(repeated.each), invert: null },
+  );
+  if (runExit === 0) runExit = repeatExit;
+  lanes = [...lanes, ...readLaneReports(repeatDir).map((l) => ({ ...l, lane: `${l.lane} (flaky test repeated)` }))];
+  if (stopAt !== null) budgetSkipped = [...budgetSkipped, ...budgetSkippedLanes(readRunLanes(repeatStartedAt))];
+}
 const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
 try {
-  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut });
+  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords });
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
@@ -804,8 +852,8 @@ const writeDoc = (next) => {
 };
 // Quarantined tests are reported apart, before the retry or the main check: their failures never
 // count, so they are neither retried nor blamed (quarantine.mjs). A card run's too (2026-12-13).
-if (quarantined.length > 0) {
-  doc = markQuarantined(doc, quarantined);
+if (quarantinedHere.length > 0) {
+  doc = markQuarantined(doc, quarantinedHere);
   writeDoc(doc);
 }
 const quarantinedFailed = doc.run.summary.quarantined?.failed ?? 0;
