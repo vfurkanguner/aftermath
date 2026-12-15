@@ -86,6 +86,11 @@ test("outside-checks-the-reporting-cards-changes-get-their-checks", async () => 
   // every real-bwrap unit test fails with "Can't mount proc on /proc" (the board's smoke, 2026-12-15).
   const security = /^SECURITY="([^"]*)"$/m.exec(smoke)?.[1] ?? "";
   for (const opt of ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]) expect(security).toContain(`--security-opt ${opt}`);
+  // A passing smoke means the real-bwrap unit tests passed and the server found bubblewrap usable:
+  // the script stops on the first failure and checks the server's own log line.
+  expect(smoke).toMatch(/^set -eu$/m);
+  expect(smoke).toContain("npx vp test run src/sandbox");
+  expect(smoke).toContain('grep -q "sandbox: bubblewrap ready" || { echo "bubblewrap is not usable in the container"; exit 1; }');
   // Each container run of the smoke uses those options.
   expect(smoke.match(/docker run (?:--rm |-d --name "\$NAME" )\$SECURITY/g)?.length ?? 0).toBe(3);
   const env = m.OUTSIDE_CHECKS.find((c) => c.id === "cloud-host-smoke")?.env?.("1-a");
