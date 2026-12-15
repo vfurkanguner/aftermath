@@ -1177,6 +1177,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
+  // Reveal in sidebar on a board's tab: the Board card names that board (not the active panel's
+  // project) while the same panel stays in front, so the card that lights up is the revealed one.
+  const [revealedBoard, setRevealedBoard] = useState<{ readonly projectId: string; readonly activeAt: string | null } | null>(null);
+  useEffect(() => {
+    const onBoardReveal = (e: Event): void => {
+      const t = (e as CustomEvent<SidebarRevealTarget>).detail;
+      if (t.kind === "board") setRevealedBoard({ projectId: t.projectId, activeAt: activeProjectId() });
+    };
+    window.addEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
+    return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
+  }, []);
   // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
   // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds,
   // and so does a pick kept across a restart (the restored chat is the one it was made beside).
@@ -1201,10 +1212,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       inWorkspace.map(({ project }) => project.id),
     ) === null;
   // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
+  // A board revealed from its dock tab names the card until another panel comes to the front.
   const boardId = selectedBoardId(
     inWorkspace.map(({ project }) => project.id),
     activeId,
     current?.project.id,
+    revealedBoard !== null && revealedBoard.activeAt === activeId ? revealedBoard.projectId : null,
   );
   const runningCount = runningChats(projects).length;
   const recent = useMemo(() => recentChats(projects), [projects]);
