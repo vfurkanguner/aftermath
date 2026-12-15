@@ -1,6 +1,6 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, PLAN_TOOL, QUESTION_TOOL, type InterruptReason, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -29,6 +29,7 @@ import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
 import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentParts, TurnRunning } from "./turn-chrome";
+import { type TurnEndMarker, turnEndMarker } from "./turn-end";
 import { TurnUsage } from "./turn-usage";
 
 schedulePreloadHighlighter();
@@ -39,19 +40,6 @@ export const turnRenderDiagnostics = (): number[] => [...turnRenders.values()];
 
 /** An image in agent text renders through the grant path, never as a raw `<img src>`. */
 const agentImages = { img: AgentImage };
-
-const INTERRUPTED_BY_USER = "Interrupted";
-const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
-const INTERRUPTED_BY_WATCHDOG_IDLE = "Stopped by the board's watchdog — no progress";
-const INTERRUPTED_BY_WATCHDOG_TOTAL = "Stopped by the board's watchdog — the turn ran too long";
-const interruptedCopy = (by: InterruptReason | null): string =>
-  by === "app-restart"
-    ? INTERRUPTED_BY_RESTART
-    : by === "watchdog-idle"
-      ? INTERRUPTED_BY_WATCHDOG_IDLE
-      : by === "watchdog-total"
-        ? INTERRUPTED_BY_WATCHDOG_TOTAL
-        : INTERRUPTED_BY_USER;
 
 function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
   const source = useMemo((): MediaSource => ({ kind: "attachment", attachmentId: attachment.id }), [attachment.id]);
@@ -178,7 +166,6 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
 }
 
 const ACCOUNT_REMOVED_COPY = "This chat's account was removed.";
-const FAILED_COPY = "The turn failed";
 const RETRY_LABEL = "Retry";
 const RETRY_WITHOUT_FILES_LABEL = "Retry without attachments";
 const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
@@ -240,33 +227,48 @@ function RetryButton({ threadId, turn }: { threadId: string; turn: TurnView }) {
   );
 }
 
-function TurnError({ threadId, turn, retryable }: { threadId: string; turn: TurnView; retryable: boolean }) {
+/**
+ * How a turn that ended without a reply says so (`turnEndMarker`): the reason in place under the
+ * owner's message, then Retry when it offers one. An account or sandbox failure keeps its own card.
+ */
+function TurnEnd({ threadId, turn, marker, retryable }: { threadId: string; turn: TurnView; marker: TurnEndMarker; retryable: boolean }) {
   const reason = turn.failureReason;
-  // Retry sits after `turn-error`, never inside it: that element's text is the failure copy
-  // (phase 2's turn-failed and turn-without-result assert it exactly).
+  // Retry sits after the marker, never inside it: the marker's text is the reason alone.
   return (
     <>
-    <div data-testid="turn-error" data-reason={reason ?? undefined} className="text-danger">
-      {reason === "account-login-required" ? (
-        <LoginRequired threadId={threadId} accountId={turn.failureAccountId} />
-      ) : reason === "account-removed" ? (
-        ACCOUNT_REMOVED_COPY
-      ) : reason === "sandbox-unavailable" ? (
-        <>
-          <div>{turn.error ?? FAILED_COPY}</div>
-          <button type="button" className={ERROR_BUTTON_CLASS} onClick={() => requestSandboxToggle(threadId)}>
-            {SANDBOX_SWITCH_LABEL}
-          </button>
-        </>
+      {marker.kind === "stopped" || marker.kind === "app-restart" || marker.kind === "watchdog" ? (
+        <div data-testid="turn-interrupted" data-kind={marker.kind} className={marker.kind === "stopped" ? "text-text-muted" : "text-danger"}>
+          {marker.text}
+          {turn.interruptActor === null ? null : (
+            <>
+              {" "}
+              <span data-testid="interrupt-actor">{actorLine(turn.interruptActor)}</span>
+            </>
+          )}
+        </div>
       ) : (
-        (turn.error ?? FAILED_COPY)
+        <div data-testid="turn-error" data-kind={marker.kind} data-reason={reason ?? undefined} className="text-danger">
+          {reason === "account-login-required" ? (
+            <LoginRequired threadId={threadId} accountId={turn.failureAccountId} />
+          ) : reason === "account-removed" ? (
+            ACCOUNT_REMOVED_COPY
+          ) : reason === "sandbox-unavailable" ? (
+            <>
+              <div>{marker.text}</div>
+              <button type="button" className={ERROR_BUTTON_CLASS} onClick={() => requestSandboxToggle(threadId)}>
+                {SANDBOX_SWITCH_LABEL}
+              </button>
+            </>
+          ) : (
+            marker.text
+          )}
+        </div>
       )}
-    </div>
-    {retryable ? (
-      <div>
-        <RetryButton threadId={threadId} turn={turn} />
-      </div>
-    ) : null}
+      {retryable ? (
+        <div>
+          <RetryButton threadId={threadId} turn={turn} />
+        </div>
+      ) : null}
     </>
   );
 }
@@ -434,6 +436,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
       );
     });
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
+  const marker = useMemo(() => turnEndMarker(turn), [turn]);
   useEffect(() => {
     if (!running) forgetTurnStart(turn.turnId);
   }, [running, turn.turnId]);
@@ -493,20 +496,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
                 ) : undefined}
               </TurnRunning>
             ) : null}
-            {turn.state === "failed" ? (
-              <TurnError threadId={threadId} turn={turn} retryable={retryable} />
-            ) : null}
-            {turn.state === "interrupted" ? (
-              <div data-testid="turn-interrupted" className="text-text-muted">
-                {interruptedCopy(turn.interruptedBy)}
-                {turn.interruptActor === null ? null : (
-                  <>
-                    {" "}
-                    <span data-testid="interrupt-actor">{actorLine(turn.interruptActor)}</span>
-                  </>
-                )}
-              </div>
-            ) : null}
+            {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} retryable={retryable} />}
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
