@@ -121,6 +121,7 @@ test("main-conflict-harness-begins-the-merge-with-mains-workflows", async () => 
   expect(steward.length).toBeGreaterThan(0);
   for (const t of steward) {
     expect(t).toContain("`git status`");
+    expect(t).toContain("`git add`");
     expect(t).toContain("`git commit --no-edit`");
     expect(t).toContain(mainSha.slice(0, 7));
   }
