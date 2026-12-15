@@ -10,15 +10,19 @@
 //    "+" opens "Create an organization".
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat,
 //    whose row shows in the panel (which always lists the whole workspace).
-//  - rail-v2-themes: the rail in every theme.
+//  - rail-v2-themes: the rail in every theme (and the card's top row: the traffic lights and the
+//    sidebar toggle inside it).
+//  - rail-v2-traffic-lights: the macOS traffic lights inside the sidebar card's top-left corner and
+//    the sidebar toggle at its top-right (owner 2026-12-15); hidden, the toggle just right of the
+//    lights above the dock's tabs; the same at a small and a large window size.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
 // interrupted before the app closes.
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
-import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame } from "./helpers/window-frame";
+import { expectTopRow, FRAME_GAP, FRAME_RADIUS, measureTopRow, measureWindowFrame } from "./helpers/window-frame";
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 import { openFromTerminal } from "./helpers/spotlight";
@@ -39,14 +43,14 @@ test.afterAll(() => writeReport());
 const row = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
 
 /** The demo workspace, launched; with `waiting`, one chat waiting for approval. */
-async function setup(waiting: boolean): Promise<{ page: Page; seed: DemoSeed; waitingId: string | null }> {
+async function setup(waiting: boolean): Promise<{ app: ElectronApplication; page: Page; seed: DemoSeed; waitingId: string | null }> {
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
   await closeApp(tr, { launched: first } as P10Env);
   const seed = seedDemoWorkspace(h.dataDir, h.home);
-  const { page } = await launchTracked(tr, h);
+  const { app, page } = await launchTracked(tr, h);
   await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
-  if (!waiting) return { page, seed, waitingId: null };
+  if (!waiting) return { app, page, seed, waitingId: null };
   const t = await createThread(page, seed.projectIds.comet!, "Rail waiting chat", { permissionMode: "ask" });
   await expect(row(page, t.id)).toBeVisible({ timeout: UI_MS });
   await row(page, t.id).click();
@@ -55,7 +59,7 @@ async function setup(waiting: boolean): Promise<{ page: Page; seed: DemoSeed; wa
   await panel.getByTestId("composer-input").fill("ask approval demo");
   await panel.getByTestId("composer-send").click();
   await expect(row(page, t.id)).toHaveAttribute("data-status", "awaiting-approval", { timeout: TURN_MS });
-  return { page, seed, waitingId: t.id };
+  return { app, page, seed, waitingId: t.id };
 }
 
 const topOf = async (l: Locator): Promise<number> => (await l.boundingBox())!.y;
@@ -190,9 +194,50 @@ test("rail-v2-bell", async () => {
   }
 });
 
+/** Waits until the sidebar's width transition (and the toggle's) has finished. */
+const settledSidebar = async (page: Page, open: boolean): Promise<void> => {
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar).toHaveAttribute("data-open", open ? "true" : "false");
+  await expect
+    .poll(() => page.evaluate(() => document.getAnimations().length), { timeout: UI_MS })
+    .toBe(0);
+};
+
+test("rail-v2-traffic-lights", async () => {
+  test.setTimeout(120_000);
+  const { app, page } = await setup(false);
+  const toggle = page.getByTestId("toggle-sidebar");
+  const sizes = [
+    { name: "small", width: 1000, height: 680 },
+    { name: "large", width: 1600, height: 1000 },
+  ];
+  const facts: Record<string, unknown> = {};
+  for (const size of sizes) {
+    await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0]!.setSize(s.width, s.height), size);
+    await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_MS }).toBe(size.width);
+    await settledSidebar(page, true);
+    const open = await measureTopRow(app, page);
+    expectTopRow(open, true, `${size.name}, sidebar open`);
+    // The toggle is the existing icon button, and its tooltip names the shortcut.
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.getByTestId("rail").screenshot({ path: test.info().outputPath(`top-row-open-${size.name}.png`) });
+    await screenshot(page, "rail-v2-traffic-lights", `open--${size.name}`);
+    await toggle.click();
+    await settledSidebar(page, false);
+    const hidden = await measureTopRow(app, page);
+    expectTopRow(hidden, false, `${size.name}, sidebar hidden`);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await screenshot(page, "rail-v2-traffic-lights", `hidden--${size.name}`);
+    await toggle.click();
+    await settledSidebar(page, true);
+    facts[size.name] = { lights: open.lightsPosition, toggleOpen: open.toggle, toggleHidden: hidden.toggle, card: open.card };
+  }
+  evidence("rail-v2-traffic-lights", facts);
+});
+
 test("rail-v2-themes", async () => {
   test.setTimeout(120_000);
-  const { page } = await setup(false);
+  const { app, page } = await setup(false);
   const rail = page.getByTestId("rail");
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
@@ -211,6 +256,7 @@ test("rail-v2-themes", async () => {
       return r.parentElement === card;
     });
     expect(inCard, `${theme.id}: the rail is the sidebar card's first column`).toBe(true);
+    expectTopRow(await measureTopRow(app, page), true, `${theme.id}: the card's top row`);
     await rail.screenshot({ path: test.info().outputPath(`rail-${theme.id}.png`) });
   }
   evidence("rail-v2-themes", { themes: DS_THEMES.length });

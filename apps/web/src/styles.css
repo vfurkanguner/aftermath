@@ -126,6 +126,16 @@
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
   --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
   --status-bar-height: 30px;
+  /*
+   * The sidebar card's top row (owner 2026-12-15): the macOS traffic lights sit inside the card,
+   * their dots `--traffic-lights-inset` from its top and left edges (the desktop places them:
+   * apps/desktop/src/traffic-lights.ts), centred in a row that inset, a 12 px dot and the inset
+   * tall. The sidebar toggle sits at the row's right end; the rail's logo and the panel start below.
+   */
+  --traffic-lights-inset: 18px;
+  --sidebar-top-row: 48px;
+  /* The three dots and their two gaps, as drawn. */
+  --traffic-lights-width: 52px;
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
   /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
