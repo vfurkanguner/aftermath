@@ -255,6 +255,9 @@ export async function launchApp(
         // run, so a harness card a spec moves to Done would otherwise read the app as stale and
         // reports would reopen nothing (`builtBeforeLastFix`). A packaged app strips it.
         AFTERMATH_BUILT_AT: "",
+        // No account sign-in unless a spec points the app at its fake Worker: unset, the app
+        // would use the live one (https://auth.getaftermath.co).
+        AFTERMATH_AUTH_URL: "none",
         ...env,
         ...(packaged ? {} : E2E_HIDDEN_ENV),
       },

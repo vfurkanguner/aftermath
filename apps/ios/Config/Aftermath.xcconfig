@@ -1,8 +1,10 @@
 // The app target's build settings that come from outside the project.
 //
 // AFTERMATH_AUTH_URL: the auth Worker's https URL (spec 2026-12-11, "Account sign-in"). It ends up
-// in Info.plist as `AftermathAuthURL`; unset, the app offers no account sign-in, only QR pairing.
-// The Worker URL is public: no secret ever goes in the app.
+// in Info.plist as `AftermathAuthURL`. Unset, the app uses Aftermath's own Worker,
+// https://auth.getaftermath.co (`AccountConfig.defaultURL`); `none` turns account sign-in off (QR
+// pairing only). It is left unset here on purpose: an environment variable only overrides a setting
+// no xcconfig sets. The Worker URL is public: no secret ever goes in the app.
 //
 //   xcodebuild: export AFTERMATH_AUTH_URL=https://auth.example.com before building (Xcode reads
 //               environment variables as build settings).

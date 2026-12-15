@@ -23,7 +23,7 @@ export interface Workspace {
   readonly organization: boolean;
   /** An organization's member count, you included (Settings › Organization keeps it). */
   readonly members?: number;
-  /** An organization's address (`aftermath.app/<address>`, used in invite links). */
+  /** An organization's address (`getaftermath.co/<address>`, used in invite links). */
   readonly address?: string;
   /** "Join by email domain": anyone signing in with an address at this domain joins as a Member. */
   readonly joinDomain?: string;

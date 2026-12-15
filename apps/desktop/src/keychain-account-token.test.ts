@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
-import { resolveAuthUrl } from "./auth-url.js";
+import { DEFAULT_AUTH_URL, resolveAuthUrl } from "./auth-url.js";
 
 /*
  * Account sign-in at rest (spec 2026-12-11): the Worker refresh token is a Keychain-encrypted file
@@ -64,9 +64,18 @@ test("the provider credentials of earlier builds are removed at launch", async (
   expect(readdirSync(keychain).filter((n) => n.endsWith("-client.bin") || n === "email-sender.bin")).toEqual([]);
 });
 
-test("the auth Worker URL: the runtime env wins, then the build's, else none", () => {
+test("the auth Worker URL: the runtime env wins, then the build's, else auth.getaftermath.co", () => {
   expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "http://127.0.0.1:4000" }, "https://auth.example.com")).toBe("http://127.0.0.1:4000");
+  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "http://127.0.0.1:4000" }, "")).toBe("http://127.0.0.1:4000");
   expect(resolveAuthUrl({}, "https://auth.example.com")).toBe("https://auth.example.com");
-  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "  " }, "")).toBeUndefined();
-  expect(resolveAuthUrl({}, undefined)).toBeUndefined();
+  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "  " }, "")).toBe("https://auth.getaftermath.co");
+  expect(resolveAuthUrl({}, undefined)).toBe("https://auth.getaftermath.co");
+  expect(DEFAULT_AUTH_URL).toBe("https://auth.getaftermath.co");
+});
+
+test("the auth Worker URL: `none` turns account sign-in off, at runtime or in the build", () => {
+  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "none" }, "https://auth.example.com")).toBeUndefined();
+  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: " NONE " }, undefined)).toBeUndefined();
+  expect(resolveAuthUrl({}, "none")).toBeUndefined();
+  expect(resolveAuthUrl({ AFTERMATH_AUTH_URL: "http://127.0.0.1:4000" }, "none")).toBe("http://127.0.0.1:4000");
 });

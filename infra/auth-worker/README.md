@@ -79,7 +79,8 @@ Run everything from this folder. After the first setup, `.github/workflows/deplo
 4. **Secrets** (below): `npx wrangler secret put <NAME>` for each.
 5. `npx wrangler deploy` (`npm run deploy`).
 6. Check `https://<worker host>/.well-known/openid-configuration` and `/jwks`.
-7. Build Aftermath with `AFTERMATH_AUTH_URL=https://<worker host>`.
+7. Aftermath uses `https://auth.getaftermath.co` by default; for another host, build (or run) it with
+   `AFTERMATH_AUTH_URL=https://<worker host>` (`none`: no account sign-in).
 
 ## Secrets and vars
 

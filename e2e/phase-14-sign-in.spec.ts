@@ -1107,6 +1107,11 @@ test("passkey-first-deniz", async () => {
   const t = "passkey-first-deniz";
   await startAuthRig();
   const c = track(await launchInstance("C", { env: passkeyOnlyEnv() }));
+  // The spec passes no `AFTERMATH_AUTH_URL`; unset, the app would use the live Worker
+  // (https://auth.getaftermath.co). The runner's `none` default keeps this a Mac with no Worker:
+  // no "Sign in with Aftermath" (checked in `denizSignsUp`), passkey-first sign-up instead.
+  const mainAuthUrl = await c.app.evaluate(() => process.env.AFTERMATH_AUTH_URL ?? null);
+  expect(mainAuthUrl, "a launch with no Worker never points at auth.getaftermath.co").toBe("none");
   const { credentials } = await denizSignsUp(c, t);
   const rows = authRows(c);
   expect(rows.users).toEqual([{ name: DENIZ.name, email: DENIZ.email }]);
