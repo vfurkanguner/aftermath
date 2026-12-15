@@ -128,6 +128,11 @@ export class BoardSharingFailed extends Schema.TaggedError<BoardSharingFailed>()
   reason: Schema.Literals(BOARD_SHARING_FAILURE_REASONS),
   /** `refused`: the Worker's reason, in Settings' words. */
   message: Schema.optionalKey(Schema.String),
+  /**
+   * `ShareBoard` with a new organization: the organization it made before failing. It stays made;
+   * trying again shares to it (`teamId`) rather than making another.
+   */
+  teamId: Schema.optionalKey(Schema.String),
 }) {}
 
 /** The board's name at the Worker (the project's name), at most this long (the Worker's `validName`). */

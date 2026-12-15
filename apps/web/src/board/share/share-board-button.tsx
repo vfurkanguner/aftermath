@@ -1,5 +1,5 @@
 import type { TeamRequestFailed } from "@aftermath/contracts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { shareBoard, useBoardSharing } from "@/data/board-sharing";
 import { call } from "@/data/connection";
 import { pushNoticeToast } from "@/board/toast-store";
@@ -10,8 +10,9 @@ import { initialFromShared, type SharePlan, type Workspace, workspacesFromTeams 
 
 /*
  * The Share board dialog as the board mounts it, opened from the `…` menu ("Share board…"). Each
- * opening reads the signed-in account's organizations from the auth Worker (`GetTeams`), then
- * shows the dialog: those organizations and Personal, or, signed out, a dialog that asks to sign
+ * opening shows the dialog at once ("Reading your organizations…"), reads the signed-in account's
+ * organizations from the auth Worker (`GetTeams`; a reply to an older opening is dropped), then
+ * shows those organizations and Personal, or, signed out, a dialog that asks to sign
  * in. Share board makes the organization's board for the project's repo (`ShareBoard`), and the
  * board's header shows it shared. A shared board reopens on its organization and saved options.
  */
@@ -48,9 +49,18 @@ export const loadShareWorkspaces = async (): Promise<Loaded> => {
   };
 };
 
-/** The plan as `ShareBoard` takes it. Personal is never shared (the dialog keeps its button off). */
-export const shareRequestOf = (plan: SharePlan) => ({
-  to: plan.where.kind === "org" ? { teamId: plan.where.id } : { newOrgName: plan.where.kind === "new" ? plan.where.name : "" },
+/**
+ * The plan as `ShareBoard` takes it. Personal is never shared (the dialog keeps its button off). A
+ * new organization that an earlier, failed attempt already made (`made`: name → its id) is shared
+ * to, never made twice.
+ */
+export const shareRequestOf = (plan: SharePlan, made: ReadonlyMap<string, string> = new Map()) => ({
+  to:
+    plan.where.kind === "org"
+      ? { teamId: plan.where.id }
+      : plan.where.kind === "new" && made.has(plan.where.name)
+        ? { teamId: made.get(plan.where.name)! }
+        : { newOrgName: plan.where.kind === "new" ? plan.where.name : "" },
   invites: plan.invites,
   options: { openToOrg: plan.openToOrg, agentPickup: plan.agentPickup, mergeApprovers: plan.mergeApprovers },
 });
@@ -59,24 +69,38 @@ export function ShareBoardButton({ projectId, signal }: { projectId: string; sig
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [open, setOpen] = useState(false);
   const sharing = useBoardSharing(projectId);
+  /** Each opening's number: a reply to an earlier opening (or one closed since) is dropped. */
+  const opening = useRef(0);
+  /** New organizations a failed share already made, by name: a retry shares to them. */
+  const made = useRef(new Map<string, string>());
   useOpenSignal(signal, () => {
-    // The dialog shows once the organizations are read, so it opens on the right choice.
+    opening.current += 1;
+    const mine = opening.current;
+    setLoaded(null);
+    setOpen(true);
     void loadShareWorkspaces().then((l) => {
-      setLoaded(l);
-      setOpen(true);
+      if (mine === opening.current) setLoaded(l);
     });
   });
+  const onOpenChange = (next: boolean): void => {
+    if (!next) opening.current += 1;
+    setOpen(next);
+  };
   const shared = sharing?.mode === "shared" && sharing.board !== null ? sharing.board : null;
   const onShare = async (plan: SharePlan): Promise<ShareResult> => {
-    const r = await shareBoard(projectId, shareRequestOf(plan));
-    if (!r.ok) return r;
+    const r = await shareBoard(projectId, shareRequestOf(plan, made.current));
+    if (!r.ok) {
+      if (r.madeTeamId !== undefined && plan.where.kind === "new") made.current.set(plan.where.name, r.madeTeamId);
+      return { ok: false, error: r.error };
+    }
     if (r.note !== null) pushNoticeToast(r.note);
     return { ok: true };
   };
   return (
     <ShareBoardDialog
-      open={open && loaded !== null}
-      onOpenChange={setOpen}
+      open={open}
+      onOpenChange={onOpenChange}
+      loading={loaded === null}
       workspaces={loaded?.workspaces ?? PERSONAL_ONLY}
       signedIn={loaded?.signedIn ?? false}
       onSignIn={() => openSettingsTab("accounts")}

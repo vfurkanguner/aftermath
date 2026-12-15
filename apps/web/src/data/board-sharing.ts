@@ -150,11 +150,18 @@ export const shareFailureText = (error: unknown): string => {
  * Shares the project's board with an organization: the board shows it at once (shared, its
  * people). Answers the words to show when it did not, or when some invites did not go out.
  */
-export const shareBoard = async (projectId: string, request: ShareBoardRequest): Promise<{ readonly ok: true; readonly note: string | null } | { readonly ok: false; readonly error: string }> => {
+export const shareBoard = async (
+  projectId: string,
+  request: ShareBoardRequest,
+): Promise<{ readonly ok: true; readonly note: string | null } | { readonly ok: false; readonly error: string; readonly madeTeamId?: string }> => {
   const result = await call((client) =>
     client.ShareBoard({ projectId, ...request.to, invites: request.invites.map((i) => ({ email: i.email, role: i.role })), options: request.options }),
   );
-  if (!result.ok) return { ok: false, error: shareFailureText(result.error) };
+  if (!result.ok) {
+    // A new organization made before the share failed: trying again shares to it.
+    const made = (result.error as Partial<BoardSharingFailed> | null)?.teamId;
+    return typeof made === "string" ? { ok: false, error: shareFailureText(result.error), madeTeamId: made } : { ok: false, error: shareFailureText(result.error) };
+  }
   write(projectId, result.value.sharing);
   entryOf(projectId).load = "done";
   if (result.value.sharing.board !== null) pushNoticeToast(SHARED_TOAST(result.value.sharing.board.orgName), "done");

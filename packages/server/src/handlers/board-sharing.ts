@@ -128,31 +128,49 @@ export const boardSharingHandlersLayer = BoardSharingRpcs.toLayer(
           const url = yield* originUrl(row.value.path);
           const remote = url === null ? null : remoteKey(url);
           if (remote === null) return yield* failed("ShareBoard", "no-remote");
+          const project = row.value;
+          const who = me;
+          const repo = remote;
+          /** Shares the board to `team`: the Worker's board, the invites, the join and its options here. */
+          const shareTo = (team: string) =>
+            Effect.gen(function* () {
+              const boardName = (project.name.trim() === "" ? repo.split("/").at(-1)! : project.name.trim()).slice(0, SHARED_BOARD_NAME_MAX);
+              // "Everyone in <org> can join" is the Worker's to enforce: closed, the board is offered only
+              // to this account and the people invited here (named by email, even if their invite fails).
+              const created = yield* worker("POST", "/cloud/boards", {
+                teamId: team,
+                remote: repo,
+                name: boardName,
+                openToTeam: options.openToOrg,
+                people: invites.map((i) => i.email),
+              });
+              // Invites go one by one; one the Worker refuses (already a member, a limit) does not undo the share.
+              const invitesFailed: string[] = [];
+              for (const invite of invites) {
+                const answer = yield* auth.teamsRequest("POST", `/cloud/teams/${encodeURIComponent(team)}/invites`, { email: invite.email, role: invite.role });
+                if (answer === undefined || answer.status < 200 || answer.status >= 300) invitesFailed.push(invite.email);
+              }
+              // Its people as the lookup lists them (the account is a member now).
+              const listed = yield* auth.sharedBoards(repo);
+              const board = sharedBoardFromCreate(created, repo, listed, who.email);
+              if (board === null) return yield* failed("ShareBoard", "unavailable");
+              yield* Settings.set(projectKey(BOARD_SHARED_KEY_PREFIX, projectId), joinedRow(board, who.sub));
+              yield* Settings.remove(projectKey(BOARD_KEPT_LOCAL_KEY_PREFIX, projectId));
+              yield* Settings.set(projectKey(BOARD_SHARE_OPTIONS_KEY_PREFIX, projectId), shareOptionsRow(board.boardId, options));
+              return { sharing: boardSharingOf(board, [], undefined, options), invitesFailed };
+            });
           // The organization: one of the account's, or a new one made now (its owner is this account).
-          let team = teamId;
-          if (team === undefined) {
-            const name = newOrgName?.trim() ?? "";
-            if (name === "") return yield* failed("ShareBoard", "refused", "Name the organization.");
-            const made = (yield* worker("POST", "/cloud/teams", { name })) as { team?: { teamId?: unknown } } | null;
-            if (typeof made?.team?.teamId !== "string") return yield* failed("ShareBoard", "unavailable");
-            team = made.team.teamId;
-          }
-          const boardName = (row.value.name.trim() === "" ? remote.split("/").at(-1)! : row.value.name.trim()).slice(0, SHARED_BOARD_NAME_MAX);
-          const created = yield* worker("POST", "/cloud/boards", { teamId: team, remote, name: boardName });
-          // Invites go one by one; one the Worker refuses (already a member, a limit) does not undo the share.
-          const invitesFailed: string[] = [];
-          for (const invite of invites) {
-            const answer = yield* auth.teamsRequest("POST", `/cloud/teams/${encodeURIComponent(team)}/invites`, { email: invite.email, role: invite.role });
-            if (answer === undefined || answer.status < 200 || answer.status >= 300) invitesFailed.push(invite.email);
-          }
-          // Its people as the lookup lists them (the account is a member now).
-          const listed = yield* auth.sharedBoards(remote);
-          const board = sharedBoardFromCreate(created, remote, listed, me.email);
-          if (board === null) return yield* failed("ShareBoard", "unavailable");
-          yield* Settings.set(projectKey(BOARD_SHARED_KEY_PREFIX, projectId), joinedRow(board, me.sub));
-          yield* Settings.remove(projectKey(BOARD_KEPT_LOCAL_KEY_PREFIX, projectId));
-          yield* Settings.set(projectKey(BOARD_SHARE_OPTIONS_KEY_PREFIX, projectId), shareOptionsRow(board.boardId, options));
-          return { sharing: boardSharingOf(board, [], undefined, options), invitesFailed };
+          if (teamId !== undefined) return yield* shareTo(teamId);
+          const name = newOrgName?.trim() ?? "";
+          if (name === "") return yield* failed("ShareBoard", "refused", "Name the organization.");
+          const made = (yield* worker("POST", "/cloud/teams", { name })) as { team?: { teamId?: unknown } } | null;
+          if (typeof made?.team?.teamId !== "string") return yield* failed("ShareBoard", "unavailable");
+          const madeId = made.team.teamId;
+          // The organization stays made when what follows fails: the failure names it, so trying
+          // again shares to it instead of making a second one.
+          return yield* shareTo(madeId).pipe(
+            Effect.mapError((e) => new BoardSharingFailed({ reason: e.reason, ...(e.message === undefined ? {} : { message: e.message }), teamId: madeId })),
+          );
         }).pipe(provide, boundary("ShareBoard")),
       KeepBoardLocal: ({ projectId, boardId }) =>
         Effect.gen(function* () {

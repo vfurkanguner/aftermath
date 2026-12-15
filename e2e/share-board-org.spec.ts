@@ -8,6 +8,8 @@
 // - Share board sends nothing, sends the raw clone URL, or the board header stays local;
 // - the options (open to the organization, agent pickup, merge approvers) are not saved, so the
 //   dialog reopens on the defaults;
+// - "Everyone in Acme can join" off is only saved, not enforced: a member who was not invited is
+//   still offered the board;
 // - a second account in the organization is not offered the board from the repo, or cannot join;
 // - signed out, the dialog lets you press Share instead of asking you to sign in.
 import { execFileSync } from "node:child_process";
@@ -102,6 +104,12 @@ test("share-board-org-share-reopen-join", async () => {
   expect(shared.mode).toBe("shared");
   expect(shared.board?.orgId).toBe(acme.teamId);
   expect(shared.options).toEqual({ openToOrg: false, agentPickup: "any", mergeApprovers: "anyone" });
+  // Closed to the organization, at the Worker: Ayşe is a member of Acme but was not invited here, so
+  // she is not offered it; the sharer still is.
+  const offered = async (sub: string) =>
+    ((await (await teams.api(sub, `/cloud/boards?remote=${encodeURIComponent(REMOTE)}`)).json()) as { boards: { boardId: string }[] }).boards.map((x) => x.boardId);
+  expect(await offered(ayse.sub)).toEqual([]);
+  expect(await offered(owner.sub)).toEqual([shared.board!.boardId]);
 
   // Reopening shows the saved state: Acme, its note, and the options chosen.
   dialog = await openShare(a.page);
@@ -112,8 +120,13 @@ test("share-board-org-share-reopen-join", async () => {
   await expect(dialog.getByTestId("share-agent-pickup")).toHaveAttribute("data-value", "any");
   await expect(dialog.getByTestId("share-merge-approvers")).toHaveAttribute("data-value", "anyone");
   await expect(dialog.getByTestId("share-submit")).toHaveText("Save");
-  await dialog.getByTestId("share-close").click();
+  // Opened to everyone in Acme and saved: the same board, now offered to every member.
+  await dialog.getByTestId("share-open-to-org").click();
+  await dialog.getByTestId("share-submit").click();
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM shared_boards").get()).toEqual({ n: 1 });
+  expect(await offered(ayse.sub)).toEqual([shared.board!.boardId]);
+  expect((await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId })).options?.openToOrg).toBe(true);
 
   // A second account in Acme, on its own Mac with a clone of the repo, is offered the board and joins it.
   const b = await launchInstance("B", { env: accountEnv(issuer) });

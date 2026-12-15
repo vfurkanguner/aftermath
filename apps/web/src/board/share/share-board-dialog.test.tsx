@@ -52,4 +52,13 @@ describe("Share board dialog", () => {
     expect(html).toContain('data-testid="share-shared-note"');
     expect(html).toContain("Shared with Acme");
   });
+
+  test("while the organizations are read: it says so, offers Cancel, and no step yet", () => {
+    const html = render({ loading: true });
+    expect(html).toContain('data-testid="share-loading"');
+    expect(html).toContain(SHARE_COPY.loading);
+    expect(html).toContain('data-testid="share-cancel"');
+    expect(html).not.toContain('data-testid="share-where"');
+    expect(html).not.toContain('data-testid="share-submit"');
+  });
 });

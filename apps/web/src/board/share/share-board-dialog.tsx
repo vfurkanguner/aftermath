@@ -77,11 +77,11 @@ export const SHARE_COPY = {
   remove: (email: string) => `Remove ${email}`,
   roleOf: (email: string) => `Role for ${email}`,
   openToOrg: (name: string) => `Everyone in ${name} can join`,
-  openToOrgHint: (name: string) => `Others find it from the repo or from ${name}'s boards`,
+  openToOrgHint: (name: string) => `Every member of ${name} is offered it from the repo. Off: only you and the people invited here`,
   agents: "Agents pick up",
-  agentsHint: "Which cards an agent may start on its own",
+  agentsHint: "Saved with the board; agents don't follow it yet",
   merges: "Merging needs",
-  mergesHint: "Who approves before a card is merged",
+  mergesHint: "Saved with the board; merges don't follow it yet",
   step: (n: number, of: number) => `Step ${n} of ${of}`,
   back: "Back",
   cancel: "Cancel",
@@ -95,6 +95,7 @@ export const SHARE_COPY = {
   personalNote: "Personal is only you: the board stays on this Mac. Pick or create an organization to share it.",
   signInNote: "Sign in to Aftermath to share this board with your organizations.",
   signIn: "Sign in",
+  loading: "Reading your organizations…",
 } as const;
 
 /** How the dialog opens: a shared board's organization and the options it was shared with. */
@@ -128,17 +129,40 @@ export interface ShareBoardDialogProps {
   readonly initial?: ShareInitial;
   /** Said under the choices (the organizations could not be read, say). */
   readonly notice?: string | null;
+  /** The organizations are still being read: the dialog says so and offers only Cancel. */
+  readonly loading?: boolean;
 }
 
-export function ShareBoardDialog({ open, onOpenChange, ...props }: ShareBoardDialogProps) {
+export function ShareBoardDialog({ open, onOpenChange, loading = false, ...props }: ShareBoardDialogProps) {
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(o) => (busy ? undefined : onOpenChange(o))}>
       {/* The content unmounts when the dialog closes, so each opening starts over at step 1. */}
       <DialogContent data-testid="share-board-dialog" showCloseButton={false} className="flex max-h-5/6 flex-col gap-0 overflow-hidden p-0 sm:max-w-140">
-        <ShareBoardSteps {...props} busy={busy} setBusy={setBusy} close={() => onOpenChange(false)} />
+        {/* The steps mount once the organizations are read, so they open on the right choice. */}
+        {loading ? <ShareBoardLoading close={() => onOpenChange(false)} /> : <ShareBoardSteps {...props} busy={busy} setBusy={setBusy} close={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** While the organizations are read: the title, what is happening, and Cancel. */
+function ShareBoardLoading({ close }: { readonly close: () => void }) {
+  return (
+    <div data-step="loading" className="flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 flex-col gap-1 pt-5 pr-4 pb-4 pl-6">
+        <DialogTitle className="text-ui-dialog font-semibold">{SHARE_COPY.whereTitle}</DialogTitle>
+        <DialogDescription className="text-ui-sm text-text-muted">{SHARE_COPY.whereIntro}</DialogDescription>
+      </header>
+      <p data-testid="share-loading" role="status" className="px-6 pb-6 text-ui-sm text-text-muted">
+        {SHARE_COPY.loading}
+      </p>
+      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border py-3.5 pr-4 pl-6">
+        <Button type="button" variant="secondary" size="sm" data-testid="share-cancel" onClick={close} className={dialogFooterButton.secondary}>
+          {SHARE_COPY.cancel}
+        </Button>
+      </footer>
+    </div>
   );
 }
 
