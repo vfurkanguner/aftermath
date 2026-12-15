@@ -29,6 +29,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt, threads.origin AS origin,
   card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
   (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
+  (SELECT m.type = 'turn-failed' FROM messages m WHERE m.thread_id = threads.id
+    AND m.type IN ('turn-completed', 'turn-failed', 'turn-interrupted') ORDER BY m.seq DESC LIMIT 1) AS lastTurnFailedFlag,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
@@ -56,6 +58,7 @@ const {
   scheduledTask: _scheduledTask,
   unattended: _unattended,
   move: _move,
+  lastTurnFailed: _lastTurnFailed,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -90,6 +93,8 @@ const StoredRow = Schema.Struct({
   /** 0048 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
   moveState: Schema.NullOr(Schema.String),
   movedTo: Schema.NullOr(Schema.String),
+  /** 1 when the latest finished turn is a `turn-failed`; NULL with no finished turn. */
+  lastTurnFailedFlag: Schema.NullOr(Schema.Int),
 });
 
 /** 0048: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
@@ -133,10 +138,12 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     unattendedFlag,
     moveState,
     movedTo,
+    lastTurnFailedFlag,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
-  const shown: ThreadRow = move === undefined ? { ...fields, hidden: hiddenAt !== null } : { ...fields, hidden: hiddenAt !== null, move };
+  const moved: ThreadRow = move === undefined ? { ...fields, hidden: hiddenAt !== null } : { ...fields, hidden: hiddenAt !== null, move };
+  const shown: ThreadRow = lastTurnFailedFlag === 1 ? { ...moved, lastTurnFailed: true } : moved;
   const imported: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
   const scheduled: ThreadRow =
     scheduledTaskId === null || scheduledTaskTitle === null

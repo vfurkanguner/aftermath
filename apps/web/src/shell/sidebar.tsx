@@ -87,9 +87,7 @@ import {
   pinnedCount,
   recentChats,
   recentOrder,
-  isRunning as isRunningThread,
   runningChats,
-  runningSubline,
   scheduledRecentId,
   scheduledRecentItem,
   selectedBoardId,
@@ -106,19 +104,22 @@ import {
 } from "./workspace-store";
 import { addLocalProject } from "./add-local-project";
 import { ProjectContextMenu } from "./project-git-line";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
+import { parseSidebarTab, setSidebarTab, useSidebarTab } from "./sidebar-tab";
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
 /**
  * A dock tab's "Reveal in sidebar": a project's (or one of its chats') reveal opens the project's
- * accordion under Projects, and a card chat's parent opens first. The panel always shows the
- * whole workspace (the rail picks no project), so nothing else has to change for the target to show.
+ * accordion under Projects, and a card chat's parent opens first. A project's reveal shows the
+ * Projects tab; a chat shows in either tab (Recents lists every chat), so the tab stays.
  */
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
   if (t.kind !== "thread" && t.kind !== "project") return;
   openProjectAccordion(t.projectId);
+  if (t.kind === "project") setSidebarTab("projects");
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
 
@@ -289,14 +290,15 @@ const moveAcrossRows = (e: KeyboardEvent<HTMLElement>): void => {
 
 /**
  * A Recent row's leading glyph (Sidebar.dc.html `.st`): a spinner while it runs, needs-you while
- * it waits for the owner, a ringed cross when its card's run failed, else a hollow dot.
+ * it waits for the owner, a ringed cross (⊗) when its last turn failed or its card's run failed,
+ * else a hollow ring.
  */
-const rowGlyph = (thread: Thread): StatusGlyphState =>
+const rowGlyph =(thread: Thread): StatusGlyphState =>
   thread.status === "running"
     ? "running"
     : thread.status === "awaiting-approval"
       ? "needs-you"
-      : thread.card !== undefined && childState(thread).failed
+      : thread.lastTurnFailed === true || (thread.card !== undefined && childState(thread).failed)
         ? "failed"
         : "idle";
 
@@ -395,7 +397,7 @@ function ThreadRow({
   open: boolean;
   tree: TreeItemProps;
   parent?: ParentProps;
-  /** A running chat's second line: "<project> · <what it does>" (the project in All only). */
+  /** The row's second line, muted: its project's name (Recents mixes every project's chats). */
   subline?: string;
   hold: HoldRow;
 }) {
@@ -488,9 +490,9 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        // Sidebar.dc.html `.sb-row`: 32 px one-line rows; a running row grows to two lines.
+        // Owner ref 2026-12-15: two lines, the title over its project, 10 px above and below.
         "flex w-full gap-2 truncate rounded-md pr-2 pl-2 text-left text-[13px] text-text hover:bg-surface",
-        twoLine ? "items-start py-2" : "h-8 items-center",
+        twoLine ? "items-start py-2.5" : "h-8 items-center",
         ROW_FOCUS,
         // Room for the caret on the left.
         parent !== undefined && "pl-6",
@@ -538,7 +540,7 @@ function ThreadRow({
             </span>
             <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
           </span>
-          <span data-testid="thread-row-activity" className="truncate text-ui-sm text-text-muted">
+          <span data-testid="thread-row-project" className="truncate text-ui-sm text-text-muted">
             {subline}
           </span>
         </span>
@@ -923,7 +925,7 @@ function RecentTree({
   label?: string;
   threads: ReadonlyArray<Thread>;
   scheduled: ReadonlyArray<UpcomingTask>;
-  /** All projects: a running row's second line names its project first. `null` in one project's view. */
+  /** Each row's second line: its project's name. `null` draws one-line rows. */
   projectNames: ReadonlyMap<string, string> | null;
   activeThreadId: string | null | undefined;
   openThreadIds: ReadonlySet<string>;
@@ -989,9 +991,8 @@ function RecentTree({
         const groupId = `thread-children-${thread.id}`;
         const states = children.map(childState);
         const collapsedLamp: RunLampState | null = expanded ? null : collapsedLampOf(states);
-        const subline = isRunningThread(thread)
-          ? runningSubline(thread, projectNames === null ? null : (projectNames.get(thread.projectId) ?? ""))
-          : undefined;
+        const projectName = projectNames?.get(thread.projectId);
+        const subline = projectName === undefined || projectName === "" ? undefined : projectName;
         return (
           <div key={thread.id} className="flex flex-col">
             <ThreadRow
@@ -1071,11 +1072,11 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
  * lives here, not in `Sidebar`: its `children` are the same elements every tick, so a countdown
  * re-renders only this div.
  */
-function ThreadListScroller({ children }: { children: ReactNode }) {
+function ThreadListScroller({ children, testId = "sidebar-list" }: { children: ReactNode; testId?: string }) {
   const toastShowing = useToasts().shown.length > 0;
   return (
     <div
-      data-testid="sidebar-list"
+      data-testid={testId}
       onKeyDown={moveAcrossRows}
       className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}
     >
@@ -1273,6 +1274,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const currentWorkspace = currentWorkspaceOf(workspaces);
   const projects = projectsInWorkspace(allProjects, workspaces, currentWorkspace.id);
   const accordions = useProjectAccordions();
+  const tab = useSidebarTab();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
@@ -1421,49 +1423,87 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </div>
           </div>
         ) : (
-          <ThreadListScroller>
-            {pinned.length === 0 ? null : (
-              <section data-testid="sidebar-pinned" aria-label="Pinned" className="mb-5 flex flex-col gap-0.5">
-                <PanelSection title="Pinned" count={pinnedCount(pinned)} testId="sidebar-pinned-header" />
+          // Owner ref 2026-12-15: two tabs, Recents and Projects, the chosen one remembered. Both
+          // panels stay mounted (the other one `hidden`), so folds, focus and order survive a switch.
+          <Tabs
+            value={tab}
+            onValueChange={(v) => setSidebarTab(parseSidebarTab(v))}
+            data-testid="sidebar-tabs"
+            data-tab={tab}
+            className="flex min-h-0 flex-1 flex-col gap-0"
+          >
+            <TabsList aria-label="Sidebar view" className="h-9 w-full rounded-lg">
+              <TabsTrigger value="recents" data-testid="sidebar-tab-recents" className="h-8">
+                <Icon name="clock" aria-hidden="true" />
+                Recents
+              </TabsTrigger>
+              <TabsTrigger value="projects" data-testid="sidebar-tab-projects" className="h-8">
+                <Icon name="folder" aria-hidden="true" />
+                Projects
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent
+              value="recents"
+              forceMount
+              hidden={tab !== "recents"}
+              data-testid="sidebar-tab-panel-recents"
+              className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+            >
+              <ThreadListScroller>
+                {pinned.length === 0 ? null : (
+                  <section data-testid="sidebar-pinned" aria-label="Pinned" className="mb-5 flex flex-col gap-0.5">
+                    <PanelSection title="Pinned" count={pinnedCount(pinned)} testId="sidebar-pinned-header" />
+                    <RecentTree
+                      label="Pinned"
+                      threads={pinned}
+                      scheduled={NO_UPCOMING}
+                      projectNames={projectNames}
+                      activeThreadId={dock.activeThreadId}
+                      openThreadIds={dock.openThreadIds}
+                    />
+                  </section>
+                )}
+                <PanelSection title="Recents" testId="sidebar-recent">
+                  <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
+                </PanelSection>
+                {/* Every project's chats mixed, newest first; each row names its project. */}
                 <RecentTree
-                  label="Pinned"
-                  threads={pinned}
-                  scheduled={NO_UPCOMING}
+                  threads={recent}
+                  scheduled={upcoming}
                   projectNames={projectNames}
                   activeThreadId={dock.activeThreadId}
                   openThreadIds={dock.openThreadIds}
                 />
-              </section>
-            )}
-            <PanelSection title="Recents" testId="sidebar-recent">
-              <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
-            </PanelSection>
-            {/* Every project's chats (the rail picks none): running first, then by activity. */}
-            <RecentTree
-              threads={recent}
-              scheduled={upcoming}
-              projectNames={projectNames}
-              activeThreadId={dock.activeThreadId}
-              openThreadIds={dock.openThreadIds}
-            />
-            {/* Projects (Sidebar.dc.html): one accordion per board of the workspace, "+" adds one. */}
-            <section data-testid="sidebar-projects" aria-label="Projects" className="mt-5 flex flex-col gap-0.5">
-              <PanelSection title="Projects" testId="sidebar-projects-header">
-                <AddProjectButton />
-              </PanelSection>
-              {projects.map(({ project, threads }) => (
-                <ProjectAccordion
-                  key={project.id}
-                  projectId={project.id}
-                  name={project.name}
-                  path={project.path}
-                  threads={threads}
-                  open={accordionOpen(accordions, project.id, current?.project.id)}
-                  activeThreadId={dock.activeThreadId}
-                />
-              ))}
-            </section>
-          </ThreadListScroller>
+              </ThreadListScroller>
+            </TabsContent>
+            <TabsContent
+              value="projects"
+              forceMount
+              hidden={tab !== "projects"}
+              data-testid="sidebar-tab-panel-projects"
+              className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+            >
+              <ThreadListScroller testId="sidebar-projects-list">
+                {/* One accordion per board of the workspace, "+" adds one. */}
+                <section data-testid="sidebar-projects" aria-label="Projects" className="flex flex-col gap-0.5">
+                  <PanelSection title="Projects" testId="sidebar-projects-header">
+                    <AddProjectButton />
+                  </PanelSection>
+                  {projects.map(({ project, threads }) => (
+                    <ProjectAccordion
+                      key={project.id}
+                      projectId={project.id}
+                      name={project.name}
+                      path={project.path}
+                      threads={threads}
+                      open={accordionOpen(accordions, project.id, current?.project.id)}
+                      activeThreadId={dock.activeThreadId}
+                    />
+                  ))}
+                </section>
+              </ThreadListScroller>
+            </TabsContent>
+          </Tabs>
         )}
       </div>
 

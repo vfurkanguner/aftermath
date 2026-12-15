@@ -188,6 +188,8 @@ export const Thread = Schema.Struct({
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
+  /** Its latest finished turn failed (`turn-failed`): the sidebar draws ⊗. Absent otherwise. */
+  lastTurnFailed: Schema.optionalKey(Schema.Literal(true)),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
   subagents: Schema.optionalKey(Schema.Array(SubagentRun)),
   /**

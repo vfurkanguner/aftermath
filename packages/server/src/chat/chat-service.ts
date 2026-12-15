@@ -381,6 +381,7 @@ export const toThread = (
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(row.lastTurnFailed === true ? { lastTurnFailed: true } : {}),
   ...(subagents.length === 0 ? {} : { subagents }),
   parentThreadId: row.parentThreadId,
   hidden: row.hidden,

@@ -147,47 +147,56 @@ test("splitPinned: pinned top-level chats and their card chats go to Pinned; a c
   expect(splitPinned([plain]).pinned).toEqual([]);
 });
 
-const item = (id: string, at: number, over: Partial<RecentItem> = {}): RecentItem => ({ id, at, running: false, pinned: false, ...over });
+const item = (id: string, at: number): RecentItem => ({ id, at });
 
-test("recentOrder: running first (newest first), then pinned, then the rest by newest activity", () => {
-  const items = [
-    item("old", 1),
-    item("pin-old", 2, { pinned: true }),
-    item("run-old", 3, { running: true }),
-    item("new", 9),
-    item("pin-new", 8, { pinned: true }),
-    item("run-new", 7, { running: true }),
-    // A pinned chat that runs sits with the running ones.
-    item("run-pinned", 5, { running: true, pinned: true }),
-  ];
-  expect(recentOrder(items)).toEqual(["run-new", "run-pinned", "run-old", "pin-new", "pin-old", "new", "old"]);
+test("recentOrder: every chat by its newest activity, running or not", () => {
+  const items = [item("old", 1), item("mid", 5), item("new", 9), item("newer", 12)];
+  expect(recentOrder(items)).toEqual(["newer", "new", "mid", "old"]);
   expect(recentOrder([])).toEqual([]);
 });
 
-test("recentOrder keeps the input's order for equal times in each group", () => {
-  const items = [item("b", 5), item("a", 5), item("r2", 4, { running: true }), item("r1", 4, { running: true }), item("p2", 1, { pinned: true }), item("p1", 1, { pinned: true })];
-  expect(recentOrder(items)).toEqual(["r2", "r1", "p2", "p1", "b", "a"]);
+test("recentOrder keeps the input's order for equal times", () => {
+  expect(recentOrder([item("b", 5), item("a", 5), item("c", 7)])).toEqual(["c", "b", "a"]);
 });
 
-test("recentOrder: a chat that stops running goes back to its place, one that starts goes to the top", () => {
-  const before = [item("x", 10), item("y", 5, { running: true }), item("z", 1)];
-  expect(recentOrder(before)).toEqual(["y", "x", "z"]);
-  const stopped = [item("x", 10), item("y", 5), item("z", 1)];
-  expect(recentOrder(stopped)).toEqual(["x", "y", "z"]);
-  const started = [item("x", 10), item("y", 5), item("z", 1, { running: true })];
-  expect(recentOrder(started)).toEqual(["z", "x", "y"]);
+test("Recents mixes projects newest first, a running chat in its time's place, pinned ones apart", () => {
+  const t = (id: string, projectId: string, updatedAt: string, over: Partial<Thread> = {}) =>
+    thread({ id, projectId, updatedAt, ...over });
+  const projects = [
+    { threads: [t("a-old", "p1", "2026-12-10T09:00:00Z"), t("a-pin", "p1", "2026-12-12T09:00:00Z", { pinnedAt: "2026-12-01T00:00:00Z" })] },
+    { threads: [t("b-run", "p2", "2026-12-12T10:00:00Z", { status: "running" }), t("b-new", "p2", "2026-12-12T11:00:00Z")] },
+    { threads: [t("c-failed", "p3", "2026-12-11T09:00:00Z", { lastTurnFailed: true })] },
+  ];
+  const { pinned, recent } = splitPinned(recentChats(projects));
+  expect(pinned.map((x) => x.id)).toEqual(["a-pin"]);
+  expect(pinnedCount(pinned)).toBe(1);
+  expect(recentOrder(recent.map((x) => chatRecentItem(x, [])))).toEqual(["b-new", "b-run", "c-failed", "a-old"]);
 });
 
-test("chatRecentItem: running when the chat or a card chat under it runs, at the newest running one's time", () => {
+test("Pinned groups its chats with their card chats, newest first, and counts top-level chats only", () => {
+  const pinA = thread({ id: "pinA", updatedAt: "2026-12-10T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
+  const cardOfA = thread({ id: "cardA", parentThreadId: "pinA", updatedAt: "2026-12-12T12:00:00Z" });
+  const pinB = thread({ id: "pinB", projectId: "p2", updatedAt: "2026-12-11T09:00:00Z", pinnedAt: "2026-12-02T00:00:00Z" });
+  const plain = thread({ id: "plain", updatedAt: "2026-12-12T13:00:00Z" });
+  const { pinned, recent } = splitPinned([pinA, cardOfA, pinB, plain]);
+  expect(pinned.map((x) => x.id)).toEqual(["pinA", "cardA", "pinB"]);
+  expect(recent.map((x) => x.id)).toEqual(["plain"]);
+  expect(pinnedCount(pinned)).toBe(2);
+  // pinA's card chat ran last: pinA comes before pinB.
+  expect(recentOrder([chatRecentItem(pinA, [cardOfA]), chatRecentItem(pinB, [])])).toEqual(["pinA", "pinB"]);
+});
+
+test("chatRecentItem: at the newest activity of the chat and its card chats", () => {
   const root = thread({ id: "r", updatedAt: "2026-12-12T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
-  expect(chatRecentItem(root, [])).toEqual({ id: "r", running: false, pinned: true, at: Date.parse("2026-12-12T09:00:00Z") });
-  const child = thread({ id: "c", status: "running", parentThreadId: "r", updatedAt: "2026-12-12T10:00:00Z" });
-  expect(chatRecentItem(root, [child])).toMatchObject({ running: true, at: Date.parse("2026-12-12T10:00:00Z") });
-  expect(chatRecentItem(thread({ id: "w", status: "awaiting-approval" }), []).running).toBe(true);
+  expect(chatRecentItem(root, [])).toEqual({ id: "r", at: Date.parse("2026-12-12T09:00:00Z") });
+  const child = thread({ id: "c", parentThreadId: "r", updatedAt: "2026-12-12T10:00:00Z" });
+  expect(chatRecentItem(root, [child]).at).toBe(Date.parse("2026-12-12T10:00:00Z"));
+  const older = thread({ id: "o", parentThreadId: "r", updatedAt: "2026-12-12T08:00:00Z" });
+  expect(chatRecentItem(root, [older]).at).toBe(Date.parse("2026-12-12T09:00:00Z"));
 });
 
 test("scheduledRecentItem places a task by its last run, else its last change", () => {
-  expect(scheduledRecentItem({ id: "t", lastRunAt: 50, updatedAt: 10 })).toEqual({ id: "scheduled:t", running: false, pinned: false, at: 50 });
+  expect(scheduledRecentItem({ id: "t", lastRunAt: 50, updatedAt: 10 })).toEqual({ id: "scheduled:t", at: 50 });
   expect(scheduledRecentItem({ id: "t", lastRunAt: null, updatedAt: 10 }).at).toBe(10);
 });
 
