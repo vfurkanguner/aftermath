@@ -15,9 +15,9 @@
 import { execFileSync } from "node:child_process";
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { openBoardViaKey, workspace } from "./helpers/board";
+import { openBoardViaKey, readyBoard, workspace } from "./helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
-import { disposeInstances, type Instance, launchInstance, UI_MS } from "./helpers/phase14";
+import { disposeInstances, type Instance, launchInstance, relaunchInstance, UI_MS } from "./helpers/phase14";
 import { accountEnv, signInAccount } from "./helpers/phase14-pairing";
 import { rpcValue } from "./helpers/phase9";
 import { target } from "./helpers/target";
@@ -46,6 +46,14 @@ test.afterEach(async () => {
   issuer = undefined;
 });
 
+/** The project's board, open: restored by the layout after a relaunch, else opened with ⌘B. */
+const ensureBoard = async (inst: Instance, projectId: string): Promise<void> => {
+  const restored = await readyBoard(inst.page, projectId)
+    .waitFor({ timeout: UI_MS })
+    .then(() => true)
+    .catch(() => false);
+  if (!restored) await openBoardViaKey(inst.page, projectId);
+};
 const projectIdOf = async (inst: Instance): Promise<string> => (await workspace(inst.page)).projects[0]!.project.id;
 const openShare = async (page: Page) => {
   await page.getByTestId("board-menu").click();
@@ -111,6 +119,19 @@ test("share-board-org-share-reopen-join", async () => {
   expect(await offered(ayse.sub)).toEqual([]);
   expect(await offered(owner.sub)).toEqual([shared.board!.boardId]);
 
+  // Ayşe, on her own Mac with a clone of the repo, is not offered it either: no banner, no offer.
+  let b = await launchInstance("B", { env: accountEnv(issuer) });
+  instances.push(b);
+  await signInAccount({ issuer, browser }, b, "ayse");
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: b.repo });
+  const bProject = await projectIdOf(b);
+  await openBoardViaKey(b.page, bProject);
+  const closed = await rpcValue<Sharing>(b.page, "GetBoardSharing", { projectId: bProject });
+  expect(closed.mode).toBe("local");
+  expect(closed.offer).toBeNull();
+  await expect(b.page.getByTestId("board-presence")).toHaveAttribute("data-scope", "local", { timeout: UI_MS });
+  await expect(b.page.getByTestId("board-join-banner")).toHaveCount(0);
+
   // Reopening shows the saved state: Acme, its note, and the options chosen.
   dialog = await openShare(a.page);
   await expect(dialog.getByTestId(`share-where-org-${acme.teamId}`)).toHaveAttribute("aria-checked", "true");
@@ -128,13 +149,10 @@ test("share-board-org-share-reopen-join", async () => {
   expect(await offered(ayse.sub)).toEqual([shared.board!.boardId]);
   expect((await rpcValue<Sharing>(a.page, "GetBoardSharing", { projectId })).options?.openToOrg).toBe(true);
 
-  // A second account in Acme, on its own Mac with a clone of the repo, is offered the board and joins it.
-  const b = await launchInstance("B", { env: accountEnv(issuer) });
-  instances.push(b);
-  await signInAccount({ issuer, browser }, b, "ayse");
-  execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: b.repo });
-  const bProject = await projectIdOf(b);
-  await openBoardViaKey(b.page, bProject);
+  // Now open to Acme, Ayşe's Mac is offered the same board when it shows the board again, and she joins it.
+  b = await relaunchInstance(b);
+  instances = [a, b];
+  await ensureBoard(b, bProject);
   const banner = b.page.getByTestId("board-join-banner");
   await expect(banner).toBeVisible({ timeout: UI_MS });
   await expect(banner).toHaveAttribute("data-board-id", shared.board!.boardId);
