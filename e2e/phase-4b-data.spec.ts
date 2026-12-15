@@ -32,7 +32,8 @@ import {
  *  - approval-follows-its-tool-call: an agent that asks for approval in the same tick as it
  *    emits the tool call (the Claude SDK's order) still gets its tool call stored first.
  *  - view-caches-capped-by-bytes: idle views, hidden tabs' views and the media-path cache are
- *    bounded by bytes, not only by count; a hidden tab that let go of its view replays on re-show.
+ *    bounded by bytes, not only by count; past the budget a view is trimmed to its tail rather
+ *    than emptied (bug 2026-12-15), and a trimmed tab rebuilds the whole thread on re-show.
  * Phase 2's lost-reply scenario (`awaitUserMessage`) is owned by its phase-2 test and Task 8's run.
  */
 
@@ -49,9 +50,10 @@ const MEDIA_PATHS_MAX_TEXTS = 256;
 const MEDIA_PATHS_MAX_BYTES = 1024 * 1024;
 /**
  * view-caches-capped-by-bytes: threads of about 2.4 MB each (300 turns of 4000 characters, as
- * UTF-16): one fits the idle budget and two do not; four hidden tabs overrun the hidden budget.
+ * UTF-16): one fits the idle budget and two do not; five hidden tabs overrun the hidden budget
+ * (the most recently hidden one is kept whole and not counted, so four are).
  */
-const BIG_THREADS = 5;
+const BIG_THREADS = 6;
 const BIG_SEED = { turns: 300, replyChars: 4_000, deltaChars: 400, mediaEvery: 10 } as const;
 /** Opening and scrolling a big thread on a loaded host. */
 const BIG_OPEN_TIMEOUT_MS = 30_000;
@@ -553,28 +555,34 @@ test("view-caches-capped-by-bytes", async () => {
 
   // 1. Idle views: each thread opened and closed in turn. Five views are fewer than
   //    IDLE_VIEWS_MAX, so only the byte budget can drop any.
-  const idleAfterEach: { idle: number; idleBytes: number; entries: number }[] = [];
+  const idleAfterEach: { idle: number; idleBytes: number; idleTrimmed: number; entries: number }[] = [];
   for (const t of threads) {
     await rowOf(page, t).click();
     await lastReplyShown(page, t, BIG_SEED.turns);
     await press(page, "Meta+KeyW");
     await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
     const c = await threadCounts(page);
-    idleAfterEach.push({ idle: c.idle, idleBytes: c.idleBytes, entries: c.entries });
+    idleAfterEach.push({ idle: c.idle, idleBytes: c.idleBytes, idleTrimmed: c.idleTrimmed, entries: c.entries });
   }
   await screenshot(page, "view-caches-capped-by-bytes", "all-closed");
 
   // 2. Hidden tabs: all five opened as tabs of one group, so four are hidden.
-  const hiddenAfterEach: { hidden: number; hiddenBytes: number; hiddenDropped: number }[] = [];
+  const hiddenAfterEach: { hidden: number; hiddenBytes: number; hiddenTrimmed: number; hiddenDropped: number }[] = [];
   for (const t of threads) {
     await rowOf(page, t).click();
     await expect(tabOf(page, t)).toHaveAttribute("data-active", "true", { timeout: UI_TIMEOUT_MS });
     await lastReplyShown(page, t, BIG_SEED.turns);
     const c = await threadCounts(page);
-    hiddenAfterEach.push({ hidden: c.hidden, hiddenBytes: c.hiddenBytes, hiddenDropped: c.hiddenDropped });
+    hiddenAfterEach.push({
+      hidden: c.hidden,
+      hiddenBytes: c.hiddenBytes,
+      hiddenTrimmed: c.hiddenTrimmed,
+      hiddenDropped: c.hiddenDropped,
+    });
   }
   const allHidden = hiddenAfterEach.at(-1)!;
-  // The least recently hidden tab let go of its view; shown again, it replays and lands at its end.
+  // The least recently hidden tab was trimmed to its tail; shown again, it rebuilds the whole
+  // thread behind the tail and lands at its end (all 300 turns counted).
   await tabOf(page, threads[0]!).click();
   await lastReplyShown(page, threads[0]!, BIG_SEED.turns);
   const reshown = await threadCounts(page);
@@ -612,22 +620,29 @@ test("view-caches-capped-by-bytes", async () => {
     },
     idleAfterEach,
     hiddenAfterEach,
-    reshown: { hidden: reshown.hidden, hiddenBytes: reshown.hiddenBytes, hiddenDropped: reshown.hiddenDropped },
+    reshown: {
+      hidden: reshown.hidden,
+      hiddenBytes: reshown.hiddenBytes,
+      hiddenTrimmed: reshown.hiddenTrimmed,
+      hiddenDropped: reshown.hiddenDropped,
+    },
     mediaPaths: media,
   });
-  // Idle: never over the byte budget, and it is the bytes (not the count) that dropped views.
+  // Idle: never over the byte budget, and it is the bytes (not the count) that trimmed views to a tail.
   for (const c of idleAfterEach) expect(c.idleBytes).toBeLessThanOrEqual(IDLE_VIEWS_MAX_BYTES);
   expect(idleAfterEach.at(-1)!.idle).toBeGreaterThan(0);
-  expect(idleAfterEach.at(-1)!.idle).toBeLessThan(BIG_THREADS);
-  // Hidden: never over the byte budget, and at least one hidden tab let go of its view.
+  expect(idleAfterEach.at(-1)!.idleTrimmed).toBeGreaterThan(0);
+  // Hidden: never over the byte budget, and at least one hidden tab was trimmed, none emptied.
   for (const c of hiddenAfterEach) expect(c.hiddenBytes).toBeLessThanOrEqual(HIDDEN_VIEWS_MAX_BYTES);
-  expect(allHidden.hiddenDropped).toBeGreaterThan(0);
-  expect(allHidden.hidden + allHidden.hiddenDropped).toBe(BIG_THREADS - 1);
+  expect(allHidden.hiddenTrimmed).toBeGreaterThan(0);
+  expect(allHidden.hiddenDropped).toBe(0);
+  expect(allHidden.hidden).toBe(BIG_THREADS - 1);
   expect(allHidden.hiddenBytes).toBeGreaterThan(0);
-  // Showing the dropped tab held it anew (its last reply is on screen above) and hid the tab
-  // that was shown: the budget then let go of the next least recently hidden one instead.
-  expect(reshown.hidden + reshown.hiddenDropped).toBe(BIG_THREADS - 1);
-  expect(reshown.hiddenDropped).toBe(allHidden.hiddenDropped);
+  // Showing the trimmed tab rebuilt it (its last reply is on screen above) and hid the tab that
+  // was shown: the budget then trimmed the next least recently hidden one instead.
+  expect(reshown.hidden).toBe(BIG_THREADS - 1);
+  expect(reshown.hiddenDropped).toBe(0);
+  expect(reshown.hiddenTrimmed).toBeGreaterThan(0);
   expect(reshown.hiddenBytes).toBeLessThanOrEqual(HIDDEN_VIEWS_MAX_BYTES);
   // Media paths: bounded by bytes before the count bound was reached.
   expect(media.bytes).toBeLessThanOrEqual(MEDIA_PATHS_MAX_BYTES);
