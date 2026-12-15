@@ -274,6 +274,7 @@ test("accounts-view", async () => {
   const { accounts } = await accountsSection(r.a.page);
   const bRow = deviceRow(accounts, r.bDevice.deviceId);
   await expect(bRow).toHaveAttribute("data-online", "true", { timeout: UI_MS });
+  await r.b.app.close();
   await expect(bRow).toHaveAttribute("data-online", "false", { timeout: UI_MS });
   await expect(accounts).toContainText(COPY.accounts);
   const owner = accountRow(accounts, r.bDevice.accountId);
