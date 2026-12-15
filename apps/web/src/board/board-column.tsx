@@ -21,7 +21,7 @@ import {
   useFollowUpIds,
   useGoalIds,
 } from "@/data/board";
-import { type DoneEntry, doneColumnOrder, goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
+import { type DoneEntry, doneColumnOrder, dropLineBefore, goalsInColumn, parentMatches, subtaskTitles } from "./goal-view";
 import { ParentCard } from "./parent-card";
 import { ArchivedGroup } from "./archived-group";
 import { FollowUpsGroup } from "./follow-ups-group";
@@ -173,9 +173,9 @@ export const BoardColumn = memo(function BoardColumn({
   const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
   const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
   const boardEmpty = column === "backlog" && loaded && noCards && parked === 0 && goals.length === 0;
-  // The indicator's index counts the cards with the dragged one left out.
-  let others = 0;
-  let lineShown = false;
+  // The indicator's index counts the cards with the dragged one left out; in Done the line is at the top.
+  const lineAt = indicator === null ? -1 : dropLineBefore(column, entries, indicator.cardId, indicator.index);
+  const rendered = mounted < entries.length ? entries.slice(0, mounted) : entries;
   return (
     <section
       data-testid="board-column"
@@ -241,20 +241,13 @@ export const BoardColumn = memo(function BoardColumn({
             )}
           </div>
         ) : null}
-        {(mounted < entries.length ? entries.slice(0, mounted) : entries).map(({ id, goal: isGoal }) => {
-          if (isGoal) return <ParentCard key={id} projectId={projectId} goalId={id} />;
-          const isSource = indicator !== null && id === indicator.cardId;
-          const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
-          if (line) lineShown = true;
-          if (!isSource) others += 1;
-          return (
-            <Fragment key={id}>
-              {line ? <DropLine /> : null}
-              <BoardCard projectId={projectId} id={id} column={column} />
-            </Fragment>
-          );
-        })}
-        {indicator !== null && !lineShown ? <DropLine /> : null}
+        {rendered.map(({ id, goal: isGoal }, i) => (
+          <Fragment key={id}>
+            {i === lineAt ? <DropLine /> : null}
+            {isGoal ? <ParentCard projectId={projectId} goalId={id} /> : <BoardCard projectId={projectId} id={id} column={column} />}
+          </Fragment>
+        ))}
+        {lineAt >= rendered.length ? <DropLine /> : null}
       </div>
       {column === "backlog" ? <FollowUpsGroup projectId={projectId} /> : null}
       {column === "backlog" ? <ArchivedGroup projectId={projectId} /> : null}
