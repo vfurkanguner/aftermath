@@ -156,12 +156,20 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await expectCurrent(page, "acme");
   await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
 
-  // Add project: a new project is a local board, so it lands in Personal and the rail follows.
+  // Add project is the "+" on the panel's Projects header (the rail has no Add-project tile): a new
+  // project is a local board, so it lands in Personal and the picker follows.
+  await expect(page.getByTestId("rail").getByTestId("rail-add-project")).toHaveCount(0);
   const repo = repoOf(tr);
   await stubFolderDialog(app, repo);
-  await page.getByTestId("add-project").click();
+  const plus = page.getByTestId("sidebar-projects").getByTestId("add-project");
+  await expect(plus).toHaveAccessibleName("Add project");
+  await plus.click();
   await expectCurrent(page, "personal");
-  await expect(page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  const added = page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`);
+  await expect(added).toBeVisible({ timeout: UI_MS });
+  // It sits under Projects as an accordion of its own.
+  await expect(page.getByTestId("sidebar-projects").locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toHaveCount(1);
+  await expect(added.getByTestId("sidebar-project-toggle")).toHaveAttribute("aria-expanded", /^(true|false)$/);
   await expect(page.getByTestId("sidebar-project")).toHaveCount(local + 1, { timeout: UI_MS });
   await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, "workspaces-add-project-goes-to-personal", "added");
