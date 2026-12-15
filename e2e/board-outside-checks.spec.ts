@@ -80,6 +80,12 @@ test("outside-checks-the-reporting-cards-changes-get-their-checks", async () => 
   expect(smoke).toContain('NAME="${SMOKE_NAME:-aftermath-smoke-$$}"');
   expect(smoke).toContain('VOLUME="${SMOKE_VOLUME:-aftermath-smoke-$$}"');
   expect(smoke).toContain('IMAGE="${IMAGE:-aftermath-host:smoke}"');
+  // bubblewrap mounts its own /proc in the container: Docker's masked /proc paths must be off, or
+  // every real-bwrap unit test fails with "Can't mount proc on /proc" (the board's smoke, 2026-12-15).
+  const security = /^SECURITY="([^"]*)"$/m.exec(smoke)?.[1] ?? "";
+  for (const opt of ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]) expect(security).toContain(`--security-opt ${opt}`);
+  // Each container run of the smoke uses those options.
+  expect(smoke.match(/docker run (?:--rm |-d --name "\$NAME" )\$SECURITY/g)?.length ?? 0).toBe(3);
   const env = m.OUTSIDE_CHECKS.find((c) => c.id === "cloud-host-smoke")?.env?.("1-a");
   expect(env).toEqual(m.smokeNames("1-a"));
 });
