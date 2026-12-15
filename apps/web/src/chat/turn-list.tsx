@@ -98,6 +98,39 @@ function LiveTurn({
   );
 }
 
+/** A chat with nothing to paint yet shows its skeleton only past this, so a quick load never flashes it. */
+export const SKELETON_DELAY_MS = 150;
+
+/** `on`, once it has stayed true for `ms`; false at once when it turns false. */
+function useDelayed(on: boolean, ms: number): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!on) {
+      setLate(false);
+      return;
+    }
+    const timer = setTimeout(() => setLate(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && late;
+}
+
+/** A few message rows in theme tokens, while a chat not yet loaded has nothing to paint. */
+function TurnsSkeleton() {
+  return (
+    <div data-testid="chat-skeleton" aria-hidden="true" className="flex w-full flex-col gap-8">
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex flex-col gap-3 motion-safe:animate-pulse">
+          <div className="ml-auto h-9 w-2/5 rounded-xl bg-surface-2" />
+          <div className="h-3 w-11/12 rounded bg-surface-2" />
+          <div className="h-3 w-4/5 rounded bg-surface-2" />
+          <div className="h-3 w-3/5 rounded bg-surface-2" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Where the reader was when the panel was last shown: escaped up to `top`, or following the bottom. */
 type KeptScroll = { top: number; escaped: boolean };
 
@@ -801,26 +834,32 @@ export function TurnList({
   /** Shown while the thread has no turn yet (a worktree chat before its first message). */
   empty?: ReactNode;
 }) {
-  const { view, dropped } = useThread(threadId, visible);
+  const { view, dropped, partial } = useThread(threadId, visible);
   // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
   // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
-  // it from the last folded seq and catches up. A hidden tab told to let go of its view (the
-  // hidden-tab byte budget) unmounts its turns too, and replays them when shown again.
+  // it from the last folded seq and catches up. A hidden tab trimmed to its tail (the hidden-tab
+  // byte budget) shows the tail, so the full turn list is let go, and paints it at once when
+  // shown again while the whole thread is rebuilt behind it; one told to let go of its view
+  // unmounts its turns too, and replays them when shown again.
   const shown = useRef(view.turns);
-  if (visible || dropped) shown.current = view.turns;
+  if (visible || dropped || partial) shown.current = view.turns;
   const turns = shown.current;
   const virtualized = useRef(false);
   if (turns.length >= VIRTUALIZE_MIN_TURNS) virtualized.current = true;
   const ctx = useStickToBottomContext();
   const kept = useKeptScroll(ctx, visible);
-  // The place kept for a re-show belongs to turns that are gone: a dropped tab comes back at the bottom.
+  // The place kept for a re-show belongs to turns that are gone: a dropped or trimmed tab comes
+  // back at the bottom.
+  const cut = dropped || (partial && !visible);
   useLayoutEffect(() => {
-    if (!dropped) return;
+    if (!cut) return;
     kept.current = null;
     if (!ctx.state.escapedFromLock) return;
     ctx.state.escapedFromLock = false;
     void ctx.scrollToBottom("instant");
-  }, [dropped, kept, ctx]);
+  }, [cut, kept, ctx]);
+  const loading = visible && turns.length === 0 && view.lastSeq === 0 && (dropped || empty === null);
+  const skeleton = useDelayed(loading, SKELETON_DELAY_MS);
   // The owner sent a message here: back to the bottom and following it, even from far up. A short
   // way is animated; a long one (through history) is a jump, as a bulk arrival is. Only the panel
   // on screen answers: a hidden copy of the same thread keeps its own kept place.
@@ -848,6 +887,7 @@ export function TurnList({
   return (
     <>
       {turns.length === 0 && view.lastSeq === 0 && !dropped ? empty : null}
+      {skeleton ? <TurnsSkeleton /> : null}
       <Turns {...props} />
     </>
   );
