@@ -1555,6 +1555,68 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     return FULL_SHA.test(base) ? base : sha;
   });
 
+/**
+ * A project's own branch name (`main`, `release/1.2`), read from the DB as the card's `baseRef`:
+ * plain ref characters only, no `..`, `@{`, empty segment, leading `-` or `.lock` end. Card
+ * branches have the stricter `isSafeBranchName`.
+ */
+const isPlainBranchName = (name: string): boolean =>
+  /^[A-Za-z0-9._/-]{1,255}$/.test(name) &&
+  !name.startsWith("-") &&
+  !name.includes("..") &&
+  name.split("/").every((s) => s !== "" && !s.startsWith(".") && !s.endsWith(".lock"));
+
+/**
+ * Harness 2026-12-15: the base the diff gates judge the card's change against, so that only what
+ * the card itself changed counts. It is the later of two ancestors of the worktree's HEAD:
+ *
+ * - the card's branch point (`branchPoint` of `baseSha`), and
+ * - the merge base of HEAD with its main branch (`refs/heads/<mainBranch>`).
+ *
+ * Once the card has merged main, the merge base is the later one: what reached the branch with
+ * main's commits is main's, not the card's. When `baseSha` is no longer a commit (a history
+ * rewrite dropped it), the merge base alone. When the two are not in line (the card branched from
+ * another branch and merged main), the branch point, as before. No main branch (null, not a
+ * branch, not found): the branch point. Neither: fails (the gates fail closed).
+ */
+export const gatesBase = (
+  worktreePath: string,
+  baseSha: string,
+  mainBranch: string | null,
+): Effect.Effect<string, WorktreeError> =>
+  Effect.gen(function* () {
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const opts = { readOnly: true, notEngine: true } as const;
+    const shaOf = (args: ReadonlyArray<string>) =>
+      runGit(dir, [...args], env, opts).pipe(
+        Effect.map((out): string | null => {
+          const sha = out.trim();
+          return FULL_SHA.test(sha) ? sha : null;
+        }),
+        Effect.catchIf(isExit, () => Effect.succeed(null)),
+        Effect.catch(toWorktreeError),
+      );
+    const name = mainBranch === null ? null : mainBranch.replace(/^refs\/heads\//, "");
+    const mainSha =
+      name !== null && isPlainBranchName(name)
+        ? yield* shaOf(["rev-parse", "--verify", "-q", `${BRANCH_REF_PREFIX}${name}^{commit}`])
+        : null;
+    const mergeBase = mainSha === null ? null : yield* shaOf(["merge-base", mainSha, "HEAD"]);
+    const recorded = FULL_SHA.test(baseSha) ? yield* shaOf(["rev-parse", "--verify", "-q", `${baseSha}^{commit}`]) : null;
+    if (recorded === null) return mergeBase ?? (yield* fail("git-error", "base-missing"));
+    const point = yield* branchPoint(worktreePath, recorded);
+    if (mergeBase === null || mergeBase === point) return point;
+    const mainIsLater = yield* runGit(dir, ["merge-base", "--is-ancestor", point, mergeBase], env, opts).pipe(
+      Effect.as(true),
+      Effect.catchIf(
+        (e: GitRunError) => isExit(e) && e.exitCode === EXIT_NOT_ANCESTOR,
+        () => Effect.succeed(false),
+      ),
+      Effect.catch(toWorktreeError),
+    );
+    return mainIsLater ? mergeBase : point;
+  });
+
 /** `branchState`'s answer. */
 export type BranchState = "reachable" | "unreachable" | "no-commits" | "gone";
 
@@ -1784,6 +1846,15 @@ const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null
     ),
   );
 
+/** Which base a diff of the card's change starts from. */
+export interface DiffBaseOptions {
+  /** A base already worked out (`gatesBase`), used as is; default: `branchPoint` of `baseSha`. */
+  readonly base?: string;
+}
+
+const diffBaseOf = (worktreePath: string, baseSha: string, opts?: DiffBaseOptions) =>
+  opts?.base === undefined ? branchPoint(worktreePath, baseSha) : checkedSha(opts.base);
+
 /**
  * C0 §4: every path the card changed against its branch point (`branchPoint` of `baseSha`) —
  * committed, staged or not, deleted (`sha256: null`), and every untracked file. Renames are
@@ -1792,9 +1863,10 @@ const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null
 export const changedFiles = (
   worktreePath: string,
   baseSha: string,
+  opts?: DiffBaseOptions,
 ): Effect.Effect<ReadonlyArray<ChangedFile>, WorktreeError> =>
   Effect.gen(function* () {
-    const base = yield* branchPoint(worktreePath, baseSha);
+    const base = yield* diffBaseOf(worktreePath, baseSha, opts);
     const { dir, env } = yield* checkedWorktree(worktreePath);
     const status = yield* gitRecords(
       dir,
@@ -1982,9 +2054,10 @@ export const scanAddedLines = (
   worktreePath: string,
   baseSha: string,
   onLine: (line: AddedLine) => void,
+  opts?: DiffBaseOptions,
 ): Effect.Effect<void, WorktreeError> =>
   Effect.gen(function* () {
-    const base = yield* branchPoint(worktreePath, baseSha);
+    const base = yield* diffBaseOf(worktreePath, baseSha, opts);
     const { dir, env } = yield* checkedWorktree(worktreePath);
     const diffFlags = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
     // `-` `-` in `--numstat`: a file git will not show as text. Each record: `added\tdeleted\tpath`.

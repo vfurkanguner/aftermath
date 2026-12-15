@@ -3068,11 +3068,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * the owner let through taken out; or why they could not be read (no worktree row, git failed,
      * a nested repository). Git, so never under the project lock.
      */
-    const cardGates = (cardId: string, worktree?: { readonly path: string; readonly baseSha: string }) =>
+    const cardGates = (
+      cardId: string,
+      worktree?: { readonly path: string; readonly baseSha: string; readonly baseRef: string | null },
+    ) =>
       Effect.gen(function* () {
         const w = worktree ?? Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return { unread: DIFF_GATES_UNREAD_COPY } as const;
-        const read = yield* readDiffGates(w.path, w.baseSha);
+        const read = yield* readDiffGates(w.path, w.baseSha, w.baseRef);
         if ("unread" in read) return read;
         return withoutAcceptedRuleFiles(read, yield* Cards.ruleFilesAccepted(cardId).pipe(withDb));
       });
@@ -5793,7 +5796,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return null;
-        const read = yield* readDiffGates(w.path, w.baseSha);
+        const read = yield* readDiffGates(w.path, w.baseSha, w.baseRef);
         return "unread" in read ? null : read.ruleFileStates;
       });
 
@@ -7062,7 +7065,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const configFile = yield* detectConfig(dir);
           if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
           // The card's code runs outside the sandbox only when its change passes the diff gates.
-          const gates = yield* cardGates(run.cardId, { path: w.path, baseSha: w.baseSha });
+          const gates = yield* cardGates(run.cardId, { path: w.path, baseSha: w.baseSha, baseRef: w.baseRef });
           const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
           if (gateRefusal !== null) return { refused: gateRefusal };
           yield* Effect.promise(loginPathReady);

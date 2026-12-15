@@ -1,6 +1,6 @@
 import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { changedFiles, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
+import { changedFiles, gatesBase, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 import { type SecretFixture, secretFixture } from "./harness-failures.js";
 
@@ -10,6 +10,10 @@ import { type SecretFixture, secretFixture } from "./harness-failures.js";
  * which `isRuleFile` holds. Secrets: a built-in scanner over the lines the card added since its
  * base, and its untracked files. Git work only (no DB, no lock): callers run it outside the
  * project lock and any transaction, and pass the result in.
+ *
+ * The base is `gatesBase`: the card's branch point, or its merge base with main once the card
+ * has merged main (harness 2026-12-15), so files that reached the branch from main (a workflow
+ * the owner committed there) never count as the card's change.
  */
 
 /** One secret the scanner found: where, which kind, and the secret masked (never the secret). */
@@ -121,10 +125,18 @@ export const maskSecrets = (text: string): { readonly text: string; readonly cou
   return { text: out + text.slice(at), count: spans.length };
 };
 
-/** C0 §3: the rule files and secrets in the card's change since `baseSha`. */
-export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<DiffGates, WorktreeError> =>
+/**
+ * C0 §3: the rule files and secrets in the card's change since its base (`gatesBase` of `baseSha`
+ * and `mainBranch`, the worktree's `baseRef`).
+ */
+export const checkDiffGates = (
+  worktreePath: string,
+  baseSha: string,
+  mainBranch: string | null = null,
+): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
-    const files = yield* changedFiles(worktreePath, baseSha);
+    const base = yield* gatesBase(worktreePath, baseSha, mainBranch);
+    const files = yield* changedFiles(worktreePath, baseSha, { base });
     const ruleFileStates = files
       .filter((f) => isRuleFile(f.path))
       .map((f) => ({ path: f.path, sha256: f.sha256 }))
@@ -139,7 +151,7 @@ export const checkDiffGates = (worktreePath: string, baseSha: string): Effect.Ef
         const fixture = secretFixture(file, text, hit.value);
         secrets.push({ file, line, kind: hit.kind, masked: hit.masked, ...(fixture === null ? {} : { fixture }) });
       }
-    });
+    }, { base });
     return { ruleFiles, ruleFileStates, secrets };
   });
 
@@ -154,11 +166,15 @@ export const nestedRepoCopy = (paths: ReadonlyArray<string>): string =>
 export type GatesRead = DiffGates | { readonly unread: string };
 
 /** `checkDiffGates` that never fails: an unreadable change becomes its refusal text (fail closed). */
-export const readDiffGates = (worktreePath: string, baseSha: string): Effect.Effect<GatesRead> =>
+export const readDiffGates = (
+  worktreePath: string,
+  baseSha: string,
+  mainBranch: string | null = null,
+): Effect.Effect<GatesRead> =>
   untrackedNestedRepos(worktreePath).pipe(
     Effect.flatMap(
       (nested): Effect.Effect<GatesRead, WorktreeError> =>
-        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha),
+        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha, mainBranch),
     ),
     Effect.catch(() => Effect.succeed({ unread: DIFF_GATES_UNREAD_COPY })),
   );
