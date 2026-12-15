@@ -395,8 +395,8 @@ export function Rail() {
       aria-label="Projects"
       className="flex h-full w-(--rail-width) shrink-0 flex-col items-center"
     >
-      {/* Clear of the window's traffic lights; the strip drags the window. */}
-      <div className="drag-region h-9 w-full shrink-0" />
+      {/* The sidebar card's top row (the traffic lights inside it); the strip drags the window. */}
+      <div className="drag-region h-(--sidebar-top-row) w-full shrink-0" />
       <div className="no-drag flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto pt-2 pb-3">
         <span
           role="img"

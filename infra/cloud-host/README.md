@@ -71,6 +71,7 @@ docker run --rm -v aftermath-home:/home/aftermath --entrypoint sh aftermath-host
   'umask 077 && mkdir -p "$AFTERMATH_DATA_DIR/secrets" && node -e "process.stdout.write(require(\"crypto\").randomBytes(32).toString(\"hex\"))" > "$AFTERMATH_DATA_DIR/secrets/token"'
 docker run -d --name aftermath \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
   -v aftermath-home:/home/aftermath aftermath-host
 ```
 
@@ -267,6 +268,11 @@ bubblewrap needs unprivileged user namespaces. Docker's default seccomp profile 
 so does AppArmor on Ubuntu 23.10 and later. That is why the run line uses
 `seccomp=unconfined` and `apparmor=unconfined`. On an Ubuntu VM, also set
 `sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
+
+bubblewrap also mounts its own `/proc`. The kernel refuses a new procfs while parts of the
+container's `/proc` are covered, and Docker masks some by default (`/proc/kcore`, `/proc/keys`, …).
+That is why the run line also has `systempaths=unconfined`. Without it every sandboxed suite fails
+with "bwrap: Can't mount proc on /proc: Operation not permitted".
 
 The VM is the isolation boundary: one per user or team. The container is packaging, not a
 security wall. At boot the server logs `sandbox: bubblewrap ready`, or says why it cannot run.

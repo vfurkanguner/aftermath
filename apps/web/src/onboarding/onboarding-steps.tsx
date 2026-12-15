@@ -413,7 +413,7 @@ export function AgentsStep() {
               data-testid="onboarding-agent"
               data-agent={id}
               data-state={state}
-              className="rounded-none px-4 py-2"
+              className="min-h-16 gap-3.5 rounded-none px-4 py-2"
               icon={<AgentLogo agent={id} />}
               title={AGENT_LABEL[id]}
               meta={<span title={path ?? undefined}>{meta(id, state)}</span>}
@@ -436,7 +436,7 @@ export function AgentsStep() {
           <span className="text-ui-base text-text">{COPY_DEFAULT_FOR_NEW}</span>
           <span className="text-ui-sm text-text-muted">{COPY_DEFAULT_FOR_NEW_META}</span>
         </span>
-        <span data-testid="onboarding-default-model" className="flex h-8 items-center gap-2 rounded-md px-3 text-ui-base text-text ring-1 ring-border">
+        <span data-testid="onboarding-default-model" className="flex h-8 items-center gap-2 rounded-md px-2.5 text-ui-base text-text ring-1 ring-border">
           <AgentLogoMark agent="claude" size="sm" />
           {defaultModel ?? AGENT_LABEL.claude}
         </span>

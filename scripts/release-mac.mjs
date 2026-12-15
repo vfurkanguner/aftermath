@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A distributable macOS release of Aftermath (owner 2026-12-15): build, package and sign (through
-// scripts/package.mjs, with the identity scripts/signing.mjs picks), notarize, staple, a DMG, and
-// its SHA-256.
+// scripts/package.mjs, with the identity scripts/signing.mjs picks), notarize, staple, a DMG and a zip
+// of the app, and their SHA-256.
 //
 // Usage: node scripts/release-mac.mjs [--skip-build] [--dry-run]    (pnpm release:mac)
 //
@@ -9,6 +9,9 @@
 //   APPLE_TEAM_ID                its team: the identity and the signed app must be that team's
 //   AFTERMATH_NOTARIZE=1         notarize and staple the app and the DMG
 //   AFTERMATH_NOTARY_PROFILE     the `xcrun notarytool store-credentials` profile (default aftermath-notary)
+//   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
+//                                or an App Store Connect API key (the .p8 file's path, its id, its
+//                                issuer) instead of the profile, for CI runners
 //
 // --dry-run resolves the options and prints every step it would run, running none of them.
 //
@@ -38,6 +41,9 @@ const fail = (message) => {
 /** The files a release writes, below apps/desktop/release (git-ignored; `package` empties it first). */
 export const releasePaths = (version) => ({
   app: APP_PATH,
+  /** The app as uploaded to Apple (before its ticket is stapled). */
+  notaryZip: `${RELEASE_DIR}/Aftermath-${version}-arm64-notarize.zip`,
+  /** The app as shipped: zipped after stapling, so it carries its ticket. */
   zip: `${RELEASE_DIR}/Aftermath-${version}-arm64.zip`,
   dmgRoot: `${RELEASE_DIR}/dmg-root`,
   dmg: `${RELEASE_DIR}/Aftermath-${version}-arm64.dmg`,
@@ -57,41 +63,53 @@ export const releasePlan = ({ signing, notarize, version, skipBuild = false }) =
     fail(`AFTERMATH_NOTARIZE=1 needs a "Developer ID Application" identity; the build would be signed ${signing.kind === "adhoc" ? "ad hoc" : `by "${signing.name}"`}`);
   }
   const paths = releasePaths(version);
-  const profile = notarize?.profile;
   const steps = [];
-  if (profile !== undefined) {
-    // Before the long build: the profile exists and Apple accepts its credentials.
-    steps.push({ label: "notary profile", run: ["xcrun", "notarytool", "history", "--keychain-profile", profile, "--output-format", "json"] });
+  if (notarize !== undefined) {
+    // Before the long build: the credentials exist and Apple accepts them.
+    steps.push({ label: "notary credentials", run: ["xcrun", "notarytool", "history", ...notaryAuthArgs(notarize), "--output-format", "json"] });
   }
   steps.push({ label: "package (build, sign)", run: [process.execPath, "scripts/package.mjs", ...(skipBuild ? ["--skip-build"] : [])] });
   steps.push({ label: "verify app signature", run: ["codesign", "--verify", "--deep", "--strict", "--verbose=2", paths.app] });
-  if (profile !== undefined) {
-    steps.push({ label: "zip app for notarization", run: ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", paths.app, paths.zip] });
-    steps.push({ label: "notarize app", notarize: paths.zip, profile });
+  if (notarize !== undefined) {
+    steps.push({ label: "zip app for notarization", run: ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", paths.app, paths.notaryZip] });
+    steps.push({ label: "notarize app", notarize: paths.notaryZip, credentials: notarize });
     steps.push({ label: "staple app", run: ["xcrun", "stapler", "staple", paths.app] });
     steps.push({ label: "validate app ticket", run: ["xcrun", "stapler", "validate", paths.app] });
     steps.push({ label: "gatekeeper app", run: ["spctl", "-a", "-vvv", "-t", "exec", paths.app] });
   }
+  steps.push({ label: "zip app", run: ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", paths.app, paths.zip] });
   steps.push({ label: "dmg contents", dmgRoot: paths.dmgRoot, app: paths.app });
   steps.push({ label: "dmg", run: ["hdiutil", "create", "-volname", VOLUME_NAME, "-srcfolder", paths.dmgRoot, "-ov", "-format", "UDZO", paths.dmg] });
   if (signing.kind === "identity") {
     steps.push({ label: "sign dmg", run: ["codesign", "--force", "--sign", codesignArg(signing), isDeveloperId(signing) ? "--timestamp" : "--timestamp=none", paths.dmg] });
     steps.push({ label: "verify dmg signature", run: ["codesign", "--verify", "--strict", "--verbose=2", paths.dmg] });
   }
-  if (profile !== undefined) {
-    steps.push({ label: "notarize dmg", notarize: paths.dmg, profile });
+  if (notarize !== undefined) {
+    steps.push({ label: "notarize dmg", notarize: paths.dmg, credentials: notarize });
     steps.push({ label: "staple dmg", run: ["xcrun", "stapler", "staple", paths.dmg] });
     steps.push({ label: "validate dmg ticket", run: ["xcrun", "stapler", "validate", paths.dmg] });
     steps.push({ label: "gatekeeper dmg", run: ["spctl", "-a", "-vvv", "-t", "open", "--context", "context:primary-signature", paths.dmg] });
   }
   steps.push({ label: "sha256", sha256: paths.dmg });
+  steps.push({ label: "sha256 zip", sha256: paths.zip });
   return steps;
 };
+
+/**
+ * notarytool's credential options: the keychain profile, or the API key (the .p8 file's path, its
+ * id and issuer: no key material on the command line).
+ */
+export const notaryAuthArgs = (notarize) =>
+  notarize.apiKey !== undefined
+    ? ["--key", notarize.apiKey.key, "--key-id", notarize.apiKey.keyId, "--issuer", notarize.apiKey.issuer]
+    : ["--keychain-profile", notarize.profile];
+
+const describeNotary = (notarize) => (notarize.apiKey !== undefined ? `API key ${notarize.apiKey.keyId}` : `profile ${notarize.profile}`);
 
 /** One line per step, as --dry-run prints it. */
 export const describeStep = (step) => {
   if (step.run !== undefined) return `${step.label}: ${step.run.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(" ")}`;
-  if (step.notarize !== undefined) return `${step.label}: xcrun notarytool submit ${step.notarize} --keychain-profile ${step.profile} --wait (on failure: notarytool log)`;
+  if (step.notarize !== undefined) return `${step.label}: xcrun notarytool submit ${step.notarize} ${notaryAuthArgs(step.credentials).join(" ")} --wait (on failure: notarytool log)`;
   if (step.dmgRoot !== undefined) return `${step.label}: ${step.dmgRoot}/ = ditto ${step.app} + Applications -> /Applications`;
   return `${step.label}: shasum -a 256 ${step.sha256} (and ${step.sha256}.sha256)`;
 };
@@ -126,9 +144,10 @@ const runStep = (step) => {
   if (result.status !== 0) fail(`${step.label}: ${cmd} exited ${result.status ?? result.signal}`);
 };
 
-const notarizeStep = ({ label, notarize: file, profile }) => {
+const notarizeStep = ({ label, notarize: file, credentials }) => {
   log(`${label}: uploading ${basename(file)} (this waits for Apple, usually a few minutes)`);
-  const submit = spawnSync("xcrun", ["notarytool", "submit", abs(file), "--keychain-profile", profile, "--wait", "--output-format", "json"], {
+  const auth = notaryAuthArgs(credentials);
+  const submit = spawnSync("xcrun", ["notarytool", "submit", abs(file), ...auth, "--wait", "--output-format", "json"], {
     cwd: ROOT,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
@@ -145,7 +164,7 @@ const notarizeStep = ({ label, notarize: file, profile }) => {
     return;
   }
   if (result?.id !== undefined) {
-    const notaryLog = spawnSync("xcrun", ["notarytool", "log", result.id, "--keychain-profile", profile], { cwd: ROOT, encoding: "utf8" });
+    const notaryLog = spawnSync("xcrun", ["notarytool", "log", result.id, ...auth], { cwd: ROOT, encoding: "utf8" });
     console.error(`[release] notarytool log ${result.id}:\n${summarizeNotaryLog(`${notaryLog.stdout}${notaryLog.stderr}`)}`);
   }
   fail(`${label}: notarization ${result?.status ?? "failed"}${result?.message ? ` (${result.message})` : ""}${result === undefined ? `: ${submit.stdout.trim()}` : ""}`);
@@ -179,7 +198,8 @@ const main = async () => {
   const signing = resolveSigningIdentity(process.env);
   const steps = releasePlan({ signing, notarize, version, skipBuild });
 
-  log(`Aftermath ${version}; signing ${signing.kind === "adhoc" ? "ad hoc" : `"${signing.name}" (${signing.source})`}${teamId === undefined ? "" : `, team ${teamId}`}; notarization ${notarize === undefined ? "off" : `on (profile ${notarize.profile})`}`);
+  log(`Aftermath ${version}; signing ${signing.kind === "adhoc" ? "ad hoc" : `"${signing.name}" (${signing.source})`}${teamId === undefined ? "" : `, team ${teamId}`}; notarization ${notarize === undefined ? "off" : `on (${describeNotary(notarize)})`}`);
+  if (notarize?.apiKey !== undefined && !dryRun && !existsSync(notarize.apiKey.key)) fail(`APPLE_API_KEY=${notarize.apiKey.key}: no such file (the .p8 key's path)`);
   if (!isDeveloperId(signing)) log("WARN not a Developer ID signature: Gatekeeper will warn on other Macs (fine for a dry run or a local build)");
   else if (notarize === undefined) log("WARN not notarized (AFTERMATH_NOTARIZE=1 notarizes): Gatekeeper will warn on other Macs");
 

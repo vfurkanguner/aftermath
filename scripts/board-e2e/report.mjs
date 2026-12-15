@@ -136,6 +136,8 @@ export function toReportDocument(
   let durationMs = 0;
   for (const check of checks) {
     results.push(check);
+    // A check that could not run here (scripts/board-e2e/outside-checks.mjs): listed, not counted.
+    if (check.status === "skipped") continue;
     summary.selected += 1;
     if (check.status === "passed") summary.passed += 1;
     else summary.failed += 1;

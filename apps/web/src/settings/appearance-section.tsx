@@ -26,7 +26,7 @@ function FontRows() {
     <Section title="Fonts">
       <SettingRow label="Font">
         <Select value={uiFont} onValueChange={(v) => setUiFont(v as UiFontId)}>
-          <SelectTrigger data-testid="font-ui" aria-label="Font" size="sm" className={FONT_TRIGGER_CLASS}>
+          <SelectTrigger data-testid="font-ui" aria-label="Font" size="xs" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -40,7 +40,7 @@ function FontRows() {
       </SettingRow>
       <SettingRow label="Code font">
         <Select value={codeFont} onValueChange={(v) => setCodeFont(v as CodeFontId)}>
-          <SelectTrigger data-testid="font-code" aria-label="Code font" size="sm" className={FONT_TRIGGER_CLASS}>
+          <SelectTrigger data-testid="font-code" aria-label="Code font" size="xs" className={FONT_TRIGGER_CLASS}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

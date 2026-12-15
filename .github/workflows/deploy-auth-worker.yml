@@ -1,0 +1,66 @@
+# Deploys the auth Worker (auth.getaftermath.co) when main changes it: tests and typecheck first,
+# then the D1 migrations, then the Worker. Worker secrets live in Cloudflare, never here.
+name: Deploy auth Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/auth-worker/**"
+      - ".github/workflows/deploy-auth-worker.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-auth-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: node_modules/typescript/bin/tsc -p infra/auth-worker/tsconfig.json
+      - name: Tests
+        run: node_modules/.bin/vp test run infra/auth-worker
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    defaults:
+      run:
+        working-directory: infra/auth-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: infra/auth-worker/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: D1 migrations
+        run: npx wrangler d1 migrations apply aftermath-auth --remote
+      - name: Deploy
+        run: npx wrangler deploy

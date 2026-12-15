@@ -345,7 +345,7 @@ export function CardTests({
       {shown !== null && counts !== null ? (
         <Card data-testid="drawer-tests-summary" className="gap-2.5 px-4 py-3.5">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <span data-testid="drawer-tests-counts" className="text-ui-title font-semibold text-text tabular-nums">
+            <span data-testid="drawer-tests-counts" className="text-ui-moment font-semibold text-text tabular-nums">
               {counts.passed}
               <span className="text-ui-md font-normal text-text-muted">{passedText(counts.total)}</span>
             </span>

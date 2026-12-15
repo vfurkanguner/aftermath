@@ -36,3 +36,5 @@ docs/superpowers/
 docs/notes/
 # E2E screenshots are run output, not source.
 e2e/artifacts/**/*.png
+# Local agent tooling state.
+.claude/
