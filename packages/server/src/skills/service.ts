@@ -182,9 +182,24 @@ const partsOf = async (root: string, manifest: Record<string, unknown>): Promise
 
 const authorOf = (v: unknown): string => (isRecord(v) ? str(v["name"]) : str(v));
 
-/** An icon file above this is not read; a data URL above its base64 size is dropped. */
-const MAX_ICON_BYTES = 256 * 1024;
-const MAX_ICON_URL = Math.ceil((MAX_ICON_BYTES * 4) / 3) + 64;
+/**
+ * An icon file above this is not read; a data URL above its base64 size is dropped. The tile is
+ * 36 px, so a real icon is a few KB.
+ */
+export const MAX_ICON_BYTES = 64 * 1024;
+const base64Length = (bytes: number): number => Math.ceil(bytes / 3) * 4;
+const MAX_ICON_URL = base64Length(MAX_ICON_BYTES) + 64;
+/**
+ * All the icons of one `listPlugins` reply together (data URL characters): once it is used up the
+ * rest are left out (their tiles show the initial), so one marketplace of 500 entries with big icons
+ * cannot make the reply, or the files read for it, huge.
+ */
+export const ICON_BUDGET = 2 * 1024 * 1024;
+
+/** What is left of an icon budget; `readPluginIcon` takes from it. */
+export interface IconBudget {
+  left: number;
+}
 const ICON_TYPES: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -203,12 +218,19 @@ const inside = (dir: string, path: string): boolean => {
 /**
  * A plugin's declared `icon` as a `data:image/…` URL, or null. A data URL is kept as it is; any
  * other URL (http, file, `//host`) is never fetched; a path is read relative to `base`, and only
- * when the real file (links followed) is an image inside `within`. Exported for tests.
+ * when the real file (links followed) is an image inside `within`. With a `budget`, an icon that
+ * does not fit what is left of it is null (a file is then not read) and one that does is taken from
+ * it. Exported for tests.
  */
-export const readPluginIcon = async (value: unknown, base: string, within: string): Promise<string | null> => {
+export const readPluginIcon = async (value: unknown, base: string, within: string, budget?: IconBudget): Promise<string | null> => {
+  const fits = (length: number): boolean => budget === undefined || length <= budget.left;
+  const take = (url: string): string => {
+    if (budget !== undefined) budget.left -= url.length;
+    return url;
+  };
   const v = str(value).trim();
   if (v === "") return null;
-  if (ICON_DATA_URL_RE.test(v)) return v.length <= MAX_ICON_URL ? v : null;
+  if (ICON_DATA_URL_RE.test(v)) return v.length <= MAX_ICON_URL && fits(v.length) ? take(v) : null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith("//") || isAbsolute(v)) return null;
   const type = ICON_TYPES[extname(v).toLowerCase()];
   if (type === undefined) return null;
@@ -216,8 +238,11 @@ export const readPluginIcon = async (value: unknown, base: string, within: strin
     const [root, file] = await Promise.all([realpath(within), realpath(resolve(base, v))]);
     if (!inside(root, file)) return null;
     const info = await stat(file);
-    if (!info.isFile() || info.size > MAX_ICON_BYTES) return null;
-    return `data:${type};base64,${(await readFile(file)).toString("base64")}`;
+    const prefix = `data:${type};base64,`;
+    if (!info.isFile() || info.size > MAX_ICON_BYTES || !fits(prefix.length + base64Length(info.size))) return null;
+    const url = `${prefix}${(await readFile(file)).toString("base64")}`;
+    // The file may have grown since the stat.
+    return url.length <= MAX_ICON_URL && fits(url.length) ? take(url) : null;
   } catch {
     return null;
   }
@@ -252,8 +277,8 @@ const readCatalogs = async (configDir: string): Promise<Map<string, Catalog>> =>
 };
 
 /** A marketplace entry's icon, read inside the marketplace's folder. */
-const entryIcon = (catalog: Catalog, item: Record<string, unknown>): Promise<string | null> =>
-  readPluginIcon(item["icon"], entryRoot(catalog.location, item), catalog.location);
+const entryIcon = (catalog: Catalog, item: Record<string, unknown>, budget: IconBudget): Promise<string | null> =>
+  readPluginIcon(item["icon"], entryRoot(catalog.location, item), catalog.location, budget);
 
 export interface SkillsSource {
   /** The owner's config dir, `<home>/.claude`. */
@@ -290,6 +315,8 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
   const settings = await readSettings(configDir);
   const on = enabledPlugins(settings);
   const catalogs = await readCatalogs(configDir);
+  // Installed plugins take from it first.
+  const budget: IconBudget = { left: ICON_BUDGET };
   const installed: PluginItem[] = [];
   for (const p of await installedPlugins(configDir)) {
     const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
@@ -298,8 +325,8 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
     const catalog = catalogs.get(p.marketplace);
     const item = catalog?.items.find((i) => str(i["name"]) === p.name);
     const icon =
-      (await readPluginIcon(m["icon"], p.installPath, p.installPath)) ??
-      (catalog !== undefined && item !== undefined ? await entryIcon(catalog, item) : null);
+      (await readPluginIcon(m["icon"], p.installPath, p.installPath, budget)) ??
+      (catalog !== undefined && item !== undefined ? await entryIcon(catalog, item, budget) : null);
     installed.push({
       key: p.key,
       name: str(m["name"]) || p.name,
@@ -321,7 +348,7 @@ export const listPlugins = async (configDir: string): Promise<PluginsList> => {
       const name = str(item["name"]);
       const key = `${name}@${marketplace}`;
       if (name === "" || have.has(key)) continue;
-      const icon = await entryIcon(catalog, item);
+      const icon = await entryIcon(catalog, item, budget);
       discover.push({
         key,
         name,
