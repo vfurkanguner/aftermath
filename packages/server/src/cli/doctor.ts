@@ -46,7 +46,7 @@ export const bubblewrapCheck = (ctx: Ctx): Check => {
     : {
         name: "bubblewrap",
         level: "fail",
-        detail: "bwrap cannot make user namespaces (Docker: --security-opt seccomp=unconfined --security-opt apparmor=unconfined; Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)",
+        detail: "bwrap cannot make user namespaces (Docker: --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined; Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0)",
       };
 };
 

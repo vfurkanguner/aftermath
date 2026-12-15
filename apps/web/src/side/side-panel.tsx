@@ -14,6 +14,8 @@ import {
 } from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { ensurePinnedTabs } from "./launcher/pinned-tabs";
+import { usePinnedTools } from "./launcher/pin-store";
 import { NewTabPage } from "./new-tab-page";
 import { kindOf } from "./side-kinds";
 import { SideTabStrip } from "./side-tab-strip";
@@ -78,11 +80,19 @@ function SideBody({ chat }: { chat: ActiveChat }) {
   // A chat with no tab shows the launcher; choosing a card there makes its first tab.
   if (tab === undefined) {
     return (
-      <NewTabPage chat={chat} onChoose={(kind) => chooseKind(chat, openNewTab(chat.key), kind)} />
+      <NewTabPage
+        chat={chat}
+        onChoose={(kind) => {
+          // Checked first: a refused kind must not leave an empty New tab behind.
+          if (kindOf(kind)?.enabled(chat) !== true) return null;
+          const id = openNewTab(chat.key);
+          return chooseKind(chat, id, kind) ? id : null;
+        }}
+      />
     );
   }
   if (tab.kind === "new") {
-    return <NewTabPage chat={chat} onChoose={(kind) => chooseKind(chat, tab.id, kind)} />;
+    return <NewTabPage chat={chat} onChoose={(kind) => (chooseKind(chat, tab.id, kind) ? tab.id : null)} />;
   }
   // Keyed by tab: a chat switch must unmount the other chat's view, never reuse its instance.
   return <Fragment key={tab.id}>{kindOf(tab.kind)?.render({ chat, tab })}</Fragment>;
@@ -91,6 +101,11 @@ function SideBody({ chat }: { chat: ActiveChat }) {
 export function SidePanel() {
   const chat = useActiveChat();
   const { rightOpen, rightWidth, rightMaximised } = useSideLayout();
+  const pinned = usePinnedTools();
+  // A pinned tool keeps its tab in the strip of the chat the open column shows.
+  useEffect(() => {
+    if (rightOpen && chat !== null) ensurePinnedTabs(chat);
+  }, [rightOpen, chat, pinned]);
   const rootRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
   // The widest the column may be in the current window; the STORED width is never clamped by it.

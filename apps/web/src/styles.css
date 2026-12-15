@@ -81,8 +81,6 @@
    * Running work wears it (`--status-running-fg`, below, mixed toward the text so it reads).
    */
   --signal: var(--tint);
-  /* The signal's light chip: the update count (status bar) and the self-update tile (rail). */
-  --signal-wash: color-mix(in srgb, var(--signal) 16%, transparent);
   /* A selected row: the signal fading into the text over the row, with a hairline (`bg-selected-row`). */
   --selected-row: linear-gradient(
     90deg,
@@ -90,7 +88,8 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
-  /* The rail's self-update tile: the signal, light (design Sidebar.dc.html, `bg-signal-soft`). */
+  /* The signal's light chip: the rail's self-update tile (design Sidebar.dc.html) and the
+     status bar's update chip (`bg-signal-soft`). */
   --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*
    * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
@@ -195,6 +194,12 @@
   /* UI v2: a page's title (Skills, Plugins, Usage…; design h2 20/26). */
   --font-size-ui-page: 20px;
   --line-height-ui-page: 26px;
+  /* UI v2: a moment's big figure or title, 22/28 like the tile letter (onboarding Done, the drawer's test count). */
+  --font-size-ui-moment: var(--font-size-ui-tile);
+  --line-height-ui-moment: var(--line-height-ui-tile);
+  /* UI v2: long-form reading (a Docs page body; design 14/23). */
+  --font-size-ui-reading: 14px;
+  --line-height-ui-reading: 23px;
   /* UI v2: a full-screen moment's headline (sign-in). */
   --font-size-ui-display: 26px;
   --line-height-ui-display: 32px;
@@ -614,7 +619,6 @@
   --color-tint: var(--tint);
   --color-tint-foreground: var(--tint-foreground);
   --color-tint-fill: var(--tint-fill);
-  --color-signal-wash: var(--signal-wash);
   --color-control: var(--control);
   --color-control-hover: var(--control-hover);
   --color-switch-off: var(--switch-off);
@@ -648,6 +652,8 @@
   --radius-card: calc(var(--radius) + 2px);
   /* UI v2: a dialog's sheet (Settings, Share, Create org, Scheduled): 18 px. */
   --radius-dialog: calc(var(--radius) + 8px);
+  /* UI v2: a full frame (the onboarding dialog, 20 px). */
+  --radius-frame: calc(var(--radius) + 10px);
 
   /* Design system (UI 0): the 4 px step behind every spacing utility, and the named sizes. */
   --spacing: var(--space-1);
@@ -674,6 +680,10 @@
   --text-ui-tile--line-height: var(--line-height-ui-tile);
   --text-ui-page: var(--font-size-ui-page);
   --text-ui-page--line-height: var(--line-height-ui-page);
+  --text-ui-moment: var(--font-size-ui-moment);
+  --text-ui-moment--line-height: var(--line-height-ui-moment);
+  --text-ui-reading: var(--font-size-ui-reading);
+  --text-ui-reading--line-height: var(--line-height-ui-reading);
   --text-ui-display: var(--font-size-ui-display);
   --text-ui-display--line-height: var(--line-height-ui-display);
   --color-status-info: var(--status-info-fg);
@@ -1369,6 +1379,10 @@
   border-radius: var(--radius-dialog);
   border: 0.5px solid var(--menu-border);
   box-shadow: var(--menu-shadow);
+}
+/* A full frame (onboarding, UI v2: 20 px) keeps its own corners over the dialogs' 18 (--radius-dialog). */
+[data-slot="dialog-content"].rounded-frame {
+  border-radius: var(--radius-frame);
 }
 [data-slot="dialog-overlay"] {
   background-color: rgb(0 0 0 / 0.38);

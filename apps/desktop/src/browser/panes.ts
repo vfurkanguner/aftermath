@@ -10,10 +10,10 @@ import {
   type SHELL_TO_SERVER,
   urlAllowed,
 } from "@aftermath/contracts";
-import { type BrowserWindow, type NavigationEntry, nativeImage, WebContentsView, type WebContents } from "electron";
+import { type BrowserWindow, type NavigationEntry, nativeImage, shell, WebContentsView, type WebContents } from "electron";
 import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState, BrowserTabHint } from "../ipc.js";
 import { type AxNode, formatAxTree, formatConsole, KEY_TABLE, makeConsoleRing } from "./ax-outline.js";
-import { browserSession } from "./session.js";
+import { browserSession, onBrowserDownload } from "./session.js";
 
 /*
  * The browser views (spec 2026-12-07 §3.2; several tabs per chat, 2026-12-10): one
@@ -159,6 +159,8 @@ export class BrowserPanes {
   private cap = BROWSER_TAB_CAP_DEFAULT;
   private readonly discardAfterMs: number;
   private readonly sweeper: ReturnType<typeof setInterval>;
+  /** This window's downloads, by id, that the owner may reveal in Finder (the main's own paths only). */
+  private readonly downloads = new Map<string, string>();
 
   constructor(
     private readonly win: BrowserWindow,
@@ -168,13 +170,36 @@ export class BrowserPanes {
     this.discardAfterMs = options.discardAfterMs ?? DISCARD_AFTER_MS;
     const sweepMs = options.sweepMs ?? Math.min(SWEEP_MS, Math.max(250, Math.floor(this.discardAfterMs / 4)));
     this.sweeper = setInterval(() => this.sweep(), sweepMs);
-    win.on("closed", () => this.destroyAll());
+    // A page's download (saved by the session into ~/Downloads) is shown on its own tab.
+    const offDownloads = onBrowserDownload((download, contents) => {
+      const tab = contents === undefined ? undefined : this.tabOf(contents);
+      if (tab === undefined) return;
+      if (download.state === "completed") this.downloads.set(download.id, download.path);
+      this.send({ type: "download", chatKey: tab.chatKey, tabId: tab.id, download });
+    });
+    win.on("closed", () => {
+      offDownloads();
+      this.destroyAll();
+    });
   }
 
   // ------------------------------------------------------------ tabs
 
   private find(chatKey: string, tabId: string): Tab | undefined {
     return this.chats.get(chatKey)?.tabs.find((t) => t.id === tabId);
+  }
+
+  private tabOf(contents: WebContents): Tab | undefined {
+    for (const chat of this.chats.values()) for (const tab of chat.tabs) if (live(tab) === contents) return tab;
+    return undefined;
+  }
+
+  /** Shows a finished download of this window in Finder (selected, never opened); `false`: unknown id. */
+  revealDownload(id: string): boolean {
+    const path = this.downloads.get(id);
+    if (path === undefined) return false;
+    shell.showItemInFolder(path);
+    return true;
   }
 
   private chatOf(chatKey: string): Chat {

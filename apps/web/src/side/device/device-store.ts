@@ -93,6 +93,8 @@ const set = (tabId: string, next: TabDevice): void => {
   emit();
   recheckDeferred();
 };
+/** Every Device tab's change (the "Open" page names the chat's device). */
+export const subscribeDeviceStates = subscribe;
 export const deviceOf = (tabId: string): TabDevice => states.get(tabId) ?? PICKER;
 /** Whether the tab's state is still held: a closed tab's is dropped, so an answer for it is stale. */
 const alive = (tabId: string): boolean => states.has(tabId);
