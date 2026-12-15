@@ -392,6 +392,8 @@ import {
   type MainRedStanding,
   mainRedStanding,
   testQueueOrder,
+  couldTakeSlot,
+  MAIN_RED_READ_MS,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
@@ -2022,19 +2024,40 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mainRedCards = new Map<string, ReadonlySet<string>>();
     const mainRedOf = (run: { readonly projectId: string; readonly cardId: string }): MainRedStanding =>
       mainRedStanding(mainRedCards.get(run.projectId), run.cardId);
-    const refreshMainRed = (projectIds: Iterable<string>) =>
+    /**
+     * When each project's set was last read (epoch ms). Review 2026-12-15: a promotion reads it again
+     * only once it is older than `MAIN_RED_READ_MS`, so a red main does not cost every promotion its
+     * DB reads; a card move (an owner closing the red card), a landed merge (`promoteQueued`) and a
+     * red card opened (`mainRedWrite`) drop the stamps, so those are seen at the next promotion.
+     */
+    const mainRedReadAt = new Map<string, number>();
+    const mainRedStale = () => mainRedReadAt.clear();
+    const refreshMainRed = (projectIds: Iterable<string>, force = false) =>
       Effect.gen(function* () {
+        const nowMs = Date.now();
         for (const projectId of new Set(projectIds)) {
+          const at = mainRedReadAt.get(projectId);
+          if (!force && at !== undefined && nowMs - at < MAIN_RED_READ_MS) continue;
           const ids = yield* openMainRedCardIds(projectId).pipe(
             withDb,
             Effect.catchCause(() => Effect.succeed<ReadonlySet<string> | null>(null)),
           );
-          // A failed read keeps what was known.
+          // A failed read keeps what was known (and is tried again at the next promotion).
           if (ids === null) continue;
+          mainRedReadAt.set(projectId, nowMs);
           if (ids.size === 0) mainRedCards.delete(projectId);
           else mainRedCards.set(projectId, ids);
         }
       });
+    /**
+     * A queued Test run the red card's run went ahead of: one that could have been claimed (review
+     * 2026-12-15: not held for a red main, not waiting for its retry, not rate limited). Another
+     * project's run on a green main counts: the test slots are shared by every project.
+     */
+    const passableTestRun = (r: LiveRun): boolean =>
+      r.kind === "test" &&
+      r.phase === "queued" &&
+      couldTakeSlot({ standing: mainRedOf(r), retryWaiting: retryWaiting(r.notBeforeMs, Date.now()), limited: runLimited(r) });
     /** The red card's activity hears that its e2e run went ahead of others. */
     const noteMainRedJump = (cardId: string) =>
       CardActivity.add(cardId, MAIN_RED_JUMP_LINE).pipe(withDb, Effect.asVoid, Effect.catchCause(() => Effect.void));
@@ -2849,7 +2872,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const testStageProof =
             run.kind === "review" && run.review !== null && card.value.cardType === "bug" && card.value.bugProof === null
               ? yield* Effect.gen(function* () {
-                  yield* refreshMainRed([card.value.projectId]);
+                  yield* refreshMainRed([card.value.projectId], true);
                   const review = run.review!;
                   const paths = yield* changedFiles(review.worktreePath, review.baseSha).pipe(
                     Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
@@ -3318,6 +3341,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               .pipe(Effect.orDie);
           }).pipe(withDb),
         );
+        // A red card opened or updated: the next promotion reads the project's red cards again.
+        mainRedReadAt.delete(run.projectId);
         yield* log(`run ${run.id}: ${failures.length} test(s) red on main on ${cards.size} cards → main is red card ${made?.id ?? "(board full)"}`);
         if (made !== null) {
           yield* changed(run.projectId);
@@ -4791,7 +4816,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (
               mainRedOf(self) === "first" &&
               (mainWaiting.some((h) => h.mainRed !== true) ||
-                [...runs.values()].some((r) => r !== self && r.kind === "test" && r.phase === "queued" && mainRedOf(r) !== "first"))
+                [...runs.values()].some((r) => r !== self && passableTestRun(r)))
             ) {
               jumped.push(self.cardId);
             }
@@ -6198,6 +6223,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // Harness 2026-12-15: the red main's card moved (closed by the owner, say): the promotion reads
         // main's state again, so the Test runs held for it start once main is green.
+        // Any move may open or close one (a card moved out of Done, archived): the next promotion reads again.
+        mainRedReadAt.delete(first.projectId);
         if (outcome.freed || mainRedCards.get(first.projectId)?.has(cardId) === true) yield* promote;
         // C1: a card entering Todo may start; one reaching Done may unblock its dependents (and one
         // leaving Done may block them again).
@@ -6714,6 +6741,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return yield* sql.withTransaction(mainRedWrite(p)).pipe(Effect.orDie);
           }).pipe(withDb),
         );
+        // A red card opened or updated: the next promotion reads the project's red cards again.
+        mainRedReadAt.delete(p.projectId);
         if (made !== null) {
           yield* changed(p.projectId);
           // Harness 2026-12-14: the card has no attention, so it starts now (Urgent: the next slot).
@@ -6891,7 +6920,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const ahead =
               joinSlotLine(mainWaiting, holder) ||
               (holder.mainRed === true &&
-                [...runs.values()].some((r) => r.kind === "test" && r.phase === "queued" && mainRedOf(r) !== "first"));
+                [...runs.values()].some((r) => passableTestRun(r)));
             if (ahead && holder.cardId !== undefined) Effect.runFork(noteMainRedJump(holder.cardId));
             return Effect.sync(() => {
               holder.waitingSinceMs = undefined;
@@ -7026,7 +7055,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* CardPrechecks.start({ id, cardId: run.cardId, projectId: run.projectId, runId: run.id, at: now() }).pipe(withDb);
           yield* log(`card run ${run.id} pre-review e2e run ${id} starts`);
           // Harness 2026-12-15: the project's open "main is red" card's run is first in line for a slot.
-          yield* refreshMainRed([run.projectId]);
+          yield* refreshMainRed([run.projectId], true);
           const holder: MainSuiteHolder = {
             kind: "precheck",
             id,
@@ -7989,7 +8018,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
             const changedPaths = files === null ? null : files.map((f) => f.path);
             // Harness 2026-12-15: a red main's tests-only light fix takes its proof from its Test stage.
-            if (card !== null) yield* refreshMainRed([card.projectId]);
+            if (card !== null) yield* refreshMainRed([card.projectId], true);
             const bugRefusal =
               card === null
                 ? null
@@ -8238,7 +8267,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (standing === null) return null;
         return { standing, waitingMs: Math.max(0, nowMs - (Date.parse(run.requestedAt) || nowMs)) };
       },
-      promoteQueued: promote,
+      promoteQueued: Effect.sync(mainRedStale).pipe(Effect.andThen(promote)),
       suiteRunningOf: (cardId) => {
         for (const entry of suiteFibers.values()) if (entry.cardId === cardId) return true;
         return false;

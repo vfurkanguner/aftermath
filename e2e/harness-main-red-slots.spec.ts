@@ -74,11 +74,13 @@ test("main-red-card-takes-the-next-slot-others-wait-until-green", async () => {
   const holder = await rpcCard(e.page, e.projectId, "hang holder");
   const other = await rpcCard(e.page, e.projectId, "echo other");
   const red = await rpcCard(e.page, e.projectId, "echo main is red: phase-14-git-panel");
-  markMainRed(e, red.id);
 
-  // The holder's test-writing turn never ends: it holds the one slot.
+  // The holder's test-writing turn never ends: it holds the one slot. It starts while main is
+  // still green (a Test run already running is never stopped by the hold).
   await rpcMove(e.page, holder.id, "test", 0);
   await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  // Main turns red: the red card is the project's open "main is red" card from now on.
+  markMainRed(e, red.id);
 
   // The other card asks first, the red card second: both wait.
   await rpcMove(e.page, other.id, "test", 0);
@@ -94,9 +96,9 @@ test("main-red-card-takes-the-next-slot-others-wait-until-green", async () => {
   await rpcMove(e.page, holder.id, "backlog", 0, true);
   await expect.poll(() => testState(e, red.id), { timeout: UI_MS, ...POLL }).not.toBe("queued");
   expect(await testState(e, other.id)).toBe("queued");
-  await expect
-    .poll(async () => (await pipelineDetail(e, red.id)).activity.map((a) => a.text), { timeout: UI_MS, ...POLL })
-    .toContain(MAIN_RED_JUMP_LINE);
+  // The only other waiting run is held for the red main (it could not have taken the slot), so the
+  // red card passed nobody: no "jumped the queue" line (the engine test covers the line itself).
+  expect((await pipelineDetail(e, red.id)).activity.map((a) => a.text)).not.toContain(MAIN_RED_JUMP_LINE);
 
   // Others wait: while main is red, the other card's run never starts, even once the red card's
   // run is over and the slot is free again.

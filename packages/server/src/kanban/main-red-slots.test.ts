@@ -10,7 +10,23 @@ import {
   testStageProofApplies,
 } from "./card-fields.js";
 import { mainRedCardsDescription } from "./main-red.js";
-import { joinSlotLine, mainRedStanding, testClaimable, testQueueOrder, waitsForTestTurn, WholeSuiteSlot } from "./test-slots.js";
+import {
+  couldTakeSlot,
+  joinSlotLine,
+  mainRedStanding,
+  testClaimable,
+  testQueueOrder,
+  waitsForTestTurn,
+  WholeSuiteSlot,
+} from "./test-slots.js";
+
+test("the jump line counts only runs that could have taken the slot: never a held one, a retry waiting, or a rate-limited one", () => {
+  expect(couldTakeSlot({ standing: null, retryWaiting: false, limited: false })).toBe(true);
+  expect(couldTakeSlot({ standing: "held", retryWaiting: false, limited: false })).toBe(false);
+  expect(couldTakeSlot({ standing: "first", retryWaiting: false, limited: false })).toBe(false);
+  expect(couldTakeSlot({ standing: null, retryWaiting: true, limited: false })).toBe(false);
+  expect(couldTakeSlot({ standing: null, retryWaiting: false, limited: true })).toBe(false);
+});
 
 test("shortcut: the review of a red main's tests-only fix is told the Test stage records the proof, never to ask for one", () => {
   const fence = (t: string) => `\`\`\`\n${t}\n\`\`\``;

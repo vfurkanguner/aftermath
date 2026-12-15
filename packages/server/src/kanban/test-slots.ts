@@ -210,7 +210,20 @@ export const joinSlotLine = <T extends { readonly mainRed?: boolean }>(line: T[]
 };
 
 /** The red card's activity line when its e2e run went ahead of others waiting for a slot (exact copy). */
-export const MAIN_RED_JUMP_LINE = "Main is red: this card's e2e run went to the front of the test-slot queue";
+/**
+ * How long the engine's read of a project's open "main is red" cards counts as fresh for a promotion
+ * (moves, landed merges and newly opened red cards read again at once).
+ */
+export const MAIN_RED_READ_MS = 30_000;
+
+/**
+ * Whether a waiting Test run could have taken the slot the red card's run took: not held for a red
+ * main, not waiting for its retry time, not rate limited. Only those count as passed (the jump line).
+ */
+export const couldTakeSlot = (p: { readonly standing: MainRedStanding; readonly retryWaiting: boolean; readonly limited: boolean }): boolean =>
+  p.standing === null && !p.retryWaiting && !p.limited;
+
+export const MAIN_RED_JUMP_LINE ="Main is red: this card's e2e run went to the front of the test-slot queue";
 
 /** The workers one suite uses alone (Aftermath's functional lane; scripts/board-e2e/workers.mjs). */
 export const LONE_RUN_WORKERS = 4;
