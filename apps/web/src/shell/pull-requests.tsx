@@ -251,7 +251,7 @@ function FilterMenu({ filter, count, onChange }: { readonly filter: PrFilter; re
           <Icon name="filter" size="sm" />
           Filter
           {count > 0 ? (
-            <span data-testid="pull-requests-filter-count" className="inline-flex h-4 items-center rounded-lg bg-surface-2 px-[5px] font-mono text-[10.5px] text-text-muted">
+            <span data-testid="pull-requests-filter-count" className="inline-flex h-4 items-center rounded-md bg-sidebar-hover px-1.25 font-mono text-ui-xs text-text-muted tabular-nums">
               {count}
             </span>
           ) : null}
