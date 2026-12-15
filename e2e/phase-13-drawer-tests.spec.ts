@@ -333,6 +333,68 @@ function makeStillFlakyRepo(): string {
   return repo;
 }
 
+/**
+ * Harness 2026-12-15: a fake suite of 50 tests for a "Flaky: <spec › test>" card. It passes only
+ * when the board tells it to repeat that one test alone (`repeatTests`, 20 times, the default) and
+ * to run its selection once (`repeatEach` 1): then it reports the test 20 times plus the one test
+ * its change affects. Told to repeat the selection (the old plan: N × the whole suite), it fails
+ * with what that would have planned.
+ */
+const FLAKY_FIX_REPORT = `// Flaky fix card's stand-in suite (written by the spec).
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const file = "tests/flaky.spec.ts";
+const SUITE = 50;
+let told = {};
+try { told = JSON.parse(process.env.E2E_TEST_INSTRUCTIONS ?? "{}"); } catch {}
+const repeated = Array.isArray(told.repeatTests) ? told.repeatTests : [];
+const each = Number(told.repeatTestsEach ?? 0);
+const ok = repeated.length === 1 && repeated[0] === "flaky.spec.ts › the drag lands" && each === 20 && (told.repeatEach ?? 1) === 1;
+const results = ok
+  ? [
+      { titlePath: ["the page opens"], file, status: "passed", attempts: [{}] },
+      ...Array.from({ length: each }, () => ({ titlePath: ["the drag lands"], file, status: "passed", attempts: [{}] })),
+    ]
+  : [{ titlePath: ["the plan"], file, status: "failed", attempts: [{ error: { message: "planned " + SUITE * Math.max(1, told.repeatEach ?? 1) + " tests: " + JSON.stringify(told) } }] }];
+const passed = results.filter((r) => r.status === "passed").length;
+writeFileSync(join(output, "report.json"), JSON.stringify({ schemaVersion: "report-1",
+  run: { durationMs: 1, results, summary: { selected: results.length, passed, failed: results.length - passed, flaky: 0 } } }));
+process.exit(ok ? 0 : 1);
+`;
+
+function makeFlakyFixRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "flaky-fix-report.mjs"), FLAKY_FIX_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "flaky fix report");
+  return repo;
+}
+
+/** Makes a card a "Flaky: <spec › test>" fix card (its `flaky-fix:` key), the app closed. */
+function seedFixKey(dataDir: string, cardId: string, name: string): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.prepare("UPDATE cards SET follow_up_keys = ? WHERE id = ?").run(JSON.stringify([`flaky-fix:${name}`]), cardId);
+  } finally {
+    db.close();
+  }
+}
+
+/** A quarantined test's clean runs on main so far (read only). */
+function cleanOnMain(dataDir: string, name: string): number | null {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT clean_on_main FROM test_quarantine WHERE name = ?").get(name) as { clean_on_main: number } | undefined;
+    return row?.clean_on_main ?? null;
+  } finally {
+    db.close();
+  }
+}
+
 /** Writes a quarantine row straight into the database (the app is closed), with no fix card. */
 function seedQuarantineRow(dataDir: string, projectId: string, name: string, since: string): void {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"));
@@ -620,6 +682,37 @@ test("quarantined-without-fix-card-gets-one", async () => {
   await expect(card(e.page, `Flaky: ${QNAME}`)).toHaveCount(1, { timeout: UI_MS });
   await screenshot(e.page, "quarantined-without-fix-card-gets-one", "board");
   evidence("quarantined-without-fix-card-gets-one", { quarantined: 1, fixCards: 1 });
+});
+
+// Harness 2026-12-15: "Flaky: <test>" cards planned 4-5× the whole suite (the review's repeat on
+// the whole run) and always ran out of time. A flaky fix card's suite is told to repeat that one
+// test alone, 20 times, and to run its selection once; the passing run counts toward the release.
+test("flaky-fix-card-repeats-only-its-test", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const QNAME = "flaky.spec.ts › the drag lands";
+  let e = await setupP13(tr, e2eLaunchEnv(), makeFlakyFixRepo);
+  const c = await rpcCard(e.page, e.projectId, "echo flaky fix proves itself");
+  await closeP13(tr, e);
+  seedQuarantineRow(e.dataDir, e.projectId, QNAME, new Date(Date.now() - 60_000).toISOString());
+  seedFixKey(e.dataDir, c.id, QNAME);
+  e = await relaunchP13(tr, e);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/flaky-fix-report.mjs" });
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo flaky fix proves itself", "done", TEST_RUN_MS);
+  const detail = await detailOf(e, c.id);
+  const report = detail.testReport!;
+  // N × 1 test plus the one affected test, not N × the suite (the stand-in fails on that plan).
+  expect(report, JSON.stringify(report)).toMatchObject({ passed: 21, failed: 0 });
+  expect(report.failures).toEqual([]);
+  // Every repeat passed: one clean run on main short of release (default: 5 in a row).
+  expect(cleanOnMain(e.dataDir, QNAME)).toBe(4);
+  expect(detail.activity.map((a) => a.text)).toContain(
+    `Flaky test fixed here: ${QNAME} passed 20 times in a row; it leaves quarantine after its next clean run on main`,
+  );
+  await expect(card(e.page, "echo flaky fix proves itself")).toHaveAttribute("data-column", "done", { timeout: UI_MS });
+  await screenshot(e.page, "flaky-fix-card-repeats-only-its-test", "board");
+  evidence("flaky-fix-card-repeats-only-its-test", { column: "done", passed: report.passed, failed: report.failed, cleanOnMain: 4 });
 });
 
 test("drawer-tests-fail", async () => {
