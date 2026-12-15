@@ -121,6 +121,9 @@ const patchDoc = (tabId: string, path: string, f: (d: EditorDoc) => EditorDoc) =
   patch(tabId, (s) => ({ ...s, docs: s.docs.map((d) => (d.path === path ? f(d) : d)) }));
 const docOf = (tabId: string, path: string): EditorDoc | undefined => tabs.get(tabId)?.docs.find((d) => d.path === path);
 
+/** Every Editor tab's state change (the "Open" page counts the files open in the chat's tabs). */
+export const subscribeEditorTabs = subscribe;
+
 export const useEditorTab = (tabId: string): EditorTabState | undefined => useSyncExternalStore(subscribe, () => tabs.get(tabId));
 
 /** The open files at `path` or under it (a folder) that hold unsaved changes. */

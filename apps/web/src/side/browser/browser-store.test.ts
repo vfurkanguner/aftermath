@@ -35,6 +35,7 @@ const makeBridge = () => {
     action: vi.fn(),
     close: vi.fn(),
     rekey: vi.fn(),
+    revealDownload: vi.fn(),
     state: vi.fn(async () => null),
     tabs: vi.fn(),
     onEvent: (l: (e: BrowserEvent) => void) => {
@@ -294,5 +295,22 @@ test("past the saved-chats cap, the chats changed longest ago are the ones dropp
   expect(out).toContain("c0");
   expect(out).not.toContain("c1");
   expect(out.at(-1)).toBe("c0");
+  stop();
+});
+
+test("a page's download shows on its tab (saved, then done) until dismissed or the tab closes", async () => {
+  const b = makeBridge();
+  const { tabs, store, stop } = await boot(b);
+  const one = tabs.appendBackgroundTab("t1", "browser");
+  const download = { id: "download-1", name: "AuthKey.p8", path: "/Users/me/Downloads/AuthKey.p8", state: "progressing" as const };
+  b.fire({ type: "download", chatKey: "t1", tabId: one, download });
+  expect(store.browserDownloadOf("t1", one)).toEqual(download);
+  b.fire({ type: "download", chatKey: "t1", tabId: one, download: { ...download, state: "completed" } });
+  expect(store.browserDownloadOf("t1", one)?.state).toBe("completed");
+  store.dismissBrowserDownload("t1", one);
+  expect(store.browserDownloadOf("t1", one)).toBeUndefined();
+  b.fire({ type: "download", chatKey: "t1", tabId: one, download });
+  tabs.closeTab("t1", one);
+  expect(store.browserDownloadOf("t1", one)).toBeUndefined();
   stop();
 });

@@ -273,7 +273,7 @@ export function StatusBar() {
             aria-label={update.label}
             aria-disabled={update.clickable ? undefined : true}
             onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
-            className={cn(ITEM, update.clickable ? "cursor-pointer" : "cursor-default", "bg-signal-wash px-1.75 text-tint", FOCUS)}
+            className={cn(ITEM, update.clickable ? "cursor-pointer" : "cursor-default", "bg-signal-soft px-1.75 text-tint", FOCUS)}
           >
             <Icon name="download" size="sm" />
             <span className={COUNT}>1</span>

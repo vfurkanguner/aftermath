@@ -154,6 +154,8 @@ export const BROWSER_STATE_CHANNEL = "aftermath:browser-state";
  * page), the one the owner has active (`null`: none), and the tab cap. Never removes a tab.
  */
 export const BROWSER_TABS_CHANNEL = "aftermath:browser-tabs";
+/** Send: `{ id }`: reveal a finished browser download in Finder (an id the main sent; never opens it). */
+export const BROWSER_REVEAL_DOWNLOAD_CHANNEL = "aftermath:browser-reveal-download";
 /** Main → renderer: a `BrowserEvent`. */
 export const BROWSER_EVENT_CHANNEL = "aftermath:browser-event";
 
@@ -204,7 +206,16 @@ export type BrowserEvent =
   /** The agent (or a foreground open) selected a browser tab of the chat. */
   | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
   /** ⌘T / ⌘W pressed while a browser page had focus (the page never sees them). */
-  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };
+  | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+  /** A page of the tab downloaded a file into ~/Downloads: sent when it starts and when it ends. */
+  | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
+
+export interface BrowserDownload {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly state: "progressing" | "completed" | "cancelled" | "interrupted";
+}
 
 /*
  * Chrome session import (card 2026-12-14): Settings › Browser › Browser sessions and the ask-once

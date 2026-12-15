@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,10 @@ import { makeGitRepo } from "./helpers/project";
  *    past the cap (Settings › Browser) a new tab is refused.
  *  - browser-discard-reload-persist: an unused hidden tab is unloaded (no view left) and loads
  *    again when shown; the open tabs come back after a relaunch.
+ *  - browser-download-and-copy (card 2026-12-15): a page's download is saved into the Downloads
+ *    folder (a taken name gets ` (1)`), never opened; the tab says so and Show in Finder reveals
+ *    that file; a page's Copy buttons (`navigator.clipboard.writeText` and `execCommand('copy')`)
+ *    reach the system clipboard (the owner's clipboard text is restored after).
  *  - browser-views-end-with-chat: closing a draft chat leaves no browser view behind.
  *  - html-file-render: Render on a Write of `site/index.html` shows it in a sandboxed frame: its
  *    sibling `style.css` applies; the page cannot reach its parent, storage, a worker or the app's server.
@@ -58,6 +62,19 @@ const PAGE = `<!doctype html>
 <script>console.log('fixture-console-hello')</script>
 </body></html>`;
 const SECOND = `<!doctype html><html><head><title>Second</title></head><body><p>Second</p></body></html>`;
+/** The download and Copy fixture (its own page: the agent's tests click the main one's buttons by name). */
+const TOOLS = `<!doctype html><html><head><meta charset="utf-8"><title>Browser tools</title></head>
+<body>
+<a id="dl" href="/download">Download key</a>
+<button id="copy" style="position:absolute;left:20px;top:60px;width:160px;height:40px"
+  onclick="navigator.clipboard.writeText('token-e2e-modern').then(() => { document.title = 'Copied'; }, (e) => { document.title = 'Copy refused: ' + e.name; })">Copy</button>
+<textarea id="legacy-src" readonly>token-e2e-legacy</textarea>
+<button id="copy-legacy" style="position:absolute;left:20px;top:120px;width:160px;height:40px"
+  onclick="const t = document.getElementById('legacy-src'); t.focus(); t.select(); document.title = document.execCommand('copy') ? 'Legacy copied' : 'Legacy refused';">Copy (legacy)</button>
+</body></html>`;
+const DOWNLOAD_NAME = "AuthKey_E2E.p8";
+/** Plain fixture text (no key material): what the saved file must hold. */
+const DOWNLOAD_BODY = "aftermath e2e download fixture\nline two\n";
 const TYPED = `<!doctype html><html><head><title>Typed</title></head><body><p>Thanks</p></body></html>`;
 
 let apps: Launched[] = [];
@@ -79,6 +96,12 @@ test.beforeAll(async () => {
     if (url.pathname === "/") return html(PAGE);
     if (url.pathname === "/second") return html(SECOND);
     if (url.pathname === "/typed") return html(TYPED);
+    if (url.pathname === "/tools") return html(TOOLS);
+    if (url.pathname === "/download") {
+      res.setHeader("content-type", "application/octet-stream");
+      res.setHeader("content-disposition", `attachment; filename="${DOWNLOAD_NAME}"`);
+      return res.end(DOWNLOAD_BODY);
+    }
     res.statusCode = 204;
     res.end();
   });
@@ -497,6 +520,76 @@ test("browser-discard-reload-persist", async () => {
   await expect(again.page.getByTestId("browser-title")).toHaveText("Typed", { timeout: UI_MS });
   // Shown, it loaded its page again (the title alone could be the saved one).
   await expect.poll(() => hits, { timeout: UI_MS }).toContain("/typed");
+});
+
+test("browser-download-and-copy", async () => {
+  const { page, launched } = await threadWithBrowser("Download and copy");
+  await go(page, siteUrl("/tools"), "Browser tools");
+  // Downloads land in a scratch folder, never the owner's ~/Downloads.
+  const downloads = join(makeTempRoot().root, "Downloads");
+  roots.push(dirname(downloads));
+  mkdirSync(downloads, { recursive: true });
+  await launched.app.evaluate(({ app }, dir) => app.setPath("downloads", dir), downloads);
+  // Show in Finder is recorded (the E2E guards make it a no-op): which file it was asked for.
+  await launched.app.evaluate(({ shell }) => {
+    const g = globalThis as unknown as { __revealed: string[] };
+    g.__revealed = [];
+    shell.showItemInFolder = (path: string) => void g.__revealed.push(path);
+  });
+  const inPage = (script: string) =>
+    launched.app.evaluate(
+      async ({ webContents }, { url, script }) => {
+        const wc = webContents.getAllWebContents().find((w) => w.getURL() === url);
+        if (wc === undefined) throw new Error("no tools page");
+        return wc.executeJavaScript(script, true);
+      },
+      { url: siteUrl("/tools"), script },
+    );
+
+  // A download is saved, not cancelled, and the tab says where it went.
+  await inPage("document.getElementById('dl').click()");
+  const notice = page.getByTestId("browser-download");
+  await expect(notice).toHaveAttribute("data-state", "completed", { timeout: UI_MS });
+  await expect(notice).toContainText(`Downloaded ${DOWNLOAD_NAME} to Downloads`);
+  const saved = join(downloads, DOWNLOAD_NAME);
+  await expect.poll(() => existsSync(saved), { timeout: UI_MS }).toBe(true);
+  expect(readFileSync(saved, "utf8")).toBe(DOWNLOAD_BODY);
+  await screenshot(page, "browser-download-and-copy", "downloaded");
+
+  // Show in Finder reveals that file; nothing was opened.
+  await page.getByTestId("browser-download-reveal").click();
+  await expect.poll(() => launched.app.evaluate(() => (globalThis as unknown as { __revealed: string[] }).__revealed), { timeout: UI_MS }).toEqual([saved]);
+  const blocked = await launched.app.evaluate(() => ((globalThis as unknown as { __aftermathBlocked?: { api: string }[] }).__aftermathBlocked ?? []).map((b) => b.api));
+  expect(blocked).not.toContain("shell.openPath");
+  expect(blocked).not.toContain("shell.openExternal");
+
+  // The same file again never overwrites the first: it takes the next free name.
+  await inPage("document.getElementById('dl').click()");
+  await expect(notice).toContainText(`Downloaded AuthKey_E2E (1).p8 to Downloads`, { timeout: UI_MS });
+  expect(existsSync(join(downloads, "AuthKey_E2E (1).p8"))).toBe(true);
+  expect(readFileSync(saved, "utf8")).toBe(DOWNLOAD_BODY);
+  await page.getByTestId("browser-download-dismiss").click();
+  await expect(notice).toHaveCount(0);
+
+  // Copy buttons reach the system clipboard (the owner's clipboard text is restored after).
+  const before = await launched.app.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await launched.app.evaluate(({ clipboard }) => clipboard.clear());
+    await launched.app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((w) => w.getURL() === url)?.focus(), siteUrl("/tools"));
+    await inPage("document.getElementById('copy').click()");
+    await expect(page.getByTestId("browser-title")).toHaveText("Copied", { timeout: UI_MS });
+    await expect.poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: UI_MS }).toBe("token-e2e-modern");
+
+    await inPage("document.getElementById('copy-legacy').click()");
+    await expect(page.getByTestId("browser-title")).toHaveText("Legacy copied", { timeout: UI_MS });
+    await expect.poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: UI_MS }).toBe("token-e2e-legacy");
+
+    // Reading the clipboard stays denied.
+    const read = await inPage("navigator.clipboard.readText().then(() => 'read', (e) => 'refused: ' + e.name)");
+    expect(read).toMatch(/^refused/);
+  } finally {
+    await launched.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
+  }
 });
 
 test("browser-views-end-with-chat", async () => {

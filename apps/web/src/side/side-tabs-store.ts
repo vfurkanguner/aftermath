@@ -14,6 +14,8 @@ export interface SideTab {
   readonly kind: SideKindId;
   /** The PTY a terminal tab runs (Task 3 fills it once the open has landed). */
   readonly terminalId?: string;
+  /** The shell that PTY runs (its basename: `zsh`), for the "Open" page's Terminal line. */
+  readonly shell?: string;
   /** A terminal tab whose open failed (no PTY ever ran): it holds no shell in any checkout. */
   readonly failed?: true;
 }
@@ -68,12 +70,13 @@ export const chooseKind = (
   chat: ActiveChat,
   tabId: string,
   kind: Exclude<SideKindId, "new">,
-): void => {
+): boolean => {
   const key = chat.key;
-  if (kindOf(kind)?.enabled(chat) !== true) return;
+  if (kindOf(kind)?.enabled(chat) !== true) return false;
   const cur = sets.get(key);
-  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId && t.kind === "new")) return;
+  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId && t.kind === "new")) return false;
   put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
+  return true;
 };
 
 /**
@@ -123,11 +126,12 @@ export const activateTab = (key: string, tabId: string): void => {
   put(key, { ...cur, activeId: tabId });
 };
 
-export const setTabTerminal = (key: string, tabId: string, terminalId: string): void => {
+export const setTabTerminal = (key: string, tabId: string, terminalId: string, shell?: string): void => {
   const cur = sets.get(key);
   const tab = cur?.tabs.find((t) => t.id === tabId);
-  if (cur === undefined || tab === undefined || tab.terminalId === terminalId) return;
-  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { ...t, terminalId } : t)) });
+  if (cur === undefined || tab === undefined || (tab.terminalId === terminalId && tab.shell === shell)) return;
+  const next: SideTab = { ...tab, terminalId, ...(shell === undefined ? {} : { shell }) };
+  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? next : t)) });
 };
 
 const announceClosed = (key: string, tab: SideTab): void => {
