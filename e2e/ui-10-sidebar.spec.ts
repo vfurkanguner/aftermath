@@ -18,8 +18,9 @@
 //    project; all rows the same height; no row moves while the pointer is on the list.
 //  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
 //    the focused row draws a visible ring.
-//  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, with a project's accordion
-//    closed and open, at the default size and at the compact width.
+//  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, on the Recents tab and on
+//    the Projects tab with a project's accordion closed and open, at the default size and at the
+//    compact width.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the running turn is
 // interrupted before the app closes.
@@ -91,6 +92,8 @@ async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; w
 
 /** Opens or closes `projectId`'s accordion under Projects. */
 const setProjectOpen = async (page: Page, projectId: string, open: boolean): Promise<void> => {
+  // The accordions live under the Projects tab (owner 2026-12-15).
+  await showSidebarTab(page, "projects");
   const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`);
   if (((await accordion.getAttribute("data-open")) === "true") !== open) await accordion.getByTestId("sidebar-project-toggle").click();
   await expect(accordion).toHaveAttribute("data-open", open ? "true" : "false", { timeout: UI_MS });
@@ -404,9 +407,12 @@ test("ui10-sidebar-themes", async () => {
     ]) {
       await setContentSize(app, page, size.width, size.height);
       for (const theme of DS_THEMES) {
-        for (const view of ["all", "project"] as const) {
-        // "project": comet's accordion open; "all": closed. The panel always shows the whole workspace.
-        await setProjectOpen(page, seed.projectIds.comet!, view === "project");
+        for (const view of ["recents", "all", "project"] as const) {
+        // "recents": the Recents tab (Pinned, Recents); under Projects, "project": comet's accordion
+        // open, "all": closed. The panel always shows the whole workspace.
+        if (view === "recents") await showSidebarTab(page, "recents");
+        else await setProjectOpen(page, seed.projectIds.comet!, view === "project");
+        await expect(page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", view === "recents" ? "recents" : "projects");
         await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
         await applyTheme(page, theme);
         await page.mouse.move(2, 2);
@@ -454,7 +460,7 @@ test("ui10-sidebar-themes", async () => {
         }
       }
     }
-    evidence("ui10-sidebar-themes", { themes: DS_THEMES.length, views: 2, sizes: 2 });
+    evidence("ui10-sidebar-themes", { themes: DS_THEMES.length, views: 3, sizes: 2 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);

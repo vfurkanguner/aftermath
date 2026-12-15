@@ -5,7 +5,9 @@
 //    folder) shows Recents first; Recents holds Pinned (with its count) above Recents, every row two
 //    lines (the title, its project muted below) with the pin and the relative time on the right; a
 //    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
-//    chosen survives a relaunch. Screenshots of both tabs, and of Projects after the relaunch.
+//    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
+//    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
+//    Projects after the relaunch.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
 import { randomUUID } from "node:crypto";
@@ -13,6 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace } from "./helpers/demo-seed";
+import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 import { showSidebarTab } from "./helpers/sidebar-tab";
@@ -71,6 +74,9 @@ test("sidebar-tabs-recents-and-projects", async () => {
   const { pinned, failed } = pinAndFail(h.dataDir);
   const launched = await launchTracked(tr, h);
   const { page } = launched;
+  // The owner's reference is in the dark theme.
+  const dark = DS_THEMES.find((t) => t.id === "graphite")!;
+  await applyTheme(page, dark);
   const tabs = page.getByTestId("sidebar-tabs");
   const recentsTab = page.getByTestId("sidebar-tab-recents");
   const projectsTab = page.getByTestId("sidebar-tab-projects");
@@ -84,6 +90,13 @@ test("sidebar-tabs-recents-and-projects", async () => {
   await expect(recentsTab.locator("svg")).toHaveCount(1);
   await expect(projectsTab.locator("svg")).toHaveCount(1);
   await expect(page.getByTestId("sidebar-projects")).toBeHidden();
+  // The two segments share the track's width, the active one raised (its own fill), the other muted.
+  const [recentsBox, projectsBox] = [await recentsTab.boundingBox(), await projectsTab.boundingBox()];
+  expect(Math.abs(recentsBox!.width - projectsBox!.width)).toBeLessThanOrEqual(1);
+  const fill = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const color = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).color);
+  expect(await fill(recentsTab)).not.toBe(await fill(projectsTab));
+  expect(await color(recentsTab)).not.toBe(await color(projectsTab));
 
   // Pinned with its count, then Recents; the pinned row: its project below, the pin and the time.
   await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/, { timeout: UI_MS });
@@ -92,6 +105,13 @@ test("sidebar-tabs-recents-and-projects", async () => {
   await expect(pinnedRow.getByTestId("thread-pinned-icon")).toHaveCount(1);
   await expect(pinnedRow.getByTestId("thread-row-project")).not.toHaveText("");
   await expect(pinnedRow.getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
+  // The title on one line, cut with an ellipsis; the project below it, muted (another colour).
+  const title = pinnedRow.getByTestId("thread-row-title");
+  expect(await title.evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
+  expect(await title.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
+  const project = pinnedRow.getByTestId("thread-row-project");
+  expect((await project.boundingBox())!.y).toBeGreaterThan((await title.boundingBox())!.y);
+  expect(await project.evaluate((el) => getComputedStyle(el).color)).not.toBe(await title.evaluate((el) => getComputedStyle(el).color));
   expect((await page.getByTestId("sidebar-pinned").boundingBox())!.y).toBeLessThan((await page.getByTestId("sidebar-recent").boundingBox())!.y);
 
   // The chat whose last turn failed: ⊗.
