@@ -113,7 +113,8 @@ test("rail-v2-layout", async () => {
   await expect(update).toHaveAttribute("aria-disabled", "true");
   await expect(update).toHaveAttribute("aria-label", "Up to date");
   await expect(update.getByTestId("rail-update-dot")).toHaveCount(0);
-  await update.click();
+  // Playwright refuses an aria-disabled target; a forced click is the owner's click anyway.
+  await update.click({ force: true });
   await expect(page.getByTestId("settings-panel")).toHaveCount(0);
 
   // No workspace menu: hovering or clicking the tile opens nothing; the "+" opens Create an organization.
