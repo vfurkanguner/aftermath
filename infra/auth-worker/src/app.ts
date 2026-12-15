@@ -95,7 +95,7 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
   try {
     keys = await signingKeys(env.SIGNING_KEY, env.SIGNING_KEY_PREVIOUS);
   } catch {
-    return page(503, "Not set up", "<p>This sign-in server is missing its signing key.</p>");
+    return page(503, { title: "Not set up", icon: "alert", lead: "This sign-in server is missing its signing key.", next: "Try again in a few minutes from Aftermath. Until then, Aftermath works without an account." });
   }
   const ctx: Ctx = {
     request,

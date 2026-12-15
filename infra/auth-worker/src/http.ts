@@ -1,5 +1,7 @@
 /* Responses: every one is `no-store`, never framed, never sniffed, and never logged. */
 
+import { type PageParts, pageHtml } from "./brand.js";
+
 const BASE_HEADERS: Readonly<Record<string, string>> = {
   "cache-control": "no-store",
   pragma: "no-cache",
@@ -30,25 +32,17 @@ export const redirect = (location: string, status = 303, cookies: string[] = [])
 export const escapeHtml = (text: string): string =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-/** One plain page; `body` is HTML already escaped by the caller. */
-export const page = (status: number, title: string, body: string, cookies: string[] = []): Response => {
+/** One page in Aftermath's look (`brand.ts`); see `PageParts` for which parts are escaped there. */
+export const page = (status: number, parts: PageParts, cookies: string[] = []): Response => {
   const h = headers({ "content-type": "text/html; charset=utf-8", "content-security-policy": PAGE_CSP });
   for (const cookie of cookies) h.append("set-cookie", cookie);
-  const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>
-<style>
-body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:22rem;margin:12vh auto;padding:0 1rem;color:#1d1d1f}
-@media (prefers-color-scheme:dark){body{background:#111;color:#eee}}
-h1{font-size:1.4rem;font-weight:600;margin:0 0 1.5rem}
-.button,button{display:block;box-sizing:border-box;width:100%;padding:.7rem 1rem;margin:0 0 .75rem;border:1px solid #8888;border-radius:.6rem;background:none;color:inherit;font:inherit;text-align:center;text-decoration:none;cursor:pointer}
-input{display:block;box-sizing:border-box;width:100%;padding:.65rem .8rem;margin:0 0 .75rem;border:1px solid #8888;border-radius:.6rem;font:inherit;background:none;color:inherit}
-p{color:#8a8a8e}
-</style></head><body><h1>${escapeHtml(title)}</h1>
-${body}
-</body></html>`;
-  return new Response(html, { status, headers: h });
+  return new Response(pageHtml(parts), { status, headers: h });
 };
+
+/** The usual last step on a page that ends a sign-in. */
+export const BACK_TO_APP = "Go back to Aftermath and choose Sign in to start again.";
+/** The last step on a page for a way to sign in this server does not offer. */
+export const ANOTHER_WAY = "Go back to Aftermath, choose Sign in and pick another way.";
 
 export const notFound = (): Response => json(404, { error: "not_found" });
 
