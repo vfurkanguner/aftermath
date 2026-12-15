@@ -1177,6 +1177,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
   }, []);
+  // Reveal in sidebar on a board's tab: the Board card names that board (not the active panel's
+  // project) while the same panel stays in front, so the card that lights up is the revealed one.
+  const [revealedBoard, setRevealedBoard] = useState<{ readonly projectId: string; readonly activeAt: string | null } | null>(null);
+  useEffect(() => {
+    const onBoardReveal = (e: Event): void => {
+      const t = (e as CustomEvent<SidebarRevealTarget>).detail;
+      if (t.kind === "board") setRevealedBoard({ projectId: t.projectId, activeAt: activeProjectId() });
+    };
+    window.addEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
+    return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
+  }, []);
   // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
   // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds,
   // and so does a pick kept across a restart (the restored chat is the one it was made beside).
@@ -1201,10 +1212,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       inWorkspace.map(({ project }) => project.id),
     ) === null;
   // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
+  // A board revealed from its dock tab names the card until another panel comes to the front.
   const boardId = selectedBoardId(
     inWorkspace.map(({ project }) => project.id),
     activeId,
     current?.project.id,
+    revealedBoard !== null && revealedBoard.activeAt === activeId ? revealedBoard.projectId : null,
   );
   const runningCount = runningChats(projects).length;
   const recent = useMemo(() => recentChats(projects), [projects]);
@@ -1231,14 +1244,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       className="h-full shrink-0 overflow-hidden transition-[width] duration-(--motion-base) ease-(--motion-easing)"
     >
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
-      {/* The rail's colour around an inset card (Sidebar.dc.html: radius 14, 8 px margin, a hairline). */}
-      <div className="flex h-full w-(--sidebar-width) flex-col bg-sidebar">
+      {/*
+        Merged with the rail (Sidebar.dc.html `merged`): no inner box, the panel lies on the sidebar
+        card's one fill (app.tsx). The top chrome is 36 px, as the rail's.
+      */}
+      <div className="flex h-full w-(--sidebar-width) flex-col">
       <div className="drag-region h-9 shrink-0" />
       <section
         data-testid="sidebar-panel"
         data-view={all ? "all" : "project"}
         aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
-        className="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-sidebar ring-1 ring-border ring-inset"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
       {/* UI v2: the project (or All projects), the Board card and New chat on top. */}
       <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">
