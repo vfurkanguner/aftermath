@@ -167,6 +167,12 @@ export const Thread = Schema.Struct({
    * from an older server or a payload that does not carry it: unknown, never "empty".
    */
   lastSeq: Schema.optionalKey(NonNegativeInt),
+  /**
+   * The thread's last turn ended without a reply because of an error (it failed, it was cut by a
+   * restart or the watchdog, or it ended with nothing from the agent): the sidebar's ⊗. Absent
+   * otherwise, the owner's own Stop included.
+   */
+  lastTurnErrored: Schema.optionalKey(Schema.Literal(true)),
   /** Absent when the thread has no usage rows. */
   usage: Schema.optionalKey(UsageTotals),
   /**
@@ -188,8 +194,6 @@ export const Thread = Schema.Struct({
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
-  /** Its latest finished turn failed (`turn-failed`): the sidebar draws ⊗. Absent otherwise. */
-  lastTurnFailed: Schema.optionalKey(Schema.Literal(true)),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
   subagents: Schema.optionalKey(Schema.Array(SubagentRun)),
   /**

@@ -13,10 +13,9 @@
 //    ticks the selected one and ends with Connect a tracker; picking a board opens it in the dock.
 //    Owner 2026-12-15: the card is split in two, its main part opens the named board in one click,
 //    its caret opens the Boards menu; each part lights on its own on hover.
-//    Owner 2026-12-14: no Running section; Recent is the one flat list with the running chats on
-//    top, each a two-line row whose second line is the project then what the chat does (the
-//    activity only in a project's view); idle rows are one 32 px line; a stopped chat goes back
-//    to its place, and no row moves while the pointer is on the list.
+//    Owner 2026-12-14: no Running section. Owner 2026-12-15 (two tabs): Recents is one flat list,
+//    every project's chats newest activity first, each a two-line row whose second line is its
+//    project; all rows the same height; no row moves while the pointer is on the list.
 //  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
 //    the focused row draws a visible ring.
 //  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, with a project's accordion

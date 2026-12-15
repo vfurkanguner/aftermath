@@ -20,6 +20,25 @@ export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
   readonly alwaysAllowedTools: ReadonlyArray<string>;
 };
 
+/**
+ * 1 when the thread's last ended turn ended without a reply because of an error (the sidebar's
+ * ⊗), as the chat's `turnEndMarker` reads it: it failed, a restart or the watchdog cut it, or it
+ * completed on an owner's message (not a slash command) with no text and no tool call from the
+ * agent. The owner's own
+ * Stop (`reason: user`) is not an error. NULL (no ended turn) and 0 read as not errored.
+ */
+const LAST_TURN_ERRORED = `(SELECT CASE
+    WHEN e.type = 'turn-failed' THEN 1
+    WHEN e.type = 'turn-interrupted' THEN COALESCE(json_extract(e.body, '$.reason'), 'user') <> 'user'
+    ELSE EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = e.thread_id AND u.turn_id = e.turn_id
+        AND u.type = 'user-message' AND json_extract(u.body, '$.text') <> ''
+        AND substr(ltrim(json_extract(u.body, '$.text')), 1, 1) <> '/')
+      AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = e.thread_id AND x.turn_id = e.turn_id
+        AND x.type IN ('text-delta', 'tool-call', 'approval-request'))
+  END FROM messages e WHERE e.thread_id = threads.id
+    AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
+  ORDER BY e.seq DESC LIMIT 1)`;
+
 /** With the thread's usage totals (`thread_usage`, kept by migration 0005's triggers); NULL without usage. */
 const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.title AS title,
   threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
@@ -29,8 +48,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt, threads.origin AS origin,
   card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
   (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
-  (SELECT m.type = 'turn-failed' FROM messages m WHERE m.thread_id = threads.id
-    AND m.type IN ('turn-completed', 'turn-failed', 'turn-interrupted') ORDER BY m.seq DESC LIMIT 1) AS lastTurnFailedFlag,
+  ${LAST_TURN_ERRORED} AS lastTurnErrored,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
@@ -49,6 +67,7 @@ const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN scheduled_tasks st ON st.id = threads.scheduled_task_id`;
 
 const {
+  lastTurnErrored: _lastTurnErrored,
   usage: _usage,
   worktree: _worktree,
   pinnedAt: _pinnedAt,
@@ -58,13 +77,14 @@ const {
   scheduledTask: _scheduledTask,
   unattended: _unattended,
   move: _move,
-  lastTurnFailed: _lastTurnFailed,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
   pinnedAt: Schema.NullOr(Schema.String),
+  /** `LAST_TURN_ERRORED`: 1, 0, or NULL (no ended turn). */
+  lastTurnErrored: Schema.NullOr(Schema.Number),
   usageTurns: UsageCount,
   usageInputTokens: UsageCount,
   usageOutputTokens: UsageCount,
@@ -93,8 +113,6 @@ const StoredRow = Schema.Struct({
   /** 0048 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
   moveState: Schema.NullOr(Schema.String),
   movedTo: Schema.NullOr(Schema.String),
-  /** 1 when the latest finished turn is a `turn-failed`; NULL with no finished turn. */
-  lastTurnFailedFlag: Schema.NullOr(Schema.Int),
 });
 
 /** 0048: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
@@ -138,12 +156,12 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     unattendedFlag,
     moveState,
     movedTo,
-    lastTurnFailedFlag,
+    lastTurnErrored,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
   const moved: ThreadRow = move === undefined ? { ...fields, hidden: hiddenAt !== null } : { ...fields, hidden: hiddenAt !== null, move };
-  const shown: ThreadRow = lastTurnFailedFlag === 1 ? { ...moved, lastTurnFailed: true } : moved;
+  const shown: ThreadRow = lastTurnErrored === 1 ? { ...moved, lastTurnErrored: true } : moved;
   const imported: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
   const scheduled: ThreadRow =
     scheduledTaskId === null || scheduledTaskTitle === null

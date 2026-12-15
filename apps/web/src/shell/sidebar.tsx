@@ -290,15 +290,15 @@ const moveAcrossRows = (e: KeyboardEvent<HTMLElement>): void => {
 
 /**
  * A Recent row's leading glyph (Sidebar.dc.html `.st`): a spinner while it runs, needs-you while
- * it waits for the owner, a ringed cross (⊗) when its last turn failed or its card's run failed,
- * else a hollow ring.
+ * it waits for the owner, a ringed cross when its card's run failed or its last turn ended on an
+ * error without a reply (`lastTurnErrored`), else a hollow dot.
  */
-const rowGlyph =(thread: Thread): StatusGlyphState =>
+const rowGlyph = (thread: Thread): StatusGlyphState =>
   thread.status === "running"
     ? "running"
     : thread.status === "awaiting-approval"
       ? "needs-you"
-      : thread.lastTurnFailed === true || (thread.card !== undefined && childState(thread).failed)
+      : thread.lastTurnErrored === true || (thread.card !== undefined && childState(thread).failed)
         ? "failed"
         : "idle";
 

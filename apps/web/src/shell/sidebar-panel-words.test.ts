@@ -165,7 +165,7 @@ test("Recents mixes projects newest first, a running chat in its time's place, p
   const projects = [
     { threads: [t("a-old", "p1", "2026-12-10T09:00:00Z"), t("a-pin", "p1", "2026-12-12T09:00:00Z", { pinnedAt: "2026-12-01T00:00:00Z" })] },
     { threads: [t("b-run", "p2", "2026-12-12T10:00:00Z", { status: "running" }), t("b-new", "p2", "2026-12-12T11:00:00Z")] },
-    { threads: [t("c-failed", "p3", "2026-12-11T09:00:00Z", { lastTurnFailed: true })] },
+    { threads: [t("c-failed", "p3", "2026-12-11T09:00:00Z", { lastTurnErrored: true })] },
   ];
   const { pinned, recent } = splitPinned(recentChats(projects));
   expect(pinned.map((x) => x.id)).toEqual(["a-pin"]);
