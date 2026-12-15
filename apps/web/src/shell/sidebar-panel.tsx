@@ -267,9 +267,13 @@ export const openCardBoard = (projectId: string): void => {
 export const boardCardNames = (boardName: string) =>
   ({ open: `Open ${boardName} board`, openTip: "Open board", switch: "Switch board" }) as const;
 
-/** Each half of the Board card: its own hover fill and focus ring, inside the card's corners. */
+/**
+ * Each half of the Board card: its own hover fill and focus ring, inside the card's corners.
+ * `outline-solid` matters: `outline-none` sets Tailwind v4's outline style to none, and a bare
+ * `outline-2` only sets the width, so without it the keyboard ring never draws.
+ */
 const BOARD_CARD_PART =
-  "flex h-full items-center text-text outline-none transition-colors hover:bg-sidebar-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+  "flex h-full items-center text-text outline-none transition-colors hover:bg-sidebar-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
  * The Board card (Sidebar.dc.html, design sync 2026-12-14; split 2026-12-15, owner-refs
