@@ -44,6 +44,7 @@ const engineStub = stub<KanbanEngine["Service"]>({
   waitingForOf: () => undefined,
   todoWaitingOf: () => null,
   retryAtOf: () => null,
+  mainRedSlotOf: () => null,
   missingOf: () => undefined,
   unsavedEndOf: () => undefined,
   gitOf: () => undefined,
