@@ -23,14 +23,26 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 interface Selection {
   readonly whole: ReadonlyArray<string>;
-  readonly run: ReadonlyArray<{ readonly name: string; readonly count: number }>;
+  readonly run: ReadonlyArray<{
+    readonly name: string;
+    readonly count: number;
+    readonly why: ReadonlyArray<string>;
+    readonly tests: ReadonlyArray<{ readonly title: string }> | null;
+  }>;
   readonly suite: { readonly tests: number };
   readonly smoke: boolean;
   /** Set when the affected tests were over the card's budget and were capped. */
-  readonly budget: { readonly affected: number; readonly ran: number } | null;
+  readonly budget: {
+    readonly tests: number;
+    readonly affected: number;
+    readonly ran: number;
+    readonly smoke: ReadonlyArray<string>;
+    readonly cut: ReadonlyArray<{ readonly name: string }>;
+  } | null;
 }
 interface Select {
   readonly CARD_TEST_BUDGET: number;
+  readonly SMOKE_SPECS: ReadonlyArray<string>;
   selectSpecs(input: Record<string, unknown>): Selection;
   selectionNotes(s: Selection): string[];
   wholeSuiteSlotReasons(s: Selection): string[];
@@ -161,8 +173,49 @@ test('parked card "Sidebar panel v2": no whole-suite slot; over the card\'s budg
   // never takes the whole-suite slot; its affected tests are capped to its budget (the users of
   // the changed helper first, then the smoke set), and the report says what was left to main.
   expect(sel.wholeSuiteSlotReasons(s)).toEqual([]);
+  // Every spec of the run besides the smoke set is pinned by the change: it uses the changed helper,
+  // or it is one of the card's own changed specs.
+  expectCappedWithSmoke(sel, s, /helpers\/project changed|test changed|spec changed|uses changed/);
+});
+
+/**
+ * A capped card run: within the budget, the smoke set whole, every other spec there because the
+ * change pins it (`pinnedWhy`: it uses the changed helper, or the card changed it), the cut
+ * recorded, and the report's note saying so.
+ */
+function expectCappedWithSmoke(sel: Select, s: Selection, pinnedWhy: RegExp): void {
   expect(s.budget, "cut to the card's budget").not.toBeNull();
+  const budget = s.budget!;
+  expect(budget.tests).toBe(sel.CARD_TEST_BUDGET);
+  expect(budget.affected, "the affected tests were over the budget").toBeGreaterThan(sel.CARD_TEST_BUDGET);
   expect(sel.testCount(s)).toBeLessThanOrEqual(sel.CARD_TEST_BUDGET);
-  expect(s.run.some((r) => r.name === "phase-1.spec.ts"), "the smoke set runs").toBe(true);
-  expect(sel.selectionNotes(s).some((n) => /^Over the card's test budget: the affected tests are \d+/.test(n))).toBe(true);
+  expect(budget.ran).toBe(sel.testCount(s));
+  expect(budget.cut.length, "what was left out is listed").toBeGreaterThan(0);
+  expect(budget.smoke).toEqual([...sel.SMOKE_SPECS]);
+  for (const name of sel.SMOKE_SPECS) {
+    const smoke = s.run.find((r) => r.name === name);
+    expect(smoke, `${name} runs`).toBeDefined();
+    expect(smoke!.tests, `${name} runs whole`).toBeNull();
+  }
+  for (const r of s.run.filter((x) => !sel.SMOKE_SPECS.includes(x.name)))
+    expect(r.why.some((w) => pinnedWhy.test(w)), `${r.name}: ${r.why.join("; ")}`).toBe(true);
+  const notes = sel.selectionNotes(s);
+  const note = notes.find((n) => n.startsWith("Over the card's test budget"));
+  expect(note, notes.join("\n")).toBeDefined();
+  expect(note).toContain(`the affected tests are ${budget.affected}`);
+  expect(note).toContain(`then the smoke set (${sel.SMOKE_SPECS.join(", ")})`);
+  expect(note).toContain("the whole suite runs on main in the next batch after the merge");
+  expect(notes.some((n) => /(?<!never )takes the whole-suite slot/.test(n)), "no note says it takes the whole-suite slot").toBe(false);
+}
+
+test('the auth URL card (94830244): a change in e2e/helpers/launch.ts runs a capped subset with the smoke set, not 933 tests in the whole-suite slot', async () => {
+  const base = "3cbc2bf171b9b90b2ab060fb3b2df3526406c2de";
+  const tip = "de65c2cd0ac065af39228446d612d1ec942cc667";
+  test.skip(!hasCommit(base) || !hasCommit(tip), `the card's commits (${tip.slice(0, 10)}) are not in this clone`);
+  const sel = await loadSelect();
+  const s = selectionAt(sel, base, tip);
+  expect(s.whole).toEqual([]);
+  expect(sel.wholeSuiteSlotReasons(s)).toEqual([]);
+  // Besides the smoke set, every spec of the run uses the changed launch helper (directly or through another helper).
+  expectCappedWithSmoke(sel, s, /helpers\/launch changed/);
 });
