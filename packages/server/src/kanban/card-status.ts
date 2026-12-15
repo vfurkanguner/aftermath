@@ -23,7 +23,7 @@ export const STATUS_ACTIVITY_MAX = 15;
 
 export interface CardStatus {
   readonly id: string;
-  /** Card keys: "AFT-12" (absent from a card read before 0080). */
+  /** Card keys: "AFT-12" (absent from a card read before 0081). */
   readonly key?: string;
   readonly title: string;
   readonly column: CardDetail["card"]["column"];

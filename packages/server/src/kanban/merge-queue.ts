@@ -460,7 +460,7 @@ export const checkFailedNote = (label: string, outcome: Extract<CheckOutcome, { 
   `Merge check failed: ${label}${outcome.timedOut ? " (timed out)" : outcome.exitCode === null ? "" : ` (exit ${outcome.exitCode})`}` +
   (outcome.tail === "" ? "" : `\n\n${outcome.tail}`);
 
-/** The merge commit's message: "Merge aftermath/aft-12-x: AFT-12 X" (no key: a card from before 0080). */
+/** The merge commit's message: "Merge aftermath/aft-12-x: AFT-12 X" (no key: a card from before 0081). */
 export const mergeMessage = (branch: string, title: string, key?: string): string =>
   `Merge ${branch}: ${key === undefined || key === "" ? "" : `${key} `}${title}`;
 
