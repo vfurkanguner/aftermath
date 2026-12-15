@@ -116,13 +116,6 @@ const ADHOC_VALUES = new Set(["-", "adhoc", "ad-hoc"]);
 const TEAM_ID = /^[A-Z0-9]{10}$/;
 
 /**
- * The signing and notarization options the environment asks for (pure: no keychain lookup).
- * `requested` is the identity as written (undefined when unset); `identity` is what
- * electron-builder's `mac.identity` takes: `-`, or the name without the "Developer ID Application: "
- * prefix, which electron-builder refuses and adds itself. Throws on a contradiction (a malformed
- * team id, a team or notarization with ad hoc, an AFTERMATH_NOTARIZE that is neither 0 nor 1).
- */
-/**
  * notarytool's credentials: `{ apiKey: { key, keyId, issuer } }` when the API key variables are
  * set (all three, and without a profile), else `{ profile }`.
  */
@@ -136,6 +129,13 @@ const notaryCredentials = (pick) => {
   return { apiKey: { key, keyId, issuer } };
 };
 
+/**
+ * The signing and notarization options the environment asks for (pure: no keychain lookup).
+ * `requested` is the identity as written (undefined when unset); `identity` is what
+ * electron-builder's `mac.identity` takes: `-`, or the name without the "Developer ID Application: "
+ * prefix, which electron-builder refuses and adds itself. Throws on a contradiction (a malformed
+ * team id, a team or notarization with ad hoc, an AFTERMATH_NOTARIZE that is neither 0 nor 1).
+ */
 export const macSigningFromEnv = (env = process.env) => {
   const pick = (key) => {
     const value = env[key]?.trim();

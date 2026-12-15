@@ -11,7 +11,7 @@
 //   AFTERMATH_NOTARY_PROFILE     the `xcrun notarytool store-credentials` profile (default aftermath-notary)
 //   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
 //                                or an App Store Connect API key (the .p8 file's path, its id, its
-//                                issuer) instead of the profile: CI (.github/workflows/release-mac.yml)
+//                                issuer) instead of the profile, for CI runners
 //
 // --dry-run resolves the options and prints every step it would run, running none of them.
 //
