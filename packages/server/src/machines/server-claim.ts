@@ -8,7 +8,8 @@ import type { ServerClaim } from "../remote/account-admission.js";
 /*
  * An own server's claim (Cloud 2, "Add a machine → Own server"): the server never signs in. While
  * nobody owns it, it holds one one-time code (printed at start with its pair link, which the owner
- * pastes under Add a machine → Own server; no QR code yet, and no field for the code alone); the first
+ * pastes under Add a machine → Own server; `aftermath pair` shows it again, with a QR code, and
+ * `aftermath pair --new` replaces it); the first
  * signed-in Mac that presents the code together with a valid account token binds the server to that
  * account, for good. A code is good for `SERVER_CLAIM_TTL_MS`; a new one is made when asked after that.
  * The owner is kept in settings (`server.owner`): `{ sub, name, email }`.
@@ -42,6 +43,11 @@ const same = (a: string, b: string): boolean => {
 export interface ServerClaimControl extends ServerClaim {
   /** The code to print now (a fresh one once the last expired); undefined once claimed. */
   readonly currentCode: Effect.Effect<string | undefined>;
+  /**
+   * The offer the `aftermath pair` CLI shows: the current code and until when it is good (a fresh
+   * one once the last expired, or now when `fresh`); undefined once claimed.
+   */
+  readonly offer: (fresh: boolean) => Effect.Effect<{ readonly code: string; readonly until: number } | undefined>;
 }
 
 export const makeServerClaim = (sql: SqlClient.SqlClient, now: () => number = Date.now): ServerClaimControl => {
@@ -55,11 +61,14 @@ export const makeServerClaim = (sql: SqlClient.SqlClient, now: () => number = Da
     Effect.orElseSucceed(() => undefined),
   );
 
-  const currentCode: ServerClaimControl["currentCode"] = Effect.gen(function* () {
-    if ((yield* owner) !== undefined) return undefined;
-    if (code === undefined || code.until <= now()) code = { value: newClaimCode(), until: now() + SERVER_CLAIM_TTL_MS };
-    return code.value;
-  });
+  const offer: ServerClaimControl["offer"] = (fresh) =>
+    Effect.gen(function* () {
+      if ((yield* owner) !== undefined) return undefined;
+      if (fresh || code === undefined || code.until <= now()) code = { value: newClaimCode(), until: now() + SERVER_CLAIM_TTL_MS };
+      return { code: code.value, until: code.until };
+    });
+
+  const currentCode: ServerClaimControl["currentCode"] = offer(false).pipe(Effect.map((o) => o?.code));
 
   const redeem: ServerClaim["redeem"] = (given, account) =>
     Effect.gen(function* () {
@@ -83,5 +92,5 @@ export const makeServerClaim = (sql: SqlClient.SqlClient, now: () => number = Da
       spent = undefined;
     }).pipe(Effect.ignore);
 
-  return { owner, redeem, release, currentCode };
+  return { owner, redeem, release, currentCode, offer };
 };

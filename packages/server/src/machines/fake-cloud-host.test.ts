@@ -259,6 +259,23 @@ describe("per-IP limits", () => {
     expect(await Effect.runPromise(claim.currentCode)).not.toBe(code);
   });
 
+  test("`aftermath pair --new` makes a new code at once; the old one no longer claims", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claim-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+    closers.push(() => runtime.dispose());
+    const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+    const claim = makeServerClaim(sql, () => 1_000);
+    const first = await Effect.runPromise(claim.offer(false));
+    expect(first).toEqual({ code: expect.stringMatching(/^[A-Z2-7]{8}$/), until: 1_000 + SERVER_CLAIM_TTL_MS });
+    expect(await Effect.runPromise(claim.offer(false))).toEqual(first);
+    const renewed = await Effect.runPromise(claim.offer(true));
+    expect(renewed!.code).not.toBe(first!.code);
+    expect(await Effect.runPromise(claim.redeem(first!.code, { sub: "s", name: "n", email: "e" }))).toBe(false);
+    expect(await Effect.runPromise(claim.redeem(renewed!.code, { sub: "s", name: "n", email: "e" }))).toBe(true);
+    expect(await Effect.runPromise(claim.offer(true))).toBeUndefined();
+  });
+
   test("a claim code is used once, even by two presenters at the same time; a released claim gives it back", async () => {
     const dir = mkdtempSync(join(tmpdir(), "claim-"));
     closers.push(() => rmSync(dir, { recursive: true, force: true }));

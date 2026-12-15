@@ -34,6 +34,7 @@ import {
   signalProcs,
   type SuiteProc,
 } from "./suite-pids.js";
+import { forgetTestTree, registerTestTree } from "../resources/live-tests.js";
 import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
 import { computerUseBundleDenied } from "../sandbox/policy.js";
 
@@ -512,9 +513,11 @@ class ProcessTree {
   private rootExitedAt: number | null = null;
   /** This kill may probe and signal the root's group after the root was reaped (`rootGroupAlive`). */
   private groupTrusted = false;
-  constructor(child: ChildProcess) {
+  constructor(child: ChildProcess, cwd: string) {
     this.child = child;
     this.rootPid = child.pid;
+    // The status bar's Resources shows the tree (attributed by its cwd) until it is killed.
+    registerTestTree(this.rootPid, cwd);
     child.once("exit", () => {
       this.rootExitedAt = Date.now();
     });
@@ -648,6 +651,7 @@ class ProcessTree {
   /** SIGTERM every recorded group (and the root's), SIGKILL after the grace; resolves once all are gone. */
   async kill(): Promise<void> {
     clearInterval(this.timer);
+    forgetTestTree(this.rootPid);
     this.groupTrusted =
       this.rootUnreaped() || (this.rootExitedAt !== null && Date.now() - this.rootExitedAt <= ROOT_GROUP_WINDOW_MS);
     await this.scan();
@@ -1487,7 +1491,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         rmSync(goFile, { force: true });
       }
       const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
-      suiteTree = new ProcessTree(child);
+      suiteTree = new ProcessTree(child, spec.cwd);
       trees.push(suiteTree);
       lastProgressAt = Date.now();
       if (planned !== null) watchPlan(planned);
@@ -1519,7 +1523,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const checkBrowsers = (next: () => void) => {
       if (spec.sandbox === null) return next();
       const doctor = spawnGroup(spec.sandbox.doctorCommand, [], spawnOpts);
-      trees.push(new ProcessTree(doctor));
+      trees.push(new ProcessTree(doctor, spec.cwd));
       let out = "";
       doctor.stdout?.on("data", (chunk: Buffer) => {
         if (out.length < DOCTOR_OUTPUT_MAX_BYTES) out += chunk.toString("utf8");
@@ -1557,7 +1561,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (await answers(app.url)) return settle({ kind: "error", message: APP_URL_BUSY_COPY });
         if (settled) return;
         const appChild = spawnGroup(app.command, [], spawnOpts);
-        trees.push(new ProcessTree(appChild));
+        trees.push(new ProcessTree(appChild, spec.cwd));
         appChild.stdout?.resume();
         appChild.stderr?.resume();
         appChild.on("error", () => settle({ kind: "error", message: APP_FAILED_COPY }));

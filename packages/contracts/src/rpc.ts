@@ -37,6 +37,7 @@ import { EditorRpcs } from "./editor.js";
 import { SearchRpcs } from "./search.js";
 import { SessionSearchRpcs } from "./session-search.js";
 import { SettingsRpcs } from "./settings.js";
+import { ResourceRpcs } from "./resources.js";
 import { TerminalRpcs } from "./terminal.js";
 import { UsageRpcs } from "./usage.js";
 
@@ -310,6 +311,7 @@ export const AftermathRpcs = AppRpcs.merge(
   DockRpcs,
   DiagnosticsRpcs,
   TerminalRpcs,
+  ResourceRpcs,
   ReviewRpcs,
   UsageRpcs,
   BoardRpcs,

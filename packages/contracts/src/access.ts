@@ -348,6 +348,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ResizeTerminal: project("terminal"),
   CloseTerminal: project("terminal"),
   ListTerminals: filtered("terminals"),
+  // the status bar's Resources: the host's own processes and folders
+  SampleResources: HOST_ONLY,
+  StopOrphanProcess: HOST_ONLY,
+  ScanWorkspaceSpace: HOST_ONLY,
   // review
   GetDiffSummary: project("thread"),
   GetDiff: project("thread"),

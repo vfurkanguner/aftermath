@@ -212,6 +212,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
         waitingForOf: () => undefined,
         todoWaitingOf: () => null,
         retryAtOf: () => null,
+        mainRedSlotOf: () => null,
         missingOf: () => undefined,
         unsavedEndOf: () => undefined,
         gitOf: () => undefined,

@@ -831,6 +831,19 @@ export const closeDockTerminalsOf = (threadId: string): void => {
   }
 };
 
+/** Shows the dock panel that holds `terminalId` (the status bar's Resources › PTYs › Open); false when none does. */
+export const revealTerminal = (terminalId: string): boolean => {
+  const api = dockApi;
+  if (api === null) return false;
+  const panel = api.panels.find((p) => {
+    const params = panelParams(p);
+    return (params?.kind === "terminal" || params?.kind === "account-terminal") && params.terminalId === terminalId;
+  });
+  if (panel === undefined) return false;
+  panel.api.setActive();
+  return true;
+};
+
 export const openTerminal = (opts: {
   projectId: string;
   threadId?: string;
