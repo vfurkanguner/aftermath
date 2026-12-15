@@ -10,7 +10,7 @@ import type { BoardSharing } from "./board-presence";
 import { clearCardFacets, openTicketImport, setWhose, useCardFacets, type Whose } from "./board-ui-store";
 
 /*
- * UI v2, Goal 3 "Shared board", card 1 (`docs/design/ui-v2/Board.dc.html`, the row under the
+ * UI v2, Goal 3 "Shared board", card 1 (the row under the
  * header): one board for every source's cards. Since the 2026-12-14 design sync the row holds one
  * Import button (Jira's and Linear's logos overlapping, "Import", a caret) instead of the source
  * chips: it asks which tracker, then opens the Import dialog for it. Imported cards keep their

@@ -1,9 +1,9 @@
-// Status bar (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1 item 6; design
-// docs/design/ui-v2/StatusBar.dc.html). On the real built app with the demo workspace.
+// Status bar (Goal 1 item 6).
+// On the real built app with the demo workspace.
 //  - status-bar-layout: 30 px, the full window width at its bottom, under the rail, the sidebar
 //    and the content. "Used" shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
 //    keep awake, shortcuts, terminals, MCP servers and machines are there with their counts; no
-//    update chip without a self-update repo. Each item names itself in a tooltip.
+//    update chip without a newer release. Each item names itself in a tooltip.
 //  - status-bar-actions: shortcuts opens the Spotlight's commands; keep awake opens Settings ›
 //    General's Power row; MCP servers opens Settings › MCP servers; machines opens Settings ›
 //    Machines; Used opens Usage.
@@ -82,7 +82,7 @@ test("status-bar-layout", async () => {
   await expect(bar.getByTestId("status-terminals-count")).toHaveText(/^\d+$/, { timeout: UI_MS });
   await expect(bar.getByTestId("status-mcp-count")).toHaveText(/^\d+$/, { timeout: UI_MS });
   await expect(bar.getByTestId("status-machines-count")).toHaveText(/^\d+$/, { timeout: UI_MS });
-  // No self-update repo in a scratch home: no update to show.
+  // A dev build checks no release: no update to show.
   await expect(bar.getByTestId("status-update")).toHaveCount(0);
   // Every item is at least the 24 px hit target.
   for (const id of ["status-refresh", "status-keep-awake", "status-shortcuts", "status-terminals", "status-mcp", "status-machines"]) {

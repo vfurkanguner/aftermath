@@ -58,7 +58,7 @@ describe("aftermath service", () => {
   it("runs the Docker container with the image's flags and never a token", () => {
     const s = { ...defaultSettings({}, home), mode: "docker" as const, direct: { port: 8443, public: "box.example.com" } };
     const args = dockerRunArgs(s);
-    expect(args.join(" ")).toContain("--security-opt seccomp=unconfined --security-opt apparmor=unconfined -v aftermath-home:/home/aftermath -p 8443:8443");
+    expect(args.join(" ")).toContain("--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined -v aftermath-home:/home/aftermath -p 8443:8443");
     expect(args.join(" ")).toContain("AFTERMATH_DIRECT_PUBLIC=box.example.com");
     expect(args.join(" ")).not.toMatch(/TOKEN/);
     const sys = fakeSystem({ home, answer: (_f, a) => (a[0] === "inspect" ? { stdout: "running\n" } : undefined) });

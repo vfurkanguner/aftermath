@@ -5,7 +5,7 @@ import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { SideTab } from "../side-tabs-store";
-import { bridge, refreshBrowserState, useBrowserState } from "./browser-store";
+import { bridge, dismissBrowserDownload, refreshBrowserState, useBrowserDownload, useBrowserState } from "./browser-store";
 import { CHROME_IMPORT_COPY, maybeAskChromeImport, useChromeImportStatus } from "./chrome-import-store";
 import { BrandLogo } from "@/components/brand-logo";
 import { Icon } from "@/components/ui/icon";
@@ -24,6 +24,20 @@ const ADDRESS_PLACEHOLDER = "Type an address (localhost:5173, example.com)";
 const REFUSED_COPY = "Only http:// and https:// addresses open here.";
 const EMPTY_COPY = "Type an address above, or ask Claude to open a page.";
 const NO_BRIDGE_COPY = "The browser is available in this Mac's own Aftermath window.";
+/** What the download notice says of a page's file (saved into ~/Downloads, never opened). */
+export const downloadNote = (d: BrowserDownload): string => {
+  switch (d.state) {
+    case "progressing":
+      return `Downloading ${d.name} to Downloads…`;
+    case "completed":
+      return `Downloaded ${d.name} to Downloads`;
+    case "cancelled":
+      return `Download of ${d.name} cancelled`;
+    case "interrupted":
+      return `Download of ${d.name} failed`;
+  }
+};
+const REVEAL_COPY = "Show in Finder";
 /** How often the placeholder's position is re-read (a column slide moves it without resizing it). */
 const RECT_POLL_MS = 250;
 
@@ -72,6 +86,7 @@ const hasPage = (url: string | undefined): boolean => url !== undefined && url !
 export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const b = bridge();
   const state = useBrowserState(chat.key, tab.id);
+  const download = useBrowserDownload(chat.key, tab.id);
   const covered = useOverlayOpen();
   const windowShown = useWindowShown();
   const host = useRef<HTMLDivElement>(null);
@@ -245,6 +260,35 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       ) : state?.error != null && state.error !== "" ? (
         <div data-testid="browser-error" role="alert" className="shrink-0 px-2 py-1 text-xs text-danger">
           {state.error}
+        </div>
+      ) : null}
+      {download !== undefined ? (
+        <div
+          data-testid="browser-download"
+          data-state={download.state}
+          role="status"
+          title={download.path}
+          className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1 text-xs text-text"
+        >
+          <Icon name="download" size="auto" />
+          <span className={cn("min-w-0 flex-1 truncate", download.state !== "completed" && download.state !== "progressing" && "text-danger")}>
+            {downloadNote(download)}
+          </span>
+          {download.state === "completed" ? (
+            <Button type="button" data-testid="browser-download-reveal" variant="ghost" size="xs" onClick={() => b.revealDownload(download.id)}>
+              {REVEAL_COPY}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            data-testid="browser-download-dismiss"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Dismiss"
+            onClick={() => dismissBrowserDownload(chat.key, tab.id)}
+          >
+            <Icon name="close" size="auto" />
+          </Button>
         </div>
       ) : null}
       <span data-testid="browser-title" className="sr-only">

@@ -2,11 +2,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { addProject, launchChat, makeGitRepo } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 /*
- * Docs (UI v2, Goal 7: "Docs"; docs/design/ui-v2/Docs.dc.html): the sidebar's Docs opens one dock
+ * Docs (UI v2, Goal 7: "Docs"): the sidebar's Docs opens one dock
  * panel with every project's pages (its README and docs/**.md). A folder with a README is a page
  * with its pages under it; the chosen page reads with a breadcrumb and its own H1; search narrows
  * the list; Edit writes the file in the project's checkout; + makes a new page.
@@ -75,6 +76,15 @@ test("docs-panel-read-search-edit-new", async () => {
   await expect(panel.getByTestId("docs-title")).toHaveText("Board server");
   await expect(doc.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Architecture");
   await expect(doc.getByRole("heading", { name: "How a card moves" })).toBeVisible();
+  // UI v2 audit detail pass (Docs.dc.html): search 8 px corners, tree rows and the project tile 6,
+  // the page body 14/23, in every theme.
+  await expectCssInEveryTheme(page, [
+    [panel.getByTestId("docs-search").locator(".."), "border-top-left-radius", "8px"],
+    [rows.first(), "border-top-left-radius", "6px"],
+    [panel.getByTestId("docs-project").first().locator('span[aria-hidden="true"]').first(), "border-top-left-radius", "6px"],
+    [doc.getByTestId("docs-body"), "font-size", "14px"],
+    [doc.getByTestId("docs-body"), "line-height", "23px"],
+  ]);
   await screenshot(page, "docs-panel-read-search-edit-new", "page");
 
   // Search narrows the list to the matching pages.

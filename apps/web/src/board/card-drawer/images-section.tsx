@@ -18,7 +18,8 @@ export interface ImagesSectionProps {
   readonly onRemove: (attachmentId: string) => void;
 }
 
-const TILE = "h-19 w-30 shrink-0 rounded-lg border";
+// UI v2: a 120×76 tile, 8 px corners; the thumbnail's wrapper is the same size, so the remove button sits on its corner.
+const TILE = "h-19 w-30 shrink-0 rounded-md border";
 
 export interface ThumbnailProps {
   readonly image: AttachmentRef;
@@ -29,7 +30,7 @@ export interface ThumbnailProps {
 export const Thumbnail = memo(function Thumbnail({ image, onRemove, disabled }: ThumbnailProps) {
   const grant = useMediaGrant({ kind: "attachment", attachmentId: image.id });
   return (
-    <div data-testid="drawer-image" data-attachment-id={image.id} className="group relative size-20 shrink-0">
+    <div data-testid="drawer-image" data-attachment-id={image.id} className="group relative h-19 w-30 shrink-0">
       {grant.state === "ready" ? (
         <img
           src={grant.src}

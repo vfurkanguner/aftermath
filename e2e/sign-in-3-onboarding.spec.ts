@@ -21,7 +21,7 @@
 //    label, the progress and the rows read (4.5:1), the body and footer share one inset; a PNG per
 //    theme and step.
 //
-// The frame (UI v2, docs/design/ui-v2/Onboarding.dc.html): a step list on the left (Sign in at its
+// The frame (UI v2): a step list on the left (Sign in at its
 // head once the build has a Worker, then a row per step; Welcome has none), "Step N of M" · Skip ·
 // Continue under the step. The projects step's repositories are checkboxes Continue adds.
 //
@@ -39,7 +39,7 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
-import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { applyTheme, DS_THEMES, expectCssInEveryTheme } from "./helpers/design-system";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeTracker, homeOf, launchTracked, newTracker, repoOf, type P10Home } from "./helpers/phase10";
 import { disposeInstances, type Instance, launchInstance } from "./helpers/phase14";
@@ -175,6 +175,19 @@ test("onboarding-first-launch", async () => {
   expect(await agents.evaluateAll((els) => els.map((el) => el.getAttribute("data-agent")))).toEqual(AGENTS);
   await expect(agents.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
   await expect(page.getByTestId("onboarding-default-model")).toContainText("Claude", { timeout: UI_MS });
+  // UI v2 audit detail pass (Onboarding.dc.html), in every theme: the frame's 20 px corners, the
+  // description on a 20 px line, Skip and Continue 34 high (Continue padded 18), agent rows at least
+  // 64 high with parts 14 apart, the default-model pill padded 10.
+  await expectCssInEveryTheme(page, [
+    [page.getByTestId("onboarding"), "border-top-left-radius", "20px"],
+    [page.getByTestId("onboarding-body").locator("header p").first(), "line-height", "20px"],
+    [page.getByTestId("onboarding-skip"), "height", "34px"],
+    [page.getByTestId("onboarding-continue"), "height", "34px"],
+    [page.getByTestId("onboarding-continue"), "padding-left", "18px"],
+    [agents.first(), "min-height", "64px"],
+    [agents.first(), "column-gap", "14px"],
+    [page.getByTestId("onboarding-default-model"), "padding-left", "10px"],
+  ]);
   await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
   // Each agent reads its own state (found on this runner's PATH or not), and its action follows:
   // one not on this Mac offers Install (its maker's page). Codex runs in Aftermath: like Claude
@@ -267,6 +280,12 @@ test("onboarding-first-launch", async () => {
   await expect(again.page.getByTestId("onboarding-theme-midnight")).toHaveAttribute("aria-checked", "true");
   await again.page.getByTestId("onboarding-theme-graphite").click();
   await expect(html).toHaveAttribute("data-theme", "graphite");
+  // UI v2 audit detail pass: a theme swatch is 72 by 50.
+  const swatch = again.page.getByTestId("onboarding-theme-graphite").locator("span").first();
+  await expectCssInEveryTheme(again.page, [
+    [swatch, "width", "72px"],
+    [swatch, "height", "50px"],
+  ]);
   await expect(again.page.getByTestId("approvals-mode")).toHaveAttribute("data-value", "auto", { timeout: UI_MS });
   await again.page.getByTestId("approvals-mode-ask").click();
   await expect(again.page.getByTestId("approvals-mode")).toHaveAttribute("data-value", "ask", { timeout: UI_MS });
@@ -280,6 +299,15 @@ test("onboarding-first-launch", async () => {
   await atStep(again.page, "phone");
   await expect(again.page.getByTestId("onboarding-phone-download")).toBeVisible();
   await expect(again.page.getByTestId("onboarding-phone-qr-row")).toBeVisible();
+  // UI v2 audit detail pass: a step's number is a 22 px tile with 6 px corners, 10 from its words.
+  const qrRow = again.page.getByTestId("onboarding-phone-qr-row");
+  const stepNumber = qrRow.locator(":scope > span").first();
+  await expectCssInEveryTheme(again.page, [
+    [qrRow, "column-gap", "10px"],
+    [stepNumber, "width", "22px"],
+    [stepNumber, "height", "22px"],
+    [stepNumber, "border-top-left-radius", "6px"],
+  ]);
   await expect(again.page.getByTestId("onboarding-phone-account")).toHaveCount(0);
   await expect(again.page.getByTestId("onboarding-skip")).toHaveText("Later");
   await expect(again.page.getByTestId("onboarding-continue")).toHaveText(/Finish/);
@@ -296,6 +324,22 @@ test("onboarding-first-launch", async () => {
   await expect(again.page.getByTestId("onboarding-summary")).toContainText("2 projects added");
   await expect(again.page.getByTestId("onboarding-summary")).toContainText("Just me");
   await expect(again.page.getByTestId("onboarding-starter")).toHaveCount(3);
+  // UI v2 audit detail pass: the title "You are set" 22/28 at 600 (text-ui-moment survives cn beside
+  // text-text), the summary and "Start with" stacks 10 apart, the starters 30 high at 12 px.
+  const doneTitle = summary.getByRole("heading", { name: "You are set" });
+  await expect(doneTitle).toBeVisible();
+  const starter = again.page.getByTestId("onboarding-starter").first();
+  await expectCssInEveryTheme(again.page, [
+    [doneTitle, "font-size", "22px"],
+    [doneTitle, "line-height", "28px"],
+    [doneTitle, "font-weight", "600"],
+    [again.page.getByTestId("onboarding-summary"), "row-gap", "10px"],
+    [again.page.getByTestId("onboarding-summary"), "border-top-left-radius", "12px"],
+    [starter.locator("../.."), "row-gap", "10px"],
+    [starter, "height", "30px"],
+    [starter, "padding-left", "12px"],
+    [starter, "font-size", "12px"],
+  ]);
   await shot(again.page, "first-launch-done");
   await again.page.getByTestId("onboarding-done-chat").click();
   await expect(summary).toHaveCount(0, { timeout: UI_MS });

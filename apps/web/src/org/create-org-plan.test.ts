@@ -16,7 +16,8 @@ describe("Create an organization: name and address", () => {
 
   it("keeps a typed address to what an address may hold", () => {
     expect(cleanAddress("Acme_Dev")).toBe("acmedev");
-    expect(cleanAddress("https://aftermath.app/acme")).toBe("acme");
+    expect(cleanAddress("https://getaftermath.co/acme")).toBe("acme");
+    expect(cleanAddress("getaftermath.co/acme")).toBe("acme");
     expect(cleanAddress("acme-dev")).toBe("acme-dev");
   });
 

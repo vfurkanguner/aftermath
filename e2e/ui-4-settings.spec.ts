@@ -1,4 +1,4 @@
-// UI 4: Settings on the shared primitives (docs/superpowers/specs/2026-12-08-design-system.md).
+// UI 4: Settings on the shared primitives.
 //  - ui4-settings-keyboard: the tab list is one tab stop (↑/↓, Home/End, wrapping), each tab shows
 //    its own page title; Tab leaves the list for the page, Space toggles a Switch, Enter opens a
 //    Select and Escape closes it without closing Settings; the theme cards move with the arrows.

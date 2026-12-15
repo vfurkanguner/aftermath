@@ -150,16 +150,21 @@ export type PowerPrefs = typeof PowerPrefs.Type;
 export const POWER_DEFAULTS: PowerPrefs = { keepAwake: "while-working" };
 
 /**
- * Self-update (owner decision 2026-12-06): the app's own source repo. When its checked-out HEAD
- * moves past the running build's commit and the board is idle, the app rebuilds itself from that
- * commit and swaps its bundle. `null` (the default): off.
+ * Release updates (owner decision 2026-12-15): the app's one update path, the public GitHub
+ * Releases. `idle`: no newer published release (or none checked yet); `available`: `version` is
+ * newer and waits for the owner's "Restart to update"; `downloading` (and verifying), `waiting`
+ * (downloaded and verified; cards are running, it installs once none is) and `installing` follow
+ * that consent; `failed`: the download or its verification was refused (`message` says why), a
+ * click tries again. `checkedAt`: the last check that reached GitHub (ms since the epoch).
  */
-export const SELF_UPDATE_SETTINGS_KEY = "selfUpdate";
-export const SelfUpdatePrefs = Schema.Struct({
-  repoPath: Schema.NullOr(Schema.String),
+export const RELEASE_UPDATE_STATES = ["idle", "available", "downloading", "waiting", "installing", "failed"] as const;
+export const ReleaseUpdateView = Schema.Struct({
+  state: Schema.Literals(RELEASE_UPDATE_STATES),
+  version: Schema.optionalKey(Schema.String),
+  checkedAt: Schema.optionalKey(Schema.Number),
+  message: Schema.optionalKey(Schema.String),
 });
-export type SelfUpdatePrefs = typeof SelfUpdatePrefs.Type;
-export const SELF_UPDATE_DEFAULTS: SelfUpdatePrefs = { repoPath: null };
+export type ReleaseUpdateView = typeof ReleaseUpdateView.Type;
 
 /**
  * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): Welcome → sign-in (only when this
@@ -242,14 +247,10 @@ export const AppSettings = Schema.Struct({
   sessionSearch: SessionSearchPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
-  /** Absent from an older host: self-update off. */
-  selfUpdate: SelfUpdatePrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SelfUpdatePrefs>({ repoPath: null }))),
   /** Desktop onboarding's progress; absent from an older host: nothing to show. */
   onboarding: OnboardingPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<OnboardingPrefs>(ONBOARDING_ABSENT))),
-  /** The commit the running app was packaged from (absent: a dev run, or an older host). Not stored. */
-  buildSha: Schema.optionalKey(Schema.String),
-  /** The self-update loop's last state line ("Up to date", "Building abc1234…"). Not stored. */
-  selfUpdateStatus: Schema.optionalKey(Schema.String),
+  /** The release update's state (absent: not a packaged app, or an older host). Not stored. */
+  releaseUpdate: Schema.optionalKey(ReleaseUpdateView),
   /**
    * Review P9-M2: each stored extra write path's issue as checked NOW (the login PATH and the
    * R9-7 lists as they stand), `null` when it is still valid; same order as `extraWritePaths`.
@@ -293,7 +294,6 @@ export const SettingsRpcs = RpcGroup.make(
       browser: Schema.optionalKey(BrowserPrefs),
       computer: Schema.optionalKey(ComputerPrefs),
       power: Schema.optionalKey(PowerPrefs),
-      selfUpdate: Schema.optionalKey(SelfUpdatePrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),
       onboarding: Schema.optionalKey(OnboardingPrefs),
       sessionSearch: Schema.optionalKey(SessionSearchPrefs),
@@ -327,4 +327,9 @@ export const SettingsRpcs = RpcGroup.make(
   Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),
   /** Shows one fixed-text notification, ignoring the visibility rules. */
   Rpc.make("SendTestNotification", { payload: {}, error: DbError }),
+  /**
+   * The owner's "Restart to update": downloads and verifies the newer release, then installs it and
+   * relaunches once no card runs. A no-op without one (`releaseUpdate.state` other than available or failed).
+   */
+  Rpc.make("InstallReleaseUpdate", { payload: {}, error: DbError }),
 );

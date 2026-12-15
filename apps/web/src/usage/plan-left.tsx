@@ -221,7 +221,7 @@ function AccountCard({
       data-current={current}
       aria-label={`Plan limits: ${name}`}
       role="region"
-      className="min-w-0 gap-4.5 p-5"
+      className="min-w-0 gap-4.5 rounded-2xl p-5"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AccountAvatar name={name} seed={view.accountId} className="size-5.5" />
@@ -299,7 +299,7 @@ export function PlanLeft({
   return (
     <div data-testid="usage-rate-limits" className="flex flex-col gap-4">
       {views.length === 0 ? (
-        <Card role="region" aria-label="Plan limits" className="p-5">
+        <Card role="region" aria-label="Plan limits" className="rounded-2xl p-5">
           <EmptyState data-testid="usage-plan-empty" icon="quota" title={NO_DATA_TITLE} description={NO_DATA_REASON} className="py-4" />
         </Card>
       ) : (

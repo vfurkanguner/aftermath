@@ -1,7 +1,6 @@
 # Aftermath auth Worker
 
-A small OpenID Connect provider for Aftermath's own apps (spec:
-`docs/superpowers/specs/2026-12-11-account-sign-in-design.md`, "The Worker"). It signs people in
+A small OpenID Connect provider for Aftermath's own apps. It signs people in
 with Google, Sign in with Apple or an email link, gives the apps their own tokens, and keeps the
 account's list of Macs. Provider secrets live only here, as Worker secrets, never in an app.
 
@@ -79,7 +78,8 @@ Run everything from this folder. After the first setup, `.github/workflows/deplo
 4. **Secrets** (below): `npx wrangler secret put <NAME>` for each.
 5. `npx wrangler deploy` (`npm run deploy`).
 6. Check `https://<worker host>/.well-known/openid-configuration` and `/jwks`.
-7. Build Aftermath with `AFTERMATH_AUTH_URL=https://<worker host>`.
+7. Aftermath uses `https://auth.getaftermath.co` by default; for another host, build (or run) it with
+   `AFTERMATH_AUTH_URL=https://<worker host>` (`none`: no account sign-in).
 
 ## Secrets and vars
 
@@ -155,8 +155,7 @@ for 30 days. Accounts and identities stay. A second cron, every 5 minutes, is th
 
 ## Cloud hosts (control plane)
 
-Phase 3 of `docs/superpowers/specs/2026-12-11-aftermath-cloud-design.md`; credentials and
-provider decisions in `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`.
+Phase 3 of Aftermath Cloud.
 Code in `src/cloud/`, tables in `migrations/0002_cloud.sql`. It stores host names, states,
 provider ids, team roles, host time and spend counters; never code, chats, keys or secrets.
 
@@ -202,7 +201,7 @@ Vars: `CLOUD_IMAGE` (the host image; changing it offers the update to every host
 
 ### Hetzner Cloud (the provider)
 
-The owner chose Hetzner Cloud (2026-12-12; `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`).
+The owner chose Hetzner Cloud (2026-12-12).
 Hetzner bills a stopped server in full, so **asleep means no server**: `src/cloud/hetzner.ts`.
 
 | Resource | Name / label | Lives | Billed |
@@ -261,7 +260,7 @@ Hetzner bills a stopped server in full, so **asleep means no server**: `src/clou
 | --- | --- | --- |
 | `HETZNER_TOKEN` | secret | A Hetzner Cloud project API token (Read & Write): `npx wrangler secret put HETZNER_TOKEN`. Set: cloud hosts are on. The project is this deployment's alone. |
 | `CLOUD_DEPLOYMENT` | var | This deployment's id (`prod`, `staging`…), a label on every resource it makes. The orphan sweep acts only on servers with it; unset, nothing is swept. |
-| `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing; record it in `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`. |
+| `CLOUD_SUBSCRIPTION_SIGNIN` | var | `on`: managed hosts offer "Sign in with your Claude account" (the CLI's own login on the host). Unset or anything else: off (the default). Turn on only after Anthropic confirmed the Agent SDK use in writing. |
 | `HETZNER_LOCATIONS` | var | Locations offered, the first the default. Default `fsn1,nbg1,hel1,ash,hil` (EU first; US `ash`, `hil`). |
 | `HETZNER_SERVER_TYPES` | var | Types tried in order. Default `cpx32,cx33` (4 vCPU / 8 GB x86; `cx33` is EU only). |
 | `HETZNER_OS_IMAGE` | var | The servers' OS image. Default `docker-ce` (Ubuntu with Docker). |

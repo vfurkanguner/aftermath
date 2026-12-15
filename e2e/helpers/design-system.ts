@@ -60,6 +60,32 @@ export const applyTheme = (page: Page, theme: DsTheme): Promise<void> =>
     document.documentElement.dataset.scheme = scheme;
   }, theme);
 
+/** One computed-style check: the element, a CSS property, the value it must compute to. */
+export type CssCheck = readonly [Locator, string, string];
+
+/**
+ * Each check, in every theme (UI v2 audit detail pass):
+ * sizes, radii and type come from theme-free tokens, so a theme that redefines one shows here. The
+ * theme in place before is put back.
+ */
+export async function expectCssInEveryTheme(page: Page, checks: readonly CssCheck[]): Promise<void> {
+  const before = await page.evaluate(() => ({ ...document.documentElement.dataset }));
+  try {
+    for (const theme of DS_THEMES) {
+      await applyTheme(page, theme);
+      for (const [element, property, value] of checks) await expect(element, `${theme.id}: ${property}`).toHaveCSS(property, value);
+    }
+  } finally {
+    await page.evaluate(({ theme, scheme }) => {
+      const root = document.documentElement;
+      if (theme === undefined) delete root.dataset.theme;
+      else root.dataset.theme = theme;
+      if (scheme === undefined) delete root.dataset.scheme;
+      else root.dataset.scheme = scheme;
+    }, before);
+  }
+}
+
 export async function openGallery(page: Page): Promise<Locator> {
   await page.evaluate(() => (window as unknown as { __aftermathGallery: (open: boolean) => void }).__aftermathGallery(true));
   const gallery = page.getByTestId("design-gallery");

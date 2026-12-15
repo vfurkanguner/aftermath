@@ -1,9 +1,8 @@
 import { ACCOUNT_EMAIL_MAX, ACCOUNT_PROVIDERS, type AccountProvider, type AuthAttemptState, type SignInOptions } from "@aftermath/contracts";
 
 /*
- * The sign-in screens (UI v2 Goal 6: docs/design/ui-v2/SignIn.dc.html; account sign-in spec
- * 2026-12-11): which screen shows and what it says. Pure: the screens component reads the sign-in
- * state and the build's options, and asks here. Sign-in stays optional: "Skip for now" always works.
+ * The sign-in screens (UI v2 Goal 6): which screen shows and what it says. Pure: the screens
+ * component reads the sign-in state and the build's options, and asks here. Sign-in stays optional: "Skip for now" always works.
  */
 
 /**

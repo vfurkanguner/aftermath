@@ -148,8 +148,8 @@ import { SessionSearchService, sessionSearchLayer } from "./session-search/servi
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
 import { SettingsService, settingsServiceLayer } from "./settings/settings-service.js";
-import { startSelfUpdate } from "./self-update/self-update-boot.js";
-import type { SelfUpdateLaunch } from "./config.js";
+import { startReleaseUpdate } from "./release-update/release-update-boot.js";
+import type { AppLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
@@ -167,8 +167,8 @@ export interface StartServerOptions {
   readonly token: string;
   readonly dataDir: string;
   readonly version: string;
-  /** Self-update's launch facts (`ServerConfig.selfUpdate`); undefined: self-update off. */
-  readonly selfUpdate?: SelfUpdateLaunch | undefined;
+  /** The packaged app's launch facts (`ServerConfig.appLaunch`); undefined: no release updates. */
+  readonly appLaunch?: AppLaunch | undefined;
   /** Fixtures dir of the scripted fake agent; the Agent SDK when undefined. */
   readonly scriptedAgentDir: string | undefined;
   /** Serve `GetDiagnostics`; when false it fails `NotFound`. */
@@ -498,7 +498,6 @@ export const startServer = (
           (path) => validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
           {
             newChatSandboxDefault: opts.testNewChatSandbox,
-            buildSha: opts.selfUpdate?.buildSha,
             onboardingDefault: opts.testOnboarding === "off" ? { status: "done", step: "welcome", finished: [] } : undefined,
             policy: opts.testTeamPolicy,
           },
@@ -1406,28 +1405,22 @@ export const startServer = (
       // C2 §3: fetch and fast-forward clean checkouts (every 5 min, on app focus, before a start).
       // C3: the merge queue (boot reconcile, then a pass per project); waiting cards retried on
       // each git sync cycle.
-      // Self-update: kicked after each merge; made below, once the merge queue exists.
-      let afterMerge = () => {};
       const mergeQueue =
         opts.testMergeQueue === false
           ? null
-          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope, () =>
-              afterMerge(),
-            );
-      if (opts.selfUpdate !== undefined) {
-        const updater = yield* startSelfUpdate({
-          db,
-          launch: opts.selfUpdate,
+          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope);
+      if (opts.appLaunch !== undefined) {
+        yield* startReleaseUpdate({
+          launch: opts.appLaunch,
           dataDir: opts.dataDir,
+          version: opts.version,
           board,
-          boardService: Context.get(kanban, BoardService),
           settings: Context.get(engine, SettingsService),
           mergeInFlight: () => mergeQueue?.busy() ?? false,
           // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
           chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
           scope,
         });
-        afterMerge = updater.kick;
       }
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
       // never starts a card from an unsynced checkout.

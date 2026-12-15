@@ -1,10 +1,10 @@
-// Sidebar rail v2 (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1; artboards
+// Sidebar rail v2 (Goal 1; artboards
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
 //  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here) and
 //    the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins,
-//    Scheduled, the bell, Settings and the self-update tile (no dot without an update; it opens
-//    Settings › General's self-update section). No project tiles, All, Add project or From terminal
+//    Scheduled, the bell, Settings and the update tile (inactive without an update: no dot, dimmed,
+//    "Up to date", and a click does nothing). No project tiles, All, Add project or From terminal
 //    (owner 2026-12-15): projects are the panel's Projects accordions (each opens and closes; the
 //    "+" on Projects adds one), and From terminal opens from ⌘K. There is no workspace menu: the
 //    "+" opens "Create an organization".
@@ -80,7 +80,7 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("open-scheduled"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
-    rail.getByTestId("rail-self-update"),
+    rail.getByTestId("rail-update"),
   ];
   const ys: number[] = [];
   for (const l of order) {
@@ -106,15 +106,16 @@ test("rail-v2-layout", async () => {
   await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
   await screenshot(page, "rail-v2-layout", "rail");
 
-  // The self-update tile: no source repo set in a scratch home, so no update and no dot. It opens
-  // Settings › General, where the self-update section is.
-  const update = rail.getByTestId("rail-self-update");
+  // The update tile: a dev build checks no release, so no update: inactive, no dot, "Up to date",
+  // and a click opens nothing.
+  const update = rail.getByTestId("rail-update");
   await expect(update).toHaveAttribute("data-update", "false");
-  await expect(update.getByTestId("rail-self-update-dot")).toHaveCount(0);
-  await update.click();
-  await expect(page.getByTestId("settings-self-update")).toBeVisible({ timeout: UI_MS });
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("settings-self-update")).toBeHidden({ timeout: UI_MS });
+  await expect(update).toHaveAttribute("aria-disabled", "true");
+  await expect(update).toHaveAttribute("aria-label", "Up to date");
+  await expect(update.getByTestId("rail-update-dot")).toHaveCount(0);
+  // Playwright refuses an aria-disabled target; a forced click is the owner's click anyway.
+  await update.click({ force: true });
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0);
 
   // No workspace menu: hovering or clicking the tile opens nothing; the "+" opens Create an organization.
   await rail.getByTestId("rail-workspace").hover();

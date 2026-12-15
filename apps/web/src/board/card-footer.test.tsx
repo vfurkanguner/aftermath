@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vite-plus/test";
 import { CardFooter } from "./card-footer";
 import { agentName, assigneeText, cardRefText, ownerFirstName, ownerNameOf, pullRequestLabel } from "./card-footer-view";
 
-/* Shared board (UI v2, `docs/design/ui-v2/BoardCard.dc.html`): the card's footer. */
+/* Shared board (UI v2): the card's footer. */
 
 vi.mock("@/data/accounts", () => ({
   useAccounts: () => [

@@ -1,4 +1,4 @@
-// iPhone app M1 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §4–§5): pairing a phone.
+// iPhone app M1: pairing a phone.
 // The host's Settings → Remote access → "Pair a phone" shows a QR code of a one-time link; a phone
 // (played here by Node with a P-256 key, as the Secure Enclave holds) speaks `/pair` v2 to the
 // address in that link, both sides show the same 6-digit code, the owner approves, and the phone's

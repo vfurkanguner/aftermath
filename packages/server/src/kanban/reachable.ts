@@ -9,7 +9,7 @@ import { branchState as gitBranchState, type BranchState } from "../git/worktree
  * re-attaches its own branch. So dependency D is met for card C when D is Done and D's branch
  * (a tip beyond its `baseSha`) is an ancestor of C's start point. Git runs only in `refresh` —
  * outside the project lock and any transaction — and its answers land in an in-memory map that
- * the picker reads through `satisfied`. Spec: `docs/superpowers/specs/2026-12-05-c1-dispatcher-design.md`.
+ * the picker reads through `satisfied`.
  */
 
 export interface DependencyFacts {

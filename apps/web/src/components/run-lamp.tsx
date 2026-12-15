@@ -109,7 +109,7 @@ export function RunIcon({
 }
 
 /**
- * UI v2's status glyphs (`.st` in docs/design/ui-v2/ui.css): one 12 px monochrome set where the
+ * UI v2's status glyphs (`.st` in the design): one 12 px monochrome set where the
  * shape carries the meaning. Running is a ring spinner in the signal colour (it turns only when
  * motion is allowed); needs-you a filled dot inside a faint ring, failed a ringed cross, both in
  * the text colour; idle a small hollow ring, muted (a terminal whose shell exited); scheduled a

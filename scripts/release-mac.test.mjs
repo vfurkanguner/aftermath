@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import builtDefault, { builderConfig, DEFAULT_NOTARY_PROFILE, macSigningFromEnv } from "../apps/desktop/electron-builder.config.mjs";
-import { describeStep, releasePaths, releasePlan, summarizeNotaryLog } from "./release-mac.mjs";
+import { describeStep, notaryAuthArgs, releasePaths, releasePlan, summarizeNotaryLog } from "./release-mac.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NAME = "Developer ID Application: Example Co (TEAM123456)";
@@ -52,8 +52,9 @@ const labels = (steps) => steps.map((s) => s.label);
 
 test("signing off: package, verify, dmg and its SHA-256; no notarization, no spctl", () => {
   const steps = releasePlan({ signing: ADHOC, notarize: undefined, version: "1.2.3" });
-  assert.deepEqual(labels(steps), ["package (build, sign)", "verify app signature", "dmg contents", "dmg", "sha256"]);
-  assert.equal(steps.at(-1).sha256, "apps/desktop/release/Aftermath-1.2.3-arm64.dmg");
+  assert.deepEqual(labels(steps), ["package (build, sign)", "verify app signature", "zip app", "dmg contents", "dmg", "sha256", "sha256 zip"]);
+  assert.equal(steps.at(-2).sha256, "apps/desktop/release/Aftermath-1.2.3-arm64.dmg");
+  assert.equal(steps.at(-1).sha256, "apps/desktop/release/Aftermath-1.2.3-arm64.zip");
   assert.deepEqual(releasePlan({ signing: ADHOC, notarize: undefined, version: "1", skipBuild: true })[0].run.slice(1), ["scripts/package.mjs", "--skip-build"]);
   // A local certificate signs the dmg too, without Apple's time stamp.
   const local = releasePlan({ signing: LOCAL, notarize: undefined, version: "1" });
@@ -65,7 +66,7 @@ test("signing off: package, verify, dmg and its SHA-256; no notarization, no spc
 test("Developer ID + notarization: the app is notarized and stapled before the dmg, then the dmg", () => {
   const steps = releasePlan({ signing: DEV_ID, notarize: { profile: "aftermath-notary" }, version: "1.2.3" });
   assert.deepEqual(labels(steps), [
-    "notary profile",
+    "notary credentials",
     "package (build, sign)",
     "verify app signature",
     "zip app for notarization",
@@ -73,6 +74,7 @@ test("Developer ID + notarization: the app is notarized and stapled before the d
     "staple app",
     "validate app ticket",
     "gatekeeper app",
+    "zip app",
     "dmg contents",
     "dmg",
     "sign dmg",
@@ -82,14 +84,44 @@ test("Developer ID + notarization: the app is notarized and stapled before the d
     "validate dmg ticket",
     "gatekeeper dmg",
     "sha256",
+    "sha256 zip",
   ]);
   const paths = releasePaths("1.2.3");
-  assert.deepEqual(steps.find((s) => s.label === "notarize app"), { label: "notarize app", notarize: paths.zip, profile: "aftermath-notary" });
+  assert.deepEqual(steps.find((s) => s.label === "notarize app"), { label: "notarize app", notarize: paths.notaryZip, credentials: { profile: "aftermath-notary" } });
   assert.deepEqual(steps.find((s) => s.label === "gatekeeper app").run, ["spctl", "-a", "-vvv", "-t", "exec", paths.app]);
+  // The shipped zip is made after stapling, apart from the one uploaded to Apple.
+  assert.deepEqual(steps.find((s) => s.label === "zip app").run.slice(-2), [paths.app, paths.zip]);
+  assert.notEqual(paths.notaryZip, paths.zip);
   assert.deepEqual(steps.find((s) => s.label === "sign dmg").run, ["codesign", "--force", "--sign", DEV_ID.hash, "--timestamp", paths.dmg]);
   // No secret in any command: only the profile's name.
   for (const step of steps) assert.doesNotMatch(describeStep(step), /password|--key |--apple-id/);
   assert.match(describeStep(steps.find((s) => s.label === "notarize dmg")), /notarytool submit .*--keychain-profile aftermath-notary --wait/);
+});
+
+const API_ENV = { APPLE_API_KEY: "/tmp/runner/AuthKey.p8", APPLE_API_KEY_ID: "KEYID12345", APPLE_API_ISSUER: "00000000-1111-2222-3333-444444444444" };
+const API_KEY = { apiKey: { key: API_ENV.APPLE_API_KEY, keyId: API_ENV.APPLE_API_KEY_ID, issuer: API_ENV.APPLE_API_ISSUER } };
+
+test("API key notarization (CI): the env's key path, id and issuer replace the keychain profile", () => {
+  const env = { AFTERMATH_MAC_SIGN_IDENTITY: NAME, APPLE_TEAM_ID: "TEAM123456", AFTERMATH_NOTARIZE: "1", ...API_ENV };
+  assert.deepEqual(macSigningFromEnv(env).notarize, API_KEY);
+  assert.equal(builderConfig(env).mac.notarize, false);
+  // Without AFTERMATH_NOTARIZE=1 the key is ignored, as the profile is.
+  assert.equal(macSigningFromEnv({ ...env, AFTERMATH_NOTARIZE: "0" }).notarize, undefined);
+  // Half a key, or a key and a profile, is a mistake, never a silent fallback to the profile.
+  assert.throws(() => macSigningFromEnv({ ...env, APPLE_API_ISSUER: "" }), /APPLE_API_ISSUER is unset/);
+  assert.throws(() => macSigningFromEnv({ AFTERMATH_NOTARIZE: "1", APPLE_API_KEY_ID: "KEYID12345" }), /APPLE_API_KEY, APPLE_API_ISSUER are unset/);
+  assert.throws(() => macSigningFromEnv({ ...env, AFTERMATH_NOTARY_PROFILE: "aftermath-notary" }), /both set/);
+
+  assert.deepEqual(notaryAuthArgs(API_KEY), ["--key", API_ENV.APPLE_API_KEY, "--key-id", "KEYID12345", "--issuer", API_ENV.APPLE_API_ISSUER]);
+  assert.deepEqual(notaryAuthArgs({ profile: "p" }), ["--keychain-profile", "p"]);
+
+  const steps = releasePlan({ signing: DEV_ID, notarize: API_KEY, version: "1.2.3" });
+  const profileSteps = releasePlan({ signing: DEV_ID, notarize: { profile: "aftermath-notary" }, version: "1.2.3" });
+  assert.deepEqual(labels(steps), labels(profileSteps));
+  assert.deepEqual(steps[0].run, ["xcrun", "notarytool", "history", ...notaryAuthArgs(API_KEY), "--output-format", "json"]);
+  for (const label of ["notarize app", "notarize dmg"]) assert.deepEqual(steps.find((s) => s.label === label).credentials, API_KEY);
+  for (const step of steps) assert.doesNotMatch(describeStep(step), /keychain-profile|password|--apple-id/);
+  assert.match(describeStep(steps.find((s) => s.label === "notarize app")), /notarytool submit \S+-notarize\.zip --key \/tmp\/runner\/AuthKey\.p8 --key-id KEYID12345 --issuer \S+ --wait/);
 });
 
 test("notarytool's log reads as its status and issues", () => {
@@ -116,8 +148,9 @@ test("dry run with signing off prints the plan and runs nothing", { skip: proces
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /signing ad hoc; notarization off/);
-  assert.match(result.stdout, /dry run 1\/5 package \(build, sign\): .* scripts\/package\.mjs --skip-build/);
-  assert.match(result.stdout, /dry run 5\/5 sha256: shasum -a 256 apps\/desktop\/release\/Aftermath-.*-arm64\.dmg/);
+  assert.match(result.stdout, /dry run 1\/7 package \(build, sign\): .* scripts\/package\.mjs --skip-build/);
+  assert.match(result.stdout, /dry run 6\/7 sha256: shasum -a 256 apps\/desktop\/release\/Aftermath-.*-arm64\.dmg/);
+  assert.match(result.stdout, /dry run 7\/7 sha256 zip: shasum -a 256 apps\/desktop\/release\/Aftermath-.*-arm64\.zip/);
   assert.match(result.stdout, /dry run: nothing was run/);
   assert.equal(existsSync(join(ROOT, "apps/desktop/release")), before);
 });

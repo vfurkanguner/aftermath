@@ -104,7 +104,7 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
       }
       const owner = keyOfTab(tab.id);
       if (owner === null) return;
-      setTabTerminal(owner, tab.id, result.terminalId);
+      setTabTerminal(owner, tab.id, result.terminalId, result.shell);
       forgetOpen(key);
     });
     return () => {

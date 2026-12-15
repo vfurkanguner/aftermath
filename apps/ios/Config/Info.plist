@@ -9,7 +9,7 @@
 	<key>AftermathKeychainOwnGroup</key>
 	<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
 	<!-- Account sign-in (spec 2026-12-11): the auth Worker's public URL, from AFTERMATH_AUTH_URL
-	     (Config/Aftermath.xcconfig). Empty: no account sign-in, QR pairing only. -->
+	     (Config/Aftermath.xcconfig). Empty: https://auth.getaftermath.co; none: QR pairing only. -->
 	<key>AftermathAuthURL</key>
 	<string>$(AFTERMATH_AUTH_URL)</string>
 	<!-- The launch screen is the splash's first frame (Theme.bg, light or dark: the LaunchBackground

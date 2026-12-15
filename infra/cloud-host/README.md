@@ -1,6 +1,6 @@
 # Cloud host: the Aftermath server, headless, on Linux
 
-Phase 1 of `docs/superpowers/specs/2026-12-11-aftermath-cloud-design.md`. One image holds the
+Phase 1 of Aftermath Cloud. One image holds the
 server (`packages/server/dist/headless.js`), git, the Claude Code CLI the agent SDK runs, bubblewrap,
 and Playwright's Chromium for e2e. No Electron, no screen. A public endpoint and admission come in
 Cloud 2; until then the server listens on the container's loopback only.
@@ -49,7 +49,7 @@ have no settings file of your own. The token is NAME's alone (0600), so run `pai
 | `aftermath service status\|restart\|uninstall` | Running or stopped, version, health (`/healthz`), port, paired. Uninstall keeps the data (and the Docker volume). |
 | `aftermath pair [--new]` | The running server's current pair link, one-time claim code and a terminal QR code, read from the server (never its logs). `--new` makes a new code; the old one stops working. Needs the direct endpoint. |
 | `aftermath status [--json]` | How clients reach it (loopback, direct endpoint host:port, TLS on/off, proxy), the paired account, whether the Claude Code CLI is signed in (its `auth status` exit code only; its credential files are never read) and free disk. |
-| `aftermath update [--channel NAME] [--yes]` | A new CLI and server from the channel, checked by SHA-256, then the service restarts (the old version stays in `versions/`). Docker: pulls the image (a registry image gets the channel as its tag) and recreates the container. The Mac app's self-update is never involved. |
+| `aftermath update [--channel NAME] [--yes]` | A new CLI and server from the channel, checked by SHA-256, then the service restarts (the old version stays in `versions/`). Docker: pulls the image (a registry image gets the channel as its tag) and recreates the container. The Mac app's release update is never involved. |
 | `aftermath doctor [--fix]` | git ≥ 2.46, bubblewrap (Linux), the Claude Code CLI, the secrets folder's permissions, the database size and free disk. `--fix` tightens loose secrets permissions and VACUUMs the database while the server is stopped. |
 
 Settings flags (`serve` and `service install`): `--data-dir`, `--port`, `--auth-url`,
@@ -71,6 +71,7 @@ docker run --rm -v aftermath-home:/home/aftermath --entrypoint sh aftermath-host
   'umask 077 && mkdir -p "$AFTERMATH_DATA_DIR/secrets" && node -e "process.stdout.write(require(\"crypto\").randomBytes(32).toString(\"hex\"))" > "$AFTERMATH_DATA_DIR/secrets/token"'
 docker run -d --name aftermath \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
   -v aftermath-home:/home/aftermath aftermath-host
 ```
 
@@ -184,8 +185,7 @@ says it is not offered yet, the method cannot be chosen and the sign-in terminal
 an API key. Turned off after a sign-in, it also holds every default-account turn that has no API
 key in its env (the CLI's login stays, so the turn would run on the owner's subscription): the turn
 ends with the fix instead. A project with its own `ANTHROPIC_API_KEY` secret is not held: the
-owner's turns there run on that key (a grantee's turn gets no secrets, so it is held). It is turned on only once Anthropic has confirmed the use in writing
-(`docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). Own servers always offer
+owner's turns there run on that key (a grantee's turn gets no secrets, so it is held). It is turned on only once Anthropic has confirmed the use in writing. Own servers always offer
 both. The Machines list shows each reached host's method, or **Agent sign-in needed** with the fix.
 
 ## Control plane (managed hosts, Cloud 3)
@@ -269,6 +269,11 @@ so does AppArmor on Ubuntu 23.10 and later. That is why the run line uses
 `seccomp=unconfined` and `apparmor=unconfined`. On an Ubuntu VM, also set
 `sysctl kernel.apparmor_restrict_unprivileged_userns=0`.
 
+bubblewrap also mounts its own `/proc`. The kernel refuses a new procfs while parts of the
+container's `/proc` are covered, and Docker masks some by default (`/proc/kcore`, `/proc/keys`, …).
+That is why the run line also has `systempaths=unconfined`. Without it every sandboxed suite fails
+with "bwrap: Can't mount proc on /proc: Operation not permitted".
+
 The VM is the isolation boundary: one per user or team. The container is packaging, not a
 security wall. At boot the server logs `sandbox: bubblewrap ready`, or says why it cannot run.
 A sandboxed run on a host without bubblewrap fails; it never runs unsandboxed.
@@ -279,7 +284,7 @@ K-R13).
 ## Not on Linux
 
 - **Not present:** keep-awake (a server does not sleep), desktop notifications, the browser pane,
-  self-update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
+  the Mac app's release update (image updates are Cloud 3), and iOS simulators (the device panel lists none).
 - **Not started:** Bonjour, until remote access is turned on (Cloud 2).
 
 There is no telemetry. The server sends nothing anywhere except what you configure: the auth

@@ -1,5 +1,5 @@
-// UI 8: the colour and illustration foundation (docs/superpowers/specs/2026-12-08-design-system.md,
-// "Added by UI 8"), on the real built app in a diagnostics run (the gallery's colour section).
+// UI 8: the colour and illustration foundation,
+// on the real built app in a diagnostics run (the gallery's colour section).
 //  - ds-color-smoke: in one theme (graphite, the default) on the real app, the eight hues are eight
 //    distinct colours, each hue's text reads at 4.5:1 on its tint, tinted icons at 3:1 on their
 //    tile, avatars' initials at 4.5:1 on their fill; every illustration draws, at its scale size,

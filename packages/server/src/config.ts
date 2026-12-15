@@ -93,25 +93,21 @@ export const TOKEN_ENV = "AFTERMATH_TOKEN";
 export const RANDOM_PORT = 0;
 
 /** Non-secret settings. The token never comes from here (see `Launch`). */
-export interface SelfUpdateLaunch {
-  readonly buildSha: string;
+export interface AppLaunch {
   readonly appBundle: string;
   readonly appPid: number;
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/;
+/** The env names `appLaunchOf` reads; boot removes them once read. */
+export const APP_LAUNCH_ENV = ["AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID"] as const;
 
-/** The env names `selfUpdateLaunchOf` reads; boot removes them once read. */
-export const SELF_UPDATE_ENV = ["AFTERMATH_BUILD_SHA", "AFTERMATH_APP_BUNDLE", "AFTERMATH_APP_PID"] as const;
-
-/** `ServerConfig.selfUpdate` from the desktop's env; all three or nothing. */
-export const selfUpdateLaunchOf = (env: NodeJS.ProcessEnv): SelfUpdateLaunch | undefined => {
-  const buildSha = env.AFTERMATH_BUILD_SHA ?? "";
+/** `ServerConfig.appLaunch` from the desktop's env; both or nothing. */
+export const appLaunchOf = (env: NodeJS.ProcessEnv): AppLaunch | undefined => {
   const appBundle = env.AFTERMATH_APP_BUNDLE ?? "";
   const appPid = Number(env.AFTERMATH_APP_PID);
-  if (!FULL_SHA.test(buildSha) || !appBundle.startsWith("/") || !appBundle.endsWith(".app")) return undefined;
+  if (!appBundle.startsWith("/") || !appBundle.endsWith(".app")) return undefined;
   if (!Number.isInteger(appPid) || appPid <= 1) return undefined;
-  return { buildSha, appBundle, appPid };
+  return { appBundle, appPid };
 };
 
 export interface ServerConfig {
@@ -119,11 +115,10 @@ export interface ServerConfig {
   readonly profile: Profile;
   readonly version: string;
   /**
-   * Self-update: the commit the running app was packaged from (`AFTERMATH_BUILD_SHA`, set by the
-   * packaged desktop from its asar `aftermathBuild.commit`), the `.app` bundle it runs from
-   * (`AFTERMATH_APP_BUNDLE`) and the desktop's pid (`AFTERMATH_APP_PID`). Any unset: no self-update.
+   * Release updates: the `.app` bundle the packaged app runs from (`AFTERMATH_APP_BUNDLE`) and the
+   * desktop's pid (`AFTERMATH_APP_PID`), both set by the packaged desktop. Either unset: no updates.
    */
-  readonly selfUpdate: SelfUpdateLaunch | undefined;
+  readonly appLaunch: AppLaunch | undefined;
   readonly failBoot: boolean;
   /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
   readonly scriptedAgentDir: string | undefined;
@@ -377,7 +372,7 @@ export const readConfig = (
       profile,
       version,
       iosBundleId: bundleIdOf(env.AFTERMATH_IOS_BUNDLE_ID),
-      selfUpdate: selfUpdateLaunchOf(env),
+      appLaunch: appLaunchOf(env),
       failBoot: false,
       scriptedAgentDir: undefined,
       diagnostics: false,
@@ -437,7 +432,7 @@ export const readConfig = (
     profile,
     // E2E (`AFTERMATH_TEST_APP_VERSION`): this server reports and compares another version (the remote link's check).
     version: testAppVersion(env.AFTERMATH_TEST_APP_VERSION) ?? version,
-    selfUpdate: selfUpdateLaunchOf(env),
+    appLaunch: appLaunchOf(env),
     failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
     scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
     diagnostics: env[DIAGNOSTICS_ENV] === "1",

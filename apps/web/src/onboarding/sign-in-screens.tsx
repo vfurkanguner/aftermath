@@ -30,8 +30,8 @@ import {
 } from "./sign-in-model";
 
 /*
- * The sign-in screens (UI v2 Goal 6: docs/design/ui-v2/SignIn.dc.html, states start, email and
- * invite; spec 2026-12-11, sign-in stays optional). Start: Continue with Apple, Continue with Google,
+ * The sign-in screens (UI v2 Goal 6: states start, email and
+ * invite; sign-in stays optional). Start: Continue with Apple, Continue with Google,
  * or an address and Continue with email, then "Skip for now". Email: "Check your email" for that
  * address, Open Mail, Resend (after a cooldown), Use a different email. Invite: the invite on top,
  * "Sign in to join", the invited address filled in, "Not you?". The way picked goes to the auth

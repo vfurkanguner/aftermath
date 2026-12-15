@@ -1,8 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 /*
- * Workspaces: Personal and organizations (docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md,
- * Goal 5; design docs/design/ui-v2/V2HomeWorkspaces.dc.html → Sidebar.dc.html). The rail's workspace
+ * Workspaces: Personal and organizations (Goal 5). The rail's workspace
  * tile shows the current workspace and its menu switches between them.
  *
  * - Personal is always there, listed after the organizations. A local board (every project added
@@ -23,7 +22,7 @@ export interface Workspace {
   readonly organization: boolean;
   /** An organization's member count, you included (Settings › Organization keeps it). */
   readonly members?: number;
-  /** An organization's address (`aftermath.app/<address>`, used in invite links). */
+  /** An organization's address (`getaftermath.co/<address>`, used in invite links). */
   readonly address?: string;
   /** "Join by email domain": anyone signing in with an address at this domain joins as a Member. */
   readonly joinDomain?: string;

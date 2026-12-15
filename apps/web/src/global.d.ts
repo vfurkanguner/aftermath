@@ -82,7 +82,15 @@ declare global {
     | { readonly type: "tab-opened"; readonly chatKey: string; readonly tabId: string; readonly activate: boolean }
     | { readonly type: "tab-closed"; readonly chatKey: string; readonly tabId: string }
     | { readonly type: "selected"; readonly chatKey: string; readonly tabId: string }
-    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" };
+    | { readonly type: "shortcut"; readonly chatKey: string; readonly tabId: string; readonly id: "new-tab" | "close-tab" }
+    | { readonly type: "download"; readonly chatKey: string; readonly tabId: string; readonly download: BrowserDownload };
+  /** A file a page downloaded into ~/Downloads (saved there, never opened). */
+  interface BrowserDownload {
+    readonly id: string;
+    readonly name: string;
+    readonly path: string;
+    readonly state: "progressing" | "completed" | "cancelled" | "interrupted";
+  }
   type BrowserAction = "back" | "forward" | "reload" | "stop" | "devtools";
   /** Every call names one browser tab: the chat's key and the Browser side tab's id. */
   interface BrowserBridge {
@@ -92,6 +100,8 @@ declare global {
     action: (chatKey: string, tabId: string, action: BrowserAction) => void;
     close: (chatKey: string, tabId: string) => void;
     rekey: (from: string, to: string) => void;
+    /** Shows a finished download in Finder (selected, never opened). */
+    revealDownload: (id: string) => void;
     state: (chatKey: string, tabId: string) => Promise<BrowserState | null>;
     /** Registers the chat's Browser side tabs (in order), the active one and the tab cap. */
     tabs: (chatKey: string, tabs: readonly BrowserTabHint[], active: string | null, cap: number) => void;

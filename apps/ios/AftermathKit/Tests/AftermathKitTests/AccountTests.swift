@@ -90,6 +90,20 @@ final class AccountConfigTests: XCTestCase {
         XCTAssertNil(AccountConfig(text: "auth.example.com"))
         XCTAssertNil(AccountConfig(text: "ftp://auth.example.com"))
     }
+
+    func testTheBuildSettingDefaultsToAftermathsWorker() {
+        XCTAssertEqual(AccountConfig.resolve(nil)?.issuer, "https://auth.getaftermath.co")
+        XCTAssertEqual(AccountConfig.resolve("")?.issuer, "https://auth.getaftermath.co")
+        XCTAssertEqual(AccountConfig.resolve(" $(AFTERMATH_AUTH_URL) ")?.issuer, "https://auth.getaftermath.co")
+    }
+
+    func testTheBuildSettingOverridesTheDefault() {
+        XCTAssertEqual(AccountConfig.resolve("https://auth.example.com")?.issuer, "https://auth.example.com")
+        XCTAssertEqual(AccountConfig.resolve("http://127.0.0.1:8787")?.issuer, "http://127.0.0.1:8787")
+        XCTAssertNil(AccountConfig.resolve("none"), "none: QR pairing only")
+        XCTAssertNil(AccountConfig.resolve(" NONE "))
+        XCTAssertNil(AccountConfig.resolve("http://auth.example.com"), "an unsafe override is no sign-in, never the default")
+    }
 }
 
 final class PKCETests: XCTestCase {

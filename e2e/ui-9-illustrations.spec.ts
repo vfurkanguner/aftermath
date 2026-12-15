@@ -1,5 +1,4 @@
-// UI 9: illustrations where they help (docs/superpowers/specs/2026-12-08-design-system.md, "Added by
-// UI 9"), on the real built app. Onboarding's steps are covered per theme by
+// UI 9: illustrations where they help, on the real built app. Onboarding's steps are covered per theme by
 // sign-in-3-onboarding.spec.ts ("onboarding-every-theme": a PNG per step and theme).
 //  - ui-9-board-empty: a board with no card says so once, in Backlog: the empty-board
 //    illustration, a title, one line and a real "New card" button that opens Backlog's new-card

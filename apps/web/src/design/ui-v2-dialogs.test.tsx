@@ -7,10 +7,8 @@ import { Field } from "../components/ui/field";
 import { CreateOrgDialog } from "../org/create-org-dialog";
 
 /*
- * UI v2 audit follow-up "dialog radius token, Share and Create org dialogs"
- * (docs/notes/ui-v2-design-audit-2026-12-14.md §4, first bullet; ShareBoardDialog.dc.html,
- * CreateOrgDialog.dc.html). Dialogs are 18 px sheets; Share and Create org are 560 px wide with
- * 16 px titles, 34 px invite rows, 28 px people avatars and 8 px footer buttons.
+ * UI v2 audit follow-up "dialog radius token, Share and Create org dialogs". Dialogs are 18 px
+ * sheets; Share and Create org are 560 px wide with 16 px titles, 34 px invite rows, 28 px people avatars and 8 px footer buttons.
  *
  * The dialog's portal draws nothing in a static render, so the dialog primitives draw their content
  * in place here. The first step of each dialog is rendered; the later steps need clicks, so their

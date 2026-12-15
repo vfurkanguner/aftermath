@@ -48,7 +48,7 @@ import {
 } from "./pull-requests-view";
 
 /*
- * UI v2 Pull requests (docs/design/ui-v2/PullRequests.dc.html): the owner's pull requests in every
+ * UI v2 Pull requests: the owner's pull requests in every
  * project, read through `gh` by the server (`ScmPrList`). Open, Merged or Closed; one project or
  * all. A row opens the pull request on GitHub. Read again every minute while open, and on Refresh.
  * Design sync 2026-12-14: Refresh beside the tabs; Filter and Sort on the summary row, kept per project.
@@ -121,7 +121,7 @@ export function PullRequestsPanel() {
 
   return (
     <div data-testid="pull-requests" data-state={state} className="flex h-full min-h-0 flex-col overflow-auto bg-bg">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-8 pt-8 pb-12">
+      <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
         <header className="flex items-center gap-2">
           <div className="mr-auto flex min-w-0 flex-col gap-1">
             <h2 className="screen-title font-semibold text-text">Pull requests</h2>
@@ -370,7 +370,7 @@ function PrRow({ pr, now }: { readonly pr: ScmPrListItem; readonly now: number }
           )}
         </span>
       </span>
-      <span className="flex w-36 shrink-0 flex-col gap-1.5 text-ui-sm">
+      <span className="flex w-37.5 shrink-0 flex-col gap-1.5 text-ui-sm">
         <span data-testid="pull-requests-checks" className={cn("flex items-center gap-1.5", checks.loud ? "text-text" : "text-text-muted")}>
           {checks.tone === "pass" ? <Icon name="check" size="sm" /> : checks.tone === null ? null : <StatusDot tone={checks.tone} />}
           {checks.text}

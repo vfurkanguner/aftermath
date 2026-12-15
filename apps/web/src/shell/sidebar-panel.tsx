@@ -39,7 +39,7 @@ import {
 } from "./sidebar-panel-words";
 
 /*
- * UI v2 sidebar panel (docs/design/ui-v2/Sidebar.dc.html, the panel beside the rail; spec Goal 1
+ * UI v2 sidebar panel (the panel beside the rail; Goal 1
  * card 3): the project header (or All projects'), the Board card and its Boards menu, the blue New chat, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
  * 11 themes carry it.
  */

@@ -1,4 +1,4 @@
-// iPhone M6 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §10): the iOS simulator rig.
+// iPhone M6: the iOS simulator rig.
 // The app and its XCUITest bundle are built once for the simulator (Debug: the soft device key and
 // the stand-in push token are its launch switches); one run-owned simulator is created, booted,
 // and deleted afterwards (`ios-devices.mjs`); each flow is one `xcodebuild test-without-building
@@ -85,7 +85,10 @@ export async function buildForTesting(log: string): Promise<string> {
   if (existsSync(products)) for (const f of readdirSync(products)) if (f.endsWith(".xctestrun")) rmSync(join(products, f), { force: true });
   const build = run(
     XCRUN,
-    ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA],
+    ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA,
+      // No account sign-in: unset, the app would use the live auth Worker (a command-line setting
+      // outranks a developer's Local.xcconfig too).
+      "AFTERMATH_AUTH_URL=none"],
     log,
   );
   const { code, tail } = await build.exited;

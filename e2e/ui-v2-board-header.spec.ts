@@ -1,4 +1,4 @@
-// UI v2, Goal "Shared board", card 2 (docs/design/ui-v2/V2BoardShared.dc.html, V2BoardLocal.dc.html):
+// UI v2, Goal "Shared board", card 2:
 // the board header says where the board lives and who works on it, and has Share beside New card.
 // Boards are local until the cloud board shares them, so the real app shows "Local board · only
 // you"; the shared state (badge, avatars, "4 people · 5 agents") is covered by its unit test.

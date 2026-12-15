@@ -1,5 +1,5 @@
-// Status bar › Ports (2026-12-15; owner reference docs/design/ui-v2/owner-refs/
-// 2026-12-15-status-bar-ports.png). On the real built app with the demo workspace.
+// Status bar › Ports (2026-12-15).
+// On the real built app with the demo workspace.
 //  - status-ports-live: a test HTTP server listens in a project folder (the demo's beacon repo);
 //    the plug's count goes up by one, the popover lists the port under the project's group (the
 //    port in mono, the process, its address), Reveal shows the server's folder (recorded to

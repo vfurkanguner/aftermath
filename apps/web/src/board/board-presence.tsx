@@ -3,7 +3,7 @@ import { Icon } from "@/components/ui/icon";
 
 /*
  * UI v2, Goal 3 "Shared board", card 2: the board header says where the board lives and who works
- * on it (docs/design/ui-v2/Board.dc.html, screens V2BoardShared and V2BoardLocal). A shared board:
+ * on it (screens V2BoardShared and V2BoardLocal). A shared board:
  * a "Shared board" badge, the members' avatars and "4 people · 5 agents". A local board: "Local
  * board · only you". Boards are local until the cloud board shares them: that card fills
  * `BoardSharing` in (`useBoardSharing`); until then every board reads as local.

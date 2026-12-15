@@ -16,7 +16,7 @@ import { openSettingsTab } from "@/settings/settings-store";
 import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { useFiveHourWindow } from "@/usage/five-hour";
-import { UPDATE_HINT, UPDATE_LABEL, updateAvailable } from "./rail-update";
+import { updateTile } from "./rail-update";
 import { ResourcesItem } from "./resources/resources-item";
 import { StatusPorts } from "./status-ports";
 import {
@@ -35,15 +35,14 @@ import {
 } from "./status-bar-words";
 
 /*
- * The status bar (UI v2; design docs/design/ui-v2/StatusBar.dc.html; spec
- * docs/superpowers/specs/2026-12-13-ui-v2-board-cards.md, Goal 1 item 6). 30 px, muted 12 px text,
+ * The status bar (UI v2, Goal 1 item 6). 30 px, muted 12 px text,
  * the full window width under the sidebar and the content. Left: "Used", the Claude mark and the
  * 5-hour window's share (Usage), the sandbox's warnings, refresh. Right: keep this Mac awake
  * (Settings › General › Power), keyboard shortcuts (the Spotlight's commands, each with its
  * shortcut), Resources (memory and CPU of the app, agents, terminals and tests), terminal sessions,
  * the ports listening in the workspaces (`status-ports.tsx`, with its popover), connected MCP
  * servers, busy machines, and the update chip (the
- * rail's self-update tile: same state, same action). Every item reads a source the app already has
+ * rail's update tile: same state, same action). Every item reads a source the app already has
  * and does what its own screen does; nothing here is stored or decided anew.
  */
 
@@ -179,7 +178,7 @@ export function StatusBar() {
   const warnings = sandboxWarnings(settings?.sandboxPathIssues);
   const keepingAwake = settings?.keepingAwake;
   const mode = settings?.power.keepAwake;
-  const update = !remote && updateAvailable(settings?.selfUpdate.repoPath, settings?.selfUpdateStatus);
+  const update = remote ? null : updateTile(settings?.releaseUpdate, Date.now());
   const busy = machines === null ? null : busyMachines(machines);
 
   return (
@@ -264,15 +263,16 @@ export function StatusBar() {
       {remote || busy === null ? null : (
         <BarButton testId="status-machines" icon="server" hint={machinesHint(busy)} count={busy} onClick={() => openSettingsTab("machines")} />
       )}
-      {update ? (
-        <Hint text={UPDATE_HINT}>
-          {/* The rail's self-update tile's action: Settings › General, where the loop's state and repo are. */}
+      {update?.active === true ? (
+        <Hint text={update.hint}>
+          {/* The rail's update tile's action: "Restart to update". */}
           <button
             type="button"
             data-testid="status-update"
-            aria-label={UPDATE_LABEL}
-            onClick={() => openSettingsTab("general")}
-            className={cn(ITEM, "cursor-pointer bg-signal-wash px-1.75 text-tint", FOCUS)}
+            aria-label={update.label}
+            aria-disabled={update.clickable ? undefined : true}
+            onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
+            className={cn(ITEM, update.clickable ? "cursor-pointer" : "cursor-default", "bg-signal-soft px-1.75 text-tint", FOCUS)}
           >
             <Icon name="download" size="sm" />
             <span className={COUNT}>1</span>

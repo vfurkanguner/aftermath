@@ -106,6 +106,10 @@ export const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
 export const LIVE_PHASES = (): string[] => (process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [...PHASES, LIVE_PHASE] : [...PHASES]);
 
 export default async function globalSetup(): Promise<void> {
+  // No test reaches the live auth Worker: unset, the app defaults to https://auth.getaftermath.co.
+  // Every launch inherits `none` (no account sign-in) unless its spec sets its fake Worker's URL.
+  // Workers inherit this env.
+  process.env.AFTERMATH_AUTH_URL = "none";
   const marker = process.env[RESET_MARKER_ENV];
   if (marker === undefined || marker === "" || !existsSync(marker)) {
     for (const phase of LIVE_PHASES()) resetPhase(phase);

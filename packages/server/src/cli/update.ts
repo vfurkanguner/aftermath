@@ -11,7 +11,7 @@ import type { System } from "./system.js";
  * platform, the tarball and its SHA-256; the tarball is checked, unpacked into
  * `<install root>/versions/<version>` and `current` is switched to it, then the service restarts.
  * The old version stays beside it. This is the own server's update only: the Mac app's
- * self-update is never involved.
+ * release update (packages/server/src/release-update) is never involved.
  */
 
 export const DEFAULT_RELEASE_URL = "https://github.com/vfurkanguner/aftermath/releases/download";

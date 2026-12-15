@@ -275,7 +275,7 @@ export const parentMatches = (
 };
 
 /*
- * UI v2 goal drawer (`docs/design/ui-v2/GoalDrawer.dc.html`): the header's badge, each card's
+ * UI v2 goal drawer: the header's badge, each card's
  * state at its row's end, and the plan's steps.
  */
 

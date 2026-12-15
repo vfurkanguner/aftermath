@@ -2,7 +2,7 @@ import type { ScmPrListItem, ScmPrListState } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
- * UI v2 Pull requests (docs/design/ui-v2/PullRequests.dc.html): what each row says, in words.
+ * UI v2 Pull requests: what each row says, in words.
  * Pure, so the screen's copy is tested without rendering it.
  */
 

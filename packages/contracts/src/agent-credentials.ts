@@ -11,8 +11,7 @@ import {
 } from "./terminal.js";
 
 /*
- * How a host's agents authenticate (Settings › Agent account; research doc
- * `docs/superpowers/research/2026-12-12-cloud-credentials-and-provider.md`). Two methods:
+ * How a host's agents authenticate (Settings › Agent account). Two methods:
  *
  * - `api-key`: the owner's own Anthropic API key, or Bedrock / Vertex credentials. Stored on the
  *   host only, sealed with its data key; never sent back to any client, the auth Worker or a log.

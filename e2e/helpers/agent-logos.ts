@@ -1,8 +1,8 @@
 import { expect, type Locator } from "@playwright/test";
 
 /*
- * Settings › Accounts shows every agent's real logo (UI v2 design sync 2026-12-14,
- * docs/design/ui-v2/SettingsModal.dc.html): Claude its own mark, Codex OpenAI's, and Antigravity
+ * Settings › Accounts shows every agent's real logo (UI v2 design sync 2026-12-14):
+ * Claude its own mark, Codex OpenAI's, and Antigravity
  * the Google AI mark (ui.css `.logo-gemini`) in its blue-to-violet gradient. Never a letter tile
  * or a generic icon. The logos come from the shared set (apps/web/src/components/brand-logo.tsx),
  * which names each drawing `data-brand-logo`.
@@ -13,7 +13,7 @@ const UI_MS = 10_000;
 /** The logo each agent draws (`data-brand-logo`). */
 export const AGENT_BRAND_LOGO = { claude: "claude", codex: "openai", antigravity: "antigravity" } as const;
 
-/** The Google AI mark's path, as the design draws it (docs/design/ui-v2/ui.css `.logo-gemini`). */
+/** The Google AI mark's path, as the design draws it (`.logo-gemini`). */
 export const GOOGLE_AI_MARK_PATH =
   "M12 24A14.304 14.304 0 0 0 0 12 14.304 14.304 0 0 0 12 0a14.305 14.305 0 0 0 12 12 14.305 14.305 0 0 0-12 12";
 

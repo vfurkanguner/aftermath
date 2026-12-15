@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { type BrandLogoId, pluginLogoFor } from "./brand-logo-map";
 
 /*
- * The app's one logo set (docs/design/ui-v2/ui.css, "Real app logos"): every agent, AI provider,
+ * The app's one logo set (UI v2: real app logos): every agent, AI provider,
  * tracker, sign-in service and plugin mark is drawn here, and nowhere else. Mono marks (OpenAI,
  * GitHub, Sentry, Apple, Aftermath) take the text colour around them; colour marks keep their
  * brand colours, from `--brand-*` tokens (styles.css) so no hex sits in a component. Paths:

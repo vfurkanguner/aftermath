@@ -2,10 +2,10 @@ import { ORG_NAME_MAX, type ShareInvite } from "@/board/share/share-plan";
 
 /*
  * Goal 5 "Sharing and organizations", card 5: what the Create an organization dialog decides, as
- * plain data (design docs/design/ui-v2/CreateOrgDialog.dc.html, screens V2CreateOrgName,
+ * plain data (screens V2CreateOrgName,
  * V2CreateOrgInvite, V2CreateOrgConnect, V2CreateOrgDone).
  *
- * 1. Name and address: the name, its address (`aftermath.app/<address>`, used in invite links,
+ * 1. Name and address: the name, its address (`getaftermath.co/<address>`, used in invite links,
  *    made from the name until edited) and "Join by email domain" (a signed-in work email's domain;
  *    a public provider's never names an organization).
  * 2. Invite the team: addresses and roles, as the Share board dialog takes them (`share-plan.ts`).
@@ -13,7 +13,7 @@ import { ORG_NAME_MAX, type ShareInvite } from "@/board/share/share-plan";
  * 4. Move boards in: the local boards that should live in the new organization.
  */
 
-export const ADDRESS_HOST = "aftermath.app/";
+export const ADDRESS_HOST = "getaftermath.co/";
 /** GitHub's own limit for an organization's login, which an address mirrors. */
 export const ADDRESS_MAX = 39;
 
@@ -36,7 +36,7 @@ export const addressFromName = (name: string): string =>
 export const cleanAddress = (typed: string): string =>
   typed
     .toLowerCase()
-    .replace(/^\s*(https?:\/\/)?aftermath\.app\//, "")
+    .replace(/^\s*(https?:\/\/)?(www\.)?getaftermath\.co\//, "")
     .replace(/[^a-z0-9-]/g, "")
     .slice(0, ADDRESS_MAX);
 

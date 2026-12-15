@@ -1,4 +1,4 @@
-// iPhone M6 (docs/superpowers/specs/2026-12-07-iphone-app-design.md §10): the real app on the iOS
+// iPhone M6: the real app on the iOS
 // simulator against a real host, four flows in order on one simulator:
 // 1. pair: `simctl openurl` the window's pair link → the code on both → the host approves → the
 //    phone lists the host's threads;

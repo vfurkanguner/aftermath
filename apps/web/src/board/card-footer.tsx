@@ -10,7 +10,7 @@ import { PRIORITY_ICON, priorityTitle } from "./card-drawer/fields-view";
 import { assigneeText, cardRefText, ownerFirstName, ownerNameOf, pullRequestLabel } from "./card-footer-view";
 
 /*
- * Shared board (UI v2, `docs/design/ui-v2/BoardCard.dc.html`): the card's footer. Where it comes
+ * Shared board (UI v2): the card's footer. Where it comes
  * from (the source's logo, then the branch, or a tracker card's issue key), its open pull request,
  * its priority bars, then who works on it: the agent's logo with the owner's avatar over it
  * ("Claude for Furkan"), or the person alone.

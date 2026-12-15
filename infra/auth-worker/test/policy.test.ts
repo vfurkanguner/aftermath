@@ -91,7 +91,7 @@ describe("team policy", () => {
   it("refuses a setting that cannot be locked, a value it does not take, a bad version or model", async () => {
     const t = await world();
     const put = (body: unknown) => t.api(t.ada, `/cloud/teams/${t.team}/policy`, "PUT", body);
-    expect((await put({ locked: { "selfUpdate.repoPath": "/x" } })).status).toBe(400);
+    expect((await put({ locked: { "unknown.setting": "/x" } })).status).toBe(400);
     expect((await put({ locked: { "power.keepAwake": "sometimes" } })).status).toBe(400);
     expect((await put({ minAppVersion: "latest" })).status).toBe(400);
     expect((await put({ allowedModels: ["has space"] })).status).toBe(400);

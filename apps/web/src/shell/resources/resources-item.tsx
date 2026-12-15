@@ -15,8 +15,7 @@ import { footprint, formatBytes, resourcesHint, terminalGroups } from "./resourc
 import { ResourcesTable } from "./resources-table";
 
 /*
- * The status bar's Resources item (2026-12-15; reference docs/design/ui-v2/owner-refs/
- * 2026-12-15-status-bar-resources.png): a memory icon and Aftermath's whole footprint (the app, its
+ * The status bar's Resources item (2026-12-15): a memory icon and Aftermath's whole footprint (the app, its
  * agents, terminals and tests). The server samples only when asked: once a minute for the bar (and
  * on connect and refresh), every 2 s while the popover is open. Hidden where `ps` cannot run.
  */

@@ -12,7 +12,7 @@ import { RichMarkdown } from "@/markdown/rich-markdown";
 import { type DocNode, buildDocTree, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 /*
- * Docs (UI v2, docs/design/ui-v2/Docs.dc.html; spec Goal 7, card 5): every project's Markdown
+ * Docs (UI v2, spec Goal 7, card 5): every project's Markdown
  * pages in one dock panel. The left column lists each project's pages (its README and `docs/`,
  * docs-tree.ts) with a search over them; the right column shows the chosen page, rendered, with
  * a breadcrumb, its read time and Edit. Pages are files in the project's checkout, read and
@@ -219,7 +219,7 @@ export function DocsPanel() {
   return (
     <div data-testid="docs-panel" className="flex h-full min-h-0 bg-bg">
       <nav aria-label="Pages" className="flex w-62 shrink-0 flex-col gap-px overflow-y-auto border-r border-sidebar-line px-2.5 py-4">
-        <label className="mb-3 flex h-7.5 items-center gap-1.5 rounded-lg bg-sidebar-hover px-2 text-ui-sm text-text-muted">
+        <label className="mb-3 flex h-7.5 items-center gap-1.5 rounded-md bg-sidebar-hover px-2 text-ui-sm text-text-muted">
           <Icon name="search" size="sm" aria-hidden="true" />
           <span className="sr-only">{COPY.search}</span>
           <input
@@ -237,7 +237,7 @@ export function DocsPanel() {
           return (
             <div key={p.id} data-testid="docs-project" data-project-id={p.id} className="flex flex-col gap-px">
               <div className={cn("flex h-7 items-center gap-2 px-2 text-ui-sm font-medium text-text", i > 0 && "mt-3")}>
-                <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center rounded-md bg-surface-2 text-ui-xs font-semibold uppercase text-text-muted">
+                <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ui-xs font-semibold uppercase text-text-muted">
                   {p.name.charAt(0)}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
@@ -381,7 +381,7 @@ function PageBody({
         <span aria-hidden="true">·</span>
         <span className="shrink-0">{readMinutes(body)} min read</span>
       </div>
-      <div className="text-ui-base leading-relaxed">
+      <div data-testid="docs-body" className="text-ui-reading">
         <RichMarkdown text={body} scopeId={`doc-${path}`} streaming={false} variant="card" />
       </div>
     </>
@@ -421,7 +421,7 @@ function PageRow({
         data-path={node.path ?? undefined}
         data-selected={isSelected ? "true" : undefined}
         className={cn(
-          "group flex h-7 shrink-0 items-center gap-1.5 rounded-md pr-2 text-ui-base",
+          "group flex h-7 shrink-0 items-center gap-1.5 rounded-sm pr-2 text-ui-base",
           isSelected ? "bg-selected-row text-text" : "text-text-muted hover:bg-sidebar-hover hover:text-text",
         )}
         style={{ paddingLeft: 8 + depth * 16 }}

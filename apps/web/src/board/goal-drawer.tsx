@@ -28,7 +28,7 @@ import { GoalProgressBar } from "./parent-card";
  * status, its cards (each with its column and state; the ones that need the owner stand out; a
  * click opens the card), "Add card to this goal", and the plan (Goals 3: `GoalPlanSection`).
  *
- * UI v2 (`docs/design/ui-v2/GoalDrawer.dc.html`): 620 px like the card drawer; the header is tinted
+ * UI v2: 620 px like the card drawer; the header is tinted
  * in the goal's hue (`goalHue`, as its parent card and its cards' chips) with the goal's icon and
  * "Goal", the project and board, the title, then how many cards need the owner (else the goal's
  * status), its progress in one segment per card and "2/6 done". The cards are one list, each row
