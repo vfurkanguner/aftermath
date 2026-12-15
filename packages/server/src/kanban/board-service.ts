@@ -563,6 +563,10 @@ export const boardServiceLayer = (
           ? // Whole minutes: a board read does not change the card every millisecond.
             { testQueuedMs: Math.max(0, Math.floor((nowMs - (Date.parse(live.requestedAt) || nowMs)) / 60_000) * 60_000) }
           : {}),
+        // Harness 2026-12-15: its e2e run's place in the slot queue while main is red (whole minutes).
+        ...((red) => (red === null ? {} : { mainRedSlot: { standing: red.standing, waitingMs: Math.floor(red.waitingMs / 60_000) * 60_000 } }))(
+          engine.mainRedSlotOf(card.id),
+        ),
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,

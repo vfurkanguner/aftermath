@@ -106,6 +106,10 @@ const killChildrenAndExit = async (): Promise<void> => {
   process.exit(EXIT_OK);
 };
 
+/** Every live agent child with its thread (null: the account CLI's), for the status bar's Resources. */
+export const liveAgentChildren = (): ReadonlyArray<{ readonly pid: number; readonly threadId: string | null }> =>
+  [...live].map(([pid, threadId]) => ({ pid, threadId }));
+
 /** The live agent children recorded for `threadId`. */
 export const agentPidsOf = (threadId: string): ReadonlyArray<number> =>
   [...live].filter(([, thread]) => thread === threadId).map(([pid]) => pid);

@@ -182,7 +182,7 @@ export function AllProjectsHeader({ projects, running }: { readonly projects: nu
  */
 export function NewChatButton({ onClick, menu }: { readonly onClick: () => void; readonly menu: ReactNode }) {
   return (
-    <div className="relative flex h-8 w-full items-stretch overflow-hidden rounded-lg bg-new-chat text-new-chat-fg">
+    <div className="relative flex h-8 w-full items-stretch overflow-hidden rounded-md bg-new-chat text-new-chat-fg">
       <button
         type="button"
         data-testid="new-chat"
@@ -261,7 +261,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
           data-project-id={selected.project.id}
           aria-label={`Board: ${name}. Choose a board`}
           className={cn(
-            "board-card-raised flex h-14 w-full items-center gap-2.5 rounded-xl pr-3 pl-2.5 text-left text-text outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            "board-card-raised flex h-14 w-full items-center gap-2.5 rounded-card pr-3 pl-2.5 text-left text-text outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
           )}
         >
           <SourceFan />
@@ -429,10 +429,10 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
           type="button"
           data-testid="sidebar-account"
           aria-label={`Switch account, ${name}`}
-          className={cn("flex h-9 min-w-0 items-center gap-2 rounded-lg pr-2 pl-1 text-left hover:bg-surface", FOCUS)}
+          className={cn("flex h-9 min-w-0 items-center gap-2 rounded-tile pr-2 pl-1 text-left hover:bg-surface", FOCUS)}
         >
           <span className="relative shrink-0">
-            <Avatar name={name} seed={account?.id ?? name} size="sm" />
+            <Avatar name={name} seed={account?.id ?? name} size="sm" className="size-6.5" />
             <span
               data-testid="server-status"
               data-status={app.status}
@@ -523,7 +523,7 @@ function FooterIcon({
           aria-label={label}
           aria-disabled={disabled === true ? "true" : undefined}
           onClick={disabled === true ? undefined : onClick}
-          className={cn("size-8 shrink-0 rounded-lg text-text-muted", disabled === true && "opacity-50")}
+          className={cn("size-8 shrink-0 rounded-tile text-text-muted", disabled === true && "opacity-50")}
         >
           <Icon name={icon} />
         </Button>
