@@ -507,6 +507,11 @@ test("subchat-pinned-parent", async () => {
   // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
   await e.page.mouse.move(2, 2);
   await expect.poll(() => treeOrder(tree), { timeout: UI_MS }).toEqual([chat.id, childThread, other.id]);
+  // The Pinned section (above Recents) holds the pinned parent with its card chat; the other stays in Recent.
+  const pinnedTree = e.page.getByTestId("sidebar-pinned").getByTestId("thread-tree");
+  await expect.poll(() => treeOrder(pinnedTree), { timeout: UI_MS }).toEqual([chat.id, childThread]);
+  await expect(e.page.locator('[data-testid="thread-tree"][aria-label="Recent"]').locator(rowSel(other.id))).toHaveCount(1);
+  await expect(e.page.locator('[data-testid="thread-tree"][aria-label="Recent"]').locator(rowSel(chat.id))).toHaveCount(0);
   await expect(tree.locator('[data-testid="thread-row"][data-pinned="true"]').first()).toHaveAttribute(
     "data-thread-id",
     chat.id,

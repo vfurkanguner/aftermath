@@ -171,6 +171,26 @@ test("ui10-sidebar-details", async () => {
     await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(row(page, waiting)).toBeFocused({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
+    // Pinned and Recents (Sidebar.dc.html): no Pinned section while nothing is pinned; a pinned chat
+    // leaves the Recent tree for its own Pinned tree above it, with a count; unpinned, it comes back.
+    const pinnedSection = page.getByTestId("sidebar-pinned");
+    const pinnedTree = page.locator('[data-testid="thread-tree"][aria-label="Pinned"]');
+    const recentTree = page.locator('[data-testid="thread-tree"][aria-label="Recent"]');
+    await expect(pinnedSection).toHaveCount(0);
+    const pinId = (await idle.getAttribute("data-thread-id"))!;
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(1);
+    await page.mouse.move(2, 2);
+    expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: true })).ok, "SetThreadPinned").toBe(true);
+    await expect(pinnedSection).toBeVisible({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/);
+    await expect(pinnedTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveAttribute("data-pinned", "true");
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(0);
+    // Pinned sits above Recents.
+    expect((await pinnedSection.boundingBox())!.y).toBeLessThan((await page.getByTestId("sidebar-recent").boundingBox())!.y);
+    await screenshot(page, "ui10-sidebar-details", "pinned");
+    expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: false })).ok, "SetThreadPinned off").toBe(true);
+    await expect(pinnedSection).toHaveCount(0, { timeout: UI_MS });
+    await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(1, { timeout: UI_MS });
     // The Board card names the board picked in its Boards menu.
     await page.getByTestId("sidebar-board").click();
     await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).click();
