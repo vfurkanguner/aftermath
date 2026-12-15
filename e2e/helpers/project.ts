@@ -5,6 +5,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./launch";
+import { showSidebarTab } from "./sidebar-tab";
+
+export { showSidebarTab };
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** Absolute fixtures dir of the scripted fake agent. */
@@ -63,6 +66,7 @@ export const projectTiles = (page: Page): Locator => page.getByTestId("sidebar-p
 
 /** Opens `projectId`'s accordion under Projects (its caret row), when it is not open already. */
 export async function openProjectAccordion(page: Page, projectId: string, timeout = UI_TIMEOUT_MS): Promise<void> {
+  await showSidebarTab(page, "projects", timeout);
   const accordion = projectTileById(page, projectId);
   await expect(accordion).toBeVisible({ timeout });
   if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").click({ timeout });
@@ -71,8 +75,11 @@ export async function openProjectAccordion(page: Page, projectId: string, timeou
 
 /** A new chat in `projectId`: its accordion row's right-click menu, New chat. */
 export async function newChatIn(page: Page, projectId: string): Promise<void> {
+  await showSidebarTab(page, "projects");
   await page.locator(`[data-testid="sidebar-project-header"][data-project-id="${projectId}"]`).click({ button: "right" });
   await page.locator(`[data-testid="project-menu"][data-project-id="${projectId}"]`).getByTestId("project-menu-new-chat").click();
+  // Back to Recents, where the chats' rows are.
+  await showSidebarTab(page, "recents");
 }
 
 /** The Boards menu's row for `projectId`'s board (the Board card's caret opens the menu). */
@@ -104,11 +111,16 @@ export async function openBoardIn(page: Page, projectId: string): Promise<void> 
 export async function addProject(launched: Launched, repo: string): Promise<void> {
   const { app, page } = launched;
   await stubFolderDialog(app, repo);
+  // With no project yet the empty state holds "+" (no tabs); after that it sits under Projects.
+  if ((await page.getByTestId("sidebar-tabs").count()) > 0) await showSidebarTab(page, "projects");
   await page.getByTestId("add-project").click();
-  await expect(projectTile(page, repoName(repo))).toBeVisible({
+  // Attached: the first project shows the remembered tab (Recents by default), its accordion hidden.
+  await expect(projectTile(page, repoName(repo))).toBeAttached({
     timeout: UI_TIMEOUT_MS,
   });
   await expect(page.getByTestId("draft-thread")).toBeVisible();
+  // Back to Recents (the tab specs read chat rows from), as a fresh launch shows it.
+  await showSidebarTab(page, "recents");
 }
 
 export async function send(page: Page, text: string): Promise<void> {

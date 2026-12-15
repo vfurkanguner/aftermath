@@ -354,7 +354,7 @@ test("markdown-streams", async () => {
   expect(keyword).toBeDefined();
   // Dark-only app: the dark Shiki palette must apply whatever the OS/emulated colour scheme is.
   expect(keyword!.computed, "code tokens use the dark Shiki palette").toBe(hexToRgb(keyword!.dark));
-  await expect(page.getByTestId("thread-row")).toHaveText("markdown");
+  await expect(page.getByTestId("thread-row").getByTestId("thread-row-title")).toHaveText("markdown");
   // A thread's model is fixed: it reads as text, not as a disabled control (unslop item 8).
   await expect(page.getByTestId("model-picker")).toHaveAttribute("data-fixed", "true");
   // The whole agent and model pill is fixed text in a chat (UI v2): no menu opens from it.
@@ -1282,7 +1282,7 @@ test("rename-thread", async () => {
   const input = page.getByTestId("thread-rename-input");
   await input.fill("Renamed thread");
   await input.press("Enter");
-  await expect(row).toHaveText("Renamed thread");
+  await expect(row.getByTestId("thread-row-title")).toHaveText("Renamed thread");
   await screenshot(page, "rename-thread", "renamed");
   await row.dblclick();
   await input.fill("");
@@ -1291,7 +1291,7 @@ test("rename-thread", async () => {
   await screenshot(page, "rename-thread", "empty-rejected");
   await input.press("Escape");
   await page.reload();
-  await expect(page.getByTestId("thread-row")).toHaveText("Renamed thread", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("thread-row").getByTestId("thread-row-title")).toHaveText("Renamed thread", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "rename-thread", "after-reload");
 });
 
@@ -1564,7 +1564,7 @@ test("create-thread-rejects-unknown-model", async () => {
   expect(valid.ok).toBe(true);
   // Only the valid thread exists.
   await expect(page.getByTestId("thread-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
-  await expect(page.getByTestId("thread-row")).toHaveText("model haiku");
+  await expect(page.getByTestId("thread-row").getByTestId("thread-row-title")).toHaveText("model haiku");
   await screenshot(page, "create-thread-rejects-unknown-model", "only-valid-thread");
   evidence("create-thread-rejects-unknown-model", {
     unknownModel: { model: "gpt-bogus", result: bogus },
@@ -1596,7 +1596,7 @@ test("settings-keep-sidebar-order", async () => {
   await olderRow.dblclick();
   await page.getByTestId("thread-rename-input").fill("Older renamed");
   await page.getByTestId("thread-rename-input").press("Enter");
-  await expect(olderRow).toHaveText("Older renamed");
+  await expect(olderRow.getByTestId("thread-row-title")).toHaveText("Older renamed");
   await page.reload();
   await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
   const afterSettings = await order();

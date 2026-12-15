@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { readyBoard } from "./board";
+import { showSidebarTab } from "./sidebar-tab";
 
 /*
  * UI 2: Source Control's entry points from the sidebar. Its own file, not `board.ts`: a change to
@@ -11,6 +12,7 @@ import { readyBoard } from "./board";
  * row shows the project's git line while it is open.
  */
 export async function showProjectInSidebar(page: Page, projectId: string, timeout = 20_000): Promise<void> {
+  await showSidebarTab(page, "projects", timeout);
   const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`);
   await expect(accordion).toBeVisible({ timeout });
   if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").click({ timeout });

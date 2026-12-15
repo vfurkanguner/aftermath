@@ -18,6 +18,7 @@
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
 // interrupted before the app closes.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
@@ -97,6 +98,7 @@ test("rail-v2-layout", async () => {
   // The panel lists every project as an accordion under Projects, with the "+" that adds one.
   const projects = Object.values(seed.projectIds);
   await expect(page.getByTestId("sidebar-project")).toHaveCount(projects.length);
+  await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-projects").getByTestId("add-project")).toBeVisible();
   // Scheduled is a rail entry only; From terminal is nowhere in the sidebar (⌘K and Home open it).
   const sidebar = page.getByTestId("sidebar");
@@ -132,6 +134,7 @@ test("rail-v2-layout", async () => {
 
   // A project's accordion opens to its chats and closes again; the panel stays on the whole workspace.
   const comet = seed.projectIds.comet!;
+  await showSidebarTab(page, "projects");
   const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`);
   const toggle = accordion.getByTestId("sidebar-project-toggle");
   const was = (await accordion.getAttribute("data-open")) === "true";

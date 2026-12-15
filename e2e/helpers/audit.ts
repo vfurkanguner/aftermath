@@ -7,6 +7,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from "@play
 import { card, cardDetail, dragCard, drawerTab, readyBoard, rpcMove } from "./board";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
+import { showSidebarTab } from "./sidebar-tab";
 import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
 import { openSpotlight, typeQuery } from "./spotlight";
 import { hoverTick, scrollRailTo, tickOf } from "./turn-rail";
@@ -83,6 +84,7 @@ export async function resetScreen(page: Page): Promise<void> {
 
 /** Opens `projectId`'s accordion under the panel's Projects (by its event handler), when it is closed. */
 async function openAccordion(page: Page, projectId: string): Promise<void> {
+  await showSidebarTab(page, "projects", UI_MS);
   const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`).first();
   await expect(accordion).toBeVisible({ timeout: UI_MS });
   if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").dispatchEvent("click");
