@@ -8,6 +8,7 @@ import {
   BROWSER_HIDE_CHANNEL,
   BROWSER_NAVIGATE_CHANNEL,
   BROWSER_REKEY_CHANNEL,
+  BROWSER_REVEAL_DOWNLOAD_CHANNEL,
   BROWSER_SHOW_CHANNEL,
   BROWSER_STATE_CHANNEL,
   BROWSER_TABS_CHANNEL,
@@ -133,6 +134,10 @@ export const installBrowserIpc = (win: BrowserWindow): BrowserPanes => {
     const url = p?.["url"];
     if (t === null || projectId === null || typeof url !== "string" || url.length > BROWSER_URL_MAX) return false;
     return panes.navigate(t.chatKey, t.tabId, projectId, url);
+  });
+  ipc.on(BROWSER_REVEAL_DOWNLOAD_CHANNEL, (event, payload: unknown) => {
+    const id = key(record(payload)?.["id"]);
+    if (fromApp(event) && id !== null) panes.revealDownload(id);
   });
   ipc.handle(BROWSER_STATE_CHANNEL, (event, payload: unknown): BrowserState | null => {
     const t = target(event, record(payload));
