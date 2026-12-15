@@ -114,3 +114,29 @@ test("doneSince: when each card last moved into Done (the Done column sorts by i
   expect([...out.since.keys()]).toEqual(["a"]);
   expect(out.since.get("a")! > out.first).toBe(true);
 });
+
+test("doneSince: a Done card with no transition into Done keeps a time later writes do not move", async () => {
+  const out = await boot(
+    freshDir(),
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: "/tmp/p" });
+      yield* Cards.insert(base(project.id, "old"));
+      yield* Cards.insert(base(project.id, "ran"));
+      const sql = yield* SqlClient.SqlClient;
+      // Reached Done before transitions were recorded: no `card_transitions` row into Done.
+      yield* sql`UPDATE cards SET column_id = 'done', created_at = '2026-01-01T00:00:00.000Z' WHERE id IN ('old', 'ran')`;
+      yield* sql`DELETE FROM card_transitions WHERE card_id IN ('old', 'ran') AND value = 'done'`;
+      yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev, requested_at, ended_at)
+        VALUES ('r1', 'ran', 1, 'work', 'completed', 't', 'd', 0, '2026-02-01T00:00:00.000Z', '2026-02-02T00:00:00.000Z')`;
+      const before = yield* Cards.doneSince(["old", "ran"]);
+      // A later write (here the automatic round count) bumps `updated_at`, not when it finished.
+      yield* Effect.sleep("5 millis");
+      yield* Cards.setAutoRounds("old", 2);
+      yield* Cards.setAutoRounds("ran", 2);
+      return { before, after: yield* Cards.doneSince(["old", "ran"]) };
+    }).pipe(Effect.orDie),
+  );
+  expect(out.after.get("old")).toBe("2026-01-01T00:00:00.000Z");
+  expect(out.after.get("ran")).toBe("2026-02-02T00:00:00.000Z");
+  expect(out.after).toEqual(out.before);
+});
