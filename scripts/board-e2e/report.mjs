@@ -362,7 +362,10 @@ export function mainCheckNote(doc, base, short, passedOnMain = null) {
   return `Checked against ${base} (${short}): ${parts.join("; ")}. All count against this change.`;
 }
 
-const signatureOf = (r) => failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
+/** What a failure that failed again run alone at main says (`markPreExisting`'s `failedAlone`). */
+export const alsoFailsOnMainText = (mainSha) => `also fails on main (checked ${String(mainSha).slice(0, 10)}), so not this change's`;
+
+const signatureOf = (r) =>failureSignature(r.attempts?.at(-1)?.error?.message ?? r.status);
 
 /** The failed tests of a report that can be re-run by name (lane errors and checks cannot). */
 export function failedTests(doc) {
@@ -405,7 +408,7 @@ export function passedKeys(lanes) {
  * ran there (a spec main lacks, a title the --grep missed, a torn lane report), is in neither: the
  * baseline must not record a pass main never had. Read before `markPreExisting`.
  */
-export function mainCheckResults(doc, onMain, mainSha, passedOnMain = new Set()) {
+export function mainCheckResults(doc, onMain, mainSha, passedOnMain = new Set(), failedAlone = new Set()) {
   const passed = [];
   const failed = [];
   for (const r of doc.run.results) {
@@ -414,19 +417,32 @@ export function mainCheckResults(doc, onMain, mainSha, passedOnMain = new Set())
     const key = keyOf(r.file, r.titlePath);
     const atMain = onMain.get(key);
     if (atMain === undefined) {
-      if (passedOnMain.has(key)) passed.push(name);
+      // Run alone at main after main's run left it without a result (main-check.mjs `checkAlone`).
+      if (failedAlone.has(key)) failed.push(name);
+      else if (passedOnMain.has(key)) passed.push(name);
     } else if (atMain === signatureOf(r)) failed.push(name);
   }
   return { sha: String(mainSha), passed, failed };
 }
 
-export function markPreExisting(doc, onMain, mainSha) {
+export function markPreExisting(doc, onMain, mainSha, failedAlone = new Set()) {
   const marked = [];
   const short = String(mainSha).slice(0, 10);
   let changed = false;
   const results = doc.run.results.map((r) => {
     if (!rerunnable(r)) return r;
-    const atMain = onMain.get(keyOf(r.file, r.titlePath));
+    const key = keyOf(r.file, r.titlePath);
+    const atMain = onMain.get(key);
+    if (atMain === undefined && failedAlone.has(key)) {
+      // Main's run left it without a result; run alone there, it failed too (main-check.mjs
+      // `checkAlone`): main's, whatever its message there.
+      changed = true;
+      marked.push([String(r.file).split("/").pop(), ...r.titlePath].join(" › "));
+      const attempts = r.attempts ?? [];
+      const last = attempts.at(-1) ?? {};
+      const message = `${last.error?.message ?? r.status}\n\n[${alsoFailsOnMainText(mainSha)}]`;
+      return { ...r, preExistingOnMain: true, attempts: [...attempts.slice(0, -1), { ...last, error: { ...last.error, message } }] };
+    }
     if (atMain === undefined) return r;
     changed = true;
     if (atMain !== signatureOf(r)) {

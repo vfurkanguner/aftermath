@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn as rawSpawn } from "node:child_process";
 import { afterEach, test } from "node:test";
 import { EXIT_FAILED, EXIT_PASSED, judgeFailures } from "./judge.mjs";
-import { MAIN_CHECK_MIN_MS } from "./main-check.mjs";
+import { ALONE_MAX, ALONE_MIN_MS, checkAlone, MAIN_CHECK_MIN_MS, unseenAtMain } from "./main-check.mjs";
 import { failedKeys, passedKeys, toHtml, toReportDocument } from "./report.mjs";
 import {
   markRetried,
@@ -78,7 +78,7 @@ const lane = (outcomes) => ({
  * A fake suite: `attempts` is what each test does on the first run, on the retry and at main
  * (`[first, retry, main]`, each "pass" or a message). Records what was re-run where.
  */
-function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true, serial = false, notAtMain = [] } = {}) {
+function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry = true, serial = false, notAtMain = [], alone = null } = {}) {
   const pick = (i, only) =>
     Object.fromEntries(
       Object.entries(attempts)
@@ -105,7 +105,22 @@ function fakeSuite(attempts, { remainingMs = () => null, mainCheck = true, retry
         calls.onMain.push(titles);
         // `notAtMain`: tests main's run never reports (a spec main lacks, a title the --grep missed).
         const atMain = [lane(pick(2, titles.filter((t) => !notAtMain.includes(t))))];
-        return { sha: MAIN_SHA, onMain: failedKeys(atMain), passedOnMain: passedKeys(atMain) };
+        const onMain = failedKeys(atMain);
+        const passedOnMain = passedKeys(atMain);
+        if (alone === null) return { sha: MAIN_SHA, onMain, passedOnMain };
+        // `alone`: what each test does run alone at main (main-check.mjs `checkAlone`, as failuresOnMain runs it).
+        calls.alone = [];
+        const checked = await checkAlone({
+          tests: unseenAtMain(tests, onMain, passedOnMain, () => true),
+          remainingMs,
+          runOne: async (t) => {
+            const title = t.titlePath.at(-1);
+            calls.alone.push(title);
+            return title in alone ? [lane({ [title]: alone[title] })] : [];
+          },
+        });
+        for (const key of checked.passed) passedOnMain.add(key);
+        return { sha: MAIN_SHA, onMain, passedOnMain, failedAlone: checked.failed };
       },
     });
   return { first, calls, run };
@@ -170,6 +185,76 @@ test("fails twice and never runs at main: still this change's, said to have not 
     doc.notes.join("\n"),
   );
   assert.equal(doc.run.summary.failed, 2);
+});
+
+// Harness 2026-12-15: two cards failed only on tests red on main that main's run left without a
+// result; "did not run there" counted them against the cards (a fix round, hours in Test).
+test("main's run leaves a failure without a result, it fails there run alone: main's, not counted, no round", async () => {
+  const suite = fakeSuite(
+    { unseen: ["expect(y).toBe(2)", "expect(y).toBe(2)", "pass"] },
+    { notAtMain: ["unseen"], alone: { unseen: "Timed out waiting for the main-red card" } },
+  );
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_PASSED, "a failure that also fails on main never fails the card");
+  assert.deepEqual(suite.calls.alone, ["unseen"], "that one test runs alone at main");
+  const r = byTitle(doc, "unseen");
+  assert.equal(r.preExistingOnMain, true);
+  assert.match(r.attempts.at(-1).error.message, /\[also fails on main \(checked fedcba9876\), so not this change's\]/);
+  assert.doesNotMatch(r.attempts.at(-1).error.message, /did not run there/);
+  assert.equal(doc.run.summary.failed, 0);
+  assert.equal(doc.run.summary.preExistingOnMain, 1);
+  // Main's baseline (and its "main is red" card) gets it as failing on main.
+  assert.deepEqual(doc.run.mainCheck, { sha: MAIN_SHA, passed: [], failed: [`${SPEC} › unseen`] });
+  assert.ok(doc.notes.some((n) => n.startsWith("Pre-existing on main (fedcba9876): 1 failure(s)")), doc.notes.join("\n"));
+});
+
+test("main's run leaves a failure without a result, it passes there run alone: this change's, said to pass there", async () => {
+  const suite = fakeSuite(
+    {
+      broken: ["expect(x).toBe(1)", "expect(x).toBe(1)", "expect(x).toBe(1)"],
+      unseen: ["expect(y).toBe(2)", "expect(y).toBe(2)", "pass"],
+    },
+    { notAtMain: ["unseen"], alone: { unseen: "pass" } },
+  );
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(suite.calls.alone, ["unseen"], "only the test without a result at main runs alone");
+  const r = byTitle(doc, "unseen");
+  assert.equal(r.preExistingOnMain, undefined);
+  assert.match(r.attempts.at(-1).error.message, /\[checked against main fedcba9876: passes there, so this change's\]/);
+  assert.equal(byTitle(doc, "broken").preExistingOnMain, true, "the one main's run failed the same way stays main's");
+  assert.equal(doc.run.summary.failed, 1);
+  assert.deepEqual(doc.run.mainCheck, { sha: MAIN_SHA, passed: [`${SPEC} › unseen`], failed: [`${SPEC} › broken`] });
+});
+
+test("main's run leaves a failure without a result and run alone it gives none either: still this change's, did not run there", async () => {
+  const suite = fakeSuite({ unseen: ["expect(y).toBe(2)", "expect(y).toBe(2)", "pass"] }, { notAtMain: ["unseen"], alone: {} });
+  const { doc, exit } = await suite.run();
+  assert.equal(exit, EXIT_FAILED);
+  assert.deepEqual(suite.calls.alone, ["unseen"]);
+  assert.match(byTitle(doc, "unseen").attempts.at(-1).error.message, /did not run there, so this change's\]/);
+  assert.deepEqual(doc.run.mainCheck, { sha: MAIN_SHA, passed: [], failed: [] });
+});
+
+test("checkAlone: at most ALONE_MAX tests, none once the run's time is short, none whose spec main lacks", async () => {
+  const tests = Array.from({ length: ALONE_MAX + 2 }, (_, i) => ({ file: SPEC, titlePath: [`t${i}`], key: `${SPEC}\u0000t${i}` }));
+  const ran = [];
+  const runOne = async (t) => {
+    ran.push(t.titlePath[0]);
+    return [lane({ [t.titlePath[0]]: "boom" })];
+  };
+  const all = await checkAlone({ tests, runOne });
+  assert.equal(ran.length, ALONE_MAX);
+  assert.equal(all.failed.size, ALONE_MAX);
+  ran.length = 0;
+  const late = await checkAlone({ tests, runOne, remainingMs: () => ALONE_MIN_MS - 1 });
+  assert.deepEqual(ran, []);
+  assert.equal(late.failed.size, 0);
+  assert.deepEqual(unseenAtMain(tests.slice(0, 2), new Map(), new Set(), () => false), [], "a spec main lacks cannot be main's");
+  assert.deepEqual(
+    unseenAtMain(tests.slice(0, 3), new Map([[tests[0].key, "x"]]), new Set([tests[1].key]), () => true).map((t) => t.titlePath[0]),
+    ["t2"],
+  );
 });
 
 test("fails twice and fails on main the same way: pre-existing on main, the run passes", async () => {

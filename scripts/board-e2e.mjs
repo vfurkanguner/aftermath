@@ -949,7 +949,14 @@ const judged = await judgeFailures(doc, {
   sha: git(["rev-parse", "HEAD"])?.trim() || null,
   remainingMs: () => (Number.isFinite(runDeadline) && runDeadline > 0 ? runDeadline - Date.now() : null),
   rerun: retryOnBranch,
-  onMain: (tests) => failuresOnMain({ root, base: opts.base, tests, env: workersEnv }),
+  onMain: (tests) =>
+    failuresOnMain({
+      root,
+      base: opts.base,
+      tests,
+      env: workersEnv,
+      remainingMs: () => (Number.isFinite(runDeadline) && runDeadline > 0 ? runDeadline - Date.now() : null),
+    }),
   log: (line) => console.log(`\nboard-e2e: ${line}`),
   write: writeDoc,
 });
