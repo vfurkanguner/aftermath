@@ -18,7 +18,7 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Cloudflare Email Sending (Workers Paid). Used only when EMAIL_ENABLED is "1".
+  // Cloudflare Email Sending (getaftermath.co is onboarded). Used only when EMAIL_ENABLED is "1".
   "send_email": [{ "name": "EMAIL" }],
   // Workers Rate Limiting, per client IP (IPs are never stored). Periods may be 10 or 60 seconds.
   "ratelimits": [
@@ -29,6 +29,7 @@
   // the cloud tick puts idle cloud hosts to sleep and wakes those with a schedule due.
   "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   "vars": {
-    "EMAIL_ENABLED": "0"
+    "EMAIL_ENABLED": "1",
+    "EMAIL_FROM": "Aftermath <noreply@getaftermath.co>"
   }
 }
