@@ -24,7 +24,7 @@ import {
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { type NoticeTone, pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { inMergeQueue } from "@/board/merge-view";
@@ -555,6 +555,9 @@ const stopWatch = (entry: Entry): void => {
 };
 
 /** Holds the project's `WatchBoard` until the returned function runs. */
+/** A hidden board panel keeps its `WatchBoard` this long (as a hidden chat keeps its stream). */
+export const BOARD_RELEASE_DELAY_MS = 10_000;
+
 const retainWatch = (projectId: string): (() => void) => {
   const entry = entryFor(projectId);
   entry.watchers += 1;
@@ -596,7 +599,36 @@ const subscribeMeta = (projectId: string, cb: () => void): (() => void) => {
  * of the project shares one subscription; a hidden panel passes `enabled = false`.
  */
 export const useBoard = (projectId: string, enabled: boolean): BoardMeta => {
-  useEffect(() => (enabled ? retainWatch(projectId) : undefined), [projectId, enabled]);
+  // A hidden panel keeps its watch for `BOARD_RELEASE_DELAY_MS`, so going to a chat and back
+  // neither resubscribes nor waits for a fresh snapshot (bug 2026-12-15); unmounting lets go at once.
+  const held = useRef<{ release: () => void; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  useEffect(
+    () => () => {
+      if (held.current === null) return;
+      if (held.current.timer !== null) clearTimeout(held.current.timer);
+      held.current.release();
+      held.current = null;
+    },
+    [projectId],
+  );
+  useEffect(() => {
+    const h = held.current;
+    if (!enabled) {
+      if (h !== null && h.timer === null)
+        h.timer = setTimeout(() => {
+          if (held.current !== h) return;
+          held.current = null;
+          h.release();
+        }, BOARD_RELEASE_DELAY_MS);
+      return;
+    }
+    if (h !== null) {
+      if (h.timer !== null) clearTimeout(h.timer);
+      h.timer = null;
+      return;
+    }
+    held.current = { release: retainWatch(projectId), timer: null };
+  }, [projectId, enabled]);
   const sub = useCallback((cb: () => void) => subscribeMeta(projectId, cb), [projectId]);
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta ?? LOADING_META);
 };
