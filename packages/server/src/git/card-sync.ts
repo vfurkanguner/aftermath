@@ -3,7 +3,7 @@ import { cardSyncReason, type GitRefMoveRow } from "../db/git-ref-moves.js";
 import { isGeneratedPath } from "./generated-paths.js";
 import { mergeTree } from "./merge.js";
 import { moveRef, type RefMoveLog, readHeads, type UndoOutcome } from "./sync.js";
-import { commitWorktreeChanges, HARNESS_COMMITTER, harnessGit } from "./worktree.js";
+import { commitWorktreeChanges, HARNESS_COMMITTER, type HarnessGit, harnessGit } from "./worktree.js";
 
 /*
  * 2026-12-07 (card "Pipeline: geri dönen kartın branch'i başlamadan önce main ile güncellensin"):
@@ -40,8 +40,12 @@ export type CardSyncResult =
   | { readonly kind: "base-moved"; readonly baseSha: string }
   /** Main merged in: the branch moved `oldSha` → `newSha`; the card's base is now main's `baseSha`. */
   | { readonly kind: "merged"; readonly oldSha: string; readonly newSha: string; readonly baseSha: string; readonly main: string }
-  /** Merging main conflicts: nothing moved. */
-  | { readonly kind: "conflict"; readonly main: string; readonly mainSha: string }
+  /**
+   * Merging main conflicts: the branch did not move. `started`: the harness began the merge in the
+   * card's worktree (outside the sandbox: main's files the sandbox guards, `.github/workflows`
+   * among them, are already written), leaving only the conflicts for the agent to resolve and commit.
+   */
+  | { readonly kind: "conflict"; readonly main: string; readonly mainSha: string; readonly started?: boolean }
   /** Not updated (the reason is for the log and the card's activity). */
   | { readonly kind: "skipped"; readonly reason: string };
 
@@ -58,7 +62,20 @@ export const conflictNote = (main: string, mainSha: string): string =>
   `Before anything else: this card's branch is behind ${main}, and merging ${main} into it conflicts. ` +
   `Run \`git merge ${mainSha}\` (${main} as it is now), resolve the conflicts, commit the merge, then carry on with the task below.`;
 
-export const conflictWaitMessage = (main: string): string =>
+/**
+ * Harness 2026-12-15: the note when the harness already began the merge. A sandboxed `git merge`
+ * cannot write main's guarded files (`.github/workflows`, top-level CLAUDE.md, ...): "fatal: cannot
+ * create directory at '.github': Operation not permitted". So the harness merges outside the
+ * sandbox and leaves the agent only the conflicts.
+ */
+export const startedConflictNote = (main: string, mainSha: string): string =>
+  `Before anything else: this card's branch is behind ${main}, and merging ${main} into it conflicts. ` +
+  `Aftermath has already started that merge in this worktree (\`git merge --no-commit ${mainSha}\`, ${main} as it is now, run outside the sandbox, ` +
+  `so ${main}'s files the sandbox guards, such as .github/workflows, are already in place). ` +
+  "Do not abort it or run `git merge` again: resolve the conflicted files `git status` lists, `git add` them, " +
+  "commit with `git commit --no-edit`, then carry on with the task below.";
+
+export const conflictWaitMessage =(main: string): string =>
   `Merging ${main} into this card's branch conflicts, so it was not run on an old ${main}. ` +
   `Move it to In progress: its agent merges ${main} and resolves the conflicts.`;
 
@@ -70,7 +87,10 @@ export const savedUncommittedLine = (savedSha: string, files: number): string =>
 export const cardSyncAction = (turn: CardSyncTurn, result: CardSyncResult): CardSyncAction => {
   if (result.kind !== "conflict") return { kind: "go" };
   return turn === "work"
-    ? { kind: "note", note: conflictNote(result.main, result.mainSha) }
+    ? {
+        kind: "note",
+        note: result.started === true ? startedConflictNote(result.main, result.mainSha) : conflictNote(result.main, result.mainSha),
+      }
     : { kind: "wait", message: conflictWaitMessage(result.main) };
 };
 
@@ -178,7 +198,41 @@ export interface CardSyncInput {
   readonly onMoved?: (baseSha: string) => Effect.Effect<void>;
   /** 2026-12-12: the agent's leftovers were saved as commit `sha` (`files` paths) before the update. */
   readonly onSaved?: (sha: string, files: number) => Effect.Effect<void>;
+  /**
+   * Harness 2026-12-15: on a conflict, begin the merge in the card's worktree (`git merge
+   * --no-commit`, outside the sandbox) so the agent resolves only the conflicts. Only for a run whose
+   * agent resolves them (In progress): a Review or Test run leaves the worktree alone.
+   */
+  readonly startConflictedMerge?: boolean;
 }
+
+/** The merge in progress in the card's worktree (its MERGE_HEAD), or null. */
+const mergeHeadOf = (git: HarnessGit, dir: string): Effect.Effect<string | null> =>
+  git.run(dir, ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { readOnly: true }).pipe(
+    Effect.map(sha),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+
+/**
+ * Begins merging `mainSha` into the card's worktree, under the caller's git lock, only while its
+ * branch is still at `head`. True when a merge is left in progress (MERGE_HEAD is main's commit).
+ * Uninterruptible, as the branch move is: the caller's timeout (which counts the wait for the git
+ * lock) never kills git halfway through writing main's files, leaving a half-applied tree with no
+ * MERGE_HEAD that a later update would save as the agent's own leftovers.
+ */
+const beginMerge = (git: HarnessGit, dir: string, cardRef: string, head: string, mainSha: string): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const now = yield* readHeads(dir);
+    if (now.ref !== cardRef || now.head !== head) return false;
+    // Exits 1 on the conflict it leaves: what counts is the merge left in progress.
+    yield* git
+      .test(dir, [...AFTERMATH_IDENTITY, "merge", "--no-ff", "--no-commit", "--no-autostash", "-q", mainSha], { timeoutMs: GIT_TIMEOUT_MS })
+      .pipe(Effect.catch(() => Effect.void));
+    return (yield* mergeHeadOf(git, dir)) === mainSha;
+  }).pipe(
+    Effect.catch(() => Effect.succeed(false)),
+    Effect.uninterruptible,
+  );
 
 /** Updates the card's branch from main when it is behind (see the header). Never fails. */
 export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSyncResult> =>
@@ -204,6 +258,14 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
         ? (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", input.worktree.baseSha, mainSha])).ok
         : false;
       return baseOnMain ? ({ kind: "base-moved", baseSha: mainSha } as const) : ({ kind: "up-to-date" } as const);
+    }
+    // A merge of main already in progress (begun for an earlier run that did not finish it): the
+    // agent goes on resolving it; nothing is saved or merged over it.
+    const inProgress = yield* mergeHeadOf(git, dir);
+    if (inProgress !== null && (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", inProgress, mainSha])).ok) {
+      return input.startConflictedMerge === true
+        ? ({ kind: "conflict", main: mainBranch, mainSha: inProgress, started: true } as const)
+        : ({ kind: "conflict", main: mainBranch, mainSha: inProgress } as const);
     }
     // The owner took the last update of this branch back: left alone until main moves on. The
     // newest move of THIS branch is read: another card's update or a sync of main never ends the hold.
@@ -231,7 +293,12 @@ export const updateCardFromMain = (input: CardSyncInput): Effect.Effect<CardSync
       if (input.onSaved !== undefined) yield* input.onSaved(saved, dirty.length);
     }
     const tree = yield* mergeTree(git, base, mainSha);
-    if (tree.kind === "conflict") return { kind: "conflict", main: mainBranch, mainSha } as const;
+    if (tree.kind === "conflict") {
+      const started = input.startConflictedMerge === true && (yield* input.withGit(beginMerge(git, dir, cardRef, base, mainSha)));
+      return started
+        ? ({ kind: "conflict", main: mainBranch, mainSha, started: true } as const)
+        : ({ kind: "conflict", main: mainBranch, mainSha } as const);
+    }
     if (tree.kind === "error") return skipped(tree.message);
     const merged = sha(
       yield* git.run(

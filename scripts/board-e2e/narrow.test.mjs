@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AUDIT_SPEC,
+  addedVariants,
   changedNamesOf,
+  changedPartTokens,
   helperUsers,
   isAdditiveChange,
   renderSites,
@@ -168,6 +170,8 @@ export const ICON_NAMES = [
   "mail",
 ] as const;
 export type IconName = (typeof ICON_NAMES)[number];
+
+export const isIconName = (name: string): name is IconName => (ICON_NAMES as readonly string[]).includes(name);
 `;
 const ICON_NAMES_PATCH = `@@ -4,0 +5,3 @@ export const ICON_NAMES = [
 +  // Sign-in: the Apple logo and an email link.
@@ -302,7 +306,18 @@ export function TabBar() {
   }
   assert.ok(changedNamesOf(TABS_SRC.replace(/export function[\s\S]*$/, ""), TABS_PATCH).includes("TABS"));
   // Looked up by key (`TABS[i]`, `TABS?.[i]`) or named as a type only: inert, as before.
-  for (const use of ["TABS[0]", "TABS?.[0]"]) {
+  // A membership test (`TABS.includes(k)`, `(TABS as readonly string[]).includes(k)`, `.has`,
+  // `.indexOf`) is a lookup by key too (main red 2026-12-15: `isIconName` made a new icon name
+  // select every screen with an icon).
+  for (const use of [
+    "TABS[0]",
+    "TABS?.[0]",
+    'TABS.includes("x")',
+    'TABS?.includes("x")',
+    '(TABS as readonly string[]).includes("x")',
+    'TABS.has("x")',
+    'TABS.indexOf("x")',
+  ]) {
     const src = TABS_SRC.replace("TABS.map((t) => <a key={t}>{t}</a>)", use);
     assert.deepEqual(changedNamesOf(src, TABS_PATCH), [], use);
   }
@@ -316,6 +331,94 @@ test("a changed table entry (not an added one) changes the table and what uses i
   assert.deepEqual(changedNamesOf(ICON_SRC, patch).sort(), ["GLYPHS", "Icon"]);
   // A changed top-level statement that declares nothing: unknown, every name.
   assert.equal(changedNamesOf("setup();\nexport const A = 1;\n", "@@ -1 +1 @@\n-init();\n+setup();\n"), null);
+});
+
+test("regression: a new name in a table the module only tests membership of changes nothing that rendered before", () => {
+  // 2026-12-15: a status bar card adding the "ports" icon name selected 141 tests.
+  const src = `${ICON_NAMES_SRC}export const isIconName = (name: string): name is IconName => (ICON_NAMES as readonly string[]).includes(name);\n`;
+  assert.deepEqual(changedNamesOf(src, ICON_NAMES_PATCH), []);
+  assert.deepEqual(changedNamesOf(src.replace("(ICON_NAMES as readonly string[]).includes", "ICON_NAMES.includes"), ICON_NAMES_PATCH), []);
+  assert.ok(changedNamesOf(src.replace("(ICON_NAMES as readonly string[]).includes(name)", "ICON_NAMES.filter(Boolean)"), ICON_NAMES_PATCH).includes("ICON_NAMES"));
+});
+
+const VARIANT_BUTTON_SRC = `import { cva } from "class-variance-authority";
+
+const buttonVariants = cva("inline-flex", {
+  variants: {
+    size: {
+      sm: "h-6",
+      // A 28 px action on a list row.
+      row: "h-7 gap-1.5",
+    },
+  },
+});
+
+export function Button({ size, ...props }) {
+  return <button className={buttonVariants({ size })} {...props} />;
+}
+`;
+const VARIANT_PATCH = `@@ -6,0 +7,2 @@ const buttonVariants = cva("inline-flex", {
++      // A 28 px action on a list row.
++      row: "h-7 gap-1.5",
+`;
+const VARIANT_SOURCES = [
+  { path: "apps/web/src/components/ui/button.tsx", source: VARIANT_BUTTON_SRC },
+  {
+    path: "apps/web/src/machines/machines.tsx",
+    source: `import { Button } from "@/components/ui/button";\nexport const M = () => <><Button size="row" data-testid="machine-open" /><Button size="sm" data-testid="machine-add" /></>;\n`,
+  },
+  {
+    path: "apps/web/src/board/toolbar.tsx",
+    source: `import { Button } from "@/components/ui/button";\nexport const T = () => <Button data-testid="board-toolbar-add" />;\n`,
+  },
+];
+
+test("regression: a new variant of a shared UI primitive selects the screens rendering that variant, not every screen using it", () => {
+  // 2026-12-15: a card adding a `row` size to Button selected 187 tests, every screen with a button.
+  assert.deepEqual(addedVariants(VARIANT_BUTTON_SRC, VARIANT_PATCH), ["row"]);
+  const s = selectSpecs({
+    changed: [change("apps/web/src/components/ui/button.tsx", VARIANT_BUTTON_SRC, VARIANT_PATCH)],
+    specs: [
+      ...UI_SPECS,
+      spec("machines.spec.ts", 'test("opens", () => { getByTestId("machine-open"); });\ntest("adds", () => { getByTestId("machine-add"); });'),
+    ],
+    sources: VARIANT_SOURCES,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
+    [
+      ["machines.spec.ts", ["opens"]],
+      [AUDIT_SPEC, null],
+    ].sort(),
+  );
+  assert.match(s.run.find((r) => r.name === "machines.spec.ts").tests[0].why[0], /^renders <Button> with variant row \(components\/ui\/button\.tsx changed\) in machines\/machines\.tsx as machine-open$/);
+  // Review of 2026-12-15: a key added to `defaultVariants` (or `compoundVariants`) changes every
+  // render that does not pass the prop: a full change, every screen with a Button.
+  const withDefaults = VARIANT_BUTTON_SRC.replace(
+    "    },\n  },\n});",
+    '    },\n  },\n  compoundVariants: [\n    {\n      size: "sm",\n      class: "px-1",\n    },\n  ],\n  defaultVariants: {\n    variant: "ghost",\n    size: "sm",\n  },\n});',
+  );
+  const defaultLine = withDefaults.split("\n").indexOf('    size: "sm",') + 1;
+  assert.equal(addedVariants(withDefaults, `@@ -${defaultLine - 1},0 +${defaultLine} @@\n+    size: "sm",\n`), null);
+  const compoundLine = withDefaults.split("\n").indexOf('      class: "px-1",') + 1;
+  assert.equal(addedVariants(withDefaults, `@@ -${compoundLine - 1},0 +${compoundLine} @@\n+      class: "px-1",\n`), null);
+  const d = selectSpecs({
+    changed: [change("apps/web/src/components/ui/button.tsx", withDefaults, `@@ -${defaultLine - 1},0 +${defaultLine} @@\n+    size: "sm",\n`)],
+    specs: [
+      ...UI_SPECS,
+      spec("machines.spec.ts", 'test("opens", () => { getByTestId("machine-open"); });\ntest("adds", () => { getByTestId("machine-add"); });'),
+    ],
+    sources: [{ path: "apps/web/src/components/ui/button.tsx", source: withDefaults }, ...VARIANT_SOURCES.slice(1)],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(d.run.map((r) => r.name).sort(), [AUDIT_SPEC, "board.spec.ts", "machines.spec.ts"].sort());
+  // The new variant in the same file is still a new variant.
+  const rowLine = withDefaults.split("\n").indexOf('      row: "h-7 gap-1.5",') + 1;
+  assert.deepEqual(addedVariants(withDefaults, `@@ -${rowLine - 1},0 +${rowLine} @@\n+      row: "h-7 gap-1.5",\n`), ["row"]);
+  // A changed variant (not an added one), or a change outside the table: every render, as before.
+  assert.equal(addedVariants(VARIANT_BUTTON_SRC, `@@ -6 +6 @@\n-      sm: "h-5",\n+      sm: "h-6",\n`), null);
+  assert.equal(addedVariants(VARIANT_BUTTON_SRC, `@@ -14 +14 @@\n-  return <button />;\n+  return <button className={buttonVariants({ size })} {...props} />;\n`), null);
 });
 
 // ---------------------------------------------------------------- e2e helpers
@@ -441,9 +544,146 @@ test("review: a renamed or deleted helper export selects the specs that still ca
   }
 });
 
+// ---------------------------------------------------------------- shared helpers (launch, seed)
+
+const LAUNCH_HELPER = `import { _electron } from "@playwright/test";
+
+export async function launchApp(opts = {}) {
+  return _electron.launch({
+    env: {
+      AFTERMATH_HOME: opts.home,
+      AFTERMATH_AUTH_URL: "none",
+      ...opts.env,
+    },
+  });
+}
+
+export async function launchBoardApp(opts = {}) {
+  return launchApp(opts);
+}
+
+export function scratchHome(name) {
+  return \`/tmp/\${name}\`;
+}
+`;
+const BOARD_HELPER = `import { launchBoardApp } from "./launch";
+export async function launchBoard(page) {
+  return launchBoardApp({ home: page });
+}
+`;
+/** Twelve specs launching the app (two through helpers/board), one pointing it at a fake auth Worker, one using scratchHome. */
+const LAUNCH_SPECS = [
+  { name: "phase-1.spec.ts", source: `import { launchApp } from "./helpers/launch";\ntest.beforeAll(() => launchApp());\ntest("boots", () => {});\n` },
+  ...Array.from({ length: 9 }, (_, i) => ({
+    name: `screen-${i}.spec.ts`,
+    source: `import { launchApp } from "./helpers/launch";\ntest("opens ${i}", () => { launchApp(); });\ntest("other ${i}", () => { launchApp(); });\n`,
+  })),
+  ...[0, 1].map((i) => ({
+    name: `board-${i}.spec.ts`,
+    source: `import { launchBoard } from "./helpers/board";\ntest("board ${i}", () => { launchBoard(); });\n`,
+  })),
+  {
+    name: "sign-in.spec.ts",
+    source: `import { launchApp, scratchHome } from "./helpers/launch";\ntest("signs in", () => { launchApp({ env: { AFTERMATH_AUTH_URL: worker.url } }); });\ntest("signed out", () => { launchApp(); });\ntest("home", () => { scratchHome("x"); });\n`,
+  },
+];
+const LAUNCH_HELPERS = [
+  { name: "launch.ts", source: LAUNCH_HELPER },
+  { name: "board.ts", source: BOARD_HELPER },
+];
+
+test("regression: a line added to the launch helper runs the smoke set and the specs using the changed part, not every spec that launches", () => {
+  // 2026-12-15: the auth URL card added `AFTERMATH_AUTH_URL: "none",` to launchApp's env and
+  // selected 933 of the suite's 993 tests.
+  const patch = `@@ -6,0 +7 @@ export async function launchApp(opts = {}) {
++      AFTERMATH_AUTH_URL: "none",
+`;
+  assert.deepEqual(changedPartTokens(patch, ["launchApp"]), ["none", "AFTERMATH_AUTH_URL"]);
+  const s = selectSpecs({
+    changed: [change("e2e/helpers/launch.ts", LAUNCH_HELPER, patch)],
+    specs: LAUNCH_SPECS,
+    helpers: LAUNCH_HELPERS,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
+    [
+      ["phase-1.spec.ts", null],
+      ["sign-in.spec.ts", ["signs in"]],
+    ],
+  );
+  assert.match(s.run.find((r) => r.name === "phase-1.spec.ts").why[0], /^smoke set \(helpers\/launch changed in launchApp, which 13 specs use\)$/);
+  assert.match(s.run.find((r) => r.name === "sign-in.spec.ts").tests[0].why[0], /^names AFTERMATH_AUTH_URL, on the changed lines of helpers\/launch/);
+  assert.ok(
+    selectionNotes(s).some((n) => /^Narrowed: helpers\/launch changed in launchApp, which 13 specs use: not every user re-runs; the smoke set runs, and the specs naming what the changed lines name \(AFTERMATH_AUTH_URL\)\.$/.test(n)),
+  );
+});
+
+test("review: a shared helper the smoke set never runs still has a sample of its users run the change", () => {
+  // Review of 2026-12-15: openBoardViaKey's key changed ("Meta+KeyB" → "Meta+KeyK"), 59 specs use
+  // it, phase-1 does not: only phase-1 ran, and nothing ran the changed function.
+  const BOARD_SRC = `export async function openBoardViaKey(page) {
+  await page.keyboard.press("Meta+KeyK");
+}
+`;
+  const specs = [
+    { name: "phase-1.spec.ts", source: `import { launchApp } from "./helpers/launch";\ntest.beforeAll(() => launchApp());\ntest("boots", () => {});\n` },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      name: `board-${String(i).padStart(2, "0")}.spec.ts`,
+      source: `import { openBoardViaKey } from "./helpers/board";\n${Array.from({ length: i === 7 ? 1 : 2 }, (_, j) => `test("b${i} ${j}", () => { openBoardViaKey(); });`).join("\n")}\ntest("b${i} other", () => {});\n`,
+    })),
+  ];
+  const s = selectSpecs({
+    changed: [change("e2e/helpers/board.ts", BOARD_SRC, `@@ -2 +2 @@ export async function openBoardViaKey(page) {\n-  await page.keyboard.press("Meta+KeyB");\n+  await page.keyboard.press("Meta+KeyK");\n`)],
+    specs,
+    helpers: [{ name: "board.ts", source: BOARD_SRC }, ...LAUNCH_HELPERS],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
+    [
+      ["board-00.spec.ts", ["b0 0", "b0 1"]],
+      ["board-01.spec.ts", ["b1 0", "b1 1"]],
+      ["board-07.spec.ts", ["b7 0"]],
+      ["phase-1.spec.ts", null],
+    ],
+  );
+  assert.match(s.run.find((r) => r.name === "board-07.spec.ts").tests[0].why[0], /^a sample of openBoardViaKey's users \(helpers\/board changed; the smoke set does not run it\)$/);
+  assert.ok(
+    selectionNotes(s).some((n) => /so a sample of the users does \(openBoardViaKey: board-07\.spec\.ts, board-00\.spec\.ts, board-01\.spec\.ts\)\.$/.test(n)),
+    selectionNotes(s).join("\n"),
+  );
+});
+
+test("a change to a part of a shared helper few specs use still selects those specs' tests", () => {
+  const patch = `@@ -18 +18 @@ export function scratchHome(name) {
+-  return \`/var/\${name}\`;
++  return \`/tmp/\${name}\`;
+`;
+  const s = selectSpecs({
+    changed: [change("e2e/helpers/launch.ts", LAUNCH_HELPER, patch)],
+    specs: LAUNCH_SPECS,
+    helpers: LAUNCH_HELPERS,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]), [["sign-in.spec.ts", ["home"]]]);
+  // A wrapper few specs reach: its users run, through the helper wrapping it.
+  const wrapper = `@@ -14 +14 @@ export async function launchBoardApp(opts = {}) {
+-  return launchApp({ ...opts });
++  return launchApp(opts);
+`;
+  const w = selectSpecs({
+    changed: [change("e2e/helpers/launch.ts", LAUNCH_HELPER, wrapper)],
+    specs: LAUNCH_SPECS,
+    helpers: LAUNCH_HELPERS,
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(w.run.map((r) => r.name).sort(), ["board-0.spec.ts", "board-1.spec.ts"]);
+});
+
 // ---------------------------------------------------------------- the reason shown
 
-test("a selection over 60 % of the suite names the changed files that bring it in", () => {
+test("a selection over 60 % of the suite names the changed files that bring it in, and still never takes the whole-suite slot", () => {
   const specs = Array.from({ length: 5 }, (_, i) => ({
     name: `s${i}.spec.ts`,
     source: `import { addProject } from "./helpers/project";\ntest.beforeEach(() => addProject());\ntest("t", () => {});\n`,
@@ -461,7 +701,11 @@ test("a selection over 60 % of the suite names the changed files that bring it i
   });
   assert.deepEqual(s.whole, []);
   assert.deepEqual(s.triggers, [{ path: "e2e/helpers/project.ts", tests: 5 }]);
-  const [reason] = wholeSuiteSlotReasons(s);
-  assert.equal(reason, "the affected tests are 83 % of the suite (over 60 %), mostly from e2e/helpers/project.ts (5 tests)");
-  assert.ok(selectionNotes(s).some((n) => /Most of it comes from: e2e\/helpers\/project\.ts \(5 tests\)\.$/.test(n)));
+  // Two tiers (2026-12-15): a card's run is never in the whole-suite slot, however much it affects.
+  assert.deepEqual(wholeSuiteSlotReasons(s), []);
+  assert.ok(
+    selectionNotes(s).some((n) =>
+      n.endsWith("in a test slot (a card never takes the whole-suite slot). Most of it comes from: e2e/helpers/project.ts (5 tests)."),
+    ),
+  );
 });

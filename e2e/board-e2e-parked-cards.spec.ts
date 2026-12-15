@@ -11,8 +11,9 @@ import { expect, test } from "@playwright/test";
  * change, read from git at the commits measured that day, and checks what its plan and report say:
  * an affected-tests run (no whole-suite slot), with the reason a boot file or a shared UI file did
  * not trigger the whole suite in the report's notes. Sidebar panel v2 rewrites `addProject` (the
- * helper most tests open a project with), so its run is over 60 % of the suite: it still takes the
- * whole-suite slot, and says which changed file brings the tests in.
+ * helper most tests open a project with), so its affected tests are most of the suite: since
+ * 2026-12-15 (two tiers) it runs a capped subset within the card's budget, never the whole-suite
+ * slot, and says so.
  *
  * No app: the selection is the change. A card's commits that are gone from this clone (garbage
  * collected after a rebase) skip that card, with the reason.
@@ -22,11 +23,26 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 interface Selection {
   readonly whole: ReadonlyArray<string>;
-  readonly run: ReadonlyArray<{ readonly name: string; readonly count: number }>;
+  readonly run: ReadonlyArray<{
+    readonly name: string;
+    readonly count: number;
+    readonly why: ReadonlyArray<string>;
+    readonly tests: ReadonlyArray<{ readonly title: string }> | null;
+  }>;
   readonly suite: { readonly tests: number };
   readonly smoke: boolean;
+  /** Set when the affected tests were over the card's budget and were capped. */
+  readonly budget: {
+    readonly tests: number;
+    readonly affected: number;
+    readonly ran: number;
+    readonly smoke: ReadonlyArray<string>;
+    readonly cut: ReadonlyArray<{ readonly name: string }>;
+  } | null;
 }
 interface Select {
+  readonly CARD_TEST_BUDGET: number;
+  readonly SMOKE_SPECS: ReadonlyArray<string>;
   selectSpecs(input: Record<string, unknown>): Selection;
   selectionNotes(s: Selection): string[];
   wholeSuiteSlotReasons(s: Selection): string[];
@@ -143,21 +159,69 @@ for (const p of PARKED) {
     const notes = sel.selectionNotes(s);
     expect(notes[0]).toMatch(/^Ran only the tests this change affects: \d+ of the suite's \d+ tests/);
     for (const re of p.narrowed) expect(notes.some((n) => re.test(n)), `${re}\n${notes.join("\n")}`).toBe(true);
+    // Main red 2026-12-15: `isIconName`'s `(ICON_NAMES as readonly string[]).includes(name)` was read
+    // as the table being passed on, so new icon names re-ran every screen rendering an icon. A narrowed
+    // shared UI file selects no screen by what it renders (only the UI audit).
+    for (const r of s.run)
+      for (const w of r.why)
+        expect(w, `${r.name}: ${w}`).not.toMatch(/^renders <\w+> \(components\/ui\/icon(?:-names)?\.tsx? changed\)/);
   });
 }
 
-test('parked card "Sidebar panel v2": no whole-suite reason; over 60 % of the suite, it names the helper that brings the tests in', async () => {
+test('parked card "Sidebar panel v2": no whole-suite slot; over the card\'s budget, it runs a capped subset and says so', async () => {
   const base = "bab0d5df66ff00135da71dda14627e2f52f97a40";
   const tip = "c6276ac97106c91b017221af462d2e9b14870bb1";
   test.skip(!hasCommit(base) || !hasCommit(tip), `the card's commits (${tip.slice(0, 10)}) are not in this clone`);
   const sel = await loadSelect();
   const s = selectionAt(sel, base, tip);
   expect(s.whole, "an affected-tests selection: no whole-suite reason").toEqual([]);
-  // It rewrites addProject, which most tests open a project with: really affected, so it loads the
-  // Mac like a whole-suite run and takes that slot, saying which changed file is why.
-  expect(sel.overShare(s)).toBe(true);
-  const reasons = sel.wholeSuiteSlotReasons(s);
-  expect(reasons).toHaveLength(1);
-  expect(reasons[0]).toMatch(/^the affected tests are \d+ % of the suite \(over 60 %\), mostly from e2e\/helpers\/project\.ts \(\d+ tests\)/);
-  expect(sel.selectionNotes(s).some((n) => /takes the whole-suite slot\. Most of it comes from: e2e\/helpers\/project\.ts/.test(n))).toBe(true);
+  // It rewrites addProject, which most tests open a project with. Two tiers (2026-12-15): a card
+  // never takes the whole-suite slot; its affected tests are capped to its budget (the users of
+  // the changed helper first, then the smoke set), and the report says what was left to main.
+  expect(sel.wholeSuiteSlotReasons(s)).toEqual([]);
+  // Every spec of the run besides the smoke set is pinned by the change: it uses the changed helper,
+  // or it is one of the card's own changed specs.
+  expectCappedWithSmoke(sel, s, /helpers\/project changed|test changed|spec changed|uses changed/);
+});
+
+/**
+ * A capped card run: within the budget, the smoke set whole, every other spec there because the
+ * change pins it (`pinnedWhy`: it uses the changed helper, or the card changed it), the cut
+ * recorded, and the report's note saying so.
+ */
+function expectCappedWithSmoke(sel: Select, s: Selection, pinnedWhy: RegExp): void {
+  expect(s.budget, "cut to the card's budget").not.toBeNull();
+  const budget = s.budget!;
+  expect(budget.tests).toBe(sel.CARD_TEST_BUDGET);
+  expect(budget.affected, "the affected tests were over the budget").toBeGreaterThan(sel.CARD_TEST_BUDGET);
+  expect(sel.testCount(s)).toBeLessThanOrEqual(sel.CARD_TEST_BUDGET);
+  expect(budget.ran).toBe(sel.testCount(s));
+  expect(budget.cut.length, "what was left out is listed").toBeGreaterThan(0);
+  expect(budget.smoke).toEqual([...sel.SMOKE_SPECS]);
+  for (const name of sel.SMOKE_SPECS) {
+    const smoke = s.run.find((r) => r.name === name);
+    expect(smoke, `${name} runs`).toBeDefined();
+    expect(smoke!.tests, `${name} runs whole`).toBeNull();
+  }
+  for (const r of s.run.filter((x) => !sel.SMOKE_SPECS.includes(x.name)))
+    expect(r.why.some((w) => pinnedWhy.test(w)), `${r.name}: ${r.why.join("; ")}`).toBe(true);
+  const notes = sel.selectionNotes(s);
+  const note = notes.find((n) => n.startsWith("Over the card's test budget"));
+  expect(note, notes.join("\n")).toBeDefined();
+  expect(note).toContain(`the affected tests are ${budget.affected}`);
+  expect(note).toContain(`then the smoke set (${sel.SMOKE_SPECS.join(", ")})`);
+  expect(note).toContain("the whole suite runs on main in the next batch after the merge");
+  expect(notes.some((n) => /(?<!never )takes the whole-suite slot/.test(n)), "no note says it takes the whole-suite slot").toBe(false);
+}
+
+test('the auth URL card (94830244): a change in e2e/helpers/launch.ts runs a capped subset with the smoke set, not 933 tests in the whole-suite slot', async () => {
+  const base = "3cbc2bf171b9b90b2ab060fb3b2df3526406c2de";
+  const tip = "de65c2cd0ac065af39228446d612d1ec942cc667";
+  test.skip(!hasCommit(base) || !hasCommit(tip), `the card's commits (${tip.slice(0, 10)}) are not in this clone`);
+  const sel = await loadSelect();
+  const s = selectionAt(sel, base, tip);
+  expect(s.whole).toEqual([]);
+  expect(sel.wholeSuiteSlotReasons(s)).toEqual([]);
+  // Besides the smoke set, every spec of the run uses the changed launch helper (directly or through another helper).
+  expectCappedWithSmoke(sel, s, /helpers\/launch changed/);
 });

@@ -2,8 +2,9 @@
 // opened from the board's `…` menu. Step 1 "Share this board": where it
 // lives (Personal, or a new organization by name) and what moves to the cloud and what stays on
 // this Mac. Step 2 "Who works on it" (organizations only): invites with roles, "Everyone in <org>
-// can join", which cards agents pick up, who approves merges. Sharing itself is not available yet,
-// so the last button stays off and says so. On the real built app, in every theme.
+// can join", which cards agents pick up, who approves merges. This app is signed out, so the last
+// button asks to sign in (sharing itself: `share-board-org.spec.ts`). On the real built app, in
+// every theme.
 //
 // How this can fail (written before the code):
 // - "Share board…" is missing from the `…` menu, or opens nothing;
@@ -40,7 +41,8 @@ test(TITLE, async () => {
   await page.getByTestId("board-share-open").click();
   await expect(dialog).toBeVisible({ timeout: UI_MS });
 
-  // Step 1: Personal is picked (no organization yet), it is only you: one step, sharing is off.
+  // Step 1: Personal is picked (signed out: no organization), it is only you: one step; the last
+  // button asks to sign in.
   await expect(dialog.locator('[data-step="where"]')).toHaveCount(1);
   await expect(dialog).toContainText("Share this board");
   await expect(dialog.getByTestId("share-where-personal")).toHaveAttribute("aria-checked", "true");
@@ -48,8 +50,10 @@ test(TITLE, async () => {
   await expect(dialog.getByTestId("share-stays")).toContainText("Chats");
   await expect(dialog.getByTestId("share-stays")).toContainText("Your accounts and keys");
   await expect(dialog.getByTestId("share-next")).toHaveCount(0);
-  await expect(dialog.getByTestId("share-submit")).toBeDisabled();
-  await expect(dialog.getByTestId("share-unavailable")).toBeVisible();
+  await expect(dialog.getByTestId("share-submit")).toHaveCount(0);
+  await expect(dialog.getByTestId("share-sign-in")).toBeEnabled();
+  await expect(dialog.getByTestId("share-sign-in-note")).toBeVisible();
+  await expect(dialog).not.toContainText("aren't available");
   await screenshot(page, TITLE, "where");
 
   // A new organization needs a name, then has a second step.
@@ -87,8 +91,8 @@ test(TITLE, async () => {
   await expect(dialog.getByTestId("share-agent-pickup")).toHaveAttribute("data-value", "any");
   await dialog.getByTestId("share-merge-approvers-anyone").click();
   await expect(dialog.getByTestId("share-merge-approvers")).toHaveAttribute("data-value", "anyone");
-  await expect(dialog.getByTestId("share-unavailable")).toBeVisible();
-  await expect(dialog.getByTestId("share-submit")).toBeDisabled();
+  await expect(dialog.getByTestId("share-sign-in-note")).toBeVisible();
+  await expect(dialog.getByTestId("share-sign-in")).toHaveText("Sign in");
   // UI v2 sizes (ShareBoardDialog.dc.html), measured with computed styles in every theme: an 18 px
   // sheet 560 px wide, a 16 px title, 34 px invite field / role picker / Invite button, 28 px
   // people avatars, footer buttons r 8 with 14 / 16 px padding.
@@ -111,7 +115,7 @@ test(TITLE, async () => {
         invite: box('[data-testid="share-invite-add"]'),
         avatar: box('[data-testid="share-invitee"] [data-slot="avatar"]'),
         back: box('[data-testid="share-back"]'),
-        submit: box('[data-testid="share-submit"]'),
+        submit: box('[data-testid="share-sign-in"]'),
       };
     });
     const at = theme.id;

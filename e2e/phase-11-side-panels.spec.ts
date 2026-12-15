@@ -1926,7 +1926,7 @@ const STREAM_RELEASE_DELAY_MS = 10_000;
 /** The Tasks tests that run several turns or wait out a stream release: past the default 30 s. */
 const TASKS_TEST_MS = 90_000;
 /** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
-const LAUNCHER_KINDS = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes", "metrics"];
+const LAUNCHER_KINDS = ["terminal", "device", "tasks", "history", "browser", "editor", "changes", "notes", "metrics"];
 
 /** The Tasks view's rows as `status:text`, in order. */
 const taskRows = (page: Page): Promise<string[]> =>
@@ -1944,7 +1944,7 @@ test("side-tasks-launcher-empty", async () => {
   const a = await threadOf(e.page, e.projectId, "tasks empty chat");
   await openThreadPanel(e.page, a);
   await openColumn(e.page);
-  // The launcher lists every registered kind (Browser after Tasks, then Editor), Tasks enabled.
+  // The launcher lists every registered kind (Agent Session History after Tasks, then Browser and Editor), Tasks enabled.
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
   const kinds = await e.page.getByTestId("side-kind-card").evaluateAll((els) => els.map((el) => el.getAttribute("data-kind")));
   expect(kinds).toEqual(LAUNCHER_KINDS);
