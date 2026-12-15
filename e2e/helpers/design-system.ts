@@ -64,7 +64,7 @@ export const applyTheme = (page: Page, theme: DsTheme): Promise<void> =>
 export type CssCheck = readonly [Locator, string, string];
 
 /**
- * Each check, in every theme (UI v2 audit detail pass, docs/notes/ui-v2-design-audit-2026-12-14.md):
+ * Each check, in every theme (UI v2 audit detail pass):
  * sizes, radii and type come from theme-free tokens, so a theme that redefines one shows here. The
  * theme in place before is put back.
  */
