@@ -554,10 +554,10 @@ const stopWatch = (entry: Entry): void => {
   entry.stopWatch = null;
 };
 
-/** Holds the project's `WatchBoard` until the returned function runs. */
 /** A hidden board panel keeps its `WatchBoard` this long (as a hidden chat keeps its stream). */
 export const BOARD_RELEASE_DELAY_MS = 10_000;
 
+/** Holds the project's `WatchBoard` until the returned function runs. */
 const retainWatch = (projectId: string): (() => void) => {
   const entry = entryFor(projectId);
   entry.watchers += 1;
