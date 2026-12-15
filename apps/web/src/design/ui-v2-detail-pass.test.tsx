@@ -4,7 +4,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogTitle } from "../components/ui/dialog";
 import { ListItem } from "../components/ui/list-item";
 import { Select, SelectTrigger, SelectValue } from "../components/ui/select";
-import { DETAIL_TRIGGER, DetailRow, pickerTitle } from "../board/card-drawer/detail-row";
+import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow, pickerTitle } from "../board/card-drawer/detail-row";
 import { cn } from "../lib/utils";
 
 /*
@@ -127,12 +127,15 @@ describe("ui v2 detail pass: shared pieces", () => {
     expect(DETAIL_TRIGGER.split(" ")).toEqual(expect.arrayContaining(["h-7", "-my-1.25"]));
   });
 
-  test("a picker that overhangs 8 px to the left may be 8 px wider than its box (no 'Cla…', 'Hig', 2026-12-15)", () => {
-    const classes = DETAIL_TRIGGER.split(" ");
-    expect(classes).toContain("-ml-2");
-    // Its box is as wide as its margin box (8 px narrower): max-w-full cut every value short.
-    expect(classes).not.toContain("max-w-full");
-    expect(classes).toContain("max-w-[calc(100%+0.5rem)]");
+  test("the 8 px overhang is the picker's box's, not the picker's (no 'Cla…', 'Hig', 2026-12-15)", () => {
+    const trigger = DETAIL_TRIGGER.split(" ");
+    const box = DETAIL_TRIGGER_BOX.split(" ");
+    // With -ml-2 on a max-w-full trigger, its box was its margin box, 8 px narrower: every value cut short.
+    expect(trigger).not.toContain("-ml-2");
+    expect(trigger).toContain("max-w-full");
+    expect(box).toContain("-ml-2");
+    // A capped box would be its margin box again (Priority, Type sit in a column sized by it).
+    expect(box.some((c) => c.startsWith("max-w-"))).toBe(false);
   });
 
   test("a picker's tooltip is its value in full, then why it is locked", () => {

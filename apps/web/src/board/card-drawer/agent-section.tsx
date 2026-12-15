@@ -14,7 +14,7 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useThreadMeta } from "@/data/store";
 import { machineText } from "./agent-view";
-import { DETAIL_TRIGGER, DetailRow, pickerTitle } from "./detail-row";
+import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow, pickerTitle } from "./detail-row";
 
 export interface AgentPatch {
   readonly agent?: AgentInfo["id"];
@@ -59,7 +59,7 @@ function Picker({
   children: ReactNode;
 }) {
   return (
-    <span title={title} className="min-w-0">
+    <span title={title} className={DETAIL_TRIGGER_BOX}>
       <Select value={value} disabled={disabled} onValueChange={onValueChange}>
         <SelectTrigger data-testid={testId} aria-label={label} size="sm" className={DETAIL_TRIGGER}>
           {lead}
