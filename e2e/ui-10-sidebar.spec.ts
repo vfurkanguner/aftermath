@@ -24,7 +24,7 @@
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the running turn is
 // interrupted before the app closes.
-import { showSidebarTab } from "./helpers/sidebar-tab";
+import { expectRecentsNewestFirst, showSidebarTab } from "./helpers/sidebar-tab";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
@@ -66,7 +66,7 @@ const recentOrder = (page: Page): Promise<(string | null)[]> =>
     .evaluateAll((els) => els.map((el) => el.getAttribute("data-thread-id")));
 
 /** The demo workspace, launched; one chat running (`hang`) and one waiting for approval (`ask`). */
-async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; waiting: string; app: P10Env["app"] }> {
+async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; waiting: string; app: P10Env["app"]; dataDir: string }> {
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
   await closeApp(tr, { launched: first } as P10Env);
@@ -87,7 +87,7 @@ async function setup(): Promise<{ page: Page; seed: DemoSeed; running: string; w
   const waiting = await start("UI 10 waiting chat", "ask", "ask approval demo");
   await expect(row(page, running)).toHaveAttribute("data-status", "running", { timeout: TURN_MS });
   await expect(row(page, waiting)).toHaveAttribute("data-status", "awaiting-approval", { timeout: TURN_MS });
-  return { page, seed, running, waiting, app };
+  return { page, seed, running, waiting, app, dataDir: h.dataDir };
 }
 
 /** Opens or closes `projectId`'s accordion under Projects. */
@@ -105,7 +105,7 @@ const stop = async (page: Page, threadId: string): Promise<void> => {
 
 test("ui10-sidebar-details", async () => {
   test.setTimeout(180_000);
-  const { page, seed, running, waiting } = await setup();
+  const { page, seed, running, waiting, dataDir } = await setup();
   try {
     const projects = Object.values(seed.projectIds);
     const cometName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${seed.projectIds.comet!}"]`).getAttribute("data-project-name"))!;
@@ -128,6 +128,9 @@ test("ui10-sidebar-details", async () => {
     await expect(page.getByTestId("running-row")).toHaveCount(0);
     await page.mouse.move(2, 2);
     await expect.poll(async () => (await recentOrder(page)).slice(0, 2).sort(), { timeout: UI_MS }).toEqual([running, waiting].sort());
+    // The whole list: every project's chats mixed, newest activity first (a chat with its card chats
+    // at the newest of them), checked against the stored times.
+    await expectRecentsNewestFirst(page, dataDir, UI_MS);
     // Every Recents row's second line is its project (owner ref 2026-12-15: projects mixed).
     await expect(row(page, running).getByTestId("thread-row-project")).toHaveText(cometName);
     await expect(row(page, waiting).getByTestId("thread-row-project")).toHaveText(cometName);

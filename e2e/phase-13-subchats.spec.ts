@@ -493,6 +493,10 @@ test("subchat-tree-keys", async () => {
   // Down at the tree's end stays there: the Projects accordions are the other tab (owner 2026-12-15).
   await e.page.keyboard.press("ArrowDown");
   await expect(child).toBeFocused();
+  // The keys stay inside the Recents tab: it stays chosen, and no Projects row takes the focus.
+  await expect(e.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
+  await expect(e.page.getByTestId("sidebar-tab-panel-projects")).toBeHidden();
+  expect(await e.page.evaluate(() => document.activeElement?.closest('[data-testid="sidebar-tab-panel-projects"]') != null)).toBe(false);
   await e.page.keyboard.press("ArrowLeft");
   await expect(parent).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");

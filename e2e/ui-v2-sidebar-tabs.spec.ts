@@ -3,7 +3,8 @@
 // workspace (scripted agent).
 //  - sidebar-tabs-recents-and-projects: the segmented control (Recents with a clock, Projects with a
 //    folder) shows Recents first; Recents holds Pinned (with its count) above Recents, every row two
-//    lines (the title, its project muted below) with the pin and the relative time on the right; a
+//    lines (the title, its project muted below) with the pin and the relative time on the right,
+//    every project's chats mixed and newest activity first; a
 //    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
 //    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
 //    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
@@ -18,7 +19,7 @@ import { seedDemoWorkspace } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
-import { showSidebarTab } from "./helpers/sidebar-tab";
+import { expectRecentsNewestFirst, showSidebarTab } from "./helpers/sidebar-tab";
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-sidebar-tabs");
 const tr = newTracker();
@@ -123,6 +124,8 @@ test("sidebar-tabs-recents-and-projects", async () => {
     .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"] [data-testid="thread-row-project"]')
     .allTextContents();
   expect(new Set(projectNames).size).toBeGreaterThan(1);
+  // Newest activity first across the projects (checked against the stored times).
+  await expectRecentsNewestFirst(page, h.dataDir, UI_MS);
   await page.mouse.move(2, 2);
   await screenshot(page, "sidebar-tabs-recents-and-projects", "recents");
 
