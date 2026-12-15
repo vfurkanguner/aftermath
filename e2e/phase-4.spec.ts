@@ -92,7 +92,7 @@ const LONG_PARAGRAPHS = Array.from(
   { length: 30 },
   (_, i) => `Paragraph ${i + 1} of the long reply keeps going so that the conversation overflows its panel.`,
 );
-const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
 const DISCARDED_LOG = "[aftermath] layout discarded";
 const READ_FAILED_LOG = "[aftermath] layout read failed";
 /** The app's database file and its one layout row (the helpers keep these private). */
@@ -1527,7 +1527,7 @@ test("layout-restore-prunes-and-flags", async () => {
   await screenshot(p2, "layout-restore-prunes-and-flags", "restored");
 
   await sendIn(panelOf(p2, c), "echo x");
-  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`Project folder not found: ${storedRepo2}`, {
+  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`The session ended with an error: Project folder not found: ${storedRepo2}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(p2, "layout-restore-prunes-and-flags", "send-fails");
@@ -1723,7 +1723,8 @@ test("server-respawn-with-panels", async () => {
     const interrupted = await panel.getByTestId("turn-interrupted").count();
     expect(interrupted).toBeLessThanOrEqual(1);
     const full = slowReply(prompts[i]!);
-    const text = ((await assistantIn(panel).textContent()) ?? "").trim();
+    // A restart's marker is followed by its Retry (turn-end.ts), inside the assistant message.
+    const text = ((await assistantIn(panel).textContent()) ?? "").trim().replace(/Retry$/, "");
     let streamed = text;
     if (interrupted === 1) {
       await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
