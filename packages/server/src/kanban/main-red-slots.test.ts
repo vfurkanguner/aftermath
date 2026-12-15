@@ -1,6 +1,58 @@
 import { type BoardCard, MAIN_RED_SLOT_WAIT_LONG_MS, needsYouOf, TEST_QUEUED_KIND, TEST_QUEUED_LONG_MS } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
+import { bugApproveRefusal, BUG_PROOF_MISSING_COPY, redTestsOf, testStageBugProof, testStageProofApplies } from "./card-fields.js";
+import { mainRedCardsDescription } from "./main-red.js";
 import { joinSlotLine, mainRedStanding, testClaimable, testQueueOrder, waitsForTestTurn } from "./test-slots.js";
+
+test("shortcut: a red main's light tests-only bug fix takes its proof from its Test stage; nothing else does", () => {
+  const base = {
+    type: "bug" as const,
+    proof: null,
+    mainRedCard: true,
+    light: true,
+    changedPaths: ["e2e/phase-14-git-panel.spec.ts", "e2e/helpers/git.ts"],
+  };
+  expect(testStageProofApplies(base)).toBe(true);
+  expect(testStageProofApplies({ ...base, changedPaths: [...base.changedPaths, "packages/server/src/git.ts"] })).toBe(false);
+  expect(testStageProofApplies({ ...base, light: false })).toBe(false);
+  expect(testStageProofApplies({ ...base, mainRedCard: false })).toBe(false);
+  expect(testStageProofApplies({ ...base, type: "feature" as const })).toBe(false);
+  expect(testStageProofApplies({ ...base, changedPaths: [] })).toBe(false);
+  expect(testStageProofApplies({ ...base, changedPaths: null })).toBe(false);
+  // The review's approve: refused without a proof, unless the shortcut applies.
+  expect(bugApproveRefusal({ type: "bug", proof: null, changedPaths: base.changedPaths })).toBe(BUG_PROOF_MISSING_COPY);
+  expect(bugApproveRefusal({ type: "bug", proof: null, changedPaths: base.changedPaths, testStageProof: true })).toBeNull();
+});
+
+test("shortcut: the proof a passed Test run records names the spec, the red-on-main tests and the run", () => {
+  const description = mainRedCardsDescription({
+    sha: "abc",
+    at: "2026-12-15T01:00:00Z",
+    failures: [
+      { name: "e2e/phase-14-git-panel.spec.ts › stages a file", message: "boom" },
+      { name: "e2e/phase-14-git-panel.spec.ts › commits", message: "bang" },
+    ],
+    cards: [{ id: "c1", title: "Status bar ports" }],
+  });
+  expect(redTestsOf(description)).toEqual(["e2e/phase-14-git-panel.spec.ts › stages a file", "e2e/phase-14-git-panel.spec.ts › commits"]);
+  const proof = testStageBugProof({
+    changedPaths: ["e2e/helpers/git.ts", "e2e/phase-14-git-panel.spec.ts"],
+    description,
+    runId: "run-9",
+    passed: 4,
+    nowIso: "2026-12-15T02:00:00Z",
+  });
+  expect(proof).toEqual({
+    testFile: "e2e/phase-14-git-panel.spec.ts",
+    testName: "e2e/phase-14-git-panel.spec.ts › stages a file, e2e/phase-14-git-panel.spec.ts › commits",
+    command: "The card's Test stage (its affected e2e tests)",
+    failedBefore:
+      "Fails at the base: the red-on-main record (this card's description): e2e/phase-14-git-panel.spec.ts › stages a file; e2e/phase-14-git-panel.spec.ts › commits",
+    passedAfter: "Passes after: this Test run (run-9), 4 passed, 0 failed",
+    recordedAt: "2026-12-15T02:00:00Z",
+  });
+  expect(testStageBugProof({ changedPaths: ["README.md"], description, runId: "r", passed: 1, nowIso: "x" })).toBeNull();
+});
 
 /*
  * Harness 2026-12-15: while a project's main is red (an open "main is red" card holds its merges),

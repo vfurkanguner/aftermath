@@ -422,7 +422,17 @@ import {
   riskLine,
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
-import { bugApproveRefusal, choreRisk, parseStoredBugProof, reviewBugSection, reviewChoreSection, runTypeSection } from "./card-fields.js";
+import {
+  bugApproveRefusal,
+  bugTestLine,
+  choreRisk,
+  parseStoredBugProof,
+  reviewBugSection,
+  reviewChoreSection,
+  runTypeSection,
+  testStageBugProof,
+  testStageProofApplies,
+} from "./card-fields.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
@@ -3794,6 +3804,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     ) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        // Harness 2026-12-15: a passed Test run of the red main's card reads its change (outside the
+        // transaction): a tests-only fix records its bug proof from this run.
+        const redChange =
+          outcome.kind === "passed" && run.test !== null && mainRedOf(run) === "first"
+            ? yield* changedFiles(run.test.root, run.test.baseSha).pipe(
+                Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+                Effect.catchCause(() => Effect.succeed(null)),
+              )
+            : null;
         const decided: { step: PipelineStep | null; done: boolean; flakyCard: string | null } = {
           step: null,
           done: false,
@@ -3883,6 +3902,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* CardActivity.add(card.id, COMMIT_BEFORE_DONE_LINE);
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
+                  // Harness 2026-12-15: a red main's tests-only fix: this pass is its bug proof.
+                  if (
+                    testStageProofApplies({
+                      type: card.cardType,
+                      proof: parseStoredBugProof(card.bugProof),
+                      mainRedCard: true,
+                      light: effectiveRisk(cardRiskOfRow(card)) === "light",
+                      changedPaths: redChange,
+                    }) &&
+                    redChange !== null
+                  ) {
+                    const proof = testStageBugProof({
+                      changedPaths: redChange,
+                      description: card.description,
+                      runId: run.id,
+                      passed: outcome.report.passed,
+                      nowIso: now(),
+                    });
+                    if (proof !== null) {
+                      yield* Cards.setBugProof(card.id, JSON.stringify(proof));
+                      yield* CardActivity.add(card.id, bugTestLine(proof));
+                    }
+                  }
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
                   // Risk policy: a strict change the policy holds waits in Merge for the owner.
                   const hold = strictHeldForOwner(card);
@@ -7465,7 +7507,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Pipeline off (or a background retry, which never starts a run): the verdict is
           // recorded and the card stays in Review.
           if (!mayTouchCard || retry || !autoPipeline) return null;
-          if (decision.kind === "approve") return light && run.review?.lightDone === true ? lightDoneStep : approveStep;
+          // Harness 2026-12-15: a red main's bug fix approved without its proof (tests-only, light)
+          // still runs its Test stage: the passed Test run records the proof.
+          const proofFromTest =
+            Option.isSome(current) &&
+            current.value.cardType === "bug" &&
+            parseStoredBugProof(current.value.bugProof) === null &&
+            mainRedOf({ projectId: current.value.projectId, cardId: current.value.id }) === "first";
+          if (decision.kind === "approve") return light && run.review?.lightDone === true && !proofFromTest ? lightDoneStep : approveStep;
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
             const step: PipelineStep = {
@@ -7911,13 +7960,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             // Card fields: a bug is approved only with its regression test recorded, in the change.
             const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
+            const changedPaths = files === null ? null : files.map((f) => f.path);
+            // Harness 2026-12-15: a red main's tests-only light fix takes its proof from its Test stage.
+            if (card !== null) yield* refreshMainRed([card.projectId]);
             const bugRefusal =
               card === null
                 ? null
                 : bugApproveRefusal({
                     type: card.cardType,
                     proof: parseStoredBugProof(card.bugProof),
-                    changedPaths: files === null ? null : files.map((f) => f.path),
+                    changedPaths,
+                    testStageProof: testStageProofApplies({
+                      type: card.cardType,
+                      proof: parseStoredBugProof(card.bugProof),
+                      mainRedCard: mainRedOf({ projectId: card.projectId, cardId: card.id }) === "first",
+                      light: effectiveRisk(cardRiskOfRow(card)) === "light",
+                      changedPaths,
+                    }),
                   });
             if (bugRefusal !== null) {
               yield* logRun(run.id, "review refused:bug-proof");
