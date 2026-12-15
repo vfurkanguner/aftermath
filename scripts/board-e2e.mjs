@@ -42,6 +42,12 @@
 // the packaging externals check after the build (scripts/board-e2e/packaging.mjs): one more result
 // of the report, so a bundle that `npm run package` would refuse fails the card here (exit 1).
 //
+// A card that touches what its own sandbox cannot check gets that check here, outside it
+// (scripts/board-e2e/outside-checks.mjs): the iPhone app's simulator build and AftermathKit's
+// `swift test` (`apps/ios/**`), the cloud host's Docker smoke (`infra/cloud-host/**`, the CLI, the
+// headless server). One result each; not run (listed with the reason) when Docker or Xcode is
+// missing here. Their time limits are reserved with the board up front, so the tests keep theirs.
+//
 // Before the specs, phase 13's fixture web project gets its dependencies and WebKit once
 // (scripts/board-e2e/web-fixture.mjs): copied from the main checkout, else installed, else ERROR.
 //
@@ -147,6 +153,7 @@ import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs"
 import { prepareCaptureBrowser } from "./board-e2e/capture-browser.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
+import { outsideCheckResult, outsideChecksFor, outsideChecksReserveMs, runOutsideCheck } from "./board-e2e/outside-checks.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
@@ -593,6 +600,12 @@ if (sharedWorkers !== null && process.env.E2E_PLAN_FILE === undefined)
 const packagingBecause = packagingTriggers(cardChange.changed.map((c) => c.path));
 if (packagingBecause.length > 0)
   console.log(`  check packaging externals  (changed: ${packagingBecause.join(", ")})`);
+// What the card's own sandbox could not check (scripts/board-e2e/outside-checks.mjs); not on a
+// probe (it runs asked specs only).
+const outsideChecks = opts.probe ? [] : outsideChecksFor(cardChange.changed.map((c) => c.path));
+for (const { check, because } of outsideChecks)
+  console.log(`  check ${check.title}, within ${Math.round(check.limitMs / 60_000)} min  (changed: ${because.join(", ")})`);
+const outsideReserveMs = outsideChecksReserveMs(outsideChecks);
 
 const share = suiteShare(selection);
 /** The flaky card's own tests, repeated alone: tests × repeats (none: 0). */
@@ -636,6 +649,7 @@ if (opts.dryRun) {
         grep,
         grepInvert,
         packagingCheck: packagingBecause,
+        outsideChecks: outsideChecks.map(({ check, because }) => ({ id: check.id, title: check.title, limitMs: check.limitMs, because })),
         ...selection,
         notes,
       },
@@ -671,8 +685,9 @@ const go = await awaitSlot(
     suiteTests,
     // Reserved by the board up front: the retry of the failures on this branch (any run that
     // retries), and the main check after it (a failed whole-suite run re-runs what failed twice
-    // at main's head).
-    reserveMs: planReserveMs,
+    // at main's head). Plus the checks beside the suite that the card's sandbox blocks: they run
+    // before the tests, so they are not part of `stopAt`'s reserve (the tests stop as before).
+    reserveMs: planReserveMs + outsideReserveMs,
   },
   { onWait: () => console.log("board-e2e: waiting for the whole-suite slot (another whole-suite run holds it)") },
 );
@@ -716,6 +731,7 @@ if (packagingBecause.length > 0) {
   console.log(`\n$ node scripts/check-packaging-externals.mjs${opts.build ? " --no-build" : ""}`);
   checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
 }
+for (const { check } of outsideChecks) checks.push(outsideCheckResult(check, await runOutsideCheck(check, { root })));
 // Electron fetches its binary on first use: once, here, not in every parallel lane at once.
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);

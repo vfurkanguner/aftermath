@@ -99,6 +99,18 @@ The check's worktree is named after the run's pid (`$TMPDIR/ae2e-main-<pid>-*`).
 
 If no lane writes a report but a check beside the suite failed (the packaging externals check), the report still records that failure, plus the missing report as a failure of its own. It is not reported as a harness error.
 
+## Checks the card's sandbox blocks
+
+Harness 2026-12-15. A card's agent cannot build the iPhone app (`xcodebuild` cannot nest its SwiftPM sandbox, and CoreSimulatorService is unreachable) or reach Docker. So the Test stage and `board_run_e2e` run those checks outside the sandbox (`scripts/board-e2e/outside-checks.mjs`), before the tests:
+
+| Changed                                                                                     | Check (time limit)                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `apps/ios/**`                                                                               | the app builds for the simulator, `xcodebuild` (20 min) |
+| `apps/ios/AftermathKit/**`                                                                  | `swift test` of AftermathKit (15 min)                   |
+| `infra/cloud-host/**`, `packages/server/src/{cli,headless}/**`, the suite's bubblewrap code | `sh infra/cloud-host/smoke.sh` in Docker (30 min)       |
+
+Each check is one result of the report, and a failure fails the card. A check is listed as not run, with the reason, and not counted when its tool is missing on the Mac (Docker not running, no Xcode) or when the suite's own sandbox refused it. The board reserves the time limits up front, so the tests keep their time.
+
 Lane errors can't be re-run by name, so they always count. If the check can't run, every failure counts and the report says why. `--no-main-check` turns the check off. Open a "main is red" card for what it finds. Never add findings to `accepted.json`, and never skip a test.
 
 ## Runs at the same time
