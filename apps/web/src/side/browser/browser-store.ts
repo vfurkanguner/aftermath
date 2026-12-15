@@ -430,5 +430,13 @@ export const openInBrowser = (chatKey: string, projectId: string, url: string): 
   if (!getSideLayout().rightOpen) toggleRight();
 };
 
+/** The chat's current page: its selected browser tab's, else its last one's (null with none). */
+export const chatBrowserPage = (chatKey: string): BrowserState | null => {
+  const tabs = browserTabsOf(chatKey);
+  const selected = selectedOf.get(chatKey);
+  const tab = tabs.find((t) => t.id === selected) ?? tabs.at(-1);
+  return tab === undefined ? null : (states.get(keyOf(chatKey, tab.id)) ?? null);
+};
+
 /** Whether a chat's set has a Browser tab (for the launcher's "already open" state). */
 export const useHasBrowserTab = (chatKey: string): boolean => useSideTabs(chatKey).tabs.some((t) => t.kind === BROWSER);
