@@ -331,4 +331,43 @@ test.describe("Own servers: the aftermath CLI", () => {
       rmSync(box.root, { recursive: true, force: true });
     }
   });
+
+  test("the CLI's unit tests pass (each command against a fake server and service manager)", () => {
+    test.setTimeout(10 * 60_000);
+    const vp = join(repoRoot, "node_modules", ".bin", "vp");
+    test.skip(!existsSync(vp), "needs the workspace's vp (node_modules/.bin/vp)");
+    // From the package dir: its vite config provides the server's virtual modules (see the server tests).
+    const r = spawnSync(vp, ["test", "run", "--reporter=verbose", "src/cli", "src/machines/fake-cloud-host.test.ts"], {
+      cwd: join(repoRoot, "packages/server"),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 10 * 60_000,
+    });
+    const output = `${r.stdout}\n${r.stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
+    expect(r.status, output.slice(-6000)).toBe(0);
+    // Every CLI test file ran: serve, service, status/pair/doctor/update (main), the server route, the guard, the QR code.
+    for (const file of ["main.test.ts", "service.test.ts", "serve.test.ts", "route.test.ts", "guard.test.ts", "qr.test.ts", "fake-cloud-host.test.ts"]) {
+      expect(output).toContain(file);
+    }
+    expect(output).not.toMatch(/\bfailed\b/);
+  });
+});
+
+/** Docker reachable, and the owner asked for the image build (minutes). */
+const dockerWanted = (): boolean =>
+  process.env.AFTERMATH_E2E_DOCKER === "1" && spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8" }).status === 0;
+
+test.describe("Own servers: the aftermath CLI in the Docker image", () => {
+  test("smoke.sh: install → serve → status → pair → doctor in the container", () => {
+    test.skip(!dockerWanted(), "needs Docker and AFTERMATH_E2E_DOCKER=1 (the image build takes minutes)");
+    test.setTimeout(60 * 60_000);
+    const r = spawnSync("sh", ["infra/cloud-host/smoke.sh"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    const output = `${r.stdout}\n${r.stderr}`;
+    expect(r.status, output.slice(-6000)).toBe(0);
+    expect(r.stdout).toContain("== the aftermath CLI: install → serve → status → pair → doctor");
+    expect(r.stdout).toContain("aftermath 0.0.0-smoke installed");
+    expect(r.stdout).toContain("Claim code ");
+    expect(r.stdout).not.toContain("the token leaked");
+    expect(r.stdout).toContain("== ok");
+  });
 });
