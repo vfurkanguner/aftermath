@@ -15,16 +15,18 @@ import { captureBrowserExecutable } from "./helpers/auth-browser";
 import { createReporter } from "./helpers/report";
 
 const ORIGIN = "https://auth.example.test";
-const { screenshot, writeReport } = createReporter("auth-worker-pages");
+const { screenshot, record, writeReport } = createReporter("auth-worker-pages");
+const TEST = "auth-worker-pages-look-like-aftermath-in-light-and-dark";
 
 let browser: Browser | null = null;
-test.afterEach(async () => {
+test.afterEach(async ({}, info) => {
+  record(info.title, info.status ?? "unknown", info.duration);
   await browser?.close().catch(() => undefined);
   browser = null;
 });
 test.afterAll(() => writeReport());
 
-test("auth-worker-pages-look-like-aftermath-in-light-and-dark", async () => {
+test(TEST, async () => {
   test.setTimeout(120_000);
   const pages: { name: string; status: number; headers: Record<string, string>; body: string; title?: string; next?: string }[] = [];
   for (const screen of SCREENS) {
@@ -65,7 +67,7 @@ test("auth-worker-pages-look-like-aftermath-in-light-and-dark", async () => {
           expect((await mark.boundingBox())?.width).toBe(18);
         }
       }
-      await screenshot(page, p.name, scheme);
+      await screenshot(page, TEST, `${p.name}--${scheme}`);
     }
     expect(blocked).toEqual([]);
     await context.close();
