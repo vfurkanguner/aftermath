@@ -1483,7 +1483,7 @@ test("project-folder-missing", async () => {
   const stored = realPath(path);
   rmSync(path, { recursive: true, force: true });
   await send(page, "echo x");
-  await expect(page.getByTestId("turn-error")).toHaveText(`Project folder not found: ${stored}`, {
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Project folder not found: ${stored}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(page, "project-folder-missing", "failed");
