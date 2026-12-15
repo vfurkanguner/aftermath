@@ -85,7 +85,10 @@ export async function buildForTesting(log: string): Promise<string> {
   if (existsSync(products)) for (const f of readdirSync(products)) if (f.endsWith(".xctestrun")) rmSync(join(products, f), { force: true });
   const build = run(
     XCRUN,
-    ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA],
+    ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA,
+      // No account sign-in: unset, the app would use the live auth Worker (a command-line setting
+      // outranks a developer's Local.xcconfig too).
+      "AFTERMATH_AUTH_URL=none"],
     log,
   );
   const { code, tail } = await build.exited;

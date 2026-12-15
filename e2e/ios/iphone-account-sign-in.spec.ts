@@ -10,8 +10,9 @@
  *
  * (1) runs `swift test` and reads the XCTest log suite by suite and test by test. (2) builds the
  * app twice for the simulator and reads the built Info.plist: unset, `AftermathAuthURL` is empty
- * (the app's `AccountConfig` then offers no sign-in, only QR pairing); set in the environment, it is
- * the Worker's URL, as `Config/Aftermath.xcconfig` documents.
+ * (the app's `AccountConfig.resolve` then uses https://auth.getaftermath.co, and `none` turns
+ * sign-in off: both unit-tested in AftermathKit); set in the environment, it is the Worker's URL, as
+ * `Config/Aftermath.xcconfig` documents.
  *
  * How this can fail: the package or the app doesn't build; an account test fails or is not run; the
  * Worker URL from the environment does not reach the bundle, or reaches it when unset.
@@ -124,8 +125,8 @@ test("iphone-app-builds-without-and-with-worker-url", async () => {
 
   const unset = { ...process.env };
   delete unset.AFTERMATH_AUTH_URL;
-  // Unset: the key is there but empty, so the app offers QR pairing only.
-  expect(buildApp("qr-only", unset), "no Worker URL baked in").toBe("");
+  // Unset: the key is there but empty, so the app uses its default Worker (auth.getaftermath.co).
+  expect(buildApp("default-worker", unset), "no Worker URL baked in").toBe("");
 
   // Set from the environment: the Worker's URL reaches the bundle.
   expect(buildApp("with-worker", { ...process.env, AFTERMATH_AUTH_URL: WORKER_URL }), "the Worker URL from ENV").toBe(WORKER_URL);

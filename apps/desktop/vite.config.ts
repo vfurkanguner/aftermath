@@ -15,7 +15,8 @@ export default defineConfig({
   // `electron dist/main.js` has no package.json at the app path, so app.getVersion() would
   // report Electron's version. The desktop version is baked in at build time instead.
   // Account sign-in (spec 2026-12-11): the auth Worker's public URL is baked in from the build's
-  // `AFTERMATH_AUTH_URL` (empty: none); the runtime env wins (`src/auth-url.ts`). Never a secret.
+  // `AFTERMATH_AUTH_URL` (empty: Aftermath's own, `none`: no sign-in); the runtime env wins
+  // (`src/auth-url.ts`). Never a secret.
   // The build time reaches the server as AFTERMATH_BUILT_AT (`server-process.ts`): a stale build's
   // problem reports reopen no harness card whose fix merged after it was built.
   define: {

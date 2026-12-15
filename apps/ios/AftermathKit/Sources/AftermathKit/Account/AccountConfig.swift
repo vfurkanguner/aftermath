@@ -3,7 +3,9 @@ import Foundation
 /*
  * Account sign-in (spec 2026-12-11, "iPhone"): Aftermath's own auth Worker, an OpenID Connect
  * provider for public clients. The app knows only its public URL, baked in at build time from
- * `AFTERMATH_AUTH_URL` (Info.plist `AftermathAuthURL`). Unset: no account sign-in, QR pairing only.
+ * `AFTERMATH_AUTH_URL` (Info.plist `AftermathAuthURL`). Unset: Aftermath's own Worker
+ * (`defaultURL`), so a released build signs in with no setup. `none`: no account sign-in, QR
+ * pairing only (the E2E simulator build).
  */
 
 public struct AccountConfig: Equatable, Sendable {
@@ -36,8 +38,21 @@ public struct AccountConfig: Equatable, Sendable {
         issuer = text
     }
 
+    /// Aftermath's auth Worker (`infra/auth-worker`). The Mac app has the same default.
+    public static let defaultURL = "https://auth.getaftermath.co"
+    /// The `AFTERMATH_AUTH_URL` that turns account sign-in off.
+    public static let off = "none"
+
+    /// The build's setting: unset (empty, or an unexpanded `$(…)`) is `defaultURL`; `none` is no
+    /// account sign-in; anything else must pass `init?(text:)`.
+    public static func resolve(_ text: String?) -> AccountConfig? {
+        let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if raw.lowercased() == off { return nil }
+        return AccountConfig(text: raw.isEmpty || raw.hasPrefix("$(") ? defaultURL : raw)
+    }
+
     public static func fromBundle(_ bundle: Bundle = .main) -> AccountConfig? {
-        AccountConfig(text: bundle.object(forInfoDictionaryKey: infoKey) as? String)
+        resolve(bundle.object(forInfoDictionaryKey: infoKey) as? String)
     }
 
     func endpoint(_ path: String) -> URL { URL(string: issuer + path)! }
