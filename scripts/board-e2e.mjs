@@ -104,6 +104,8 @@ import { signalPids, treeOf } from "./board-e2e/tree.mjs";
 import { RETRY_RESERVE_MS, retriedOutcomes, suiteCommand } from "./board-e2e/retry.mjs";
 import { ensureElectron } from "./board-e2e/electron.mjs";
 import {
+  budgetNote,
+  cardTestBudgetOf,
   grepOf,
   isRelevantPath,
   isSerialSpec,
@@ -557,6 +559,9 @@ const selected = selectSpecs({
   sources: changed.some((c) => isUiComponentPath(c.path)) ? webSources() : [],
   captureBrowserInstalled,
   max: opts.max,
+  // Two tiers (2026-12-15): a card's run stays within its budget (about 15 min); main's batch runs
+  // the rest. A main batch's bisection probe is main's tier, not a card's: never capped.
+  budget: opts.probe ? Number.POSITIVE_INFINITY : cardTestBudgetOf(process.env),
   nightly: opts.nightly,
 });
 const instructions = readInstructions(process.env);
@@ -621,7 +626,8 @@ const repeatedTests = repeated === null ? 0 : repeated.tests.length * repeated.e
 console.log(
   `board-e2e: ${opts.nightly ? "nightly run" : `${changed.length} changed file(s) since ${mergeBase?.slice(0, 10) ?? "(no merge-base)"}`}; ${testCount(selection)} test(s) in ${selection.run.length} spec(s)${share === null ? "" : ` of the suite's ${selection.suite.tests} (${Math.round(share * 100)} %)`}${repeatEach > 1 ? `, each run ${repeatEach} times` : ""}`,
 );
-if (overShare(selection)) console.log("  over 60 % of the suite: runs as selected, in the whole-suite slot");
+if (selection.budget) console.log(`  over the card's budget: ${budgetNote(selection)}`);
+if (overShare(selection)) console.log("  over 60 % of the suite: runs as selected, in a test slot (a card never takes the whole-suite slot)");
 for (const q of selection.quarantined) console.log(`  quarantined (runs, never blocks)  ${q.spec} › ${q.title}  (${q.reason})`);
 for (const n of askedNotes) console.log(`  asked ${n}`);
 for (const s of selection.run) {
@@ -673,8 +679,8 @@ if (selection.run.length === 0 && repeated === null) fail("no spec to run (not e
 // slot before it installs, builds or runs anything; the go says its workers and its deadline.
 const wholeSuite = selection.whole.length > 0;
 // The main check (main's failures): any card run's, affected or whole (2026-12-14: it feeds main's
-// baseline); off for the nightly and a probe (they run at main). A selection over 60 % of the suite
-// loads the Mac like one: it takes that slot too.
+// baseline); off for the nightly and a probe (they run at main). Two tiers (2026-12-15): a card's
+// run never takes the whole-suite slot, however much it affects (it is capped to its budget).
 const mainCheck = mainCheckApplies({ wholeSuite, enabled: opts.mainCheck, nightly: opts.nightly, probe: opts.probe });
 // Reserved by the board up front: the retry of the failures on this branch (any run that retries),
 // and the main check after it (a failed whole-suite run re-runs what failed twice at main's head).
@@ -683,8 +689,8 @@ const planReserveMs = (retryFailures ? RETRY_RESERVE_MS : 0) + (mainCheck ? MAIN
 const go = await awaitSlot(
   process.env,
   {
-    wholeSuite: wholeSuite || overShare(selection),
-    // Why it takes the whole-suite slot, naming the changed files (the card's activity says it).
+    wholeSuite,
+    // Why it takes the whole-suite slot (the nightly's; a card's run never does).
     reasons: wholeSuiteSlotReasons(selection),
     // Repeats count as tests: the board's budget grows with them, never past the whole suite's
     // (which is why `applyInstructions` keeps the repeat within `suiteTests`).
