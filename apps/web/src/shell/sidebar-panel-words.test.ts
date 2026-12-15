@@ -9,6 +9,8 @@ import {
   headerGitText,
   inProgressCount,
   inProgressText,
+  pinnedCount,
+  splitPinned,
   chatRecentItem,
   holdOrder,
   type RecentItem,
@@ -122,6 +124,27 @@ test("recentChats keeps one project's order and joins several in the workspace's
   const c = thread({ id: "c", projectId: "p2", updatedAt: "2026-12-12T08:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
   expect(recentChats([{ threads: [a, b] }]).map((t) => t.id)).toEqual(["a", "b"]);
   expect(recentChats([{ threads: [a, b] }, { threads: [c] }]).map((t) => t.id)).toEqual(["a", "b", "c"]);
+});
+
+test("the panel lists every project of the workspace (no rail pick): Recents joins them all", () => {
+  const a = thread({ id: "a", projectId: "p1" });
+  const b = thread({ id: "b", projectId: "p2" });
+  const c = thread({ id: "c", projectId: "p3" });
+  expect(recentChats([{ threads: [a] }, { threads: [b] }, { threads: [c] }]).map((t) => t.projectId)).toEqual(["p1", "p2", "p3"]);
+});
+
+test("splitPinned: pinned top-level chats and their card chats go to Pinned; a card chat's own pin is ignored", () => {
+  const pin = thread({ id: "pin", pinnedAt: "2026-12-01T00:00:00Z" });
+  const child = thread({ id: "child", parentThreadId: "pin" });
+  const plain = thread({ id: "plain" });
+  const pinnedChild = thread({ id: "pchild", parentThreadId: "plain", pinnedAt: "2026-12-01T00:00:00Z" });
+  // A parent that is not in the list: its child is a root, and its own pin counts.
+  const orphan = thread({ id: "orphan", parentThreadId: "gone", pinnedAt: "2026-12-01T00:00:00Z" });
+  const { pinned, recent } = splitPinned([pin, child, plain, pinnedChild, orphan]);
+  expect(pinned.map((t) => t.id)).toEqual(["pin", "child", "orphan"]);
+  expect(recent.map((t) => t.id)).toEqual(["plain", "pchild"]);
+  expect(pinnedCount(pinned)).toBe(2);
+  expect(splitPinned([plain]).pinned).toEqual([]);
 });
 
 const item = (id: string, at: number, over: Partial<RecentItem> = {}): RecentItem => ({ id, at, running: false, pinned: false, ...over });

@@ -88,7 +88,16 @@ function MemberAvatars({ members }: { readonly members: ReadonlyArray<BoardMembe
  * The panel shows this project, so it reads as an open one: on window focus and every 30 s, not
  * at the folded 5-minute pace.
  */
-function HeaderGitLine({ projectId, projectName }: { readonly projectId: string; readonly projectName: string }) {
+export function HeaderGitLine({
+  projectId,
+  projectName,
+  className,
+}: {
+  readonly projectId: string;
+  readonly projectName: string;
+  /** Replaces the header's own placement (a Projects accordion row lays it out on its right). */
+  readonly className?: string;
+}) {
   const view = sidebarGitView(useProjectGit(projectId, true));
   const text = headerGitText(view);
   if (view === null || text === null) return null;
@@ -103,7 +112,11 @@ function HeaderGitLine({ projectId, projectName }: { readonly projectId: string;
       onClick={() => openScm(projectId)}
       // A 24 px hit target (WCAG 2.5.8) around the 14 px mono line: the negative margin keeps the
       // header's layout as it was (-my-1.25: 5 px on the 4 px spacing scale, 14 + 2 × 5 = 24).
-      className={cn("-mx-1 -my-1.25 flex min-h-6 min-w-0 items-center self-start rounded-md px-1 text-left hover:bg-surface", FOCUS)}
+      className={cn(
+        "flex min-h-6 min-w-0 items-center rounded-md px-1 text-left hover:bg-surface",
+        className ?? "-mx-1 -my-1.25 self-start",
+        FOCUS,
+      )}
     >
       <span data-testid="sidebar-project-git" className="truncate font-mono text-ui-xs text-text-muted">
         <span data-testid="project-git-branch">{view.branch}</span>
@@ -159,14 +172,24 @@ export function ProjectHeader({
 }
 
 /**
- * The All projects view's header (Sidebar.dc.html, `view="all"`): "All projects", then how many
- * projects it spans and how many of their chats run.
+ * The panel's header (Sidebar.dc.html): the current workspace's name, then how many projects it
+ * holds and how many of their chats run. The panel always shows the whole workspace (owner
+ * 2026-12-15: the rail picks no project).
  */
-export function AllProjectsHeader({ projects, running }: { readonly projects: number; readonly running: number }) {
+export function AllProjectsHeader({
+  name,
+  projects,
+  running,
+}: {
+  /** The current workspace's name (Sidebar.dc.html `ws.name`): "Personal", or the organization's. */
+  readonly name: string;
+  readonly projects: number;
+  readonly running: number;
+}) {
   return (
     <div data-testid="sidebar-all-header" className="flex flex-col gap-1.5 pt-0.5 pr-0.5 pl-1">
       <h2 data-testid="sidebar-all-name" className="m-0 min-w-0 truncate text-ui-lg font-semibold tracking-tight text-text">
-        All projects
+        {name}
       </h2>
       <span data-testid="sidebar-all-count" className="truncate font-mono text-ui-xs text-text-muted">
         {allProjectsText(projects, running)}

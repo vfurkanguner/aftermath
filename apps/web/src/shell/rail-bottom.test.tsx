@@ -5,20 +5,20 @@ import { idleHint, updateAvailable } from "./rail-update";
 
 /*
  * Sidebar rail v2, design sync 2026-12-14 (docs/design/ui-v2/Sidebar.dc.html): the bottom group
- * is Machines, Search, Skills, Plugins, Scheduled (From terminal), the bell, Settings, then the
- * self-update tile, whose dot shows only while the self-update loop says a new build is coming.
+ * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the self-update
+ * tile, whose dot shows only while the self-update loop says a new build is coming.
  */
 
 const state = vi.hoisted(() => ({ settings: null as unknown }));
 
 vi.mock("@/data/accounts", () => ({ useAppSettings: () => state.settings }));
-vi.mock("@/data/store", () => ({ useWorkspace: () => ({ projects: [] }) }));
+const project = (id: string, name: string) => ({ project: { id, name, path: `/src/${name}` }, threads: [] });
+vi.mock("@/data/store", () => ({ useWorkspace: () => ({ projects: [project("a", "aftermath"), project("p", "posely-backend")] }) }));
 vi.mock("@/remote/remote-config", () => ({ isRemoteWindow: () => false, useIsHostOwner: () => true }));
 vi.mock("@/settings/sign-in-section", () => ({ useSignIn: () => ({ state: { signedIn: false } }) }));
 vi.mock("./global-lists", () => ({ useScheduledLists: () => [], useOutsideLists: () => [] }));
-vi.mock("./global-list-words", () => ({ scheduledCount: () => 0, outsideCount: () => 0 }));
+vi.mock("./global-list-words", () => ({ scheduledCount: () => 0, outsideCount: () => 3 }));
 vi.mock("@/dock/dock-store", () => ({
-  openFromTerminal: () => {},
   openPlugins: () => {},
   openScheduled: () => {},
   openSettings: () => {},
@@ -32,10 +32,6 @@ vi.mock("@/org/create-org", () => ({ createOrganization: () => ({ id: "org" }) }
 vi.mock("./workspace-store", async (importOriginal) => {
   const real = await importOriginal<typeof import("./workspace-store")>();
   return { ...real, useWorkspaceState: real.getWorkspaceState };
-});
-vi.mock("./rail-store", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./rail-store")>();
-  return { ...real, useRailProject: real.getRailProject };
 });
 
 let rail: typeof import("./rail");
@@ -72,15 +68,25 @@ test("the rail's bottom group: Machines first, the self-update tile under Settin
     "rail-skills",
     "rail-plugins",
     "open-scheduled",
-    "open-from-terminal",
     "rail-needs-you",
     "open-settings",
     "rail-self-update",
   ];
   expect(ids.filter((id) => bottom.includes(id))).toEqual(bottom);
-  // Machines sits below Add project, at the top of the bottom group.
-  expect(ids.indexOf("rail-add-project")).toBeLessThan(ids.indexOf("open-machines"));
   expect(ids.at(-1)).toBe("rail-self-update");
+});
+
+test("top to bottom: the logo, the workspace pickers and Create an organization; no project tiles, All, Add project or From terminal", () => {
+  const html = render();
+  const ids = testIds(html);
+  const top = ids.slice(0, ids.indexOf("open-machines"));
+  expect(top.filter((id) => id !== "rail-workspace-bar")).toEqual(["rail", "rail-logo", "rail-workspaces", "rail-workspace", "rail-create-organization"]);
+  for (const gone of ["rail-project", "rail-project-activity", "rail-all", "rail-add-project", "open-from-terminal", "from-terminal-count"]) {
+    expect(ids).not.toContain(gone);
+  }
+  // Two projects in the workspace, sessions from the terminal: still no tile or entry for either.
+  expect(html).not.toContain("aftermath</button>");
+  expect(html).not.toContain("From terminal");
 });
 
 test("no dot without an update; a dot and the update label while a new build is coming", () => {

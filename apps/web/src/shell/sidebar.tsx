@@ -40,6 +40,9 @@ import { RunIcon, RunLamp, type RunLampState, StatusGlyph, type StatusGlyphState
 import { StatusBadge } from "@/components/ui/status";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import {
+  activityLamp,
+  activityOf,
+  activityText,
   chatHoverText,
   needsYouChats,
   nextNeedsYou,
@@ -48,13 +51,12 @@ import {
 import {
   AccountButton,
   AllProjectsHeader,
-  type BoardMember,
   BoardCard,
   FooterIcons,
+  HeaderGitLine,
   NEW_CHAT_MENU_TRIGGER,
   NewChatButton,
   PanelSection,
-  ProjectHeader,
   UsageBar,
 } from "./sidebar-panel";
 import {
@@ -78,10 +80,11 @@ import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
 import { useSideLayout } from "@/side/side-layout-store";
 import { SubagentLines } from "./subagent-lines";
-import { followActiveChat, railProjectOf, revealRailProject, selectRailProject, useRailProject, visibleProjects } from "./rail-store";
+import { accordionOpen, openProjectAccordion, setProjectAccordion, useProjectAccordions } from "./project-accordions";
 import {
   chatRecentItem,
   holdOrder,
+  pinnedCount,
   recentChats,
   recentOrder,
   isRunning as isRunningThread,
@@ -91,6 +94,7 @@ import {
   scheduledRecentItem,
   selectedBoardId,
   shortUntil,
+  splitPinned,
 } from "./sidebar-panel-words";
 import { useScheduledLists } from "./global-lists";
 import {
@@ -107,16 +111,14 @@ import { ProjectContextMenu } from "./project-git-line";
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
 /**
- * A dock tab's "Reveal in sidebar": the panel shows the entry's project when the rail picked
- * another one, and a card chat's parent opens first.
+ * A dock tab's "Reveal in sidebar": a project's (or one of its chats') reveal opens the project's
+ * accordion under Projects, and a card chat's parent opens first. The panel always shows the
+ * whole workspace (the rail picks no project), so nothing else has to change for the target to show.
  */
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
-  if (t.kind !== "thread" && t.kind !== "project" && t.kind !== "board") return;
-  // The Board card shows in every view: a board's reveal leaves the rail's pick as it is.
-  if (t.kind === "board") return;
-  // A rail pick of another project would hide the target: the pick follows it (All stays All).
-  revealRailProject(t.projectId);
+  if (t.kind !== "thread" && t.kind !== "project") return;
+  openProjectAccordion(t.projectId);
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
 
@@ -910,12 +912,15 @@ function useRecentOrder(entries: ReadonlyArray<RecentEntry>, ref: RefObject<HTML
  * child runs or waits for approval.
  */
 function RecentTree({
+  label = "Recent",
   threads,
   scheduled,
   projectNames,
   activeThreadId,
   openThreadIds,
 }: {
+  /** The tree's name: "Recent", or "Pinned" for the pinned chats' own list above it. */
+  label?: string;
   threads: ReadonlyArray<Thread>;
   scheduled: ReadonlyArray<UpcomingTask>;
   /** All projects: a running row's second line names its project first. `null` in one project's view. */
@@ -976,7 +981,7 @@ function RecentTree({
     },
   });
   return (
-    <div ref={ref} role="tree" aria-label="Recent" data-testid="thread-tree" className="flex flex-col gap-0.5">
+    <div ref={ref} role="tree" aria-label={label} data-testid="thread-tree" className="flex flex-col gap-0.5">
       {ordered.map((entry) => {
         if (entry.kind === "scheduled") return <ScheduledRow key={entry.id} task={entry.task} tree={treeItem(entry.id)} />;
         const { thread, children } = entry.node;
@@ -1135,7 +1140,9 @@ const upcomingTasks = (
   return out;
 };
 
-/** + beside "Recent": add a project (the same action as the empty state's button). */
+const NO_UPCOMING: ReadonlyArray<UpcomingTask> = [];
+
+/** + beside "Projects": add a project (the same action as the empty state's button). */
 function AddProjectButton() {
   return (
     <Button
@@ -1152,10 +1159,104 @@ function AddProjectButton() {
 }
 
 /**
- * The project's shared-board people: only an organization workspace shares a board, and this
- * build has none yet (Goal 5), so every board is local and the header shows no avatars.
+ * One project under Projects (Sidebar.dc.html, owner 2026-12-15: projects live only here, the
+ * rail has no project tiles). A 34 px row: the caret, the name (500), then, open, the project's git
+ * line (its Source Control entry), closed, "N running". A busy project shows its running state on
+ * the row (the status icon the rail's tile used to carry). Open, its chats follow as 30 px rows
+ * indented to 28 px. Right-click (or Shift+F10) opens the project's menu: Board, New chat,
+ * Source Control.
  */
-const NO_MEMBERS: ReadonlyArray<BoardMember> = [];
+function ProjectAccordion({
+  projectId,
+  name,
+  path,
+  threads,
+  open,
+  activeThreadId,
+}: {
+  projectId: string;
+  name: string;
+  path: string;
+  threads: ReadonlyArray<Thread>;
+  open: boolean;
+  activeThreadId: string | null | undefined;
+}) {
+  const activity = activityOf(threads);
+  const lamp = activityLamp(activity);
+  const running = threads.filter((t) => !t.hidden && t.status === "running").length;
+  const chats = useMemo(() => buildSidebarTree(threads).map((n) => n.thread), [threads]);
+  const groupId = `sidebar-project-chats-${projectId}`;
+  return (
+    <div
+      role="group"
+      aria-label={name}
+      data-testid="sidebar-project"
+      data-project-id={projectId}
+      data-project-name={name}
+      data-open={open ? "true" : "false"}
+      className="flex flex-col gap-px"
+    >
+      <ProjectContextMenu projectId={projectId}>
+        <div
+          data-testid="sidebar-project-header"
+          data-project-id={projectId}
+          className="flex h-8.5 min-w-0 items-center gap-1 rounded-[7px] pr-1 hover:bg-surface"
+        >
+          <button
+            type="button"
+            data-testid="sidebar-project-toggle"
+            data-nav-row=""
+            aria-expanded={open}
+            aria-controls={groupId}
+            aria-label={lamp === "idle" ? name : `${name}, ${activityText(activity)}`}
+            title={`${name}\n${path}`}
+            onClick={() => setProjectAccordion(projectId, !open)}
+            className={cn("flex h-full min-w-0 flex-1 items-center gap-2 rounded-[7px] pl-2 text-left text-ui-base text-text", ROW_FOCUS)}
+          >
+            <Icon name={open ? "chevronDown" : "chevronRight"} size="sm" className="shrink-0 text-text-muted" />
+            <span data-testid="sidebar-project-name" className="min-w-0 flex-1 truncate font-medium">
+              {name}
+            </span>
+            {lamp === "idle" ? null : (
+              <RunIcon data-testid="sidebar-project-activity" data-state={lamp} state={lamp} aria-hidden="true" className="shrink-0" />
+            )}
+            {open || running === 0 ? null : (
+              <span data-testid="sidebar-project-running" className="shrink-0 pr-1 font-mono text-ui-xs text-text-muted tabular-nums">
+                {`${running} running`}
+              </span>
+            )}
+          </button>
+          {open ? <HeaderGitLine projectId={projectId} projectName={name} className="shrink truncate" /> : null}
+        </div>
+      </ProjectContextMenu>
+      {open ? (
+        <div id={groupId} role="group" data-testid="sidebar-project-chats" className="flex flex-col gap-px">
+          {chats.map((thread) => (
+            <button
+              key={thread.id}
+              type="button"
+              data-testid="sidebar-project-chat"
+              data-nav-row=""
+              data-thread-id={thread.id}
+              aria-current={activeThreadId === thread.id ? "true" : undefined}
+              title={thread.title}
+              onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
+              className={cn(
+                "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-[7px] pr-2 pl-7 text-left text-ui-base text-text hover:bg-surface",
+                activeThreadId === thread.id && "bg-selected-row hover:bg-transparent",
+                ROW_FOCUS,
+              )}
+            >
+              <StatusGlyph state={rowGlyph(thread)} className="size-3.5" />
+              <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+              <RowTime iso={thread.updatedAt} className="shrink-0" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
@@ -1166,13 +1267,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
   const allProjects = workspace?.projects ?? [];
-  // The rail's pick (Sidebar rail v2): All, or one project's chats only.
-  const railProject = useRailProject();
-  // The current workspace's boards only (Workspaces: Personal and organizations).
+  // The current workspace's boards, every one of them (Workspaces: Personal and organizations).
+  // The rail picks no project any more (owner 2026-12-15): projects are the panel's accordions.
   const workspaces = useWorkspaceState();
   const currentWorkspace = currentWorkspaceOf(workspaces);
-  const inWorkspace = projectsInWorkspace(allProjects, workspaces, currentWorkspace.id);
-  const projects = visibleProjects(inWorkspace, railProject);
+  const projects = projectsInWorkspace(allProjects, workspaces, currentWorkspace.id);
+  const accordions = useProjectAccordions();
   useEffect(() => {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onReveal);
@@ -1188,13 +1288,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     window.addEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
     return () => window.removeEventListener(SIDEBAR_REVEAL_EVENT, onBoardReveal);
   }, []);
-  // A chat opened in another project (the bell, Spotlight, a dock tab) moves the rail's pick to
-  // it, so its row shows. Only when the active chat changes: picking a tile afterwards still holds,
-  // and so does a pick kept across a restart (the restored chat is the one it was made beside).
-  const activeChatProject = allProjects.find(({ threads }) => threads.some((t) => t.id === dock.activeThreadId))?.project.id;
-  useEffect(() => {
-    followActiveChat(dock.activeThreadId, activeChatProject);
-  }, [activeChatProject, dock.activeThreadId]);
   // Fold choices of deleted parent chats leave storage once the workspace is loaded, and again
   // whenever its thread list changes; never before the first load (an empty list is not "none").
   useEffect(() => {
@@ -1205,22 +1298,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   // UI v2: the panel is about the active project (the dock's), else the first one.
   const activeId = activeProjectId();
   const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
-  // All projects (the rail's All, or a pick that names no project here): no project header.
-  const all =
-    railProjectOf(
-      railProject,
-      inWorkspace.map(({ project }) => project.id),
-    ) === null;
   // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
   // A board revealed from its dock tab names the card until another panel comes to the front.
   const boardId = selectedBoardId(
-    inWorkspace.map(({ project }) => project.id),
+    projects.map(({ project }) => project.id),
     activeId,
     current?.project.id,
     revealedBoard !== null && revealedBoard.activeAt === activeId ? revealedBoard.projectId : null,
   );
   const runningCount = runningChats(projects).length;
-  const recent = useMemo(() => recentChats(projects), [projects]);
+  // Pinned chats (with their card chats) get their own list above Recents (Sidebar.dc.html).
+  const { pinned, recent } = useMemo(() => splitPinned(recentChats(projects)), [projects]);
   const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
   // Scheduled tasks with a next run sit in Recent too (Sidebar.dc.html); the host owner's only,
   // as the rail's Scheduled entry (its RPC is owner-only).
@@ -1252,23 +1340,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       <div className="drag-region h-7 shrink-0" />
       <section
         data-testid="sidebar-panel"
-        data-view={all ? "all" : "project"}
-        aria-label={all ? "All projects" : (current?.project.name ?? "Sidebar")}
+        data-view="all"
+        aria-label={currentWorkspace.name}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-      {/* UI v2: the project (or All projects), the Board card and New chat on top. */}
+      {/* UI v2: the workspace, the Board card and New chat on top. */}
       <div data-testid="sidebar-panel-top" className="no-drag flex flex-col gap-2.5 px-3 pt-3.5">
-        {all ? (
-          <AllProjectsHeader projects={projects.length} running={runningCount} />
-        ) : (
-          <ProjectHeader
-            project={current?.project}
-            members={NO_MEMBERS}
-            wrap={current === undefined ? undefined : (row) => <ProjectContextMenu projectId={current.project.id}>{row}</ProjectContextMenu>}
-          />
-        )}
+        <AllProjectsHeader name={currentWorkspace.name} projects={projects.length} running={runningCount} />
         {/* The Board card: the way to every board of the workspace, in both views. */}
-        {boardId === null ? null : <BoardCard boards={inWorkspace} selectedId={boardId} />}
+        {boardId === null ? null : <BoardCard boards={projects} selectedId={boardId} />}
         <NewChatButton
           onClick={() => newChat(false)}
           menu={
@@ -1310,7 +1390,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               variant="secondary"
               onClick={() => {
                 selectWorkspace(PERSONAL_WORKSPACE.id);
-                selectRailProject(null);
               }}
               className="h-8 gap-2 px-3 text-ui-sm"
             >
@@ -1319,7 +1398,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : projects.length === 0 ? (
           <div className="flex flex-col">
-            <PanelSection title="Recent">
+            <PanelSection title="Projects">
               <AddProjectButton />
             </PanelSection>
             <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
@@ -1341,18 +1420,47 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : (
           <ThreadListScroller>
-            <PanelSection title="Recent" testId="sidebar-recent">
+            {pinned.length === 0 ? null : (
+              <section data-testid="sidebar-pinned" aria-label="Pinned" className="mb-5 flex flex-col gap-0.5">
+                <PanelSection title="Pinned" count={pinnedCount(pinned)} testId="sidebar-pinned-header" />
+                <RecentTree
+                  label="Pinned"
+                  threads={pinned}
+                  scheduled={NO_UPCOMING}
+                  projectNames={projectNames}
+                  activeThreadId={dock.activeThreadId}
+                  openThreadIds={dock.openThreadIds}
+                />
+              </section>
+            )}
+            <PanelSection title="Recents" testId="sidebar-recent">
               <ActivitySummary projects={projects} activeThreadId={dock.activeThreadId} />
-              <AddProjectButton />
             </PanelSection>
-            {/* The one list (no Running section, no project groups): running chats on top. */}
+            {/* Every project's chats (the rail picks none): running first, then by activity. */}
             <RecentTree
               threads={recent}
               scheduled={upcoming}
-              projectNames={all ? projectNames : null}
+              projectNames={projectNames}
               activeThreadId={dock.activeThreadId}
               openThreadIds={dock.openThreadIds}
             />
+            {/* Projects (Sidebar.dc.html): one accordion per board of the workspace, "+" adds one. */}
+            <section data-testid="sidebar-projects" aria-label="Projects" className="mt-5 flex flex-col gap-0.5">
+              <PanelSection title="Projects" testId="sidebar-projects-header">
+                <AddProjectButton />
+              </PanelSection>
+              {projects.map(({ project, threads }) => (
+                <ProjectAccordion
+                  key={project.id}
+                  projectId={project.id}
+                  name={project.name}
+                  path={project.path}
+                  threads={threads}
+                  open={accordionOpen(accordions, project.id, current?.project.id)}
+                  activeThreadId={dock.activeThreadId}
+                />
+              ))}
+            </section>
           </ThreadListScroller>
         )}
       </div>
