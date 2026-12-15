@@ -230,7 +230,7 @@ function PlanSteps({ projectId, plan }: { projectId: string; plan: GoalPlan }) {
   const flags = useBoardSelect(projectId, (_shown, card) => planStepsDone(plan, card).map((x) => (x ? "1" : "0")).join(""));
   const done = plan.cards.map((_, i) => flags[i] === "1");
   return (
-    <div className="rounded-xl border border-border bg-surface px-4 py-3.5">
+    <div className="rounded-card border border-border bg-surface px-4 py-3.5">
       <ol data-testid="goal-plan-steps" aria-label={PLAN_COPY.steps} className="flex flex-col gap-2">
         {plan.cards.map((step, i) => (
           <li key={step.key} data-testid="goal-plan-step" data-done={done[i] ? "true" : undefined} className="flex gap-2.5 text-ui-base text-text">

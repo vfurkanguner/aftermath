@@ -154,7 +154,7 @@ function ChoiceCard({
       data-picked={picked ? "true" : "false"}
       onClick={() => onPick(choice)}
       className={cn(
-        "flex w-full items-center gap-4 rounded-xl px-4 py-3 text-left outline-none ring-1 focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex w-full items-center gap-3.5 rounded-card px-4 py-3.5 text-left outline-none ring-1 focus-visible:ring-3 focus-visible:ring-ring/50",
         picked ? "bg-selection ring-tint" : "bg-surface ring-border hover:bg-surface-2",
       )}
     >
