@@ -47,7 +47,7 @@ import {
   emptyText,
   indexingText,
 } from "./constants";
-import { cardKeyTarget } from "./card-key-target";
+import { cardKeyTarget, isKeyHit } from "./card-key-target";
 import { type OpenOptions, openCardKeyTarget, openHit, openThreadTarget } from "./openers";
 import { BookmarksGroup } from "@/chat/turn-rail/spotlight-bookmarks";
 import { ResultRow } from "./result-row";
@@ -105,7 +105,7 @@ const ROW_ID = {
   command: (commandId: string) => `command:${commandId}`,
   hit: (hit: SearchHit) => `${hit.kind}:${hit.id}`,
   /** Under the `card:` prefix (an own row); a server hit's id is a uuid, never `key:...`. */
-  cardKey: (key: string) => `card:key:${key}`,
+  cardKey: (key: string) => `card:key:${key.toLowerCase()}`,
 };
 const groupTestId = (group: string): string => `spotlight-group-${group}`;
 /** Every row (this file's and the Bookmarks group's) carries its id here (`ResultRow`). */
@@ -172,13 +172,16 @@ function SpotlightBody({
     : [];
   // Hits of kinds this input no longer asks for (a reply that raced a prefix change) are not shown.
   const hits = kinds.length === 0 ? [] : (result?.hits ?? []).filter((h) => kinds.includes(h.kind));
+  // Card keys: the server's own exact hit for the key (its snippet starts with the key) is the
+  // card row itself, opened by its id; the local key row only stands in until it arrives.
+  const keyRow = keyTarget !== null && !hits.some((h) => isKeyHit(h, keyTarget.key)) ? keyTarget : null;
   const groups = SEARCH_KINDS.map((kind) => ({ kind, hits: hits.filter((h) => h.kind === kind) })).filter(
     (g) => g.hits.length > 0,
   );
 
   const rowIds = [
     ...(emptyQuery ? recent.map((t) => ROW_ID.recent(t.id)) : []),
-    ...(keyTarget !== null ? [ROW_ID.cardKey(keyTarget.key)] : []),
+    ...(keyRow !== null ? [ROW_ID.cardKey(keyRow.key)] : []),
     ...commands.map((c) => ROW_ID.command(c.id)),
     ...groups.flatMap((g) => g.hits.map(ROW_ID.hit)),
   ];
@@ -269,15 +272,15 @@ function SpotlightBody({
           </CommandGroup>
         ) : null}
         {emptyQuery ? <BookmarksGroup query="" pick={pick} options={options} onRowPointerDown={onRowPointerDown} /> : null}
-        {keyTarget !== null ? (
+        {keyRow !== null ? (
           <CommandGroup data-testid={groupTestId("card-key")} heading={SEARCH_GROUP_LABELS.card}>
             <ResultRow
-              value={ROW_ID.cardKey(keyTarget.key)}
+              value={ROW_ID.cardKey(keyRow.key)}
               kind="card"
-              title={keyTarget.key}
-              projectName={keyTarget.projectName}
+              title={keyRow.key}
+              projectName={keyRow.projectName}
               onPointerDown={onRowPointerDown}
-              onSelect={() => pick(() => openCardKeyTarget(keyTarget.key, keyTarget.projectId))}
+              onSelect={() => pick(() => openCardKeyTarget(keyRow.key, keyRow.projectId))}
             />
           </CommandGroup>
         ) : null}

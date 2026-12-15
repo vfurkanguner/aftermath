@@ -1,4 +1,4 @@
-import { cardKeyOf, parseCardKey } from "@aftermath/contracts";
+import { cardKeyOf, parseCardKey, type SearchHit } from "@aftermath/contracts";
 
 /*
  * Card keys (2026-12-15): a Spotlight query that is a card key ("AFT-123", any case) offers that
@@ -28,3 +28,7 @@ export const cardKeyTarget = (query: string, projects: ReadonlyArray<KeyedProjec
   if (project === undefined) return null;
   return { projectId: project.id, projectName: project.name, key: cardKeyOf(parsed.projectKey, parsed.number) };
 };
+
+/** The server's exact hit for `key`: a card hit whose snippet starts with the key, marked. */
+export const isKeyHit = (hit: SearchHit, key: string): boolean =>
+  hit.kind === "card" && hit.snippet[0]?.hit === true && hit.snippet[0].text.toUpperCase() === key.toUpperCase();

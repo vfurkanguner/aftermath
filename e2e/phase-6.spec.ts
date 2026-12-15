@@ -1162,21 +1162,24 @@ test("worktree-edge-cases", async () => {
   table["same-title"] = { branches: [d1.worktree?.branch, d2.worktree?.branch].sort() };
   await screenshot(page, "worktree-edge-cases", "same-title");
 
-  // Owner branch.
-  git(r, "branch", "aftermath/owned", "HEAD");
-  const ownedSha = git(r, "rev-parse", "aftermath/owned");
+  // Owner branch: the owner already holds the branch the next card would take (card keys: its
+  // key starts the slug, and it is the project's third card).
+  const prefix = keyOf(dup1).replace(/-\d+$/, "");
+  const ownedSlug = `${prefix}-3-owned`;
+  git(r, "branch", `aftermath/${ownedSlug}`, "HEAD");
+  const ownedSha = git(r, "rev-parse", `aftermath/${ownedSlug}`);
   const owned = await startRpc(page, projectId, "owned", inReview);
-  expect(owned.worktree?.branch).toBe("aftermath/owned-2");
-  expect(git(r, "rev-parse", "aftermath/owned")).toBe(ownedSha);
+  expect(owned.worktree?.branch).toBe(`aftermath/${ownedSlug}-2`);
+  expect(git(r, "rev-parse", `aftermath/${ownedSlug}`)).toBe(ownedSha);
   table["owner-branch"] = { branch: owned.worktree?.branch, ownerShaUnchanged: true };
   await screenshot(page, "worktree-edge-cases", "owner-branch");
 
   // Stale folder.
-  const staleDir = join(r, ".aftermath/worktrees/stale");
+  const staleDir = join(r, `.aftermath/worktrees/${prefix}-4-stale`);
   mkdirSync(staleDir, { recursive: true });
   writeFileSync(join(staleDir, "keep.txt"), "owner\n");
   const stale = await startRpc(page, projectId, "stale", inReview);
-  expect(stale.worktree?.branch).toBe("aftermath/stale-2");
+  expect(stale.worktree?.branch).toBe(`aftermath/${prefix}-4-stale-2`);
   expect(readFileSync(join(staleDir, "keep.txt"), "utf8")).toBe("owner\n");
   table["stale-folder"] = { branch: stale.worktree?.branch, ownerFileUntouched: true };
   await screenshot(page, "worktree-edge-cases", "stale-folder");
