@@ -66,6 +66,19 @@ export const useBrowserState = (chatKey: string, tabId: string): BrowserState | 
 /** Re-renders on any browser tab's change (the tab strip reads `browserStateOf` for each of its tabs). */
 export const useBrowserStatesVersion = (): number => useSyncExternalStore(subscribe, () => version);
 
+/** Each tab's latest download (a page's file saved into ~/Downloads), until dismissed. */
+const downloads = new Map<string, BrowserDownload>();
+
+export const useBrowserDownload = (chatKey: string, tabId: string): BrowserDownload | undefined =>
+  useSyncExternalStore(subscribe, () => downloads.get(keyOf(chatKey, tabId)));
+
+export const browserDownloadOf = (chatKey: string, tabId: string): BrowserDownload | undefined => downloads.get(keyOf(chatKey, tabId));
+
+/** Hides the tab's download notice (the file stays where it is). */
+export const dismissBrowserDownload = (chatKey: string, tabId: string): void => {
+  if (downloads.delete(keyOf(chatKey, tabId))) emit();
+};
+
 export const browserStateOf = (chatKey: string, tabId: string): BrowserState | undefined => states.get(keyOf(chatKey, tabId));
 
 const hasPage = (url: string | undefined): boolean => url !== undefined && url !== "" && url !== "about:blank";
@@ -344,6 +357,11 @@ const onEvent = (event: BrowserEvent): void => {
       scheduleSave();
       return;
     }
+    case "download": {
+      downloads.set(keyOf(event.chatKey, event.tabId), event.download);
+      emit();
+      return;
+    }
     case "shortcut": {
       if (event.id === "new-tab") {
         newBrowserTab(event.chatKey);
@@ -371,6 +389,7 @@ export const installBrowserEvents = (): (() => void) => {
     b.close(chatKey, tab.id);
     touch(chatKey);
     states.delete(keyOf(chatKey, tab.id));
+    downloads.delete(keyOf(chatKey, tab.id));
     hints.delete(tab.id);
     if (selectedOf.get(chatKey) === tab.id) selectedOf.delete(chatKey);
     emit();
