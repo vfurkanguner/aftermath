@@ -1198,7 +1198,11 @@ export const startServer = (
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       // The status bar's Resources: process sampling and attribution (2026-12-15).
-      resourceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals)), Layer.provide(Layer.succeedContext(db))),
+      resourceHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(terminals)),
+        Layer.provide(Layer.succeedContext(db)),
+        Layer.provide(Layer.succeedContext(kanban)),
+      ),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       // Git panel: the owner's Source Control (spec 2026-12-06-git-panel-design).
       makeScmHandlers({ testAllowFileProtocol: opts.testGitFileRemote === true }).pipe(

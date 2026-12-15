@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
  * 4. the app: the Electron main (or this server alone, headless) and its other descendants;
  * 5. an orphan: a process reparented to launchd whose command line names a card worktree, an e2e
  *    temp dir, a test run's output dir or a harness fake suite (what the orphan sweep watches),
- *    and everything below it. Nothing else on the machine is shown.
+ *    and is not an app bundle's executable (an app opened from there), and everything below it. Nothing else on the machine is shown.
  */
 
 const PS = "/bin/ps";
@@ -76,6 +76,16 @@ export const parseArgsRows = (stdout: string): Map<number, string> => {
 const ORPHAN_PLACE = /\/ae2e-[A-Za-z0-9-]|\/\.aftermath\/worktrees\/[A-Za-z0-9._-]|\/\.aftermath\/e2e\/[A-Za-z0-9._-]|\/whole-suite-[A-Za-z0-9]{6}\//;
 
 export const namesAftermathPlace = (command: string): boolean => ORPHAN_PLACE.test(command);
+
+/**
+ * An app launched through LaunchServices (`open`) is reparented to launchd too: a dev build of
+ * Aftermath (its Electron) opened from a card worktree is a running app with its own window and
+ * agents, never a leftover. Its executable is inside a bundle (`<x>.app/Contents/MacOS/<name>`).
+ */
+const APP_BUNDLE_EXECUTABLE = /^\S*?\.app\/Contents\/MacOS\/|^\/.*?\.app\/Contents\/MacOS\//;
+
+/** A launchd child that is left over from Aftermath's runs: it names their places and is no app. */
+export const isLeftover = (command: string): boolean => namesAftermathPlace(command) && !APP_BUNDLE_EXECUTABLE.test(command);
 
 export interface Owners {
   /** The app's roots: the Electron main, or this server when it runs alone. */
@@ -157,7 +167,7 @@ export const attributeProcesses = (
   for (const root of owners.appRoots) app.push(...claim(root));
   if (app.length > 0) trees.push({ kind: "app", rootPid: app[0]?.pid ?? owners.appRoots[0] ?? 0, processes: app });
   for (const row of rows) {
-    if (row.ppid !== LAUNCHD_PID || taken.has(row.pid) || !namesAftermathPlace(args.get(row.pid) ?? "")) continue;
+    if (row.ppid !== LAUNCHD_PID || taken.has(row.pid) || !isLeftover(args.get(row.pid) ?? "")) continue;
     const processes = claim(row.pid);
     if (processes.length > 0) trees.push({ kind: "orphan", rootPid: row.pid, processes });
   }

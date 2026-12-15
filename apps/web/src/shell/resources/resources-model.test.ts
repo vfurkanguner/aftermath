@@ -20,6 +20,7 @@ const group = (over: Partial<ResourceGroup> & Pick<ResourceGroup, "id" | "kind" 
   projectName: null,
   cwd: null,
   cardId: null,
+  stopsCardRun: false,
   threadId: null,
   terminalId: null,
   agent: null,
@@ -100,10 +101,14 @@ describe("resources table", () => {
   });
 
   test("actions: a card run stops its card, a chat its turn, an orphan its verified stop, the app nothing", () => {
-    expect(groupActions(agent)).toEqual({ stop: "card", reveal: "card" });
+    expect(groupActions({ ...agent, stopsCardRun: true })).toEqual({ stop: "card", reveal: "card" });
+    // A card-thread chat turn with no live run (or beside another live run): its chat's stop, not StopCard.
+    expect(groupActions(agent)).toEqual({ stop: "turn", reveal: "card" });
     expect(groupActions({ ...agent, cardId: null })).toEqual({ stop: "turn", reveal: "chat" });
     expect(groupActions(orphan)).toEqual({ stop: "orphan", reveal: null });
     expect(groupActions(group({ id: "test:5", kind: "test", label: "e2e" }))).toEqual({ stop: null, reveal: null });
+    expect(groupActions(group({ id: "test:6", kind: "test", label: "e2e", cardId: "c1", stopsCardRun: true }))).toEqual({ stop: "card", reveal: "card" });
+    expect(groupActions(group({ id: "test:7", kind: "test", label: "e2e", cardId: "c1" }))).toEqual({ stop: null, reveal: "card" });
     expect(groupActions(term)).toEqual({ stop: "terminal", reveal: "terminal" });
     expect(groupActions(app)).toEqual({ stop: null, reveal: null });
   });

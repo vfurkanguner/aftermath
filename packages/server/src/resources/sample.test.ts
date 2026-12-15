@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { attributeProcesses, namesAftermathPlace, type Owners, parseArgsRows, parseResourceRows, type ResourceRow } from "./sample.js";
+import { describe, expect, it } from "vite-plus/test";
+import { attributeProcesses, isLeftover, namesAftermathPlace, type Owners, parseArgsRows, parseResourceRows, type ResourceRow } from "./sample.js";
 
 const START = "Mon Dec 15 10:00:00 2026";
 
@@ -147,6 +147,19 @@ describe("attributeProcesses", () => {
       terminals: [{ pid: 79, terminalId: "Y" }],
     });
     expect(gone.map((t) => t.kind)).toEqual(["app"]);
+  });
+
+  it("never marks an app opened from a card worktree (an app bundle's executable) as an orphan", () => {
+    const electron = "/Volumes/D/repo/.aftermath/worktrees/x/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .";
+    expect(isLeftover(electron)).toBe(false);
+    expect(isLeftover("node /repo/.aftermath/worktrees/x/node_modules/.bin/vite")).toBe(true);
+    const trees = attributeProcesses([row(10, 1), row(11, 10)], new Map([[10, electron]]), {
+      appRoots: [],
+      tests: [],
+      agents: [],
+      terminals: [],
+    });
+    expect(trees).toEqual([]);
   });
 
   it("does not take an app-owned process naming a worktree for an orphan", () => {

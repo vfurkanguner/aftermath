@@ -17,6 +17,7 @@ import { SqlClient } from "effect/sql";
 import { liveAgentChildren } from "../agents/agent-pids.js";
 import { liveTestTrees } from "../resources/live-tests.js";
 import { attributeProcesses, type OwnedTree, type ResourceRow, sampleProcesses } from "../resources/sample.js";
+import { KanbanEngine } from "../kanban/engine.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { dbBoundary, isRemoteNonOwner } from "./chat.js";
 
@@ -134,6 +135,10 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const terminals = yield* TerminalService;
+    const board = yield* KanbanEngine;
+    /** Whether `threadId` is the card's live run thread (StopCard interrupts exactly that one). */
+    const isLiveRunThread = (cardId: string | null, threadId: string | null): boolean =>
+      cardId !== null && threadId !== null && board.liveRunOf(cardId)?.threadId === threadId;
 
     const snapshot = Effect.gen(function* () {
       const sample = yield* Effect.promise(() => sampleProcesses());
@@ -202,7 +207,7 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
           processes,
         });
       };
-      const none = { projectId: null, projectName: null, cwd: null, cardId: null, threadId: null, terminalId: null, agent: null };
+      const none = { projectId: null, projectName: null, cwd: null, cardId: null, stopsCardRun: false, threadId: null, terminalId: null, agent: null };
       for (const tree of trees) {
         switch (tree.kind) {
           case "app":
@@ -222,6 +227,7 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
                 projectName: p?.name ?? null,
                 cwd: wt?.path ?? p?.path ?? null,
                 cardId,
+                stopsCardRun: isLiveRunThread(cardId, tree.threadId),
                 threadId: tree.threadId,
                 agent: thread?.agent ?? null,
               }),
@@ -259,6 +265,8 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
                 projectName: p?.name ?? null,
                 cwd: tree.cwd,
                 cardId,
+                // The suite belongs to the card's live (test) run; StopCard ends it.
+                stopsCardRun: cardId !== null && board.liveRunOf(cardId) !== undefined,
               }),
             );
             break;

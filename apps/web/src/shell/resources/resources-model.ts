@@ -143,11 +143,13 @@ export const groupActions = (g: ResourceGroup): GroupActions => {
   switch (kind) {
     case "agent":
       return {
-        stop: g.cardId !== null ? "card" : g.threadId !== null ? "turn" : null,
+        // StopCard interrupts only the card's live run thread: any other turn (an owner turn in the
+        // card's own thread, a sub-chat) is stopped through its chat.
+        stop: g.cardId !== null && g.stopsCardRun ? "card" : g.threadId !== null ? "turn" : null,
         reveal: g.cardId !== null ? "card" : g.threadId !== null ? "chat" : null,
       };
     case "test":
-      return { stop: g.cardId !== null ? "card" : null, reveal: g.cardId !== null ? "card" : null };
+      return { stop: g.cardId !== null && g.stopsCardRun ? "card" : null, reveal: g.cardId !== null ? "card" : null };
     case "orphan":
       return { stop: "orphan", reveal: null };
     case "terminal":

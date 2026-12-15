@@ -44,6 +44,12 @@ export const ResourceGroup = Schema.Struct({
   cwd: Schema.NullOr(Schema.String),
   /** The card a card run, sub-chat or test belongs to (Reveal opens it; Stop is the board's StopCard). */
   cardId: Schema.NullOr(Schema.String),
+  /**
+   * The row is the card's live run (its run thread, or a test run while the card's run is live):
+   * Stop is the board's StopCard. False: an agent row stops through the chat's InterruptTurn on
+   * `threadId` (an owner turn in a card's thread, a sub-chat), even when `cardId` is set.
+   */
+  stopsCardRun: Schema.Boolean,
   /** The chat (thread) of an agent run (Reveal opens it; Stop is the chat's InterruptTurn). */
   threadId: Schema.NullOr(Schema.String),
   terminalId: Schema.NullOr(Schema.String),
