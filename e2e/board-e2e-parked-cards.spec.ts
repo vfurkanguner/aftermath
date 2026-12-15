@@ -159,6 +159,12 @@ for (const p of PARKED) {
     const notes = sel.selectionNotes(s);
     expect(notes[0]).toMatch(/^Ran only the tests this change affects: \d+ of the suite's \d+ tests/);
     for (const re of p.narrowed) expect(notes.some((n) => re.test(n)), `${re}\n${notes.join("\n")}`).toBe(true);
+    // Main red 2026-12-15: `isIconName`'s `(ICON_NAMES as readonly string[]).includes(name)` was read
+    // as the table being passed on, so new icon names re-ran every screen rendering an icon. A narrowed
+    // shared UI file selects no screen by what it renders (only the UI audit).
+    for (const r of s.run)
+      for (const w of r.why)
+        expect(w, `${r.name}: ${w}`).not.toMatch(/^renders <\w+> \(components\/ui\/icon(?:-names)?\.tsx? changed\)/);
   });
 }
 

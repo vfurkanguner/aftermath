@@ -10,12 +10,12 @@ import { d1 } from "../../infra/auth-worker/test/harness";
 /*
  * The real auth Worker's teams routes behind the fake issuer (`fake-oidc.ts`, `teams: true`): the
  * Worker's own `handle` on an in-memory SQLite database with the real migrations, so Settings ›
- * Organization talks to the same code the cloud runs. The fake issuer checks the app's access token
+ * Organization and Share board talk to the same code the cloud runs (`/cloud/boards` included). The fake issuer checks the app's access token
  * (its own) and forwards the call here as that account, re-signed with this Worker's key; each fake
  * account exists here with its verified email. Invite emails are kept in `mail`, not sent.
  */
 
-const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql"].map(
+const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql"].map(
   (m) => new URL(`../../infra/auth-worker/migrations/${m}`, import.meta.url),
 );
 
@@ -68,7 +68,8 @@ export async function startFakeTeams(origin: string, accounts: readonly { sub: s
     );
 
   return {
-    forward: (req, body, sub) => call(sub, (req.url ?? "").split("?")[0] ?? "", req.method ?? "GET", body),
+    // The query goes along (`GET /cloud/boards?remote=…`).
+    forward: (req, body, sub) => call(sub, req.url ?? "", req.method ?? "GET", body),
     api: (sub, path, method = "GET", body) => call(sub, path, method, body === undefined ? undefined : JSON.stringify(body)),
     addTeamHost: async (teamId, hostId, createdBy) => {
       const token = randomToken(32);

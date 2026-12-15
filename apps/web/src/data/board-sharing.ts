@@ -1,4 +1,4 @@
-import { type AuthState, BOARD_JOIN_COPY, type BoardSharing } from "@aftermath/contracts";
+import { type AuthState, BOARD_JOIN_COPY, type BoardSharing, type BoardSharingFailed, type SharedBoardOptions } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
@@ -107,7 +107,8 @@ export const boardSharingNow = (projectId: string): BoardSharing | undefined => 
 export const useBoardSharing = (projectId: string): BoardSharing | undefined => {
   const subscribe = useCallback((listener: () => void) => subscribeBoardSharing(projectId, listener), [projectId]);
   const read = useCallback(() => boardSharingNow(projectId), [projectId]);
-  return useSyncExternalStore(subscribe, read);
+  // The read doubles as the server snapshot: a board rendered to static markup reads as not yet known.
+  return useSyncExternalStore(subscribe, read, read);
 };
 
 /** Joins the offered board; true when joined (a toast says so either way). */
@@ -121,6 +122,53 @@ export const joinSharedBoard = async (projectId: string, boardId: string): Promi
   if (result.value.board !== null) pushNoticeToast(BOARD_JOIN_COPY.joined(result.value.board.orgName), "done");
   return true;
 };
+
+/** What Share board asks for: the organization (one of the account's, or a new one by name), the invites and the options. */
+export interface ShareBoardRequest {
+  readonly to: { readonly teamId: string } | { readonly newOrgName: string };
+  readonly invites: ReadonlyArray<{ readonly email: string; readonly role: "admin" | "member" | "viewer" }>;
+  readonly options: SharedBoardOptions;
+}
+
+export const SHARE_FAILED_COPY = {
+  "not-signed-in": "Sign in to Aftermath to share this board.",
+  "no-remote": "This project has no hosted git remote (origin), so no one could find the board. Add one, then share.",
+  unavailable: "Aftermath's server could not be reached. Try again.",
+  other: "Couldn't share the board. Try again.",
+  invites: (emails: readonly string[]) => `Shared. These invites didn't go out: ${emails.join(", ")}`,
+} as const;
+
+/** Why sharing failed, in the dialog's words (a refusal in the Worker's). */
+export const shareFailureText = (error: unknown): string => {
+  const e = error as Partial<BoardSharingFailed> | null;
+  if (e?.reason === "refused" && typeof e.message === "string" && e.message !== "") return e.message;
+  if (e?.reason === "not-signed-in" || e?.reason === "no-remote" || e?.reason === "unavailable") return SHARE_FAILED_COPY[e.reason];
+  return SHARE_FAILED_COPY.other;
+};
+
+/**
+ * Shares the project's board with an organization: the board shows it at once (shared, its
+ * people). Answers the words to show when it did not, or when some invites did not go out.
+ */
+export const shareBoard = async (
+  projectId: string,
+  request: ShareBoardRequest,
+): Promise<{ readonly ok: true; readonly note: string | null } | { readonly ok: false; readonly error: string; readonly madeTeamId?: string }> => {
+  const result = await call((client) =>
+    client.ShareBoard({ projectId, ...request.to, invites: request.invites.map((i) => ({ email: i.email, role: i.role })), options: request.options }),
+  );
+  if (!result.ok) {
+    // A new organization made before the share failed: trying again shares to it.
+    const made = (result.error as Partial<BoardSharingFailed> | null)?.teamId;
+    return typeof made === "string" ? { ok: false, error: shareFailureText(result.error), madeTeamId: made } : { ok: false, error: shareFailureText(result.error) };
+  }
+  write(projectId, result.value.sharing);
+  entryOf(projectId).load = "done";
+  if (result.value.sharing.board !== null) pushNoticeToast(SHARED_TOAST(result.value.sharing.board.orgName), "done");
+  return { ok: true, note: result.value.invitesFailed.length === 0 ? null : SHARE_FAILED_COPY.invites(result.value.invitesFailed) };
+};
+
+const SHARED_TOAST = (orgName: string): string => `Shared with ${orgName}`;
 
 /** Keeps the board local: the offer goes at once; a failed save brings it back. */
 export const keepBoardLocal = async (projectId: string, boardId: string): Promise<void> => {
