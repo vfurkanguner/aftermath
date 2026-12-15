@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, test as plainTest } from "vite-plus/test";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -18,6 +18,7 @@ import {
   mainAheadOf,
   savedUncommittedLine,
   mergeMainMessage,
+  startedConflictNote,
   undoCardSync,
   updateCardFromMain,
 } from "./card-sync.js";
@@ -82,13 +83,14 @@ const run = (
   p: Awaited<ReturnType<typeof project>>,
   moves: RefMoveLog,
   baseSha = p.base,
-  opts: { cardId?: string; onMoved?: (baseSha: string) => Effect.Effect<void> } = {},
+  opts: { cardId?: string; onMoved?: (baseSha: string) => Effect.Effect<void>; startConflictedMerge?: boolean } = {},
 ) =>
   Effect.runPromise(
     updateCardFromMain({
       projectId: "p",
       cardId: opts.cardId ?? "c1",
       ...(opts.onMoved === undefined ? {} : { onMoved: opts.onMoved }),
+      ...(opts.startConflictedMerge === undefined ? {} : { startConflictedMerge: opts.startConflictedMerge }),
       root: p.root,
       worktree: { path: p.path, branch: p.branch, baseRef: "main", baseSha },
       moves,
@@ -251,6 +253,86 @@ describe("updateCardFromMain", () => {
     expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
     expect(out(p.path, "status", "--porcelain")).toBe("");
     expect(rows).toEqual([]);
+  });
+
+  // Harness 2026-12-15: a sandboxed agent's `git merge` failed with "cannot create directory at
+  // '.github': Operation not permitted" when main added .github/workflows. The harness now begins
+  // the merge outside the sandbox for an In progress run, so only the conflicts are left to it.
+  test("a conflict in an In progress run: the harness begins the merge, main's .github/workflows already on disk", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "shared.txt", "card\n");
+    mkdirSync(join(p.root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(p.root, ".github/workflows/release.yml"), "on: push\n");
+    git(p.root, "add", ".github");
+    git(p.root, "commit", "-q", "-m", "workflows");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
+    const { rows, log } = memoryLog();
+    const result = await run(p, log, p.base, { startConflictedMerge: true });
+    expect(result).toEqual({ kind: "conflict", main: "main", mainSha: mainHead, started: true });
+    // The branch did not move; the merge is in progress with main's guarded files written.
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(out(p.path, "rev-parse", "MERGE_HEAD")).toBe(mainHead);
+    expect(readFileSync(join(p.path, ".github/workflows/release.yml"), "utf8")).toBe("on: push\n");
+    expect(out(p.path, "diff", "--name-only", "--diff-filter=U")).toBe("shared.txt");
+    expect(rows).toEqual([]);
+    // The run's note tells the agent to resolve and commit, not to merge again.
+    const step = cardSyncStep("work", result);
+    expect(step.note).toBe(startedConflictNote("main", mainHead));
+    expect(step.note).not.toContain(`Run \`git merge`);
+    // A requeued run finds the merge still in progress: nothing saved over it, the same note.
+    expect(await run(p, log, p.base, { startConflictedMerge: true })).toEqual({ kind: "conflict", main: "main", mainSha: mainHead, started: true });
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    // The agent resolves and commits: the branch holds main.
+    writeFileSync(join(p.path, "shared.txt"), "both\n");
+    git(p.path, "add", "shared.txt");
+    git(p.path, "commit", "-q", "--no-edit");
+    expect(out(p.path, "rev-parse", "HEAD^2")).toBe(mainHead);
+  });
+
+  test("the begun merge is uninterruptible: interrupted while git writes main's files, it still finishes with MERGE_HEAD", async () => {
+    const p = await project();
+    const cardHead = commit(p.path, "shared.txt", "card\n");
+    // Enough of main's files that git is still writing them when the interrupt comes.
+    mkdirSync(join(p.root, "many"));
+    for (let i = 0; i < 2000; i += 1) writeFileSync(join(p.root, "many", `f${i}.txt`), `${i}\n`);
+    git(p.root, "add", "many");
+    git(p.root, "commit", "-q", "-m", "many");
+    commit(p.root, "other.txt", "main\n");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
+    const { log } = memoryLog();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const locked = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          updateCardFromMain({
+            projectId: "p",
+            cardId: "c1",
+            root: p.root,
+            worktree: { path: p.path, branch: p.branch, baseRef: "main", baseSha: p.base },
+            moves: log,
+            startConflictedMerge: true,
+            // The caller's timeout fires just after the lock is taken, while git runs.
+            withGit: (effect) => Deferred.succeed(locked, undefined).pipe(Effect.andThen(effect)),
+          }),
+        );
+        yield* Deferred.await(locked);
+        yield* Effect.sleep("40 millis");
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+    expect(out(p.path, "rev-parse", "HEAD")).toBe(cardHead);
+    expect(out(p.path, "rev-parse", "MERGE_HEAD")).toBe(mainHead);
+    expect(readFileSync(join(p.path, "other.txt"), "utf8")).toBe("main\n");
+    expect(readFileSync(join(p.path, "many/f1999.txt"), "utf8")).toBe("1999\n");
+  });
+
+  test("a conflict in a Review or Test run (no startConflictedMerge) leaves the worktree alone", async () => {
+    const p = await project();
+    commit(p.path, "shared.txt", "card\n");
+    const mainHead = commit(p.root, "shared.txt", "main\n");
+    const { log } = memoryLog();
+    expect(await run(p, log, p.base, { startConflictedMerge: false })).toEqual({ kind: "conflict", main: "main", mainSha: mainHead });
+    expect(out(p.path, "status", "--porcelain")).toBe("");
   });
 
   test("uncommitted product changes: saved as a commit of their own, then main is merged (2026-12-12)", async () => {

@@ -14,7 +14,7 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useThreadMeta } from "@/data/store";
 import { machineText } from "./agent-view";
-import { DETAIL_TRIGGER, DetailRow } from "./detail-row";
+import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow, pickerTitle } from "./detail-row";
 
 export interface AgentPatch {
   readonly agent?: AgentInfo["id"];
@@ -49,7 +49,7 @@ function Picker({
   lead,
   children,
 }: {
-  title: string | undefined;
+  title: string;
   testId: string;
   label: string;
   value: string;
@@ -59,7 +59,7 @@ function Picker({
   children: ReactNode;
 }) {
   return (
-    <span title={title} className="min-w-0">
+    <span title={title} className={DETAIL_TRIGGER_BOX}>
       <Select value={value} disabled={disabled} onValueChange={onValueChange}>
         <SelectTrigger data-testid={testId} aria-label={label} size="sm" className={DETAIL_TRIGGER}>
           {lead}
@@ -127,6 +127,8 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
   const models = agent?.models ?? [];
   const account = ofKind.find((a) => a.id === card.accountId);
   const accountName = account !== undefined ? accountLabel(account) : REMOVED_ACCOUNT;
+  const agentName = agent?.label ?? card.agent;
+  const modelName = models.find((m) => m.id === card.model)?.label ?? card.model;
   const lockedHint = locked ? (
     <span className="inline-flex items-center gap-1" title={LOCKED}>
       <Icon name="lock" size="sm" aria-hidden="true" />
@@ -137,7 +139,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
     <>
       <DetailRow label="Agent" hint={lockedHint} data-testid="drawer-meta-agent">
         <Picker
-          title={locked ? LOCKED : undefined}
+          title={pickerTitle(agentName, locked ? LOCKED : null)}
           testId="drawer-agent"
           label="Agent"
           value={card.agent}
@@ -161,11 +163,11 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
         hint={card.createdBy !== null ? <span data-testid="drawer-meta-created-by">{createdByCopy(card.createdBy)}</span> : undefined}
         data-testid="drawer-meta-owner"
       >
-        <span className="truncate">{OWNER}</span>
+        <span className="truncate" title={OWNER}>{OWNER}</span>
       </DetailRow>
       <DetailRow label="Model" hint={lockedHint}>
         <Picker
-          title={locked ? LOCKED : undefined}
+          title={pickerTitle(modelName, locked ? LOCKED : null)}
           testId="drawer-model"
           label="Model"
           value={card.model}
@@ -192,7 +194,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
         }
       >
         <Picker
-          title={locked ? ACCOUNT_LOCKED : undefined}
+          title={pickerTitle(accountName, locked ? ACCOUNT_LOCKED : null)}
           testId="card-account"
           label="Account"
           value={card.accountId}
@@ -210,7 +212,7 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
       </DetailRow>
       <DetailRow label="Machine" data-testid="drawer-meta-machine">
         <Icon name="computer" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
-        <span className="truncate">{machineText(move)}</span>
+        <span className="min-w-0 truncate" title={machineText(move)}>{machineText(move)}</span>
       </DetailRow>
       <DetailRow label="Permissions">
         <SegmentedControl
