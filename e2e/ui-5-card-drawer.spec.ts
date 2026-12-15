@@ -18,7 +18,8 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
 import { card, drawerMenuItem, drawerTab, rpcCard } from "./helpers/board";
-import { expectCssInEveryTheme } from "./helpers/design-system";
+import { applyTheme, DS_THEMES, expectCssInEveryTheme } from "./helpers/design-system";
+import { rawRpc } from "./helpers/observe";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -287,4 +288,63 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
     findingsOrder: ["blocker", "blocker", "major", "minor", "nit"],
     foldedLines: folded,
   });
+});
+
+/**
+ * Each Details value's text: its scroll and client widths, its text, and the tooltip of the
+ * nearest element that has one (the value's own, or its picker's).
+ */
+const detailValues = (drawer: Locator) =>
+  drawer.getByTestId("drawer-details").evaluate((root) => {
+    const ids = ["drawer-agent", "drawer-model", "card-account", "drawer-priority", "drawer-type"];
+    return ids.map((id) => {
+      const trigger = root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      if (trigger === null) return { id, text: "", clipped: true, title: null };
+      // The value's own text box: the SelectValue's span (or what it holds), the widest that clips.
+      const boxes = [trigger, ...Array.from(trigger.querySelectorAll<HTMLElement>("span"))];
+      const clipped = boxes.some((b) => b.scrollWidth > b.clientWidth + 1);
+      const title = trigger.closest<HTMLElement>("[title]")?.getAttribute("title") ?? null;
+      // The value alone (the account's avatar initial is not part of it).
+      const value = trigger.querySelector<HTMLElement>('[data-slot="select-value"]') ?? trigger;
+      return { id, text: (value.textContent ?? "").trim(), clipped, title };
+    });
+  });
+
+test("drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr);
+  const c = await rpcCard(e.page, e.projectId, "details card", { column: "todo" });
+  for (const fields of [{ priority: "high" }, { type: "feature" }]) {
+    const set = await rawRpc(e.page, "SetCardFields", { cardId: c.id, ...fields });
+    expect(set.ok, `SetCardFields ${JSON.stringify(set)}`).toBe(true);
+  }
+  const drawer = e.page.getByTestId("card-drawer");
+  await card(e.page, "details card").getByTestId("board-card-handle").click();
+  await expect(drawer).toHaveAttribute("data-tab", "overview", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-priority")).toHaveText("High", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-type")).toHaveText("Feature");
+  await expect(drawer.getByTestId("drawer-agent")).toHaveText("Claude");
+
+  // 2026-12-15 (owner): "Cla…", "Def…", "Muhas…", "Hig", "Featur" at the default width. Every
+  // value reads in full, in every theme, and each picker's tooltip names it.
+  for (const theme of DS_THEMES.filter((t) => t.id === "graphite" || t.id === "daylight")) {
+    await applyTheme(e.page, theme);
+    const values = await detailValues(drawer);
+    for (const v of values) {
+      expect(v.text, `${theme.id}: ${v.id} has a value`).not.toBe("");
+      expect(v.clipped, `${theme.id}: ${v.id} "${v.text}" reads in full`).toBe(false);
+      expect(v.title ?? "", `${theme.id}: ${v.id}'s tooltip names it`).toContain(v.text);
+    }
+    await screenshot(e.page, "drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip", theme.scheme);
+  }
+
+  // A narrow drawer: nothing spills out of it; what is cut keeps a tooltip with the whole value.
+  await drawer.evaluate((el) => {
+    el.style.width = "360px";
+  });
+  await expectNoSidewaysOverflow(drawer, drawer.getByTestId("drawer-details").locator("[data-slot=detail-row]"), "narrow drawer");
+  for (const v of await detailValues(drawer)) {
+    expect(v.title ?? "", `narrow: ${v.id}'s tooltip names it`).toContain(v.text.replace(/…$/, ""));
+  }
+  await screenshot(e.page, "drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip", "narrow");
 });

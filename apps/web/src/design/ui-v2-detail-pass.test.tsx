@@ -4,7 +4,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogTitle } from "../components/ui/dialog";
 import { ListItem } from "../components/ui/list-item";
 import { Select, SelectTrigger, SelectValue } from "../components/ui/select";
-import { DETAIL_TRIGGER, DetailRow } from "../board/card-drawer/detail-row";
+import { DETAIL_TRIGGER, DetailRow, pickerTitle } from "../board/card-drawer/detail-row";
 import { cn } from "../lib/utils";
 
 /*
@@ -125,5 +125,18 @@ describe("ui v2 detail pass: shared pieces", () => {
     expect(row).not.toContain("min-h-7");
     expect(html).not.toContain("min-h-7");
     expect(DETAIL_TRIGGER.split(" ")).toEqual(expect.arrayContaining(["h-7", "-my-1.25"]));
+  });
+
+  test("a picker that overhangs 8 px to the left may be 8 px wider than its box (no 'Cla…', 'Hig', 2026-12-15)", () => {
+    const classes = DETAIL_TRIGGER.split(" ");
+    expect(classes).toContain("-ml-2");
+    // Its box is as wide as its margin box (8 px narrower): max-w-full cut every value short.
+    expect(classes).not.toContain("max-w-full");
+    expect(classes).toContain("max-w-[calc(100%+0.5rem)]");
+  });
+
+  test("a picker's tooltip is its value in full, then why it is locked", () => {
+    expect(pickerTitle("Claude", null)).toBe("Claude");
+    expect(pickerTitle("Muhasebe", "Locked: the card's chat has started")).toBe("Muhasebe · Locked: the card's chat has started");
   });
 });

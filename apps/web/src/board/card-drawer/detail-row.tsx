@@ -12,9 +12,17 @@ import { Icon, type IconName } from "@/components/ui/icon";
 /**
  * A Select trigger inside a detail row: reads as the value, a ghost control on hover/focus. Locked
  * (disabled), it is the plain value: full colour, no chevron.
+ *
+ * Its width is capped at its box plus the 8 px it overhangs to the left (`-ml-2`): the box around
+ * it is only as wide as the trigger's margin box, 8 px narrower than the trigger, so a plain
+ * `max-w-full` cut every value short ("Cla…", "Hig", 2026-12-15).
  */
 export const DETAIL_TRIGGER =
-  "-my-1.25 -ml-2 h-7 w-auto max-w-full min-w-0 gap-2 border-transparent bg-transparent px-2 text-ui-base text-text shadow-none hover:bg-surface-2 data-[size=sm]:h-7 dark:bg-transparent dark:hover:bg-surface-2 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent disabled:[&>svg:last-child]:hidden";
+  "-my-1.25 -ml-2 h-7 w-auto max-w-[calc(100%+0.5rem)] min-w-0 gap-2 border-transparent bg-transparent px-2 text-ui-base text-text shadow-none hover:bg-surface-2 data-[size=sm]:h-7 dark:bg-transparent dark:hover:bg-surface-2 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent disabled:[&>svg:last-child]:hidden";
+
+/** A picker's tooltip: its value in full (a long one is cut), and why it is locked. */
+export const pickerTitle = (text: string, lockedWhy: string | null): string =>
+  lockedWhy === null ? text : `${text} · ${lockedWhy}`;
 
 export interface DetailListProps {
   readonly children: ReactNode;

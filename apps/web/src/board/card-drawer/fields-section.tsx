@@ -40,6 +40,7 @@ export function PriorityRow({ card }: { card: BoardCard }) {
             data-testid="drawer-priority"
             data-priority={priority}
             aria-label={FIELDS_COPY.priority}
+            title={CARD_PRIORITY_LABELS[priority]}
             size="sm"
             className={DETAIL_TRIGGER}
           >
@@ -50,9 +51,9 @@ export function PriorityRow({ card }: { card: BoardCard }) {
           <SelectContent>
             {CARD_PRIORITIES.map((p) => (
               <SelectItem key={p} value={p} data-testid="drawer-priority-option" data-priority={p}>
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 items-center gap-2">
                   <Icon name={PRIORITY_ICON[p]} size="sm" aria-hidden="true" />
-                  {CARD_PRIORITY_LABELS[p]}
+                  <span className="truncate">{CARD_PRIORITY_LABELS[p]}</span>
                 </span>
               </SelectItem>
             ))}
@@ -85,7 +86,7 @@ export function TypeRow({ card }: { card: BoardCard }) {
             data-testid="drawer-type"
             data-type={type ?? ""}
             aria-label={FIELDS_COPY.type}
-            title={type === null ? FIELDS_COPY.typeUnsetHint : CARD_TYPE_COPY[type]}
+            title={type === null ? FIELDS_COPY.typeUnsetHint : `${CARD_TYPE_LABELS[type]}: ${CARD_TYPE_COPY[type]}`}
             size="sm"
             className={DETAIL_TRIGGER}
           >
@@ -99,9 +100,9 @@ export function TypeRow({ card }: { card: BoardCard }) {
             </SelectItem>
             {CARD_TYPES.map((t) => (
               <SelectItem key={t} value={t} data-testid="drawer-type-option" data-type={t} title={CARD_TYPE_COPY[t]}>
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 items-center gap-2">
                   <Icon name={TYPE_ICON[t]} size="sm" aria-hidden="true" />
-                  {CARD_TYPE_LABELS[t]}
+                  <span className="truncate">{CARD_TYPE_LABELS[t]}</span>
                 </span>
               </SelectItem>
             ))}
