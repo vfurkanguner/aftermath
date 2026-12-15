@@ -496,10 +496,11 @@ export function Rail() {
     [projects],
   );
   return (
+    // No fill of its own: the rail and the panel are one card, the sidebar card's (app.tsx).
     <nav
       data-testid="rail"
       aria-label="Projects"
-      className="flex h-full w-(--rail-width) shrink-0 flex-col items-center bg-sidebar"
+      className="flex h-full w-(--rail-width) shrink-0 flex-col items-center"
     >
       {/* Clear of the window's traffic lights; the strip drags the window. */}
       <div className="drag-region h-10 w-full shrink-0" />
