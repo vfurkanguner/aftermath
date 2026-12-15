@@ -67,7 +67,7 @@ make their own account.
 
 ## Deploy (owner, once)
 
-Run everything from this folder. Nothing here deploys by itself.
+Run everything from this folder. After the first setup, `.github/workflows/deploy-auth-worker.yml` tests and deploys every change on main (migrations, then the Worker).
 
 1. `npm install` (installs `wrangler`), then `npx wrangler login`.
 2. **D1:** `npx wrangler d1 create aftermath-auth`, and put the printed `database_id` into

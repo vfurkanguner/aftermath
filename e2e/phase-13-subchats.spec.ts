@@ -478,11 +478,23 @@ test("subchat-tree-keys", async () => {
   await expect(child).toBeVisible({ timeout: TURN_MS });
   // One tab stop per tree (roving tabindex).
   await expect(treeWith(e, chat.id).locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
+  // The parent is open by default while its child runs.
+  await expect(parent).toHaveAttribute("aria-expanded", "true");
   await parent.focus();
-  await e.page.keyboard.press("ArrowRight");
+  // Down walks the shown rows: the child is the next one.
   await e.page.keyboard.press("ArrowDown");
   await expect(child).toBeFocused();
   await expect(child).toHaveAttribute("tabindex", "0");
+  await e.page.keyboard.press("ArrowLeft");
+  await expect(parent).toBeFocused();
+  // Right on an open parent goes into its first child.
+  await e.page.keyboard.press("ArrowRight");
+  await expect(child).toBeFocused();
+  // Down at the tree's end goes on to the row after it (the Projects accordion), Up comes back.
+  await e.page.keyboard.press("ArrowDown");
+  await expect(e.page.getByTestId("sidebar-project-toggle").first()).toBeFocused();
+  await e.page.keyboard.press("ArrowUp");
+  await expect(child).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");
   await expect(parent).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");
@@ -491,7 +503,7 @@ test("subchat-tree-keys", async () => {
   // The fold is the owner's choice now: it outlasts a reload, though the child still runs.
   await e.page.reload();
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false", { timeout: UI_MS });
-  evidence("subchat-tree-keys", { rightDownFocusesChild: true, leftCollapses: true, survivesReload: true });
+  evidence("subchat-tree-keys", { downFocusesChild: true, rightEntersChild: true, downLeavesToProjects: true, leftCollapses: true, survivesReload: true });
 });
 
 test("subchat-pinned-parent", async () => {
@@ -499,13 +511,19 @@ test("subchat-pinned-parent", async () => {
   const e = await setup();
   const { chat, childThread } = await makeChild(e);
   const other = await createThread(e.page, e.projectId, "other chat");
-  const tree = treeWith(e, chat.id);
+  // The panel's chats in order: a pinned chat moves to Pinned (above Recents) with its card chats.
+  const tree = e.page.getByTestId("sidebar-list");
   await expect(tree.locator(rowSel(other.id))).toHaveCount(1, { timeout: UI_MS });
   await openRowMenu(e, chat.id);
   await e.page.getByTestId("thread-menu-pin").click();
   // Recent holds its order while the pointer is on the list (no row jumps under it): move it away.
   await e.page.mouse.move(2, 2);
   await expect.poll(() => treeOrder(tree), { timeout: UI_MS }).toEqual([chat.id, childThread, other.id]);
+  // The Pinned section (above Recents) holds the pinned parent with its card chat; the other stays in Recent.
+  const pinnedTree = e.page.getByTestId("sidebar-pinned").getByTestId("thread-tree");
+  await expect.poll(() => treeOrder(pinnedTree), { timeout: UI_MS }).toEqual([chat.id, childThread]);
+  await expect(e.page.locator('[data-testid="thread-tree"][aria-label="Recent"]').locator(rowSel(other.id))).toHaveCount(1);
+  await expect(e.page.locator('[data-testid="thread-tree"][aria-label="Recent"]').locator(rowSel(chat.id))).toHaveCount(0);
   await expect(tree.locator('[data-testid="thread-row"][data-pinned="true"]').first()).toHaveAttribute(
     "data-thread-id",
     chat.id,

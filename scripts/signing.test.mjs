@@ -1,7 +1,7 @@
 // node --test scripts/signing.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseIdentity, codesignArg, LOCAL_IDENTITY_NAME, parseIdentities, SIGN_IDENTITY_ENV, signatureOf } from "./signing.mjs";
+import { chooseIdentity, codesignArg, codesignTimestampArg, isDeveloperId, LOCAL_IDENTITY_NAME, parseIdentities, SIGN_IDENTITY_ENV, signatureOf, teamIdentifierOf } from "./signing.mjs";
 
 const DEV_ID = { hash: "A".repeat(40), name: "Developer ID Application: Furkan V (ABCDE12345)" };
 const LOCAL = { hash: "B".repeat(40), name: LOCAL_IDENTITY_NAME };
@@ -52,8 +52,45 @@ test("codesign's --sign: the hash, or - for ad hoc", () => {
 });
 
 test("reads how codesign -dvv says a file is signed", () => {
-  assert.equal(signatureOf("Executable=/x\nIdentifier=local.aftermath.desktop\nSignature=adhoc\nTeamIdentifier=not set\n"), "adhoc");
-  assert.equal(signatureOf(`Identifier=local.aftermath.desktop\nAuthority=${LOCAL.name}\nSigned Time=11 Dec 2026\n`), LOCAL.name);
+  assert.equal(signatureOf("Executable=/x\nIdentifier=co.getaftermath\nSignature=adhoc\nTeamIdentifier=not set\n"), "adhoc");
+  assert.equal(signatureOf(`Identifier=co.getaftermath\nAuthority=${LOCAL.name}\nSigned Time=11 Dec 2026\n`), LOCAL.name);
   assert.equal(signatureOf(`Authority=${DEV_ID.name}\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\n`), DEV_ID.name);
   assert.equal(signatureOf("Identifier=x\n"), undefined);
+});
+
+const SOLDD = { hash: "D".repeat(40), name: "Developer ID Application: Example Co (TEAM123456)" };
+const MAC_ENV = "AFTERMATH_MAC_SIGN_IDENTITY";
+
+test("AFTERMATH_MAC_SIGN_IDENTITY names the identity, before the older AFTERMATH_SIGN_IDENTITY", () => {
+  assert.equal(SIGN_IDENTITY_ENV, MAC_ENV);
+  const both = chooseIdentity({ env: { [MAC_ENV]: SOLDD.name, AFTERMATH_SIGN_IDENTITY: "-" }, identities: [LOCAL, SOLDD] });
+  assert.equal(both.hash, SOLDD.hash);
+  assert.equal(both.builderIdentity, "Example Co (TEAM123456)");
+  assert.equal(chooseIdentity({ env: { AFTERMATH_SIGN_IDENTITY: LOCAL.name }, identities: [SOLDD, LOCAL] }).hash, LOCAL.hash);
+  assert.throws(() => chooseIdentity({ env: { [MAC_ENV]: "Nobody" }, identities: [LOCAL] }), /AFTERMATH_MAC_SIGN_IDENTITY=Nobody: no valid/);
+});
+
+test("APPLE_TEAM_ID: the identity must be that team's Developer ID", () => {
+  // Unset identity: the team's Developer ID among others.
+  const picked = chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456" }, identities: [DEV_ID, LOCAL, SOLDD] });
+  assert.equal(picked.hash, SOLDD.hash);
+  assert.equal(picked.source, "developer-id");
+  assert.equal(chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456", [MAC_ENV]: "Example Co" }, identities: [SOLDD] }).hash, SOLDD.hash);
+  assert.throws(() => chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456" }, identities: [DEV_ID, LOCAL] }), /APPLE_TEAM_ID=TEAM123456: the signing identity is "Aftermath Local Signing"/);
+  assert.throws(() => chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456", [MAC_ENV]: DEV_ID.name }, identities: [DEV_ID, SOLDD] }), /not a "Developer ID Application: … \(TEAM123456\)"/);
+  assert.throws(() => chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456" }, identities: [] }), /the signing identity is ad hoc/);
+  assert.throws(() => chooseIdentity({ env: { APPLE_TEAM_ID: "TEAM123456", [MAC_ENV]: "-" }, identities: [SOLDD] }), /an ad hoc signature has no team/);
+});
+
+test("helpers get Apple's secure time stamp only with a Developer ID", () => {
+  assert.equal(codesignTimestampArg(chooseIdentity({ env: {}, identities: [SOLDD] })), "--timestamp");
+  assert.equal(codesignTimestampArg(chooseIdentity({ env: {}, identities: [LOCAL] })), "--timestamp=none");
+  assert.equal(codesignTimestampArg({ kind: "adhoc", source: "fallback" }), "--timestamp=none");
+  assert.equal(isDeveloperId(chooseIdentity({ env: {}, identities: [LOCAL] })), false);
+});
+
+test("reads codesign -dvv's TeamIdentifier", () => {
+  assert.equal(teamIdentifierOf("Authority=x\nTeamIdentifier=TEAM123456\n"), "TEAM123456");
+  assert.equal(teamIdentifierOf("Signature=adhoc\nTeamIdentifier=not set\n"), undefined);
+  assert.equal(teamIdentifierOf("Identifier=x\n"), undefined);
 });

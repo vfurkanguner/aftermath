@@ -1693,7 +1693,7 @@ test("pending-attachments-gc", async () => {
   expect(attachmentFiles(dataDir)).toHaveLength(2);
 
   const second = await chat({ dataDir });
-  await expect(second.page.getByTestId("rail-project")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(second.page.getByTestId("sidebar-project")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect.poll(() => second.output(), { timeout: UI_TIMEOUT_MS }).toContain(GC_LOG);
   expect(attachmentFiles(dataDir)).toEqual([]);
   expect(attachmentRows(dataDir)).toEqual([]);

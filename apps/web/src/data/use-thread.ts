@@ -21,10 +21,19 @@ export const IDLE_VIEWS_MAX = 8;
 export const IDLE_VIEWS_MAX_BYTES = 4 * 1024 * 1024;
 /**
  * Hidden dock tabs keep their view (and their mounted turns) for a quick re-show while together
- * under this many bytes; past it the least recently hidden tab lets go of its view, and showing
- * it again replays it (final review I2).
+ * under this many bytes (final review I2). The most recently hidden tab is not counted: it keeps
+ * its whole view whatever its size, so going to the Board and back is instant even for a huge
+ * chat (bug 2026-12-15). Past the budget the least recently hidden tabs are trimmed to their tail
+ * (`tailSnapshot`) rather than emptied; only if the tails still overrun it is a view let go.
  */
 export const HIDDEN_VIEWS_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * A trimmed view keeps this many of its newest turns: a screen and more of the chat, painted on
+ * the first frame of a re-show while the full thread replays behind it (`acquire`).
+ */
+export const TAIL_TURNS = 50;
+/** A tool output longer than this is cut in a trimmed view (shown whole again once rebuilt). */
+export const TAIL_TOOL_OUTPUT_CHARS = 4_000;
 const UTF16_BYTES = 2;
 /** A hidden panel keeps its stream this long, so a quick re-show needs no replay. */
 export const STREAM_RELEASE_DELAY_MS = 10_000;
@@ -49,6 +58,15 @@ interface Entry {
    * event written before it is history, not news.
    */
   readonly heldSince: number;
+  /**
+   * The view is a tail (`tailSnapshot`), not the whole thread: the next stream rebuilds it from
+   * the start behind the tail and swaps the full view in once it has caught up.
+   */
+  partial: boolean;
+  /** Turns cut from the front of a partial view (0 when whole), so turn counts stay true. */
+  trimmed: number;
+  /** The full view being rebuilt behind a partial one, while its stream runs. */
+  building: ThreadView | null;
 }
 
 /**
@@ -138,6 +156,9 @@ const entryFor = (threadId: string): Entry => {
       dispose: null,
       listeners: listenersOf(threadId),
       heldSince,
+      partial: false,
+      trimmed: 0,
+      building: null,
     };
     entries.set(threadId, entry);
   }
@@ -174,6 +195,85 @@ export const viewBytes = (view: ThreadView): number => {
   return bytes;
 };
 
+const collapseTurn = (turn: TurnView): TurnView => {
+  let changed = false;
+  const parts = turn.parts.map((part) => {
+    if (part.kind !== "tool" || part.output === null || part.output.length <= TAIL_TOOL_OUTPUT_CHARS) return part;
+    changed = true;
+    return { ...part, output: `${part.output.slice(0, TAIL_TOOL_OUTPUT_CHARS)}\n…` };
+  });
+  return changed ? { ...turn, parts } : turn;
+};
+
+/**
+ * A view's tail: its newest `TAIL_TURNS` turns, with tool outputs past `TAIL_TOOL_OUTPUT_CHARS`
+ * cut. Light enough to keep for a hidden or closed chat, and enough to paint its last screen at
+ * once; the same view when there is nothing to cut.
+ */
+export const tailSnapshot = (view: ThreadView): ThreadView => {
+  const kept = view.turns.length > TAIL_TURNS ? view.turns.slice(-TAIL_TURNS) : view.turns;
+  let changed = kept !== view.turns;
+  const turns = kept.map((turn) => {
+    const collapsed = collapseTurn(turn);
+    if (collapsed !== turn) changed = true;
+    return collapsed;
+  });
+  return changed ? { ...view, turns } : view;
+};
+
+/** One view under a byte budget: its size now, and its size as a tail (asked only when needed). */
+export interface BudgetItem {
+  readonly bytes: number;
+  readonly tailBytes: () => number;
+}
+export type BudgetAction = "keep" | "trim" | "drop";
+
+/**
+ * What a cache does to stay within its budget, for views ordered least recent first: beyond
+ * `maxCount` the least recent are dropped; then, while over `maxBytes`, the least recent are
+ * trimmed to their tail (when that is smaller), and only if the tails still overrun it are the
+ * least recent dropped. One huge view therefore costs its own tail, not every other view.
+ */
+export const budgetPlan = (
+  items: ReadonlyArray<BudgetItem>,
+  maxBytes: number,
+  maxCount = Number.POSITIVE_INFINITY,
+): BudgetAction[] => {
+  const plan: BudgetAction[] = items.map(() => "keep");
+  const size = items.map((item) => item.bytes);
+  let total = size.reduce((a, b) => a + b, 0);
+  let count = items.length;
+  for (let i = 0; i < items.length && count > maxCount; i++) {
+    plan[i] = "drop";
+    total -= size[i]!;
+    count -= 1;
+  }
+  for (let i = 0; i < items.length && total > maxBytes; i++) {
+    if (plan[i] !== "keep") continue;
+    const tail = items[i]!.tailBytes();
+    if (tail >= size[i]!) continue;
+    plan[i] = "trim";
+    total -= size[i]! - tail;
+    size[i] = tail;
+  }
+  for (let i = 0; i < items.length && total > maxBytes; i++) {
+    if (plan[i] === "drop") continue;
+    plan[i] = "drop";
+    total -= size[i]!;
+  }
+  return plan;
+};
+
+/** Replaces the entry's view with its tail; its holders are told, so a hidden list lets go too. */
+const trimEntry = (entry: Entry): void => {
+  const tail = tailSnapshot(entry.view);
+  if (tail === entry.view) return;
+  entry.trimmed += entry.view.turns.length - tail.turns.length;
+  entry.view = tail;
+  entry.partial = true;
+  markDirty(entry);
+};
+
 /** Bytes the idle views hold together. */
 const idleBytes = (): number => {
   let bytes = 0;
@@ -185,25 +285,32 @@ const idleBytes = (): number => {
 };
 
 /**
- * An entry nobody retains or streams turns idle; the least recent idle ones are dropped while
- * there are more than `IDLE_VIEWS_MAX` or they hold more than `IDLE_VIEWS_MAX_BYTES`.
+ * An entry nobody retains or streams turns idle. Beyond `IDLE_VIEWS_MAX` the least recent idle
+ * ones are dropped; past `IDLE_VIEWS_MAX_BYTES` the least recent are trimmed to their tail, so a
+ * huge chat closed and reopened paints its tail at once, and dropped only if the tails overrun it.
  */
 const settle = (entry: Entry): void => {
   if (entry.retainers > 0 || entry.live > 0) return;
   idle.delete(entry.threadId);
   idle.add(entry.threadId);
-  let bytes = idleBytes();
-  for (const threadId of idle) {
-    if (idle.size <= IDLE_VIEWS_MAX && bytes <= IDLE_VIEWS_MAX_BYTES) break;
+  const ids = [...idle];
+  const plan = budgetPlan(
+    ids.map((threadId) => {
+      const view = entries.get(threadId)?.view ?? emptyThreadView;
+      return { bytes: viewBytes(view), tailBytes: () => viewBytes(tailSnapshot(view)) };
+    }),
+    IDLE_VIEWS_MAX_BYTES,
+    IDLE_VIEWS_MAX,
+  );
+  ids.forEach((threadId, i) => {
+    const target = entries.get(threadId);
+    if (plan[i] === "trim" && target !== undefined) trimEntry(target);
+    if (plan[i] !== "drop") return;
     idle.delete(threadId);
-    const evicted = entries.get(threadId);
     entries.delete(threadId);
-    if (evicted !== undefined) {
-      bytes -= viewBytes(evicted.view);
-      dirty.delete(evicted);
-    }
+    if (target !== undefined) dirty.delete(target);
     forgetListenersIfUnused(threadId);
-  }
+  });
 };
 
 /** Keeps the thread's entry (the same object) and its view until the returned release. */
@@ -228,20 +335,39 @@ const acquire = (entry: Entry): (() => void) => {
   entry.live += 1;
   idle.delete(entry.threadId);
   if (entry.live === 1) {
-    // Re-runs on every reconnect and resumes from the last folded seq; one fold per chunk.
-    entry.dispose = onConnected((client) =>
-      Stream.runForEachArray(
-        client.SubscribeThread({ threadId: entry.threadId, afterSeq: entry.view.lastSeq }),
+    // Re-runs on every reconnect and resumes from the last folded seq; one fold per chunk. A
+    // partial view (a tail) stays on screen while the whole thread is folded into `building` from
+    // the start; once that has caught up with the tail, it replaces it in one notify.
+    entry.dispose = onConnected((client) => {
+      if (entry.partial) entry.building ??= emptyThreadView;
+      return Stream.runForEachArray(
+        client.SubscribeThread({ threadId: entry.threadId, afterSeq: (entry.building ?? entry.view).lastSeq }),
         (events) =>
           Effect.sync(() => {
+            if (entry.building !== null) {
+              const built = foldEvents(entry.building, events);
+              entry.building = built;
+              const shownSeq = entry.view.lastSeq;
+              if (built.lastSeq < shownSeq) return;
+              entry.building = null;
+              entry.partial = false;
+              entry.trimmed = 0;
+              entry.view = built;
+              markDirty(entry);
+              // Only what the tail did not hold is news to the fold listeners.
+              const fresh = events.filter((e) => e.seq > shownSeq);
+              if (fresh.length > 0)
+                for (const listener of foldListeners) listener(entry.threadId, fresh, built, entry.heldSince);
+              return;
+            }
             const next = foldEvents(entry.view, events);
             if (next === entry.view) return;
             entry.view = next;
             markDirty(entry);
             for (const listener of foldListeners) listener(entry.threadId, events, next, entry.heldSince);
           }),
-      ),
-    );
+      );
+    });
   }
   let released = false;
   return () => {
@@ -251,12 +377,14 @@ const acquire = (entry: Entry): (() => void) => {
     if (entry.live === 0) {
       entry.dispose?.();
       entry.dispose = null;
+      // A rebuild cut short is not kept: the tail stays, and the next stream starts it again.
+      entry.building = null;
     }
     settle(entry);
   };
 };
 
-interface Lease {
+export interface Lease {
   setLive: (on: boolean) => void;
   close: () => void;
 }
@@ -264,6 +392,8 @@ interface Lease {
 /** A hidden lease's hold, as the hidden-tab budget sees it. */
 interface HiddenHold {
   readonly entry: () => Entry | null;
+  /** Trims the view to its tail (its stream stopped first); false while another holder streams it. */
+  readonly trim: () => boolean;
   /** Lets go of the view: stream and retainer released, the holder told. */
   readonly drop: () => void;
 }
@@ -272,22 +402,38 @@ const hidden = new Map<Lease, HiddenHold>();
 /** Hidden leases that let go of their view under `HIDDEN_VIEWS_MAX_BYTES`, until shown again. */
 let droppedHidden = 0;
 
-const hiddenBytes = (): number => {
+/** The hidden holds the budget counts: all but the most recently hidden one. */
+const budgetedHidden = (): Array<[Lease, HiddenHold]> => [...hidden].slice(0, -1);
+
+const bytesOf = (holds: Iterable<[Lease, HiddenHold]>): number => {
   let bytes = 0;
-  for (const hold of hidden.values()) {
+  for (const [, hold] of holds) {
     const entry = hold.entry();
     if (entry !== null) bytes += viewBytes(entry.view);
   }
   return bytes;
 };
 
-/** Past `HIDDEN_VIEWS_MAX_BYTES`, the least recently hidden tabs let go of their views. */
+/**
+ * Past `HIDDEN_VIEWS_MAX_BYTES` (the most recently hidden tab not counted), the least recently
+ * hidden tabs are trimmed to their tail; only if the tails still overrun it do they let go.
+ */
 const trimHidden = (): void => {
-  let bytes = hiddenBytes();
-  for (const [lease, hold] of hidden) {
-    if (bytes <= HIDDEN_VIEWS_MAX_BYTES) break;
-    const entry = hold.entry();
-    bytes -= entry === null ? 0 : viewBytes(entry.view);
+  const holds = budgetedHidden();
+  const plan = budgetPlan(
+    holds.map(([, hold]) => {
+      const view = hold.entry()?.view ?? emptyThreadView;
+      return { bytes: viewBytes(view), tailBytes: () => viewBytes(tailSnapshot(view)) };
+    }),
+    HIDDEN_VIEWS_MAX_BYTES,
+  );
+  const drops: Array<[Lease, HiddenHold]> = [];
+  holds.forEach((pair, i) => {
+    if (plan[i] === "drop") drops.push(pair);
+    // A view another holder streams is on screen elsewhere: it cannot be cut, so it is let go here.
+    else if (plan[i] === "trim" && !pair[1].trim()) drops.push(pair);
+  });
+  for (const [lease, hold] of drops) {
     hidden.delete(lease);
     hold.drop();
   }
@@ -304,7 +450,7 @@ const trimHidden = (): void => {
  * the server answers `ApprovalNotPending`, which `respond` ignores, and the replayed
  * `approval-resolved` then settles the card.
  */
-const lease = (threadId: string, onDropped: (dropped: boolean) => void): Lease => {
+export const lease = (threadId: string, onDropped: (dropped: boolean) => void): Lease => {
   /** The retained entry, or `null` while dropped (a hidden tab past the hidden budget). */
   let held: { entry: Entry; release: () => void } | null = retain(threadId);
   let stream: (() => void) | null = null;
@@ -343,6 +489,13 @@ const lease = (threadId: string, onDropped: (dropped: boolean) => void): Lease =
       hidden.delete(self);
       hidden.set(self, {
         entry: () => held?.entry ?? null,
+        trim: () => {
+          if (held === null) return true;
+          stop();
+          if (held.entry.live > 0) return false;
+          trimEntry(held.entry);
+          return true;
+        },
         drop: () => {
           if (held === null) return;
           stop();
@@ -393,9 +546,14 @@ export function useThreadSnapshot(threadId: string): ThreadView {
  * The folded view of a thread, retained while the component is mounted. Its server stream
  * runs while `live`; once `live` turns false it is released after `STREAM_RELEASE_DELAY_MS`.
  * A hidden (not live) holder may be told to let go of the view (`dropped`, under
- * `HIDDEN_VIEWS_MAX_BYTES`): it then reads as empty until it is live again, and replays.
+ * `HIDDEN_VIEWS_MAX_BYTES`): it then reads as empty until it is live again, and replays. Before
+ * that, it is trimmed to its tail (`partial`): it reads as the newest turns, and once live again
+ * the whole thread is rebuilt behind them and swapped in.
  */
-export function useThread(threadId: string, live = true): { view: ThreadView; dropped: boolean } {
+export function useThread(
+  threadId: string,
+  live = true,
+): { view: ThreadView; dropped: boolean; partial: boolean } {
   const held = useRef<Lease | null>(null);
   const [dropped, setDropped] = useState(false);
   // Declared before the store subscription, so the entry is retained before it is subscribed.
@@ -428,13 +586,17 @@ export function useThread(threadId: string, live = true): { view: ThreadView; dr
   const view = useSyncExternalStore(subscribe, () =>
     dropped ? emptyThreadView : (entries.get(threadId)?.view ?? emptyThreadView),
   );
-  return { view, dropped };
+  const partial = !dropped && view !== emptyThreadView && entries.get(threadId)?.partial === true;
+  return { view, dropped, partial };
 }
 
 /**
  * Diagnostics, counts and sizes only: folded views held (`entries`), those streaming (`live`),
  * those in use (`retained`) and those kept idle for a reopen (`idle`, `idleBytes`); hidden tabs
- * still holding their view (`hidden`, `hiddenBytes`) and those that let go of it (`hiddenDropped`).
+ * still holding their view (`hidden`), the bytes the hidden budget counts (`hiddenBytes`: all but
+ * the most recently hidden tab, whose own view is `hiddenNewestBytes`), those trimmed to a tail
+ * (`hiddenTrimmed`) and those that let go of it (`hiddenDropped`); idle views kept as a tail
+ * (`idleTrimmed`).
  */
 export const threadDiagnostics = (): {
   entries: number;
@@ -442,8 +604,11 @@ export const threadDiagnostics = (): {
   retained: number;
   idle: number;
   idleBytes: number;
+  idleTrimmed: number;
   hidden: number;
   hiddenBytes: number;
+  hiddenNewestBytes: number;
+  hiddenTrimmed: number;
   hiddenDropped: number;
 } => {
   let live = 0;
@@ -458,14 +623,23 @@ export const threadDiagnostics = (): {
     retained,
     idle: idle.size,
     idleBytes: idleBytes(),
+    idleTrimmed: [...idle].filter((id) => entries.get(id)?.partial === true).length,
     hidden: hidden.size,
-    hiddenBytes: hiddenBytes(),
+    hiddenBytes: bytesOf(budgetedHidden()),
+    hiddenNewestBytes: bytesOf([...hidden].slice(-1)),
+    hiddenTrimmed: [...hidden.values()].filter((hold) => hold.entry()?.partial === true).length,
     hiddenDropped: droppedHidden,
   };
 };
 
-/** How many turns the thread's folded view holds right now (0 when none is held). */
-export const turnCount = (threadId: string): number => entries.get(threadId)?.view.turns.length ?? 0;
+/**
+ * How many turns the thread has as far as its folded view knows (0 when none is held): a partial
+ * view counts the turns trimmed from its front too, so the number means the same once rebuilt.
+ */
+export const turnCount = (threadId: string): number => {
+  const entry = entries.get(threadId);
+  return entry === undefined ? 0 : entry.trimmed + entry.view.turns.length;
+};
 
 /**
  * Whether the server received a send whose reply was lost (the socket dropped): resolves
@@ -494,7 +668,9 @@ export const awaitUserMessage = (
       resolve(landed);
     };
     const check = (): void => {
-      if (entry.view.turns.slice(turnsBefore).some((t) => t.userText === text)) finish(true);
+      // `turnsBefore` counts trimmed turns too (`turnCount`); a partial view lacks those.
+      const from = Math.max(0, turnsBefore - entry.trimmed);
+      if (entry.view.turns.slice(from).some((t) => t.userText === text)) finish(true);
     };
     entry.listeners.add(check);
     timer = setTimeout(() => finish(false), timeoutMs);

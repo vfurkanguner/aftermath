@@ -2,10 +2,11 @@
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { activeTab, panelOf, press, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
 import { type Launched, makeTempRoot, removeTempRoot } from "./helpers/launch";
 import { rawRpc, rpcSession } from "./helpers/observe";
-import { addProject, openBoardFromCard, realPath, serverPid } from "./helpers/project";
+import { addProject, boardCardOpen, openBoardFromCard, realPath, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { cspViolations, statText } from "./helpers/review";
 import { media } from "./helpers/media";
@@ -283,9 +284,9 @@ test("board-open-key-and-button", async () => {
 
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
-  // The sidebar opens a board from its Board card: the card, then the board's row in the Boards menu.
-  await page.locator(`[data-testid="rail-project"][data-project-id="${p1}"]`).click();
+  // The sidebar opens a board from its Board card: the caret, then the board's row in the Boards menu.
   await openBoardFromCard(page, p1);
+  await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
   await expect(readyBoard(page, p1)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // The card names the open board, and its menu ticks it.
   await expect(page.locator(`[data-testid="sidebar-board"][data-project-id="${p1}"]`)).toBeVisible();
@@ -295,6 +296,12 @@ test("board-open-key-and-button", async () => {
   expect(await tabCount(page)).toBe(tabsViaButton);
   await expect(boardTabs(page)).toHaveCount(1);
   await screenshot(page, "board-open-key-and-button", "sidebar-button");
+  // The card's main part opens the board it names in one click (no menu), and only once.
+  await boardCardOpen(page).click();
+  await sleep(NOTHING_HAPPENS_MS);
+  expect(await tabCount(page)).toBe(tabsViaButton);
+  await expect(boardTabs(page)).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
   await press(page, "Meta+KeyW");
   await expect(boardTabs(page)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "board-open-key-and-button", "closed");
@@ -898,6 +905,15 @@ test("reentry-continues", async () => {
   await drawer.getByTestId("drawer-description").fill("Also add a README line");
   await drawer.getByTestId("drawer-image-input").setInputFiles(media("red.png"));
   await expect(drawer.getByTestId("drawer-image")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  // UI v2 audit detail pass (CardDrawer.dc.html): an image is a 120 by 76 tile with 8 px corners, and
+  // its wrapper is the tile's size (it was 80 square), in every theme.
+  const image = drawer.getByTestId("drawer-image");
+  await expect(image.getByTestId("drawer-image-img")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expectCssInEveryTheme(page, [
+    [image, "width", "120px"],
+    [image, "height", "76px"],
+    [image.getByTestId("drawer-image-img"), "border-top-left-radius", "8px"],
+  ]);
   await closeDrawer(page);
   await waitDetail(page, id, (d) => d.description === "Also add a README line" && d.editedSinceLastRun);
   await screenshot(page, "reentry-continues", "edited");

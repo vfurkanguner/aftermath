@@ -32,7 +32,7 @@ export function RiskRow({ cardId, risk }: { cardId: string; risk: CardRisk | nul
   return (
     <DetailRow label={RISK_COPY.label} data-testid="drawer-meta-risk">
       <div className="flex w-full min-w-0 flex-col gap-1.5">
-        <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-h-4.5 min-w-0 flex-wrap items-center gap-2">
           {level !== null ? (
             <span
               title={RISK_COPY.path[level]}

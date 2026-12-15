@@ -1215,7 +1215,7 @@ test("dev-adopts-legacy-dir", async () => {
   const firstOutcome = DEV_DIR_LOG.exec(first.output())?.[1] ?? null;
   expect(firstOutcome).toBe("moved");
   await expectConnected(first.page);
-  await expect(first.page.locator(`[data-testid="rail-project"][data-project-name="${project.name}"]`)).toBeVisible({
+  await expect(first.page.locator(`[data-testid="sidebar-project"][data-project-name="${project.name}"]`)).toBeVisible({
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(first.page, t, "adopted-project");

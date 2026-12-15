@@ -24,7 +24,7 @@
 // and the advert to this run's `_aftermath-e2e-<id>._tcp` (still macOS's `/usr/bin/dns-sd`). The
 // record is the proof that the packaged build asks for `0.0.0.0` and `_aftermath._tcp`. No
 // Google: A's owner and B's account are passkeys on the capture browser's virtual authenticator.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
@@ -38,6 +38,7 @@ import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./h
 import { AUTH_URLS_GLOBAL, capturedUrls, openAddMac, openRemoteWindow, proxySession, remoteHost, turnOn } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 import { APP_PATH, PROBE_APP, repoRoot } from "./helpers/target";
+import { APP_HELPER_ID, APP_ID, COMPUTER_USE_BUNDLE_ID, identityMismatches } from "../scripts/app-identity.mjs";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -62,12 +63,12 @@ const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as cons
  * macOS's Local Network decisions (`/Library/Preferences/com.apple.networkextension.plist`, world
  * readable; read-only, never written): per signing identifier, `DenyMulticast` and whether the
  * user decided (`MulticastPreferenceSet`). An entry for a bundle appears when macOS first meets
- * its local-network use (the prompt); the app (`local.aftermath.desktop`) and its helper (the
+ * its local-network use (the prompt); the app (`co.getaftermath`) and its helper (the
  * server's process) each have one. The test reads them only to fail on a new one (a prompt during
  * the run) and to record them; they do not decide whether the advert is judged.
  */
 const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
-const APP_SIGNING_IDS = ["local.aftermath.desktop", "local.aftermath.desktop.helper"] as const;
+const APP_SIGNING_IDS = [APP_ID, APP_HELPER_ID] as const;
 type LocalNetworkDecision = { id: string; present: boolean; denyMulticast: boolean | null; userDecided: boolean | null };
 /**
  * Remote final wave (Task 13 minor): the read fails loudly instead of open. An unreadable file, a
@@ -181,6 +182,45 @@ async function passkeySignUp(page: Page, urls: () => Promise<string[]>, who: { n
   await page.keyboard.press("Escape");
   return section;
 }
+
+/** `codesign -dv`'s `Identifier=` line (it prints to stderr). */
+const signingIdentifierOf = (path: string): string | undefined => {
+  const r = spawnSync("/usr/bin/codesign", ["-dv", path], { encoding: "utf8" });
+  return /^Identifier=(.+)$/m.exec(`${r.stdout}\n${r.stderr}`)?.[1];
+};
+
+/**
+ * Release identity (owner decision 2026-12-15): the shipped app, the Electron helper the server runs
+ * in, its GPU/Renderer/Plugin siblings and the computer-use app carry the ids of
+ * scripts/app-identity.mjs, in their Info.plist and in their signature; the Swift caller check, the
+ * computer-use plist and contracts agree with it. macOS keys Local Network, TCC and Keychain to
+ * these, so a stray old id (`local.aftermath.*`) would be a different app to it.
+ */
+test("packaged-identity", () => {
+  expect(APP_ID).toBe("co.getaftermath");
+  expect(identityMismatches(repoRoot)).toEqual([]);
+  const helpers = join(APP_PATH, "Contents/Frameworks");
+  const computerUse = join(APP_PATH, "Contents/Resources/Aftermath Computer Use.app");
+  const bundles: Array<[label: string, path: string, id: string]> = [
+    ["app", APP_PATH, APP_ID],
+    ["helper", join(helpers, "Aftermath Helper.app"), APP_HELPER_ID],
+    ["helper (GPU)", join(helpers, "Aftermath Helper (GPU).app"), `${APP_HELPER_ID}.GPU`],
+    ["helper (Renderer)", join(helpers, "Aftermath Helper (Renderer).app"), `${APP_HELPER_ID}.Renderer`],
+    ["helper (Plugin)", join(helpers, "Aftermath Helper (Plugin).app"), `${APP_HELPER_ID}.Plugin`],
+    ["computer use", computerUse, COMPUTER_USE_BUNDLE_ID],
+  ];
+  const seen: Record<string, { bundleId: unknown; signedAs: string | undefined }> = {};
+  for (const [label, path, id] of bundles) {
+    const bundleId = plistOf(path).CFBundleIdentifier;
+    const signedAs = signingIdentifierOf(path);
+    seen[label] = { bundleId, signedAs };
+    expect(bundleId, `${label} CFBundleIdentifier`).toBe(id);
+    expect(signedAs, `${label} code signing identifier`).toBe(id);
+  }
+  // The Local Network check above reads macOS's decisions for exactly the app and the server's helper.
+  expect(APP_SIGNING_IDS).toEqual([seen.app!.signedAs, seen.helper!.signedAs]);
+  evidence("packaged-identity", { bundles: seen });
+});
 
 test("remote-packaged", async () => {
   test.setTimeout(TEST_MS);

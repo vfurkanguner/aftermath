@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { closeSettings, createAccount, openSettings } from "./helpers/phase9";
 import { p14 } from "./helpers/phase14";
@@ -202,6 +203,18 @@ test("appearance-fonts", async () => {
   const section = page.getByTestId("settings-appearance");
   await expect(section).toBeVisible({ timeout: UI_MS });
   expect(await page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("system");
+  // UI v2 audit detail pass (SettingsModal.dc.html): the font selects are 30 high, padded 10, 12 px.
+  await expectCssInEveryTheme(
+    page,
+    ["font-ui", "font-code"].flatMap((id) => {
+      const select = section.getByTestId(id);
+      return [
+        [select, "height", "30px"],
+        [select, "padding-left", "10px"],
+        [select, "font-size", "12px"],
+      ] as const;
+    }),
+  );
   const systemWidth = await widthIn(await rootVar("--font-ui"));
   const widths: Record<string, number> = { system: systemWidth };
 

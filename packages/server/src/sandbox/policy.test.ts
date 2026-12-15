@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, tempRootIsRootLike, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -316,6 +316,22 @@ test("denyRead holds the credential locations of the OS account's home too, when
   for (const h of [home, accountHome]) {
     expect(result.policy.denyRead).toEqual(expect.arrayContaining(READ_DENIED_HOME_PATHS.map((rel) => join(h, rel))));
   }
+});
+
+// The cloud host's Docker smoke (2026-12-15): on Linux the temp root is `/tmp` itself, a top-level
+// dir, and was refused as `root`, so no sandboxed policy could be built there (macOS's resolves to
+// `/private/tmp`). Only `/tmp` is waived.
+test.each([
+  ["/tmp", false],
+  ["/private/tmp", false],
+  ["/var/tmp", false],
+  ["/", true],
+  ["/home", true],
+  ["/srv", true],
+  ["/var", true],
+  ["/TMP", true],
+])("a temp root %s is root-like: %s", (path, refused) => {
+  expect(tempRootIsRootLike(path)).toBe(refused);
 });
 
 test("a folder merely named like .claude is ok", () => {

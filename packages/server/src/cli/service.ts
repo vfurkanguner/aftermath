@@ -157,11 +157,13 @@ export const dockerRunArgs = (s: CliSettings): string[] => [
   s.container,
   "--restart",
   "unless-stopped",
-  // bubblewrap needs user namespaces (infra/cloud-host/README.md, "Sandbox").
+  // bubblewrap needs user namespaces and its own /proc (infra/cloud-host/README.md, "Sandbox").
   "--security-opt",
   "seccomp=unconfined",
   "--security-opt",
   "apparmor=unconfined",
+  "--security-opt",
+  "systempaths=unconfined",
   "-v",
   `${s.volume}:/home/aftermath`,
   ...(s.direct === undefined ? [] : ["-p", `${s.direct.port}:${s.direct.port}`]),

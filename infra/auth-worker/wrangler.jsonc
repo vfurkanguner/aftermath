@@ -6,17 +6,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
-  // Replace with your own host, e.g. [{ "pattern": "auth.example.com", "custom_domain": true }].
-  // The host is the issuer: the app is built with AFTERMATH_AUTH_URL=https://<that host>.
-  "routes": [],
+  // The host is the issuer: the app is built with AFTERMATH_AUTH_URL=https://auth.getaftermath.co.
+  "routes": [{ "pattern": "auth.getaftermath.co", "custom_domain": true }],
   // No logs, no traces: nothing about a request (tokens, codes, emails, IPs) is kept.
   "observability": { "enabled": false },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "aftermath-auth",
-      // From `npx wrangler d1 create aftermath-auth`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "a2dd4d83-7330-40cc-a87a-d6718f29b906",
       "migrations_dir": "migrations"
     }
   ],

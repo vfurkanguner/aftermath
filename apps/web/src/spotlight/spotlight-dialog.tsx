@@ -27,6 +27,7 @@ import { Illustration } from "@/components/ui/illustration";
 import { getThreadMeta, useWorkspace } from "@/data/store";
 import { activePanelKind, hasDockPanels, useDockState } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
+import { useIsHostOwner } from "@/remote/remote-config";
 import { type CommandContext, type SpotlightCommand, matchCommands } from "./commands";
 import {
   COMMANDS_GROUP_LABEL,
@@ -147,11 +148,13 @@ function SpotlightBody({
     [workspace],
   );
   const recent = useMemo(() => recentThreads(workspace), [workspace]);
+  const hostOwner = useIsHostOwner();
   const ctx: CommandContext = {
     activeProjectId: dock.activeProjectId,
     fallbackProjectId: workspace?.projects[0]?.project.id,
     activeKind: activePanelKind(),
     hasPanels: hasDockPanels(),
+    hostOwner,
   };
 
   const emptyQuery = parsed.scope === "all" && parsed.query === "";

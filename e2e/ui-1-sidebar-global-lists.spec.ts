@@ -5,6 +5,7 @@ import { writeFixtureSession } from "../packages/server/src/test-support/outside
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath } from "./helpers/project";
+import { openFromTerminal } from "./helpers/spotlight";
 
 /*
  * UI 1 (owner request 2026-12-08): Scheduled tasks and From terminal are one entry each in the
@@ -62,7 +63,7 @@ const setup = async () => {
   }
   const ids: string[] = [];
   for (const repo of repos) {
-    const id = await launched.page.locator(`[data-testid="rail-project"][data-project-name="${basename(repo)}"]`).getAttribute("data-project-id");
+    const id = await launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${basename(repo)}"]`).getAttribute("data-project-id");
     ids.push(id as string);
   }
   return {
@@ -96,11 +97,12 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Scheduled and From terminal are one entry each in the rail (Sidebar rail v2, Sidebar panel
-  // v2), Usage the 5-hour bar in the panel's footer (UI v2); nothing per project.
+  // Scheduled is one entry in the rail (Sidebar rail v2), Usage the 5-hour bar in the panel's
+  // footer (UI v2); nothing per project. From terminal has no entry in the rail or the panel
+  // (owner 2026-12-15): the Home row and ⌘K open it.
   await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
-  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(1);
+  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("sidebar").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
@@ -163,9 +165,8 @@ test("ui1-from-terminal-grouped", async () => {
 
   // The sidebar's lists may have been read before the sessions above were written (they are read
   // again every 30 s); opening the panel reads them again at once, and the count shares them.
-  await page.getByTestId("open-from-terminal").click();
-  await expect(page.getByTestId("from-terminal-count")).toHaveText("3", { timeout: UI_MS });
-  const panel = page.getByTestId("from-terminal-panel");
+  const panel = await openFromTerminal(page);
+  await expect(panel.getByTestId("from-terminal-row")).toHaveCount(3, { timeout: UI_MS });
   const groups = panel.getByTestId("from-terminal-group");
   await expect(groups).toHaveCount(2, { timeout: UI_MS });
   expect(await groups.evaluateAll((els) => els.map((el) => el.getAttribute("data-project-id")))).toEqual([b.id, a.id]);
@@ -187,4 +188,22 @@ test("ui1-from-terminal-grouped", async () => {
   await preview.getByTestId("from-terminal-preview-cancel").click();
   await expect(preview).toHaveCount(0);
   await expect(panel.getByTestId("from-terminal-pick")).toBeVisible();
+
+  // The Home screen's row (HomeV2) opens it too, with no rail entry: close every tab, then its row.
+  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
+  const tabs = page.getByTestId("dock-tab");
+  for (let i = 0; i < 10 && (await tabs.count()) > 0; i++) {
+    const before = await tabs.count();
+    await tabs.first().click();
+    await page.keyboard.press("Meta+KeyW");
+    await expect(tabs).toHaveCount(before - 1, { timeout: UI_MS });
+  }
+  await expect(tabs).toHaveCount(0);
+  const homeRow = page.getByTestId("home-terminal");
+  await expect(homeRow).toBeVisible({ timeout: UI_MS });
+  await expect(homeRow).toContainText("3 sessions from your terminal");
+  await screenshot(page, t, "home-row");
+  await homeRow.click();
+  await expect(page.getByTestId("from-terminal-panel").getByTestId("from-terminal-row")).toHaveCount(3, { timeout: UI_MS });
+  await expect(page.locator('[data-testid="dock-tab"][data-kind="from-terminal"]')).toHaveCount(1);
 });

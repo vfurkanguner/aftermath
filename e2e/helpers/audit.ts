@@ -81,10 +81,17 @@ export async function resetScreen(page: Page): Promise<void> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
+/** Opens `projectId`'s accordion under the panel's Projects (by its event handler), when it is closed. */
+async function openAccordion(page: Page, projectId: string): Promise<void> {
+  const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${projectId}"]`).first();
+  await expect(accordion).toBeVisible({ timeout: UI_MS });
+  if ((await accordion.getAttribute("data-open")) !== "true") await accordion.getByTestId("sidebar-project-toggle").dispatchEvent("click");
+  await expect(accordion).toHaveAttribute("data-open", "true", { timeout: UI_MS });
+}
+
 /** Opens a thread by id from the sidebar and waits for its composer. */
 export async function openThreadById(page: Page, threadId: string): Promise<Locator> {
-  // All projects: the panel lists every project's chats (a project picked in the rail hides the others').
-  await page.getByTestId("rail-all").dispatchEvent("click");
+  // The panel lists every project's chats (the rail picks no project any more).
   const row = threadRow(page, threadId);
   await row.scrollIntoViewIfNeeded();
   await row.click();
@@ -113,9 +120,8 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   // The project's rail tile, then the Board card and its Boards menu's row, by their event handlers:
   // after the terminal screen the pointer click on the sidebar timed out at every viewport (seen
   // 2026-12-07, `reach-failed board-busy`), and the screen under test is the board, not the way to
-  // it. The card's menu opens on pointerdown (Radix), its row picks on click.
-  await page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
-  await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+  // it. The card's caret opens its menu on pointerdown (Radix), its row picks on click.
+  await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
   await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;
@@ -162,8 +168,8 @@ async function openDemoScm(ctx: AuditContext): Promise<Locator> {
   writeFileSync(join(repo, "src/server.ts"), "export const port = 8081;\n");
   writeFileSync(join(repo, "NOTES.md"), "# Notes\n");
   const projectId = seed.projectIds.beacon!;
-  // The git line is in the panel's project header: the project's view (its rail tile).
-  await page.locator(`[data-testid="rail-project"][data-project-id="${projectId}"]`).first().dispatchEvent("click");
+  // The git line is on the project's accordion row under Projects, while it is open.
+  await openAccordion(page, projectId);
   // The window's focus re-reads the sidebar's git status at once (else on its next poll).
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const line = page.locator(`[data-testid="project-git"][data-project-id="${projectId}"]`);
@@ -578,10 +584,10 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       },
     }),
   ),
-  // Sidebar panel v2: the panel (an inset card) in every theme, All projects (its header and count,
-  // the Board card, the Running rows with their activity, the flat Recent list), one project's view
-  // (its header, git line and Board card) and that view with the Boards menu open (design sync
-  // 2026-12-14). The default viewport only; the theme and the rail's All are put back on leave.
+  // Sidebar panel v2: the panel in every theme, the workspace (its header and count, the Board card,
+  // Pinned, Recents and the Projects accordions), the board project's accordion open (its chats and
+  // git line) and that with the Boards menu open (design sync 2026-12-14; the rail picks no project
+  // since 2026-12-15). The default viewport only; the theme is put back on leave.
   ...DS_THEMES.flatMap((theme) =>
     (["all", "project", "boards"] as const).map(
       (view): AuditScreen => ({
@@ -591,11 +597,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           const { page, seed } = ctx;
           dsPrevious.theme ??= await page.evaluate(() => ({ id: document.documentElement.dataset.theme ?? "graphite", scheme: document.documentElement.dataset.scheme ?? "dark" }));
           await applyTheme(page, theme);
-          const target = view === "all" ? page.getByTestId("rail-all") : page.locator(`[data-testid="rail-project"][data-project-id="${seed.boardProjectId}"]`);
-          await target.first().dispatchEvent("click");
-          await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", view === "all" ? "all" : "project", { timeout: UI_MS });
+          // The panel always shows the whole workspace; "project" opens the board project's accordion.
+          if (view !== "all") await openAccordion(page, seed.boardProjectId);
+          await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all", { timeout: UI_MS });
           if (view === "all") {
-            await expect(page.getByTestId("sidebar-all-name")).toHaveText("All projects");
+            await expect(page.getByTestId("sidebar-all-name")).toBeVisible();
             await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
             await expect(page.getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
           } else {
@@ -603,24 +609,23 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
             await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
           }
           if (view === "boards") {
-            await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+            await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
             await expect(page.getByTestId("sidebar-board-option").first()).toBeVisible({ timeout: UI_MS });
             await expect(page.getByTestId("sidebar-board-connect")).toBeVisible();
           }
         },
         leave: async ({ page }) => {
           // The Boards menu closes first (Escape), so the next screen starts with none open. Opened by a
-          // dispatched pointerdown, the menu may not hold the focus: the card's own toggle closes it then.
+          // dispatched pointerdown, the menu may not hold the focus: the card's caret toggle closes it then.
           const menu = page.getByTestId("sidebar-boards-menu");
           if (await menu.isVisible().catch(() => false)) {
             await page.keyboard.press("Escape");
             if (await menu.isVisible().catch(() => false)) {
-              await page.getByTestId("sidebar-board").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+              await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
             }
           }
           await expect(menu).toHaveCount(0, { timeout: UI_MS });
-          await expect(page.getByTestId("sidebar-board").first()).toHaveAttribute("aria-expanded", "false");
-          await page.getByTestId("rail-all").dispatchEvent("click");
+          await expect(page.getByTestId("sidebar-board-switch").first()).toHaveAttribute("aria-expanded", "false");
           const back = dsPrevious.theme;
           dsPrevious.theme = null;
           if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);

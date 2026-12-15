@@ -99,6 +99,19 @@ The check's worktree is named after the run's pid (`$TMPDIR/ae2e-main-<pid>-*`).
 
 If no lane writes a report but a check beside the suite failed (the packaging externals check), the report still records that failure, plus the missing report as a failure of its own. It is not reported as a harness error.
 
+## Checks the card's sandbox blocks
+
+Harness 2026-12-15. A card's agent cannot build the iPhone app (`xcodebuild` cannot nest its SwiftPM sandbox, and CoreSimulatorService is unreachable) or reach Docker. So the Test stage and `board_run_e2e` run those checks outside the sandbox (`scripts/board-e2e/outside-checks.mjs`), before the tests:
+
+| Changed                                                                                     | Check (time limit)                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `apps/ios/**`                                                                               | the app builds for the simulator, `xcodebuild` (20 min) |
+| `apps/ios/AftermathKit/**`                                                                  | `swift test` of AftermathKit (15 min)                   |
+| `infra/cloud-host/**`, `packages/server/src/{cli,headless}/**`, the suite's bubblewrap code | `sh infra/cloud-host/smoke.sh` in Docker (30 min)       |
+| `.github/workflows/*.yml`                                                                   | `actionlint`, local or its pinned Docker image (5 min)  |
+
+Each check is one result of the report, and a failure fails the card. A check is not counted when its tool is missing on the Mac (Docker not running, no Xcode) or when the suite's own sandbox refused it. It then shows as skipped in the card's Tests tab, with the reason, and the report's notes say the change's check did not run. The board reserves the time limits up front, so the tests keep their time. A check that runs out of its limit is stopped with its whole process tree (`tree.mjs`). The smoke builds its own image tag per run (`IMAGE`, `SMOKE_NAME` and `SMOKE_VOLUME`), so parallel runs never share one. Afterwards, even after a stop, its containers, volumes (the CLI stage's `-cli` one too) and images are removed. The suite is told the smoke's run ids (`AFTERMATH_E2E_SMOKE_RUNS`), so its leftovers test looks at those names only.
+
 Lane errors can't be re-run by name, so they always count. If the check can't run, every failure counts and the report says why. `--no-main-check` turns the check off. Open a "main is red" card for what it finds. Never add findings to `accepted.json`, and never skip a test.
 
 ## Runs at the same time

@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
 import { card, drawerMenuItem, drawerTab, rpcCard } from "./helpers/board";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -148,6 +149,13 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(status).toHaveAttribute("data-tone", "warning");
   await expect(status.locator('[data-primary="true"]')).toHaveCount(1);
   await expect(status.getByTestId("drawer-resume")).toBeVisible();
+  // UI v2 audit detail pass (CardDrawer.dc.html): the primary action is 30 high at 12 px, in every theme.
+  await expectCssInEveryTheme(e.page, [
+    [status.locator('[data-primary="true"]'), "height", "30px"],
+    [status.locator('[data-primary="true"]'), "font-size", "12px"],
+    // The 30 px button keeps a 16 px icon (main's `compact` draws 14).
+    [status.locator('[data-primary="true"] svg').first(), "width", "16px"],
+  ]);
   // Delete card is in `…`, not loose in the drawer.
   await expect(drawer.getByTestId("drawer-delete")).toHaveCount(0);
   await expect(await drawerMenuItem(e.page, "drawer-delete")).toHaveText("Delete card");
@@ -226,6 +234,11 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   // UI v2: the header's state says how many specs failed.
   await expect(drawer.getByTestId("drawer-meta-status")).toHaveText("1 of 4 specs failed");
   await expect(drawer.getByTestId("drawer-tests-counts")).toHaveText("3 / 4 passed");
+  // UI v2 audit detail pass: the pass count 22 px; the Tests tab ends 28 above the drawer's bottom.
+  await expectCssInEveryTheme(e.page, [
+    [drawer.getByTestId("drawer-tests-counts"), "font-size", "22px"],
+    [drawer.getByTestId("drawer-tab-tests"), "padding-bottom", "28px"],
+  ]);
   await expect(drawer.getByTestId("drawer-tests-bar").locator('[data-status="passed"]')).toHaveCount(3);
   await expect(drawer.getByTestId("drawer-tests-bar").locator('[data-status="failed"]')).toHaveCount(1);
   await expect(drawer.getByTestId("drawer-tests-meta")).toContainText("whole suite");
@@ -255,6 +268,13 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   await expect(drawer.getByTestId("drawer-meta-owner")).toContainText("You");
   await expect(drawer.getByTestId("drawer-meta-machine")).toContainText("This Mac");
   await expect(drawer.getByTestId("drawer-meta-rounds")).toHaveText("0/3");
+  // UI v2 audit detail pass: a detail row is one 18 px line, a picker row too (its 28 px picker
+  // overhangs the line), in every theme.
+  await expectCssInEveryTheme(e.page, [
+    [drawer.getByTestId("drawer-meta-machine"), "height", "18px"],
+    [drawer.getByTestId("drawer-meta-priority"), "height", "18px"],
+    [drawer.getByTestId("drawer-priority"), "height", "28px"],
+  ]);
   // UI v2 header: the project and board, who works the card, five tabs.
   await expect(drawer.getByTestId("drawer-place")).toContainText("Local board");
   await expect(drawer.getByTestId("drawer-agent-owner")).toBeVisible();

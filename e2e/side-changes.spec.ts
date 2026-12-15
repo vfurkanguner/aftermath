@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { card, cardDetail, git, rpcCard, rpcMove } from "./helpers/board";
+import { expectCssInEveryTheme } from "./helpers/design-system";
 import { panelOf } from "./helpers/dock";
 import { rawRpc } from "./helpers/observe";
 import { sendAndWait } from "./helpers/phase10";
@@ -194,6 +195,13 @@ test("changes-read-only-in-running-card-worktree", async () => {
   await card(page, "hang changes card").getByTestId("board-card-handle").click();
   const drawer = page.getByTestId("card-drawer");
   await expect(drawer).toBeVisible({ timeout: UI_MS });
+  // UI v2 audit detail pass (CardDrawer.dc.html): Open thread is 28 high, padded 10, at 12 px.
+  const openThread = drawer.getByTestId("drawer-open-thread");
+  await expectCssInEveryTheme(page, [
+    [openThread, "height", "28px"],
+    [openThread, "padding-left", "10px"],
+    [openThread, "font-size", "12px"],
+  ]);
   await drawer.getByTestId("drawer-open-thread").click();
   await openChanges(page);
 
