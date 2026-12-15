@@ -6196,7 +6196,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (runs.has(opened.runId)) agentWindows.set(opened.runId, opened);
           yield* PubSub.publish(agentStartHub, opened);
         }
-        if (outcome.freed) yield* promote;
+        // Harness 2026-12-15: the red main's card moved (closed by the owner, say): the promotion reads
+        // main's state again, so the Test runs held for it start once main is green.
+        if (outcome.freed || mainRedCards.get(first.projectId)?.has(cardId) === true) yield* promote;
         // C1: a card entering Todo may start; one reaching Done may unblock its dependents (and one
         // leaving Done may block them again).
         if (toColumn === "todo" || toColumn === "done" || movedFrom === "done") yield* requestDispatch();
