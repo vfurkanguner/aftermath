@@ -18,7 +18,7 @@
     "e2e:board": "node scripts/board-e2e.mjs",
     "test:board-e2e": "node --test scripts/board-e2e/",
     "test:e2e-helpers": "node --test e2e/helpers/",
-    "test:signing": "node --test scripts/signing.test.mjs scripts/release-mac.test.mjs",
+    "test:signing": "node --test scripts/signing.test.mjs scripts/release-mac.test.mjs scripts/app-identity.test.mjs",
     "test:externals": "node --test scripts/check-externals.test.mjs",
     "test:vite-config": "node --test scripts/vite-config.test.mjs"
   },

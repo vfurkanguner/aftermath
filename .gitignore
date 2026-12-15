@@ -15,3 +15,24 @@ e2e/.board-e2e*/
 .pnpm-store/
 # TypeScript incremental build info: written by typecheck runs (review and test turns too).
 *.tsbuildinfo
+# Secrets and signing material never enter the repo.
+.env
+.env.*
+!.env.example
+.dev.vars
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+# Local archives (design exports and the like).
+*.zip
+# Design files and internal notes are kept outside the repo.
+docs/design/
+docs/superpowers/
+docs/notes/
+# E2E screenshots are run output, not source.
+e2e/artifacts/**/*.png

@@ -478,11 +478,23 @@ test("subchat-tree-keys", async () => {
   await expect(child).toBeVisible({ timeout: TURN_MS });
   // One tab stop per tree (roving tabindex).
   await expect(treeWith(e, chat.id).locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
+  // The parent is open by default while its child runs.
+  await expect(parent).toHaveAttribute("aria-expanded", "true");
   await parent.focus();
-  await e.page.keyboard.press("ArrowRight");
+  // Down walks the shown rows: the child is the next one.
   await e.page.keyboard.press("ArrowDown");
   await expect(child).toBeFocused();
   await expect(child).toHaveAttribute("tabindex", "0");
+  await e.page.keyboard.press("ArrowLeft");
+  await expect(parent).toBeFocused();
+  // Right on an open parent goes into its first child.
+  await e.page.keyboard.press("ArrowRight");
+  await expect(child).toBeFocused();
+  // Down at the tree's end goes on to the row after it (the Projects accordion), Up comes back.
+  await e.page.keyboard.press("ArrowDown");
+  await expect(e.page.getByTestId("sidebar-project-toggle").first()).toBeFocused();
+  await e.page.keyboard.press("ArrowUp");
+  await expect(child).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");
   await expect(parent).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");
@@ -491,7 +503,7 @@ test("subchat-tree-keys", async () => {
   // The fold is the owner's choice now: it outlasts a reload, though the child still runs.
   await e.page.reload();
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false", { timeout: UI_MS });
-  evidence("subchat-tree-keys", { rightDownFocusesChild: true, leftCollapses: true, survivesReload: true });
+  evidence("subchat-tree-keys", { downFocusesChild: true, rightEntersChild: true, downLeavesToProjects: true, leftCollapses: true, survivesReload: true });
 });
 
 test("subchat-pinned-parent", async () => {

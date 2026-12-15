@@ -8,7 +8,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>local.aftermath.computer-use</string>
+  <string>co.getaftermath.computer-use</string>
   <key>CFBundleName</key>
   <string>Aftermath Computer Use</string>
   <key>CFBundleDisplayName</key>

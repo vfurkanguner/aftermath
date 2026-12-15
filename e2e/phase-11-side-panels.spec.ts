@@ -15,6 +15,7 @@ import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { serverPid, newChatIn } from "./helpers/project";
 import { rawRpc } from "./helpers/observe";
+import { expectTopRow, measureTopRow } from "./helpers/window-frame";
 import { axeViolations } from "./helpers/audit";
 import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, terminalTab, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
 import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
@@ -133,36 +134,24 @@ test("side-toggles-persist", async () => {
   await expect(toggle).toHaveAttribute("aria-controls", "sidebar");
   await expect(e.page.getByTestId("toggle-side-panel")).toHaveAttribute("aria-controls", "side-panel");
   const sidebarOpenWidth = await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
-  const xBefore = await xOf(toggle);
+  // Open: the toggle at the right end of the sidebar card's top row, the traffic lights inside
+  // the card's top-left corner (owner 2026-12-15, helpers/window-frame.ts).
+  const rowOpen = await measureTopRow(e.app, e.page);
+  expectTopRow(rowOpen, true, "sidebar open");
 
-  // Control: open, both sides take focus; the left toggle's x is sampled through the transition.
+  // Control: open, both sides take focus.
   expect(await canFocus(e.page, "new-chat")).toBe(true);
-  await e.page.evaluate(() => {
-    const w = window as unknown as { __samples: { x: number; w: number }[]; __sampler: number };
-    w.__samples = [];
-    w.__sampler = window.setInterval(() => {
-      const t = document.querySelector('[data-testid="toggle-sidebar"]')!.getBoundingClientRect().x;
-      w.__samples.push({ x: t, w: document.querySelector('[data-testid="sidebar"]')!.getBoundingClientRect().width });
-    }, 8);
-  });
   await toggle.click();
   await expectWidth(e, sidebarOf(e), 0);
-  const samples = await e.page.evaluate(() => {
-    const w = window as unknown as { __samples: { x: number; w: number }[]; __sampler: number };
-    window.clearInterval(w.__sampler);
-    return w.__samples;
-  });
-  expect(samples.length).toBeGreaterThan(2);
-  expect(samples.some((s) => s.w > 0 && s.w < SIDEBAR_WIDTH_PX), "the transition was observed mid-way").toBe(true);
-  for (const s of samples) expect(Math.abs(s.x - xBefore)).toBeLessThanOrEqual(PX_TOLERANCE);
   // Closed: inert, refuses focus, and no Tab stop lands inside it.
   await expect(sidebarOf(e)).toHaveAttribute("inert", "");
   expect(await canFocus(e.page, "new-chat")).toBe(false);
   await toggle.focus();
   const sidebarWalk = await tabWalk(e.page, TAB_WALK_STEPS);
   expect(sidebarWalk.some((f) => f.insideSidebar)).toBe(false);
-  const xAfter = await xOf(toggle);
-  expect(Math.abs(xAfter - xBefore)).toBeLessThanOrEqual(PX_TOLERANCE);
+  // Hidden: the lights stay at the window's top-left, the toggle just right of them, above the tabs.
+  const rowHidden = await measureTopRow(e.app, e.page);
+  expectTopRow(rowHidden, false, "sidebar hidden");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await screenshot(e.page, "side-toggles-persist", "collapsed");
 
@@ -187,15 +176,15 @@ test("side-toggles-persist", async () => {
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
   await expect(e.page.getByTestId("toggle-sidebar")).toHaveAttribute("aria-expanded", "false");
   const sidebarAfterRelaunch = await expectWidth(e, sidebarOf(e), 0);
+  expectTopRow(await measureTopRow(e.app, e.page), false, "relaunched hidden");
   const columnAfterRelaunch = await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
   await screenshot(e.page, "side-toggles-persist", "relaunched");
 
   evidence("side-toggles-persist", {
     sidebarOpenWidth,
-    toggleXBefore: xBefore,
-    toggleXAfter: xAfter,
-    toggleXSamples: samples.length,
-    toggleXMaxDrift: Math.max(...samples.map((x) => Math.abs(x.x - xBefore))),
+    toggleOpen: rowOpen.toggle,
+    toggleHidden: rowHidden.toggle,
+    lightsPosition: rowOpen.lightsPosition,
     closedSidebarTabStopsInside: sidebarWalk.filter((f) => f.insideSidebar).length,
     closedColumnTabStopsInside: columnWalk.filter((f) => f.insideSidePanel).length,
     columnOpenWidth,

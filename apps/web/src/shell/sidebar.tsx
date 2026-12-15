@@ -1334,10 +1334,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
       {/*
         Merged with the rail (Sidebar.dc.html `merged`): no inner box, the panel lies on the sidebar
-        card's one fill (app.tsx). The top chrome is 36 px, as the rail's.
+        card's one fill (app.tsx). The top chrome is the card's top row (--sidebar-top-row), as the
+        rail's: the traffic lights and the sidebar toggle sit in it.
       */}
       <div className="flex h-full w-(--sidebar-width) flex-col">
-      <div className="drag-region h-9 shrink-0" />
+      <div className="drag-region h-(--sidebar-top-row) shrink-0" />
       <section
         data-testid="sidebar-panel"
         data-view="all"

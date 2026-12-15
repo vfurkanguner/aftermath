@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
 import { app, BrowserWindow, dialog, shell } from "electron";
 import { pinKeepAwake } from "./keep-awake.js";
+import { trafficLightPosition } from "./traffic-lights.js";
 import {
   CONFIG_CHANNEL,
   OPEN_PRIVACY_PANE_CHANNEL,
@@ -135,6 +136,8 @@ export const openWindow = async (
     minHeight: MIN_HEIGHT,
     backgroundColor: savedBackground(),
     titleBarStyle: "hiddenInset",
+    // Inside the sidebar card's top-left corner, centred in its top row (traffic-lights.ts).
+    trafficLightPosition: trafficLightPosition(),
     webPreferences: {
       preload: path.join(here, "preload.cjs"),
       sandbox: true,

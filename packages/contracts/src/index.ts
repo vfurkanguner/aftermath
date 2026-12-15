@@ -52,3 +52,4 @@ export * from "./environments.js";
 export * from "./agent-credentials.js";
 export * from "./editor.js";
 export * from "./self-update-status.js";
+export * from "./app-identity.js";

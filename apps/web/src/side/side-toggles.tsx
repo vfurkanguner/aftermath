@@ -6,12 +6,21 @@ import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
 import { Icon } from "@/components/ui/icon";
 
 /*
- * The two toggles, absolutely placed in the window's 28 px title strip so neither moves while a
- * side animates: the left one right of the traffic lights, the right one at the strip's right end.
+ * The two toggles, absolutely placed on the window frame. The sidebar toggle sits at the right
+ * end of the sidebar card's top row (the traffic lights at its left end, Sidebar.dc.html) and rides
+ * the card's edge as the sidebar opens and closes; hidden, it stands just right of the lights in
+ * the content's top strip (app.tsx grows that strip to the row's height). The side-panel toggle
+ * stays at the window's top strip's right end.
  */
 
-/** Clears the macOS traffic lights (hiddenInset) before the left toggle. */
-const LEFT_TOGGLE_INSET_PX = 78;
+/** The toggle's box (`size-6`). */
+const TOGGLE_PX = "24px";
+/** Vertically centred in the sidebar card's top row, level with the traffic lights. */
+const TOGGLE_TOP = `calc(var(--shell-card-gap) + (var(--sidebar-top-row) - ${TOGGLE_PX}) / 2)`;
+/** Open: the icon the lights' inset from the card's right edge (the button pads it by 4 px). */
+const TOGGLE_LEFT_OPEN = `calc(var(--shell-card-gap) + var(--rail-width) + var(--sidebar-width) - var(--traffic-lights-inset) + 4px - ${TOGGLE_PX})`;
+/** Hidden: one gap right of the lights, which stay at the window's top-left. */
+const TOGGLE_LEFT_HIDDEN = "calc(var(--shell-card-gap) + var(--traffic-lights-inset) + var(--traffic-lights-width) + var(--shell-card-gap))";
 
 const tooltipOf = (open: boolean, what: "sidebar" | "side panel", shortcut: string): string =>
   `${open ? "Hide" : "Show"} ${what} ${shortcut}`;
@@ -23,8 +32,9 @@ export function SideToggles() {
   return (
     <>
       <div
-        className={`no-drag absolute top-0 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center`}
-        style={{ left: LEFT_TOGGLE_INSET_PX }}
+        data-testid="toggle-sidebar-slot"
+        className={`no-drag absolute ${Z_SIDE_TOGGLE_CLASS} flex size-6 items-center transition-[left] duration-(--motion-base) ease-(--motion-easing)`}
+        style={{ top: TOGGLE_TOP, left: leftOpen ? TOGGLE_LEFT_OPEN : TOGGLE_LEFT_HIDDEN }}
       >
         <Tooltip>
           <TooltipTrigger asChild>

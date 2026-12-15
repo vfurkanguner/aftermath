@@ -90,7 +90,7 @@ describe("refusals", () => {
   test("never-granted apps, bad ids, and the switch turned off mid-turn", async () => {
     const { helper } = fakeHelper();
     const tools = toolsFor(helper);
-    expect((await call(tools, "computer_screenshot", { app: "local.aftermath.desktop" })).text).toBe(COMPUTER_TOOL_COPY.never("local.aftermath.desktop"));
+    expect((await call(tools, "computer_screenshot", { app: "co.getaftermath" })).text).toBe(COMPUTER_TOOL_COPY.never("co.getaftermath"));
     expect((await call(tools, "computer_screenshot", { app: "../etc" })).text).toBe(COMPUTER_TOOL_COPY.badApp);
     let on = true;
     const live = computerToolsProvider({ helper, enabled: () => on })(TURN);
