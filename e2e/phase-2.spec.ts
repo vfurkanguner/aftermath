@@ -43,8 +43,8 @@ const NO_RESTART_WAIT_MS = 3_000;
 const SCRIPTED_LOG = "[server] agent claude: scripted";
 const SDK_LOG = "[server] agent claude: sdk";
 const RECOVERED_LOG = "[server] recovered 1 interrupted turn(s)";
-const INTERRUPTED_BY_USER = "Interrupted";
-const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+const INTERRUPTED_BY_USER = "Stopped";
+const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
 /** Shown in the turn when the stored Claude session is gone and a fresh one was used. */
 const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const FRESH_SESSION_LOG = "resume session not found; retrying with a fresh session";
@@ -55,6 +55,10 @@ const WORKING = "Working on it…";
 const OUTSIDE_PREFIX = "Writes outside the project: ";
 /** The engine's failure text for an adapter stream that ends with no terminal event. */
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
+/** The chat's prefix for a failed turn's error (turn-end.ts). */
+const SESSION_ERROR = "The session ended with an error";
+/** The Retry under a turn that ended without a reply, inside the assistant message. */
+const RETRY_LABEL = "Retry";
 const ABSOLUTE_OUTSIDE = "/tmp/aftermath-e2e-abs-outside.txt";
 /** Shown verbatim: the gate fails closed on a target it cannot resolve. */
 const N1_TARGET = "L/../missing/../dang";
@@ -154,8 +158,11 @@ async function exactlyOneInterruptedHang(page: Page, text: string): Promise<void
   await expect(page.getByTestId("message-user")).toHaveText("hang");
   await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
   await expect(page.getByTestId("turn-error")).toHaveCount(0);
+  // A restart offers Retry; the owner's own Stop does not (turn-end.ts).
+  const retry = text === INTERRUPTED_BY_USER ? "" : RETRY_LABEL;
+  await expect(page.getByTestId("turn-retry")).toHaveCount(retry === "" ? 0 : 1);
   // The whole assistant message: a replayed or dropped delta changes this text.
-  await expect(assistant(page)).toHaveText(`${WORKING}${text}`);
+  await expect(assistant(page)).toHaveText(`${WORKING}${text}${retry}`);
 }
 
 /** A pending Ask-mode approval that a restart/respawn turned into Cancelled + Interrupted. */
@@ -761,6 +768,10 @@ test("interrupt", async () => {
   await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_USER, {
     timeout: INTERRUPT_TIMEOUT_MS,
   });
+  // The owner's own Stop: "Stopped", no error, no Retry nag.
+  await expect(page.getByTestId("turn-interrupted")).toHaveAttribute("data-kind", "stopped");
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
+  await expect(page.getByTestId("turn-error")).toHaveCount(0);
   await expect(page.getByTestId("composer-send")).toBeVisible();
   await screenshot(page, "interrupt", "interrupted");
   await send(page, "echo again");
@@ -787,10 +798,12 @@ test("interrupt-during-approval", async () => {
 test("turn-failed", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "fail");
-  await expect(page.getByTestId("turn-error")).toHaveText("Simulated agent failure", {
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Simulated agent failure`, {
     timeout: UI_TIMEOUT_MS,
   });
   await expect(assistant(page)).toContainText("Starting.");
+  // The failed last turn offers Retry, after its reason.
+  await expect(page.getByTestId("turn-retry")).toHaveText(RETRY_LABEL);
   await expect(page.getByTestId("turn-running")).toHaveCount(0);
   await expect(page.getByTestId("turn-interrupted")).toHaveCount(0);
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
@@ -803,6 +816,8 @@ test("turn-failed", async () => {
   await expect(page.getByText("You said: echo ok")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
+  // Only the last turn offers Retry, and it replied.
+  await expect(page.getByTestId("turn-retry")).toHaveCount(0);
   expect(threadFacts(launched.dataDir, id).terminalsPerTurn).toEqual([1, 1]);
   await screenshot(page, "turn-failed", "follow-up");
 });
@@ -811,7 +826,7 @@ test("turn-without-result", async () => {
   const { launched, page } = await chatWithProject();
   // The adapter's stream ends with no terminal event at all; the engine must close the turn once.
   await send(page, "no-result");
-  await expect(page.getByTestId("turn-error")).toHaveText(NO_RESULT_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: ${NO_RESULT_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(assistant(page)).toContainText("Partial answer.");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
@@ -999,7 +1014,7 @@ test("queue-pause-on-failure", async () => {
   await expect(page.getByText("Starting.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await send(page, "echo after");
   await expect(queuedRows(page)).toHaveCount(1);
-  await expect(page.getByTestId("turn-error")).toHaveText("Simulated agent failure", { timeout: SLOW_TURN_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Simulated agent failure`, { timeout: SLOW_TURN_TIMEOUT_MS });
   // The failed turn holds the queue back and says so.
   await expect(page.getByTestId("queue-paused")).toHaveText(new RegExp(QUEUE_PAUSED_FAILED));
   await expect(page.getByTestId("queue-paused")).toHaveAttribute("data-reason", "failed");
@@ -1468,7 +1483,7 @@ test("project-folder-missing", async () => {
   const stored = realPath(path);
   rmSync(path, { recursive: true, force: true });
   await send(page, "echo x");
-  await expect(page.getByTestId("turn-error")).toHaveText(`Project folder not found: ${stored}`, {
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Project folder not found: ${stored}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(page, "project-folder-missing", "failed");

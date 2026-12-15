@@ -37,7 +37,7 @@ const UI_TIMEOUT_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const TEST_TIMEOUT_MS = 180_000;
 const BOOT_ROUNDS = 5;
-const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
 const WAL_JOURNAL_MODE = "wal";
 /** SQLite's `PRAGMA synchronous` numbering: 0 OFF, 1 NORMAL, 2 FULL. */
 const SYNCHRONOUS_NORMAL = 1;

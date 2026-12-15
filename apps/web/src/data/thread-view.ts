@@ -60,6 +60,8 @@ export interface TurnView {
   failureReason: TurnFailureReason | null;
   /** The account an account failure ran on. */
   failureAccountId: string | null;
+  /** A rate-limited failure: when the limit resets (ISO), when the server knew. */
+  failureResetsAt: string | null;
   interruptedBy: InterruptReason | null;
   /** The remote account that stopped the turn; null for this Mac (or a restart). */
   interruptActor: Actor | null;
@@ -98,6 +100,7 @@ const newTurn = (turnId: string): TurnView => ({
   error: null,
   failureReason: null,
   failureAccountId: null,
+  failureResetsAt: null,
   interruptedBy: null,
   interruptActor: null,
   parts: [],
@@ -332,6 +335,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         turn.error = body.message;
         turn.failureReason = body.reason ?? null;
         turn.failureAccountId = body.accountId ?? null;
+        turn.failureResetsAt = body.resetsAt ?? null;
         break;
       case "turn-interrupted":
         turn.state = "interrupted";
