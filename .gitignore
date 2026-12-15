@@ -30,3 +30,9 @@ e2e/.board-e2e*/
 *.provisionprofile
 # Local archives (design exports and the like).
 *.zip
+# Design files and internal notes are kept outside the repo.
+docs/design/
+docs/superpowers/
+docs/notes/
+# E2E screenshots are run output, not source.
+e2e/artifacts/**/*.png

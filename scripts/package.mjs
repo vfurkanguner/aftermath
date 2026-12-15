@@ -762,7 +762,7 @@ const main = async () => {
   const signing = resolveSigningIdentity();
   if (signing.kind === "identity") ok("signing", `${signing.name} (${signing.hash}, from ${signing.source}): macOS keeps privacy grants across updates`);
   else if (signing.source === "env") ok("signing", `ad hoc (${SIGN_IDENTITY_ENV}=-)`);
-  else log(`WARN signing: ad hoc — no Developer ID or "${LOCAL_IDENTITY_NAME}" identity in the keychain, so macOS treats each build as a new app and privacy grants (Local Network) reset on update. See docs/notes/code-signing.md.`);
+  else log(`WARN signing: ad hoc — no Developer ID or "${LOCAL_IDENTITY_NAME}" identity in the keychain, so macOS treats each build as a new app and privacy grants (Local Network) reset on update.`);
 
   const stage = abs(STAGE_DIR);
   const chunks = stagePayload(stage);
