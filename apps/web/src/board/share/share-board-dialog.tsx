@@ -43,8 +43,10 @@ import {
  * Personal, or a new organization), what moves to the cloud and what stays on this Mac. Step 2
  * "Who works on it" (organizations only; Personal is only you): invites with roles, "Everyone in
  * <org> can join", which cards agents pick up and who approves merges. The dialog only decides:
- * `onShare` gets the plan and does the sharing. Without it the last button stays off and says
- * shared boards are not available yet.
+ * `onShare` gets the plan and does the sharing (`share-board-button.tsx` makes the organization's
+ * board at the auth Worker). Signed out, its last button asks to sign in instead. Personal is
+ * only you, so a board is shared to an organization; a shared board reopens on its organization
+ * and the options it was shared with.
  */
 
 export const SHARE_COPY = {
@@ -87,8 +89,21 @@ export const SHARE_COPY = {
   next: "Continue",
   share: "Share board",
   sharing: "Sharing…",
-  unavailable: "Shared boards aren't available yet. Your choices aren't saved.",
+  save: "Save",
+  saving: "Saving…",
+  sharedWith: (name: string) => `Shared with ${name}. Saving again keeps these options and sends any new invites.`,
+  personalNote: "Personal is only you: the board stays on this Mac. Pick or create an organization to share it.",
+  signInNote: "Sign in to Aftermath to share this board with your organizations.",
+  signIn: "Sign in",
 } as const;
+
+/** How the dialog opens: a shared board's organization and the options it was shared with. */
+export interface ShareInitial {
+  readonly where: ShareWhere;
+  readonly openToOrg: boolean;
+  readonly agentPickup: AgentPickup;
+  readonly mergeApprovers: MergeApprovers;
+}
 
 export type ShareResult = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
@@ -103,8 +118,16 @@ export interface ShareBoardDialogProps {
   readonly me?: { readonly name: string; readonly email?: string };
   /** The repo the board is matched to (`github.com/acme/app`), when known. */
   readonly repo?: string;
-  /** Shares the board; absent while shared boards are not available. */
-  readonly onShare?: (plan: SharePlan) => Promise<ShareResult>;
+  /** Shares the board (resolves once it is shared, or with the words to show). */
+  readonly onShare: (plan: SharePlan) => Promise<ShareResult>;
+  /** False when no Aftermath account is signed in: the last button asks to sign in. Default true. */
+  readonly signedIn?: boolean;
+  /** Signed out: "Sign in" (the dialog closes first). */
+  readonly onSignIn?: () => void;
+  /** The board is shared already: it opens on its organization and options, and saves them. */
+  readonly initial?: ShareInitial;
+  /** Said under the choices (the organizations could not be read, say). */
+  readonly notice?: string | null;
 }
 
 export function ShareBoardDialog({ open, onOpenChange, ...props }: ShareBoardDialogProps) {
@@ -245,6 +268,10 @@ function ShareBoardSteps({
   me,
   repo,
   onShare,
+  signedIn = true,
+  onSignIn,
+  initial,
+  notice,
   busy,
   setBusy,
   close,
@@ -254,16 +281,16 @@ function ShareBoardSteps({
   readonly close: () => void;
 }) {
   const [step, setStep] = useState<Step>("where");
-  const [where, setWhere] = useState<ShareWhere>(() => defaultWhere(workspaces));
+  const [where, setWhere] = useState<ShareWhere>(() => (initial !== undefined && whereProblem(initial.where, workspaces) === null ? initial.where : defaultWhere(workspaces)));
   const [newName, setNewName] = useState("");
   const [invites, setInvites] = useState<readonly ShareInvite[]>([]);
   const [chips, setChips] = useState<readonly string[]>([]);
   const [draft, setDraft] = useState("");
   const [draftRole, setDraftRole] = useState<InviteRole>("member");
   const [inviteNote, setInviteNote] = useState<string | null>(null);
-  const [openToOrg, setOpenToOrg] = useState(true);
-  const [agentPickup, setAgentPickup] = useState<AgentPickup>("assigned");
-  const [mergeApprovers, setMergeApprovers] = useState<MergeApprovers>("owner");
+  const [openToOrg, setOpenToOrg] = useState(initial?.openToOrg ?? true);
+  const [agentPickup, setAgentPickup] = useState<AgentPickup>(initial?.agentPickup ?? "assigned");
+  const [mergeApprovers, setMergeApprovers] = useState<MergeApprovers>(initial?.mergeApprovers ?? "owner");
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   const ids = useId();
@@ -275,6 +302,8 @@ function ShareBoardSteps({
   const personal = chosen.kind === "personal";
   const steps = personal ? 1 : 2;
   const last = personal || step === "who";
+  /** Already shared to the chosen organization: the last button saves. */
+  const resharing = initial !== undefined && initial.where.kind === "org" && chosen.kind === "org" && chosen.id === initial.where.id;
 
   /** Typed addresses become chips on Enter, a comma or a space; what is not an address stays typed. */
   const takeDraft = (text: string): void => {
@@ -302,7 +331,7 @@ function ShareBoardSteps({
     if (problem === null) setStep("who");
   };
   const share = async (): Promise<void> => {
-    if (onShare === undefined || problem !== null) return;
+    if (!signedIn || personal || problem !== null) return;
     // Addresses typed or made chips but never confirmed with Invite are invited too.
     const pending = personal ? { invites: [], invalid: [], full: false, blocked: false } : invitesToShare(invites, chips, draft, draftRole, me?.email);
     if (!personal && pending.invites !== invites) {
@@ -494,9 +523,23 @@ function ShareBoardSteps({
           </>
         )}
 
-        {last && onShare === undefined ? (
-          <p data-testid="share-unavailable" className="text-ui-sm text-text-muted">
-            {SHARE_COPY.unavailable}
+        {step === "where" && resharing ? (
+          <p data-testid="share-shared-note" className="text-ui-sm text-text-muted">
+            {SHARE_COPY.sharedWith(name)}
+          </p>
+        ) : null}
+        {notice === undefined || notice === null ? null : (
+          <p data-testid="share-notice" className="text-ui-sm text-text-muted">
+            {notice}
+          </p>
+        )}
+        {!signedIn ? (
+          <p data-testid="share-sign-in-note" className="text-ui-sm text-text-muted">
+            {SHARE_COPY.signInNote}
+          </p>
+        ) : personal ? (
+          <p data-testid="share-personal-note" className="text-ui-sm text-text-muted">
+            {SHARE_COPY.personalNote}
           </p>
         ) : null}
         {error === null ? null : (
@@ -519,9 +562,22 @@ function ShareBoardSteps({
             {SHARE_COPY.back}
           </Button>
         )}
-        {last ? (
-          <Button type="button" size="sm" data-testid="share-submit" disabled={onShare === undefined || busy || problem !== null} onClick={() => void share()} className={dialogFooterButton.primary}>
-            {busy ? SHARE_COPY.sharing : SHARE_COPY.share}
+        {last && !signedIn ? (
+          <Button
+            type="button"
+            size="sm"
+            data-testid="share-sign-in"
+            onClick={() => {
+              close();
+              onSignIn?.();
+            }}
+            className={dialogFooterButton.primary}
+          >
+            {SHARE_COPY.signIn}
+          </Button>
+        ) : last ? (
+          <Button type="button" size="sm" data-testid="share-submit" disabled={personal || busy || problem !== null} onClick={() => void share()} className={dialogFooterButton.primary}>
+            {busy ? (resharing ? SHARE_COPY.saving : SHARE_COPY.sharing) : resharing ? SHARE_COPY.save : SHARE_COPY.share}
           </Button>
         ) : (
           <Button type="button" size="sm" data-testid="share-next" onClick={next} disabled={touched && problem !== null} className={dialogFooterButton.primary}>

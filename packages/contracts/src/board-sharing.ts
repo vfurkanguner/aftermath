@@ -72,10 +72,31 @@ export type SharedBoard = typeof SharedBoard.Type;
 export const BOARD_SHARING_MODES = ["local", "shared"] as const;
 export type BoardSharingMode = (typeof BOARD_SHARING_MODES)[number];
 
+/** Which cards an agent may start on its own: those assigned to its owner, or any card in To do. */
+export const SHARE_AGENT_PICKUP = ["assigned", "any"] as const;
+/** Who approves before a card is merged: the card's owner, or any member. */
+export const SHARE_MERGE_APPROVERS = ["owner", "anyone"] as const;
+/** The roles a Share board invite can give (never owner). */
+export const SHARE_INVITE_ROLES = ["admin", "member", "viewer"] as const;
+
+/**
+ * How the board that this Mac shared runs, as the Share board dialog chose it: kept on this Mac
+ * (the host) and shown again when the dialog reopens.
+ */
+export const SharedBoardOptions = Schema.Struct({
+  /** "Everyone in <org> can join". */
+  openToOrg: Schema.Boolean,
+  agentPickup: Schema.Literals(SHARE_AGENT_PICKUP),
+  mergeApprovers: Schema.Literals(SHARE_MERGE_APPROVERS),
+});
+export type SharedBoardOptions = typeof SharedBoardOptions.Type;
+
 export const BoardSharing = Schema.Struct({
   mode: Schema.Literals(BOARD_SHARING_MODES),
   /** The board this project joined (`mode: "shared"`), else null. */
   board: Schema.NullOr(SharedBoard),
+  /** `mode: "shared"`, when this Mac shared the board: the options it was shared with. */
+  options: Schema.optionalKey(SharedBoardOptions),
   /**
    * `mode: "local"` only: an organization's board for this project's git remote that the owner has
    * neither joined nor kept local. Null when there is none, or it could not be looked up (not signed
@@ -92,12 +113,33 @@ export const BOARD_SHARING_FAILURE_REASONS = [
   "not-found",
   /** `JoinSharedBoard`: the board is not offered to this project (any more). */
   "no-offer",
+  /** `ShareBoard`: no Aftermath account is signed in on this Mac. */
+  "not-signed-in",
+  /** `ShareBoard`: the project's `origin` names no hosted repository, so no one could find the board. */
+  "no-remote",
+  /** `ShareBoard`: the Worker said no (`message` says why, in its words). */
+  "refused",
+  /** `ShareBoard`: the Worker could not be reached. */
+  "unavailable",
 ] as const;
 export type BoardSharingFailureReason = (typeof BOARD_SHARING_FAILURE_REASONS)[number];
 
 export class BoardSharingFailed extends Schema.TaggedError<BoardSharingFailed>()("BoardSharingFailed", {
   reason: Schema.Literals(BOARD_SHARING_FAILURE_REASONS),
+  /** `refused`: the Worker's reason, in Settings' words. */
+  message: Schema.optionalKey(Schema.String),
 }) {}
+
+/** The board's name at the Worker (the project's name), at most this long (the Worker's `validName`). */
+export const SHARED_BOARD_NAME_MAX = 100;
+export const SHARE_INVITES_MAX = 50;
+
+/** `ShareBoard`'s answer: the board now, and the invites the Worker did not take (their emails). */
+export const ShareBoardResult = Schema.Struct({
+  sharing: BoardSharing,
+  invitesFailed: Schema.Array(Schema.String),
+});
+export type ShareBoardResult = typeof ShareBoardResult.Type;
 
 /** The banner's words (sentence case). */
 export const BOARD_JOIN_COPY = {
@@ -125,6 +167,23 @@ export const BoardSharingRpcs = RpcGroup.make(
   Rpc.make("JoinSharedBoard", {
     payload: { projectId: Schema.String, boardId: Schema.String },
     success: BoardSharing,
+    error: BoardSharingFailed,
+  }),
+  /**
+   * Shares the project's board with an organization (Share board…): `teamId` names one of the
+   * account's organizations, or `newOrgName` makes one first. The Worker's board for the project's
+   * git remote is made (or the existing one answered), the invites go out, and this project joins
+   * it with `options` kept on this Mac. Sharing a shared board again saves its options.
+   */
+  Rpc.make("ShareBoard", {
+    payload: {
+      projectId: Schema.String,
+      teamId: Schema.optionalKey(Schema.String),
+      newOrgName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(SHARED_BOARD_NAME_MAX))),
+      invites: Schema.Array(Schema.Struct({ email: Schema.String, role: Schema.Literals(SHARE_INVITE_ROLES) })).check(Schema.isMaxLength(SHARE_INVITES_MAX)),
+      options: SharedBoardOptions,
+    },
+    success: ShareBoardResult,
     error: BoardSharingFailed,
   }),
   /** Keeps the board local: `boardId` is not offered to this project again. */

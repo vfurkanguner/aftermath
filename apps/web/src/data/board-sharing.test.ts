@@ -74,3 +74,13 @@ describe("board sharing in the renderer", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("Share board", () => {
+  test("why sharing failed, in the dialog's words: the Worker's refusal as it said it", async () => {
+    const { shareFailureText, SHARE_FAILED_COPY } = await import("./board-sharing");
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "refused", message: "You can't do that in this organization." })).toBe("You can't do that in this organization.");
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "no-remote" })).toBe(SHARE_FAILED_COPY["no-remote"]);
+    expect(shareFailureText({ _tag: "BoardSharingFailed", reason: "not-signed-in" })).toBe(SHARE_FAILED_COPY["not-signed-in"]);
+    expect(shareFailureText({ _tag: "Disconnected" })).toBe(SHARE_FAILED_COPY.other);
+  });
+});
