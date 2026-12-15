@@ -9,6 +9,8 @@
 // How this can fail (written before the code):
 // - simslim installed, but the Device picker shows no Lightweight switch (the list's `simslim`
 //   flag lost on the way, review round 1), or Settings still says to install it;
+// - follow-up: Lightweight turned off after it was applied, and `simslim off` fails: the simulator
+//   boots slim still, but the row says it "booted normally" (or says nothing);
 // - the switch does not stick (not saved per simulator), or flips back on the next refresh;
 // - opening a simulator with Lightweight on boots it stock: simslim not run before the boot, run
 //   without Aftermath's set (`--set`), without the kept daemons (`--keep`), or after the boot on a
@@ -16,11 +18,11 @@
 // - the measured memory never shows on the row of the booted, slim simulator;
 // - simslim not installed: the switch shows anyway, or Settings gives no install hint.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { launchApp, type Launched } from "./helpers/launch";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { DeviceRpc } from "./helpers/phase12-app";
 import { closeSettings, FAKE_CLAUDE_AUTH, openSettings } from "./helpers/phase9";
 import { openColumn } from "./helpers/phase11";
@@ -41,8 +43,11 @@ const BREW = "brew install mobai-app/tap/simslim";
 
 type StandIns = { dir: string; set: string; env: Record<string, string>; simslimLog: string };
 
-/** A scratch set with one shut-down simulator, a stand-in helper and a fake simslim. */
-function standIns(): StandIns {
+/**
+ * A scratch set with one shut-down simulator, a stand-in helper and a fake simslim (`failOff`: its
+ * `off` exits 1, as a simslim that cannot undo the profile does).
+ */
+function standIns(opts: { failOff?: boolean } = {}): StandIns {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-lightweight-"));
   const set = join(dir, "set");
   const state = join(dir, "state");
@@ -89,6 +94,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(simslimLog)}, JSON.stringify(args) + "\\n");
 if (args.includes("measure")) process.stdout.write(${JSON.stringify(`${NAME}: 70 processes, ${MEMORY} memory footprint (phys_footprint)\n`)});
+if (${opts.failOff === true} && args.includes("off")) { process.stderr.write("simslim: could not restore launchd\\n"); process.exit(1); }
 process.exit(0);
 `,
   );
@@ -111,6 +117,7 @@ let app: Launched | null = null;
 let rpc: DeviceRpc | null = null;
 let stand: StandIns | null = null;
 const repos: string[] = [];
+const roots: string[] = [];
 
 /**
  * The processes still running whose command line names `dir`: the stand-in xcrun, helper and
@@ -140,12 +147,13 @@ test.afterEach(async () => {
     if (stand !== null) rmSync(stand.dir, { recursive: true, force: true });
     stand = null;
     for (const r of repos.splice(0)) rmSync(r, { recursive: true, force: true });
+    for (const r of roots.splice(0)) removeTempRoot(r);
   }
 });
 
-/** Launches with `env`, makes a chat and opens its Device tab on the picker. */
-async function launchWithDeviceTab(env: Record<string, string>): Promise<Page> {
-  app = await launchApp({ AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...env });
+/** Launches with `env` (on `dataDir` when given), makes a chat and opens its Device tab on the picker. */
+async function launchWithDeviceTab(env: Record<string, string>, dataDir?: string): Promise<Page> {
+  app = await launchApp({ AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...env }, dataDir === undefined ? {} : { dataDir });
   const page = app.page;
   await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: OPEN_MS });
   rpc = await DeviceRpc.open(page);
@@ -220,6 +228,43 @@ test("device-lightweight-switch-slims-the-boot", async () => {
   await expect(lightweight(page)).toHaveAttribute("data-checked", "true");
   await expect(page.getByTestId("device-lightweight-notice")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("lightweight-row.png") });
+});
+
+const OFF_FAILED = "Lightweight mode couldn't be turned off; it booted lightweight still.";
+const ON_FAILED = "Lightweight mode couldn't be applied; it booted normally.";
+
+test("device-lightweight-failed-off-says-still-slim", async () => {
+  test.setTimeout(TEST_MS);
+  stand = standIns({ failOff: true });
+  // A simulator slimmed on an earlier boot whose switch the owner then turned off: the profile is
+  // still written into it (`applied`), and simslim's `off` runs at Aftermath's next boot.
+  const { root, dataDir } = makeTempRoot();
+  roots.push(root);
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, "simslim.json"), JSON.stringify({ [UDID]: { on: false, applied: true } }));
+  const page = await launchWithDeviceTab(stand.env, dataDir);
+
+  await expect(row(page)).toBeVisible({ timeout: UI_MS });
+  await expect(lightweight(page)).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
+  await expect(page.getByTestId("device-lightweight-notice")).toHaveCount(0);
+
+  // Opening it runs `simslim off` before the boot; it fails, and the boot goes on anyway.
+  await row(page).click();
+  await expect(page.getByTestId("device-tab").last()).toHaveAttribute("data-state", "live", { timeout: OPEN_MS });
+  expect(simslimCalls(stand)[0]).toEqual(["--set", stand.set, "--boot-timeout", "4m", "off", UDID, "--preserve-boot-state"]);
+
+  // Back on the picker: the row says it is still lightweight, not that it booted normally, and the
+  // switch stays as the owner left it (off).
+  await page.getByTestId("device-close").click();
+  await expect(page.getByTestId("device-tab").last()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  const notice = page.getByTestId("device-lightweight-notice");
+  await expect(notice).toBeVisible({ timeout: UI_MS });
+  await expect(notice).toHaveAttribute("title", OFF_FAILED);
+  await expect(notice).not.toHaveAttribute("title", ON_FAILED);
+  await expect(lightweight(page)).toHaveAttribute("data-checked", "false");
+  // The profile is still recorded as applied: the next boot tries `off` again.
+  expect(JSON.parse(readFileSync(join(dataDir, "simslim.json"), "utf8"))).toEqual({ [UDID]: { on: false, applied: true } });
+  await page.screenshot({ path: test.info().outputPath("lightweight-off-failed.png") });
 });
 
 test("device-lightweight-hidden-without-simslim", async () => {

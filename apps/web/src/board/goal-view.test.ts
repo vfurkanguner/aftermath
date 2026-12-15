@@ -18,6 +18,7 @@ import {
   goalHue,
   goalsInColumn,
   doneColumnOrder,
+  dropLineBefore,
   MAX_PROGRESS_SEGMENTS,
   moreSubtasksText,
   progressSegments,
@@ -252,5 +253,27 @@ describe("goal drawer (UI v2)", () => {
     // Steps and applied cards that do not line up: only a step naming its card can be done.
     expect(planStepsDone({ ...plan, appliedCardIds: ["a"] }, (id) => cards.get(id))).toEqual([false, false, true]);
     expect(planStepsDone({ ...plan, state: "draft" }, (id) => cards.get(id))).toEqual([false, false, false]);
+  });
+});
+
+describe("the drop line", () => {
+  const entries = [
+    { id: "g", goal: true },
+    { id: "a", goal: false },
+    { id: "b", goal: false },
+    { id: "c", goal: false },
+  ];
+
+  test("in a ranked column it sits before the card at the drop slot, the dragged card left out", () => {
+    expect(dropLineBefore("review", entries, "x", 0)).toBe(1);
+    expect(dropLineBefore("review", entries, "x", 2)).toBe(3);
+    expect(dropLineBefore("review", entries, "a", 1)).toBe(3);
+    expect(dropLineBefore("review", entries, "x", 3)).toBe(entries.length);
+  });
+
+  test("in Done it is always at the top: Done orders by finish time, and a dropped card lands there", () => {
+    expect(dropLineBefore("done", entries, "x", 2)).toBe(0);
+    expect(dropLineBefore("done", entries, "b", 1)).toBe(0);
+    expect(dropLineBefore("done", [], "x", 0)).toBe(0);
   });
 });

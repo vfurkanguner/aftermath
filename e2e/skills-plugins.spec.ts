@@ -233,3 +233,77 @@ test("plugins-panel-installed-switch-discover", async () => {
   await panel.getByTestId("plugins-search").fill("zzz");
   await expect(panel.getByTestId("plugins-discover-empty")).toBeVisible();
 });
+
+/*
+ * Every icon is inlined into the one plugins list, so the server caps each icon at 64 KB and all of
+ * one list's icons at 2 MB (installed plugins first, then the marketplaces in order); the rest draw
+ * the neutral fallback. How this can fail: a marketplace of many big icons makes the list huge (the
+ * panel hangs or loses icons it should keep), an installed plugin loses its icon to the marketplace,
+ * or an icon over the cap is drawn.
+ */
+test("plugins-panel-icon-budget", async () => {
+  test.setTimeout(90_000);
+  const { root, home, config } = seedHome();
+  roots.push(root);
+  // The installed design-kit declares its own small icon.
+  const kit = join(config, "plugins", "cache", "team", "design-kit", "1.0.0");
+  const KIT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#3e63dd"/></svg>';
+  put(join(kit, "icon.svg"), KIT_SVG);
+  put(join(kit, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "design-kit", description: "Theme tokens and component rules", icon: "icon.svg" }));
+  // A second marketplace: one icon over the 64 KB cap, then 40 just under it (about 4.6 MB as data URLs).
+  const bulk = join(root, "bulk-market");
+  const svg = (fill: string, pad: number) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${fill}"/><!--${"x".repeat(pad)}--></svg>`;
+  const entries: Array<Record<string, string>> = [];
+  put(join(bulk, "icons", "oversize.svg"), svg("#30a46c", 70 * 1024));
+  entries.push({ name: "oversize", description: "Icon too big", icon: "icons/oversize.svg" });
+  for (let i = 0; i < 40; i++) {
+    const name = `swatch-${String(i).padStart(2, "0")}`;
+    put(join(bulk, "icons", `${name}.svg`), svg("#e5484d", 60 * 1024));
+    entries.push({ name, description: `Swatch ${i}`, icon: `icons/${name}.svg` });
+  }
+  put(join(bulk, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "bulk", plugins: entries }));
+  put(
+    join(config, "plugins", "known_marketplaces.json"),
+    JSON.stringify({ team: { installLocation: join(config, "plugins", "marketplaces", "team") }, bulk: { installLocation: bulk } }),
+  );
+
+  const launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }, { home });
+  apps.push(launched);
+  const { page } = launched;
+
+  await page.getByTestId("rail-plugins").click();
+  const panel = page.getByTestId("plugins-panel");
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
+
+  // The installed plugin keeps its own icon, whatever the marketplaces hold.
+  const kitIcon = panel.locator('[data-key="design-kit@team"] img[data-brand-logo="plugin-icon"]');
+  await expect(kitIcon).toBeVisible();
+  await expect(kitIcon).toHaveAttribute("src", `data:image/svg+xml;base64,${Buffer.from(KIT_SVG).toString("base64")}`);
+
+  await panel.getByTestId("plugins-view-discover").click();
+  const cards = panel.getByTestId("plugins-discover").getByTestId("plugins-card");
+  // linear, palette, oversize and the 40 swatches: every plugin is still listed.
+  await expect(cards).toHaveCount(43, { timeout: UI_MS });
+  // The small icon of the first marketplace still shows.
+  await expect(panel.locator('[data-key="palette@team"] img[data-brand-logo="plugin-icon"]')).toBeVisible();
+  // An icon over the cap is not sent: the neutral fallback is drawn.
+  const oversize = panel.locator('[data-key="oversize@bulk"]');
+  await expect(oversize.locator('[data-brand-logo="plugin"]')).toBeVisible();
+  await expect(oversize.locator('img[data-brand-logo="plugin-icon"]')).toHaveCount(0);
+  // The first swatches get their icons; once the budget is used up the last ones fall back.
+  const first = panel.locator('[data-key="swatch-00@bulk"] img[data-brand-logo="plugin-icon"]');
+  await expect(first).toBeVisible();
+  await expect.poll(() => first.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const last = panel.locator('[data-key="swatch-39@bulk"]');
+  await expect(last.locator('[data-brand-logo="plugin"]')).toBeVisible();
+  await expect(last.locator('img[data-brand-logo="plugin-icon"]')).toHaveCount(0);
+  const drawn = panel.locator('img[data-brand-logo="plugin-icon"]');
+  expect(await drawn.count()).toBeGreaterThan(3);
+  expect(await drawn.count()).toBeLessThan(43);
+  // All the icons of the list together stay within the 2 MB budget.
+  const total = await drawn.evaluateAll((imgs) => imgs.reduce((n, img) => n + (img.getAttribute("src") ?? "").length, 0));
+  expect(total).toBeLessThanOrEqual(2 * 1024 * 1024);
+  await screenshot(page, "plugins-panel-icon-budget", "discover");
+});

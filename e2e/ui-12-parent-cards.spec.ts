@@ -378,3 +378,78 @@ test("ui12-done-column-sorts-goals-by-finish", async () => {
 
   evidence("ui12-done-column-sorts-goals-by-finish", { doneOrder: ["late", "goal", "k2", "early", "k1"] });
 });
+
+/** Done's goals, cards and drop line as shown, top to bottom: `line`, `goal:<id>` or the card's title. */
+const columnOrderWithLine = (page: Page, col: string): Promise<string[]> =>
+  column(page, col)
+    .getByTestId("board-column-body")
+    .evaluate((body) =>
+      [
+        ...body.querySelectorAll<HTMLElement>(
+          '[data-testid="board-drop-indicator"], [data-testid="board-parent-card"], [data-testid="board-card"]',
+        ),
+      ].map((el) =>
+        el.dataset.testid === "board-drop-indicator"
+          ? "line"
+          : el.dataset.testid === "board-parent-card"
+            ? `goal:${el.dataset.goalId}`
+            : (el.querySelector('[data-testid="card-title"]')?.textContent ?? ""),
+      ),
+    );
+
+// Follow-up (review of the Done order): Done orders by finish time, not by drops, so while a card
+// is dragged over Done the drop line sits at the column's top (above a goal there too), wherever
+// the pointer is, and the dropped card lands there: no line beside an unrelated card, no jump.
+test("ui12-done-column-drop-line-at-the-top", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const goal = await rpcCard(e.page, e.projectId, "Line goal", { column: "backlog", kind: "goal" });
+  const g1 = await rpcCard(e.page, e.projectId, "line goal card", { column: "backlog", parentId: goal.id });
+  const a = await rpcCard(e.page, e.projectId, "finished first", { column: "backlog" });
+  const b = await rpcCard(e.page, e.projectId, "finished second", { column: "backlog" });
+  await rpcCard(e.page, e.projectId, "dragged in", { column: "backlog" });
+  for (const [id, title] of [
+    [a.id, "finished first"],
+    [b.id, "finished second"],
+    [g1.id, "line goal card"],
+  ] as const) {
+    await rpcMove(e.page, id, "done", 0);
+    await expect(card(e.page, title)).toHaveAttribute("data-column", "done", { timeout: UI_MS });
+  }
+  await expect.poll(() => columnOrder(e.page, "done"), { timeout: UI_MS }).toEqual([
+    `goal:${goal.id}`,
+    "line goal card",
+    "finished second",
+    "finished first",
+  ]);
+
+  // Hover the dragged card over Done's last card (slot 2 among its cards): the line is still at the top.
+  let whileDragging: string[] = [];
+  await dragCard(e.page, "dragged in", "done", 2, {
+    anySlot: true,
+    beforeDrop: async () => {
+      await expect
+        .poll(async () => (await columnOrderWithLine(e.page, "done")).filter((x) => x === "line").length, { timeout: UI_MS })
+        .toBe(1);
+      whileDragging = await columnOrderWithLine(e.page, "done");
+      await screenshot(e.page, "ui12-done-column-drop-line-at-the-top", "dragging");
+    },
+  });
+  expect(whileDragging[0]).toBe("line");
+  expect(whileDragging.slice(1)).toEqual([`goal:${goal.id}`, "line goal card", "finished second", "finished first"]);
+
+  // Released: the card lands where the line was, at the top, and stays there.
+  await expect(card(e.page, "dragged in")).toHaveAttribute("data-column", "done", { timeout: UI_MS });
+  await expect.poll(() => columnOrder(e.page, "done"), { timeout: UI_MS }).toEqual([
+    "dragged in",
+    `goal:${goal.id}`,
+    "line goal card",
+    "finished second",
+    "finished first",
+  ]);
+  await expect(column(e.page, "done").getByTestId("board-drop-indicator")).toHaveCount(0);
+  await screenshot(e.page, "ui12-done-column-drop-line-at-the-top", "dropped");
+
+  evidence("ui12-done-column-drop-line-at-the-top", { lineAt: 0, doneOrder: ["dragged", "goal", "g1", "second", "first"] });
+});

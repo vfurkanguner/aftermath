@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { createSkill, listPlugins, listSkills, parseSkillFrontmatter, readPluginIcon, SettingsFileError, SkillExistsError, setPluginEnabled, setSkillEnabled } from "./service.js";
+import { createSkill, ICON_BUDGET, listPlugins, MAX_ICON_BYTES, listSkills, parseSkillFrontmatter, readPluginIcon, SettingsFileError, SkillExistsError, setPluginEnabled, setSkillEnabled } from "./service.js";
 
 let root: string;
 let config: string;
@@ -203,7 +203,7 @@ describe("listPlugins", () => {
     await put(join(plugin, "icon.png"), "png");
     await put(join(plugin, "notes.txt"), "text");
     await put(join(root, "secret.png"), "secret");
-    await put(join(plugin, "big.png"), "x".repeat(256 * 1024 + 1));
+    await put(join(plugin, "big.png"), "x".repeat(MAX_ICON_BYTES + 1));
     await symlink(join(root, "secret.png"), join(plugin, "link.png"));
     expect(await readPluginIcon("icon.png", plugin, plugin)).toBe(`data:image/png;base64,${Buffer.from("png").toString("base64")}`);
     expect(await readPluginIcon("../secret.png", plugin, plugin)).toBeNull();
@@ -218,6 +218,28 @@ describe("listPlugins", () => {
     expect(await readPluginIcon("data:text/html,<script>", plugin, plugin)).toBeNull();
     expect(await readPluginIcon("data:image/gif;base64,R0lGOD", plugin, plugin)).toBe("data:image/gif;base64,R0lGOD");
     expect(await readPluginIcon(42, plugin, plugin)).toBeNull();
+  });
+
+  it("keeps one reply's icons within a total budget, installed plugins first", async () => {
+    // A marketplace of many entries, each with an icon just under the per-icon cap.
+    const market = join(config, "plugins", "marketplaces", "team");
+    const count = Math.ceil(ICON_BUDGET / MAX_ICON_BYTES) * 2;
+    const plugins = [];
+    for (let i = 0; i < count; i++) {
+      await put(join(market, "icons", `p${i}.svg`), `<svg>${"x".repeat(MAX_ICON_BYTES - 20)}</svg>`);
+      plugins.push({ name: `p${String(i).padStart(3, "0")}`, icon: `icons/p${i}.svg` });
+    }
+    await put(join(market, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "team", plugins }));
+    const kit = join(config, "plugins", "cache", "team", "design-kit", "1.0.0");
+    await put(join(kit, "icon.svg"), "<svg/>");
+    await put(join(kit, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "design-kit", icon: "icon.svg" }));
+    const { installed, discover } = await listPlugins(config);
+    expect(installed.find((p) => p.key === "design-kit@team")?.icon).toBeDefined();
+    const icons = [...installed, ...discover].flatMap((p) => (p.icon === undefined ? [] : [p.icon]));
+    expect(icons.reduce((n, u) => n + u.length, 0)).toBeLessThanOrEqual(ICON_BUDGET);
+    // Some got theirs, the rest show the initial.
+    expect(discover.filter((p) => p.icon !== undefined).length).toBeGreaterThan(0);
+    expect(discover.filter((p) => p.icon === undefined).length).toBeGreaterThan(0);
   });
 
   it("reads nothing from a missing config", async () => {

@@ -109,7 +109,20 @@ test("the choices persist per simulator", () => {
  * A stand-in set with one shut-down simulator of `runtime`, a stand-in helper, and a fake simslim
  * (`fail`: exits 1; a `--preserve-boot-state` run leaves a failed boot up when `leaveUp`).
  */
-const standIn = (opts: { runtime?: string; fail?: boolean; leaveUp?: boolean; hang?: boolean; installed?: boolean; card?: boolean } = {}) => {
+const standIn = (
+  opts: {
+    runtime?: string;
+    fail?: boolean;
+    /** Only `off` exits 1. */
+    failOff?: boolean;
+    /** `on`/`off` wait for this file to exist before exiting (a long run). */
+    gate?: boolean;
+    leaveUp?: boolean;
+    hang?: boolean;
+    installed?: boolean;
+    card?: boolean;
+  } = {},
+) => {
   const dir = tempDir();
   const set = join(dir, "set");
   const calls = join(dir, "calls.log");
@@ -151,8 +164,12 @@ if (!args.includes("measure")) fs.appendFileSync(${JSON.stringify(markerSeen)}, 
 if (args.includes("measure")) { process.stdout.write("Sim: 70 processes, 912 MB memory footprint (phys_footprint)\\n"); process.exit(0); }
 ${opts.leaveUp === true ? `if (args.includes("--preserve-boot-state")) fs.writeFileSync(${JSON.stringify(state)}, "Booted");` : ""}
 ${opts.hang === true ? "setInterval(() => undefined, 1000); return;" : ""}
-if (${opts.fail === true}) { process.stderr.write("simslim: boom\\n"); process.exit(1); }
-process.exit(0);
+const finish = () => {
+  if (${opts.fail === true} || (${opts.failOff === true} && args.includes("off"))) { process.stderr.write("simslim: boom\\n"); process.exit(1); }
+  process.exit(0);
+};
+if (${opts.gate === true}) { const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(join(dir, "gate"))})) { clearInterval(t); finish(); } }, 20); return; }
+finish();
 `,
     { mode: 0o755 },
   );
@@ -190,11 +207,18 @@ process.stdin.on("end", () => process.exit(0));
   const simctlLines = (): string[] => readFileSync(calls, "utf8").split("\n").filter((l) => l !== "");
   const open = (chatKey: string, opener: DeviceOpener = "panel") => manager.open("ios", "U1", chatKey, undefined, false, opener);
   const markerLines = (): string[] => readFileSync(markerSeen, "utf8").split("\n").filter((l) => l !== "");
-  return { set, manager, slimLines, simctlLines, open, prefsFile, markerLines };
+  /** Lets a `gate` run finish. */
+  const openGate = () => writeFileSync(join(dir, "gate"), "");
+  return { set, manager, slimLines, simctlLines, open, prefsFile, markerLines, openGate };
 };
 
+/**
+ * Waits for `check` (it gives up quietly: the assertion after it says what was missing). Every
+ * stand-in is a fresh node process, slow to start on a loaded runner: 15 s, not 5 (the Test stage
+ * repeats this file).
+ */
 const until = async (check: () => boolean): Promise<void> => {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + 15_000;
   while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
 };
 
@@ -285,6 +309,47 @@ test("a simslim failure never blocks the boot: it boots stock and the row shows 
   }
 }, 30_000);
 
+test("the switch flipped off during a long simslim run stays off (follow-up finding)", async () => {
+  const { manager, slimLines, open, prefsFile, openGate } = standIn({ gate: true });
+  const opening = open("thread-1", "agent");
+  try {
+    await until(() => slimLines().some((l) => l.includes(" on U1 ")));
+    await manager.setLightweight("U1", false);
+    openGate();
+    await opening;
+    // simslim did write the profile (applied), but the owner's choice is kept: off at the next boot.
+    expect(JSON.parse(readFileSync(prefsFile, "utf8"))).toEqual({ U1: { on: false, applied: true } });
+    expect((await manager.list()).ios[0]).toMatchObject({ lightweight: false });
+  } finally {
+    openGate();
+    await opening.catch(() => undefined);
+    await manager.stop();
+  }
+}, 30_000);
+
+test("a failed `simslim off` says it booted lightweight still, not normally (follow-up finding)", async () => {
+  const { manager, slimLines, open, prefsFile } = standIn({ failOff: true });
+  try {
+    await open("thread-1", "agent");
+    await manager.setLightweight("U1", false);
+    expect(manager.releaseChat("thread-1")).toBe(1);
+    let down = false;
+    await until(() => {
+      void manager.list().then((l) => (down = l.ios[0]?.state === "shutdown"));
+      return down;
+    });
+    await open("thread-2");
+    expect(slimLines().filter((l) => l.includes(" off "))).toHaveLength(1);
+    // The profile stays written: still applied, and the row says so.
+    expect(JSON.parse(readFileSync(prefsFile, "utf8"))).toEqual({ U1: { on: false, applied: true } });
+    const row = (await manager.list()).ios[0];
+    expect(row).toMatchObject({ lightweight: false, lightweightOffFailed: true });
+    expect(row?.lightweightFailed).toBeUndefined();
+  } finally {
+    await manager.stop();
+  }
+}, 30_000);
+
 test("an older runtime is slimmed after boot, for that boot only", async () => {
   const { set, manager, slimLines, simctlLines, open } = standIn({ runtime: "18.4" });
   try {
@@ -319,12 +384,10 @@ test("a server that dies while simslim has the simulator up shuts it down (the g
     await until(() => simctlLines().length > 0 && existsSync(join(set, "..", "markers", "U1.booted")));
     expect(existsSync(join(set, "..", "markers", "U1.booted"))).toBe(true);
   } finally {
-    // The stop releases nothing of ours here; the guard is what's left. Its stdin closing (the
-    // server gone) is what `release` does.
-    (manager as unknown as { simslimGuards: Map<string, { release: () => void }> }).simslimGuards.get("U1")?.release();
+    // The server's stop releases the simslim run's guard (as a server gone closes its stdin).
+    await manager.stop();
     await until(() => simctlLines().includes(`simctl --set ${set} shutdown U1`));
     expect(simctlLines()).toContain(`simctl --set ${set} shutdown U1`);
-    await manager.stop();
     await opening;
   }
 }, 30_000);

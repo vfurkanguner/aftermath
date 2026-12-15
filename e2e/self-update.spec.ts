@@ -11,7 +11,8 @@ import { FIXTURES_DIR } from "./helpers/project";
  * Self-update (owner decision 2026-12-06): Settings › General › Self-update shows the running
  * build's commit and takes the app's own source repo (off while empty). With the launch facts the
  * packaged desktop hands its server (build sha, bundle, pid), the server writes the healthy marker
- * at boot and, when the repo is set, reports where it stands. The build and the bundle swap itself
+ * at boot and, when the repo is set, reports where it stands; the rail's self-update tile (and the
+ * status bar's update chip) show a dot only while that line says a new build is coming. The build and the bundle swap itself
  * (osascript, mv, ditto, open) are not driven here: they replace the running app.
  */
 
@@ -130,6 +131,12 @@ test("self-update-status", async () => {
   await section.getByTestId("self-update-save").click();
   await expect(status).toHaveText("Up to date", { timeout: UI_MS });
   await page.screenshot({ path: join(SHOTS, "up-to-date.png") });
+  // Up to date is no update: the rail's self-update tile has no dot nor update label, and the
+  // status bar has no update chip.
+  await expect(page.getByTestId("rail-self-update")).toHaveAttribute("data-update", "false");
+  await expect(page.getByTestId("rail-self-update-dot")).toHaveCount(0);
+  await expect(page.getByTestId("rail-self-update")).toHaveAttribute("aria-label", "Self-update");
+  await expect(page.getByTestId("status-update")).toHaveCount(0);
 
   // A path git cannot read (missing: a temp folder may itself sit inside a repo, the card's worktree).
   const notRepo = join(tempDir("not-a-repo"), "missing");
@@ -146,8 +153,28 @@ test("self-update-status", async () => {
   await expect(status).toHaveText(`${moved.slice(0, 7)} waits for the board to be idle`, { timeout: UI_MS });
   await page.screenshot({ path: join(SHOTS, "waiting.png") });
 
-  // Off: the status line goes.
-  await section.getByTestId("self-update-repo-path").fill("");
-  await section.getByTestId("self-update-save").click();
-  await expect(status).toHaveCount(0, { timeout: UI_MS });
+  // The rail's self-update tile reads that very line (the server's own wording, shared through
+  // @aftermath/contracts): a new build is coming, so the dot and the update label show, and the
+  // status bar's update chip with them. The tile opens Settings › General's self-update section.
+  await closeSettings(page);
+  const tile = page.getByTestId("rail").getByTestId("rail-self-update");
+  await expect(tile).toHaveAttribute("data-update", "true", { timeout: UI_MS });
+  await expect(tile.getByTestId("rail-self-update-dot")).toBeVisible();
+  await expect(tile).toHaveAttribute("aria-label", "Update Aftermath: new build on main");
+  await expect(page.getByTestId("status-update")).toBeVisible({ timeout: UI_MS });
+  await page.screenshot({ path: join(SHOTS, "rail-dot.png") });
+  await tile.click();
+  const reopened = page.getByTestId("settings-self-update");
+  await expect(reopened).toBeVisible({ timeout: UI_MS });
+  await expect(reopened.getByTestId("self-update-status")).toHaveText(`${moved.slice(0, 7)} waits for the board to be idle`);
+
+  // Off: the status line goes, and the rail's dot with it.
+  await reopened.getByTestId("self-update-repo-path").fill("");
+  await reopened.getByTestId("self-update-save").click();
+  await expect(reopened.getByTestId("self-update-status")).toHaveCount(0, { timeout: UI_MS });
+  await closeSettings(page);
+  await expect(tile).toHaveAttribute("data-update", "false", { timeout: UI_MS });
+  await expect(tile.getByTestId("rail-self-update-dot")).toHaveCount(0);
+  await expect(tile).toHaveAttribute("aria-label", "Self-update");
+  await expect(page.getByTestId("status-update")).toHaveCount(0);
 });
