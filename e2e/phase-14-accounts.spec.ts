@@ -262,8 +262,20 @@ test("accounts-view", async () => {
   test.setTimeout(RIG_MS);
   const r = await rig();
   // C is online (a signed socket), B is not.
+  //
+  // Flaky fix: B's own app holds a link to every Mac it is paired with (the status bar's
+  // `WatchMachines` holds the links of Macs; it picks a new pairing up on its next poll), so while
+  // B's app runs, B may be online at any moment after pairing. "B is not online" held only when that
+  // link was slow. Now B is put online for certain (its remote window on A) and then quit: its
+  // device must show online while it is connected and offline once it has no socket left (after the
+  // presence grace, `REMOTE_PRESENCE_GRACE_MS`), whatever its app's links did meanwhile.
   await live(r, r.cDevice);
+  await openRemoteWindow(r.b, r.host.hostId);
   const { accounts } = await accountsSection(r.a.page);
+  const bRow = deviceRow(accounts, r.bDevice.deviceId);
+  await expect(bRow).toHaveAttribute("data-online", "true", { timeout: UI_MS });
+  await r.b.app.close();
+  await expect(bRow).toHaveAttribute("data-online", "false", { timeout: UI_MS });
   await expect(accounts).toContainText(COPY.accounts);
   const owner = accountRow(accounts, r.bDevice.accountId);
   const ayse = accountRow(accounts, r.cDevice.accountId);
@@ -284,8 +296,8 @@ test("accounts-view", async () => {
   await expect(cRow.getByTestId("remote-device-address")).toHaveText("127.0.0.1");
   await expect(cRow.getByTestId("remote-device-paired")).not.toBeEmpty();
   await expect(cRow.getByTestId("remote-device-last-seen")).not.toBeEmpty();
-  await expect(deviceRow(accounts, r.bDevice.deviceId)).toHaveAttribute("data-online", "false");
-  await expect(deviceRow(accounts, r.bDevice.deviceId).getByTestId("remote-device-name")).toHaveText(OWNER_DEVICE);
+  await expect(bRow).toHaveAttribute("data-online", "false");
+  await expect(bRow.getByTestId("remote-device-name")).toHaveText(OWNER_DEVICE);
   await screenshot(r.a.page, "accounts-view");
 
   // The wire shape (`WatchRemoteAccounts`).
