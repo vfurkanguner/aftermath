@@ -32,13 +32,15 @@ describe("computerTierOf", () => {
     expect(computerTierOf("COM.APPLE.SAFARI")).toBe("read");
   });
   test("Aftermath itself, System Settings, the keychain and password managers are never granted", () => {
-    for (const id of ["local.aftermath.desktop", "com.github.Electron", "com.github.Electron.helper", "com.apple.systempreferences", "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password"]) {
+    for (const id of ["co.getaftermath", "co.getaftermath.helper", "co.getaftermath.computer-use", "local.aftermath.desktop", "com.github.Electron", "com.github.Electron.helper", "com.apple.systempreferences", "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password"]) {
       expect(computerTierOf(id)).toBeNull();
     }
   });
   test("a prefix pattern does not match a longer word", () => {
     // `com.apple.dt.Xcode` is exact: a lookalike id is an ordinary (full) app, not click-only.
     expect(computerTierOf("com.apple.dt.XcodeHelper")).toBe("full");
+    // Aftermath's own ids are `co.getaftermath` and `co.getaftermath.*`, not every id that starts so.
+    expect(computerTierOf("co.getaftermathx")).toBe("full");
   });
 });
 

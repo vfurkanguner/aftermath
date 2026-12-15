@@ -52,8 +52,8 @@ test("codesign's --sign: the hash, or - for ad hoc", () => {
 });
 
 test("reads how codesign -dvv says a file is signed", () => {
-  assert.equal(signatureOf("Executable=/x\nIdentifier=local.aftermath.desktop\nSignature=adhoc\nTeamIdentifier=not set\n"), "adhoc");
-  assert.equal(signatureOf(`Identifier=local.aftermath.desktop\nAuthority=${LOCAL.name}\nSigned Time=11 Dec 2026\n`), LOCAL.name);
+  assert.equal(signatureOf("Executable=/x\nIdentifier=co.getaftermath\nSignature=adhoc\nTeamIdentifier=not set\n"), "adhoc");
+  assert.equal(signatureOf(`Identifier=co.getaftermath\nAuthority=${LOCAL.name}\nSigned Time=11 Dec 2026\n`), LOCAL.name);
   assert.equal(signatureOf(`Authority=${DEV_ID.name}\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\n`), DEV_ID.name);
   assert.equal(signatureOf("Identifier=x\n"), undefined);
 });

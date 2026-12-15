@@ -36,13 +36,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serverRuntimeChunks } from "./check-externals.mjs";
 import { codesignArg, codesignTimestampArg, LOCAL_IDENTITY_NAME, resolveSigningIdentity, SIGN_IDENTITY_ENV, signatureOf, teamIdentifierOf } from "./signing.mjs";
+import { APP_ID, identityMismatches } from "./app-identity.mjs";
 import { bundleComputerUse, COMPUTER_USE_APP, COMPUTER_USE_BUNDLE_ID } from "./bundle-computer-use.mjs";
 import { APPLE_TEAM_ID_ENV, macSigningFromEnv } from "../apps/desktop/electron-builder.config.mjs";
 
 export const STAGE_DIR = "apps/desktop/.stage";
 export const RELEASE_DIR = "apps/desktop/release";
 export const APP_PATH = "apps/desktop/release/mac-arm64/Aftermath.app";
-export const APP_ID = "local.aftermath.desktop";
+export { APP_ID };
 export const PRODUCT_NAME = "Aftermath";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -384,7 +385,7 @@ const stageDeviceHelper = async (signing) => {
 
 /**
  * Computer use (owner decision 2026-12-12): "Aftermath Computer Use.app" into the extra-resources dir,
- * signed with the app's identity under its own identifier (local.aftermath.computer-use) and the
+ * signed with the app's identity under its own identifier (co.getaftermath.computer-use) and the
  * hardened runtime, no entitlements. macOS grants Screen Recording and Accessibility to it, never to
  * Aftermath. electron-builder leaves it alone (`signIgnore`).
  */
@@ -520,6 +521,8 @@ const runBuilder = async (signing) => {
   if (config.appId !== APP_ID || config.productName !== PRODUCT_NAME) {
     fail(`electron-builder config names ${config.appId}/${config.productName}, expected ${APP_ID}/${PRODUCT_NAME}`);
   }
+  const identity = identityMismatches(ROOT);
+  if (identity.length > 0) fail(`the app's ids disagree with scripts/app-identity.mjs: ${identity.join("; ")}`);
   if (configModule.STAGE_DIR !== abs(STAGE_DIR)) fail(`electron-builder config stages ${configModule.STAGE_DIR}`);
 
   const shims = shimPackageManagers();
@@ -694,7 +697,7 @@ export const postChecks = async (stamp, expectedFuses) => {
   );
 
   // 7b. Computer use (decision 2026-12-12): "Aftermath Computer Use.app" ships beside the helper with
-  // its OWN identity (bundle id and code identifier local.aftermath.computer-use), so macOS grants it,
+  // its OWN identity (bundle id and code identifier co.getaftermath.computer-use), so macOS grants it,
   // never Aftermath, Screen Recording and Accessibility.
   const cuApp = join(resources, COMPUTER_USE_APP);
   if (!existsSync(cuApp)) fail(`Contents/Resources lacks ${COMPUTER_USE_APP}`);
@@ -759,7 +762,7 @@ const main = async () => {
   const signing = resolveSigningIdentity();
   if (signing.kind === "identity") ok("signing", `${signing.name} (${signing.hash}, from ${signing.source}): macOS keeps privacy grants across updates`);
   else if (signing.source === "env") ok("signing", `ad hoc (${SIGN_IDENTITY_ENV}=-)`);
-  else log(`WARN signing: ad hoc — no Developer ID or "${LOCAL_IDENTITY_NAME}" identity in the keychain, so macOS treats each build as a new app and privacy grants (Local Network) reset on update. See docs/notes/code-signing.md.`);
+  else log(`WARN signing: ad hoc — no Developer ID or "${LOCAL_IDENTITY_NAME}" identity in the keychain, so macOS treats each build as a new app and privacy grants (Local Network) reset on update.`);
 
   const stage = abs(STAGE_DIR);
   const chunks = stagePayload(stage);
