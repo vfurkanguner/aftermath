@@ -28,7 +28,7 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 /** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
-const KINDS = ["terminal", "device", "tasks", "browser", "editor", "changes", "notes", "metrics"];
+const KINDS = ["terminal", "device", "tasks", "history", "browser", "editor", "changes", "notes", "metrics"];
 
 const row = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
 const panelOf = (page: Page, threadId: string): Locator => page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
@@ -81,6 +81,7 @@ test("side-open-page", async () => {
   await expect(status(page, "device")).toHaveText("No device");
   await expect(status(page, "editor")).toHaveText("No files open");
   await expect(status(page, "notes")).toHaveText("Card and chat notes");
+  await expect(status(page, "history")).toHaveText("Search past agent sessions");
   await expect(page.getByTestId("side-recent")).toHaveCount(0);
   await screenshot(page, t, "launcher");
 

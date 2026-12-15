@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { relative, sep } from "node:path";
 import {
+  type AccountContext,
   type EventBody,
   NotFound,
   OUTSIDE_SESSION_LIVE_MS,
@@ -9,6 +10,7 @@ import {
   type OutsideSessionPreview,
   OutsideSessionRefused,
   OutsideSessionsUnavailable,
+  type OutsideSource,
   type ThreadEvent,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
@@ -20,8 +22,10 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ImportedTurn } from "../db/threads.js";
 import { maskSecrets } from "../kanban/diff-gates.js";
+import type { CodexHistoryTurn } from "@aftermath/agent-codex";
+import { appServerCodexReader, type CodexHistoryReader, mapCodexHistory } from "./codex.js";
 import { mapHistory } from "./history.js";
-import { type ReaderAccount, type SessionInfo, type SessionReader, workerSessionReader } from "./worker.js";
+import { type ReaderAccount, type SessionInfo, type SessionMessage, type SessionReader, workerSessionReader } from "./worker.js";
 
 /*
  * Agent import (spec 2026-12-06-agent-import-design.md §4): the "From terminal" list, its
@@ -74,20 +78,59 @@ export interface OutsideSessionsShape {
     projectId: string,
     accountId: string,
     sessionId: string,
+    source?: OutsideSource,
   ) => Effect.Effect<OutsideSessionPreview, NotFound | OutsideSessionRefused | OutsideSessionsUnavailable>;
   readonly importSession: (
     projectId: string,
     accountId: string,
     sessionId: string,
+    source?: OutsideSource,
   ) => Effect.Effect<{ readonly threadId: string; readonly forked: boolean }, NotFound | OutsideSessionRefused | OutsideSessionsUnavailable>;
 }
 
-export class OutsideSessionsService extends Context.Service<OutsideSessionsService, OutsideSessionsShape>()(
+/** One outside session as the session-search indexer sees it. */
+export interface IndexableSession {
+  readonly sessionId: string;
+  readonly accountId: string;
+  readonly title: string;
+  readonly lastModified: number;
+}
+
+export interface OutsideSessionsIndexShape {
+  /**
+   * Every outside session of the project over every live Claude account (no cap, no cache), the
+   * same ones `list` shows: unsafe ids, sessions a chat holds and Aftermath's own worktrees left out.
+   */
+  readonly indexList: (projectId: string) => Effect.Effect<ReadonlyArray<IndexableSession>, NotFound | OutsideSessionsUnavailable>;
+  /** The newest `max` messages of one session (read in the worker, through the SDK). */
+  readonly indexMessages: (
+    projectId: string,
+    accountId: string,
+    sessionId: string,
+    max: number,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage>, NotFound | OutsideSessionsUnavailable>;
+  /**
+   * The project's Codex threads over every Codex account, through Codex's own `thread/list`: those
+   * that ran in the project's root or a folder under it, Aftermath's own worktrees and threads a
+   * chat holds left out. Fails when no Codex account could be listed (Codex missing).
+   */
+  readonly codexIndexList: (projectId: string) => Effect.Effect<ReadonlyArray<IndexableSession>, NotFound | OutsideSessionsUnavailable>;
+  /** One Codex thread's text turns (`thread/read`). */
+  readonly codexIndexTurns: (
+    projectId: string,
+    accountId: string,
+    threadId: string,
+  ) => Effect.Effect<ReadonlyArray<CodexHistoryTurn>, NotFound | OutsideSessionsUnavailable>;
+}
+
+export class OutsideSessionsService extends Context.Service<OutsideSessionsService, OutsideSessionsShape & OutsideSessionsIndexShape>()(
   "aftermath/OutsideSessionsService",
 ) {}
 
 export interface OutsideSessionsOptions {
   readonly reader?: SessionReader;
+  /** Codex's history through its app-server; tests pass their own. */
+  readonly codex?: CodexHistoryReader;
   readonly now?: () => number;
 }
 
@@ -116,6 +159,7 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
     const chat = yield* ChatService;
     const accounts = yield* AccountService;
     const reader = opts.reader ?? workerSessionReader();
+    const codexReader = opts.codex ?? appServerCodexReader();
     const now = opts.now ?? Date.now;
     const cache = new Map<string, { readonly at: number; readonly value: ReadonlyArray<OutsideSession> }>();
 
@@ -220,8 +264,8 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         return info;
       });
 
-    const preview: OutsideSessionsShape["preview"] = (projectId, accountId, sessionId) =>
-      Effect.gen(function* () {
+    const preview: OutsideSessionsShape["preview"] = (projectId, accountId, sessionId, source) =>
+      source === "codex" ? codexPreview(projectId, accountId, sessionId) : Effect.gen(function* () {
         const root = yield* projectRoot(projectId);
         const account = yield* accountReader(accountId);
         const taken = SAFE_SESSION_ID.test(sessionId) ? yield* takenBy(projectId, accountId, sessionId) : null;
@@ -280,8 +324,8 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         );
       });
 
-    const importSession: OutsideSessionsShape["importSession"] = (projectId, accountId, sessionId) =>
-      oneAtATime(sessionId, importOnce(projectId, accountId, sessionId));
+    const importSession: OutsideSessionsShape["importSession"] = (projectId, accountId, sessionId, source) =>
+      oneAtATime(sessionId, source === "codex" ? codexImportOnce(projectId, accountId, sessionId) : importOnce(projectId, accountId, sessionId));
 
     const importOnce = (projectId: string, accountId: string, sessionId: string) =>
       Effect.gen(function* () {
@@ -320,7 +364,185 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         return { threadId: thread.id, forked: live };
       });
 
-    return { list, preview, importSession } satisfies OutsideSessionsShape;
+    const indexList: OutsideSessionsIndexShape["indexList"] = (projectId) =>
+      Effect.gen(function* () {
+        const root = yield* projectRoot(projectId);
+        const all = yield* claudeAccounts;
+        const results = yield* Effect.forEach(
+          all,
+          (a) =>
+            Effect.promise(() =>
+              reader.list(a.reader, root).then(
+                (infos) => ({ ok: true as const, accountId: a.id, infos }),
+                (cause: unknown) => (logFailure("index list", cause), { ok: false as const }),
+              ),
+            ),
+          { concurrency: 2 },
+        );
+        // Any account that could not be listed: the whole list is unknown (nothing is dropped).
+        if (results.some((r) => !r.ok)) return yield* Effect.fail(unavailable());
+        const linked = yield* Threads.linkedSessionIds().pipe(withDb);
+        const byId = new Map<string, IndexableSession>();
+        for (const r of results) {
+          if (!r.ok) continue;
+          for (const info of r.infos) {
+            if (!SAFE_SESSION_ID.test(info.sessionId) || linked.has(info.sessionId)) continue;
+            if (underAftermathWorktree(root, info.cwd)) continue;
+            const prev = byId.get(info.sessionId);
+            if (prev !== undefined && prev.lastModified >= info.lastModified) continue;
+            byId.set(info.sessionId, {
+              sessionId: info.sessionId,
+              accountId: r.accountId,
+              title: sessionTitle(info) || "Terminal session",
+              lastModified: Math.max(0, Math.floor(info.lastModified)),
+            });
+          }
+        }
+        return [...byId.values()];
+      });
+
+    const indexMessages: OutsideSessionsIndexShape["indexMessages"] = (projectId, accountId, sessionId, max) =>
+      Effect.gen(function* () {
+        if (!SAFE_SESSION_ID.test(sessionId)) return yield* Effect.fail(new NotFound({ what: "session", id: sessionId }));
+        const root = yield* projectRoot(projectId);
+        const account = yield* accountReader(accountId);
+        const tail = yield* read("index tail", () => reader.tail(account, root, sessionId, max));
+        return tail.messages;
+      });
+
+    // ---- Codex (agent session search): Codex's own history, through its app-server.
+
+    /** A Codex account a Codex chat may be made on, as the reader needs it; NotFound otherwise. */
+    const codexAccount = (accountId: string) =>
+      resolveAccountFor(accounts, "codex", accountId).pipe(
+        Effect.flatMap((id) => accounts.contextFor(id)),
+        Effect.catchTags({
+          AccountNotFound: () => Effect.fail(new NotFound({ what: "account", id: accountId })),
+          AccountInvalid: () => Effect.fail(new NotFound({ what: "account", id: accountId })),
+        }),
+      );
+    const codexAccounts = Effect.flatMap(accounts.list(), (all) =>
+      Effect.forEach(all.filter((a) => a.kind === "codex"), (a) =>
+        codexAccount(a.id).pipe(
+          Effect.map((ctx) => [{ id: a.id, ctx }]),
+          Effect.orElseSucceed(() => []),
+        ),
+      ).pipe(Effect.map((rows) => rows.flat())),
+    );
+    const codexUnavailable = () => new OutsideSessionsUnavailable({ message: "Codex's sessions could not be read." });
+    const readCodex = <A>(what: string, run: () => Promise<A>) =>
+      Effect.tryPromise({ try: run, catch: (cause) => (logFailure(`codex ${what}`, cause), codexUnavailable()) });
+
+    /** Where a Codex thread ran relative to the root: "" for the root itself, null when outside it. */
+    const codexWhere = (root: string, cwd: string): string | null => {
+      const rel = relative(realOr(root), realOr(cwd));
+      if (rel === "") return "";
+      return rel.startsWith("..") || rel.startsWith(sep) ? null : rel;
+    };
+
+    /** One account's threads of this project (listing shared by every project: cached by the reader). */
+    const codexThreadsIn = (root: string, ctx: AccountContext) =>
+      readCodex("list", () => codexReader.list(ctx)).pipe(
+        Effect.map((threads) =>
+          threads.filter((t) => SAFE_SESSION_ID.test(t.id) && codexWhere(root, t.cwd) !== null && !underAftermathWorktree(realOr(root), realOr(t.cwd))),
+        ),
+      );
+
+    const codexIndexList: OutsideSessionsIndexShape["codexIndexList"] = (projectId) =>
+      Effect.gen(function* () {
+        const root = yield* projectRoot(projectId);
+        const all = yield* codexAccounts;
+        if (all.length === 0) return [];
+        const results = yield* Effect.forEach(all, (a) => Effect.exit(codexThreadsIn(root, a.ctx).pipe(Effect.map((threads) => ({ accountId: a.id, threads })))));
+        // Any account that could not be listed: the whole list is unknown (nothing is dropped).
+        const ok = results.flatMap((r) => (r._tag === "Success" ? [r.value] : []));
+        if (ok.length < results.length) return yield* Effect.fail(codexUnavailable());
+        const linked = yield* Threads.linkedSessionIds().pipe(withDb);
+        const byId = new Map<string, IndexableSession>();
+        for (const { accountId, threads } of ok) {
+          for (const t of threads) {
+            if (linked.has(t.id)) continue;
+            const prev = byId.get(t.id);
+            if (prev !== undefined && prev.lastModified >= t.updatedAtMs) continue;
+            byId.set(t.id, { sessionId: t.id, accountId, title: maskSecrets(t.title).text.slice(0, 200) || "Codex session", lastModified: t.updatedAtMs });
+          }
+        }
+        return [...byId.values()];
+      });
+
+    /** The thread as listed for this project and account; NotFound when it is not there. */
+    const codexThread = (root: string, ctx: AccountContext, threadId: string) =>
+      Effect.gen(function* () {
+        if (!SAFE_SESSION_ID.test(threadId)) return yield* Effect.fail(new NotFound({ what: "session", id: threadId }));
+        const threads = yield* codexThreadsIn(root, ctx);
+        const thread = threads.find((t) => t.id === threadId);
+        if (thread === undefined) return yield* Effect.fail(new NotFound({ what: "session", id: threadId }));
+        return thread;
+      });
+
+    const codexIndexTurns: OutsideSessionsIndexShape["codexIndexTurns"] = (projectId, accountId, threadId) =>
+      Effect.gen(function* () {
+        if (!SAFE_SESSION_ID.test(threadId)) return yield* Effect.fail(new NotFound({ what: "session", id: threadId }));
+        yield* projectRoot(projectId);
+        const ctx = yield* codexAccount(accountId);
+        return yield* readCodex("read", () => codexReader.read(ctx, threadId));
+      });
+
+    const codexPreview = (projectId: string, accountId: string, threadId: string) =>
+      Effect.gen(function* () {
+        const root = yield* projectRoot(projectId);
+        const ctx = yield* codexAccount(accountId);
+        const taken = SAFE_SESSION_ID.test(threadId) ? yield* takenBy(projectId, accountId, threadId) : null;
+        if (taken !== null) return yield* Effect.fail(refusedTaken(taken.threadId));
+        const thread = yield* codexThread(root, ctx, threadId);
+        const history = yield* readCodex("read", () => codexReader.read(ctx, threadId));
+        const truncated = history.length > PREVIEW_MESSAGES_MAX;
+        const mapped = mapCodexHistory(history.slice(0, PREVIEW_MESSAGES_MAX), { model: IMPORTED_MODEL, fallbackAt: new Date(thread.updatedAtMs).toISOString() });
+        const events: ThreadEvent[] = [];
+        let seq = 0;
+        for (const turn of mapped.turns) {
+          for (const body of turn.bodies) {
+            seq += 1;
+            events.push({ threadId: PREVIEW_THREAD_ID, seq, turnId: turn.turnId, at: turn.at, body });
+          }
+        }
+        return { events, masked: mapped.masked, truncated, live: now() - thread.updatedAtMs < OUTSIDE_SESSION_LIVE_MS };
+      });
+
+    /**
+     * A Codex thread becomes a Codex chat whose session is the thread itself: its next turn resumes
+     * it with `thread/resume` (the adapter's own resume). A thread still being written is refused
+     * (`live`): Codex would have two writers, and no copy is made of it.
+     */
+    const codexImportOnce = (projectId: string, accountId: string, threadId: string) =>
+      Effect.gen(function* () {
+        const root = yield* projectRoot(projectId);
+        if (!SAFE_SESSION_ID.test(threadId)) return yield* Effect.fail(new NotFound({ what: "session", id: threadId }));
+        const taken = yield* takenBy(projectId, accountId, threadId);
+        if (taken !== null) {
+          if (taken.threadId !== null) return { threadId: taken.threadId, forked: false };
+          return yield* Effect.fail(refusedTaken(null));
+        }
+        const ctx = yield* codexAccount(accountId);
+        const thread = yield* codexThread(root, ctx, threadId);
+        const where = codexWhere(root, thread.cwd);
+        if (where !== null && where !== "") return yield* Effect.fail(new OutsideSessionRefused({ reason: "elsewhere", where, threadId: null }));
+        if (now() - thread.updatedAtMs < OUTSIDE_SESSION_LIVE_MS) {
+          return yield* Effect.fail(new OutsideSessionRefused({ reason: "live", where: null, threadId: null }));
+        }
+        const history = yield* readCodex("read", () => codexReader.read(ctx, threadId));
+        const fallbackAt = new Date(thread.updatedAtMs).toISOString();
+        let turns = mapCodexHistory(history.slice(-IMPORT_MESSAGES_MAX), { model: IMPORTED_MODEL, fallbackAt }).turns;
+        if (history.length > IMPORT_MESSAGES_MAX) {
+          turns = [{ turnId: "imported-truncated", at: fallbackAt, bodies: [{ type: "notice", text: TRUNCATED_NOTICE }, { type: "turn-completed" }] }, ...turns];
+        }
+        const chatThread = yield* chat
+          .importThread({ projectId, agent: "codex", accountId, title: thread.title, sessionId: threadId, originSessionId: threadId, turns })
+          .pipe(Effect.catchTags({ AccountInvalid: () => Effect.fail(new NotFound({ what: "account", id: accountId })), AccountNotFound: () => Effect.fail(new NotFound({ what: "account", id: accountId })) }));
+        return { threadId: chatThread.id, forked: false };
+      });
+
+    return { list, preview, importSession, indexList, indexMessages, codexIndexList, codexIndexTurns } satisfies OutsideSessionsShape & OutsideSessionsIndexShape;
   });
 
 export const outsideSessionsLayer = (opts: OutsideSessionsOptions = {}) => Layer.effect(OutsideSessionsService, makeOutsideSessions(opts));
