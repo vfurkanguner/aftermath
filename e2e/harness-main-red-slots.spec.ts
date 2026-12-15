@@ -73,7 +73,9 @@ test("main-red-card-takes-the-next-slot-others-wait-until-green", async () => {
   expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 1 })).ok).toBe(true);
   const holder = await rpcCard(e.page, e.projectId, "hang holder");
   const other = await rpcCard(e.page, e.projectId, "echo other");
-  const red = await rpcCard(e.page, e.projectId, "echo main is red: phase-14-git-panel");
+  // The red card's own test-writing turn never ends either (`hang`): its run keeps the card open
+  // (it can never pass and close itself), so only the owner's Done below turns main green.
+  const red = await rpcCard(e.page, e.projectId, "hang main is red: phase-14-git-panel");
 
   // The holder's test-writing turn never ends: it holds the one slot. It starts while main is
   // still green (a Test run already running is never stopped by the hold).
@@ -100,15 +102,17 @@ test("main-red-card-takes-the-next-slot-others-wait-until-green", async () => {
   // red card passed nobody: no "jumped the queue" line (the engine test covers the line itself).
   expect((await pipelineDetail(e, red.id)).activity.map((a) => a.text)).not.toContain(MAIN_RED_JUMP_LINE);
 
-  // Others wait: while main is red, the other card's run never starts, even once the red card's
-  // run is over and the slot is free again.
-  await expect.poll(() => testState(e, red.id), { timeout: TEST_MS, ...POLL }).not.toMatch(/^(queued|pending|starting|running)$/);
+  await expect(card(e.page, "hang main is red: phase-14-git-panel")).toHaveAttribute("data-badge", "running", { timeout: UI_MS });
+
+  // Others wait: while main is red, the other card's run never starts, even with a test slot free
+  // (a second slot opens beside the red card's run).
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 2 })).ok).toBe(true);
   await sleep(SLOT_FREED_MS);
   expect(await testState(e, other.id)).toBe("queued");
   await expect(card(e.page, "echo other")).toHaveAttribute("data-badge", "queued");
   await screenshot(e.page, t, "other-held-while-main-is-red");
 
-  // Main green: the red card is Done, and the held run starts in its usual order.
+  // Main green: the red card is Done (its fix merged), and the held run starts in its usual order.
   await rpcMove(e.page, red.id, "done", 0, true);
   await expect.poll(() => testState(e, other.id), { timeout: UI_MS, ...POLL }).not.toBe("queued");
   await screenshot(e.page, t, "other-started-once-green");
