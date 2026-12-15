@@ -19,8 +19,8 @@ export interface SwapScriptInput {
   readonly newBundle: string;
   /** The running app's (desktop main process) pid. */
   readonly appPid: number;
-  /** The bundle id the quit is sent to. */
-  readonly appId: string;
+  /** The bundle ids the quit is sent to: the app's, and any it ran under before (a rename). */
+  readonly appIds: readonly string[];
   /** The file the new app writes its build sha into once it booted. */
   readonly healthyMarker: string;
   /** One sha per line; the rollback appends the new sha. */
@@ -45,7 +45,8 @@ const SHA = /^[0-9a-f]{40}$/;
 
 export const swapScript = (i: SwapScriptInput): string => {
   if (!Number.isInteger(i.appPid) || i.appPid <= 1) throw new Error(`bad pid ${i.appPid}`);
-  if (!BUNDLE_ID.test(i.appId)) throw new Error(`bad bundle id ${i.appId}`);
+  if (i.appIds.length === 0) throw new Error("no bundle id to quit");
+  for (const id of i.appIds) if (!BUNDLE_ID.test(id)) throw new Error(`bad bundle id ${id}`);
   if (!SHA.test(i.sha)) throw new Error(`bad sha ${i.sha}`);
   for (const p of [i.appBundle, i.newBundle, i.healthyMarker, i.badShasFile, i.logFile]) {
     if (!p.startsWith("/")) throw new Error(`not an absolute path: ${p}`);
@@ -53,7 +54,7 @@ export const swapScript = (i: SwapScriptInput): string => {
   if (i.appBundle === i.newBundle) throw new Error("the new bundle is the running one");
   const health = i.healthTimeoutS ?? HEALTH_TIMEOUT_S;
   const quit = i.quitTimeoutS ?? QUIT_TIMEOUT_S;
-  const quitApp = `osascript -e ${shQuote(`tell application id "${i.appId}" to quit`)} >>"$LOG" 2>&1 || true`;
+  const quitApp = i.appIds.map((id) => `osascript -e ${shQuote(`tell application id "${id}" to quit`)} >>"$LOG" 2>&1 || true`).join("\n");
   return `#!/bin/bash
 # Aftermath self-update swap (generated). Runs detached from the app it replaces.
 set -u

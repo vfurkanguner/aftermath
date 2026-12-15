@@ -10,7 +10,7 @@ const input: SwapScriptInput = {
   appBundle: "/Applications/My Apps/Aftermath's.app",
   newBundle: "/Users/o/src/aftermath/.aftermath/self-update/apps/desktop/release/mac-arm64/Aftermath.app",
   appPid: 4242,
-  appId: "local.aftermath.desktop",
+  appIds: ["co.getaftermath", "local.aftermath.desktop"],
   healthyMarker: "/Users/o/Library/Application Support/Aftermath/self-update/healthy",
   badShasFile: "/Users/o/Library/Application Support/Aftermath/self-update/bad-shas",
   sha: SHA,
@@ -37,12 +37,15 @@ test("paths are quoted and the script is valid bash", () => {
 
 test("quits by bundle id, then waits for the pid to exit before touching the bundle", () => {
   const script = swapScript(input);
-  const quit = script.indexOf(`osascript -e 'tell application id "local.aftermath.desktop" to quit'`);
+  const quit = script.indexOf(`osascript -e 'tell application id "co.getaftermath" to quit'`);
+  // The update that crosses the rename: the running app may still have the old id.
+  const quitLegacy = script.indexOf(`osascript -e 'tell application id "local.aftermath.desktop" to quit'`);
   const wait = script.indexOf(`while kill -0 "$PID"`);
   const move = script.indexOf(`mv "$APP" "$OLD"`);
   expect(script).toContain("PID=4242");
   expect(quit).toBeGreaterThan(0);
-  expect(wait).toBeGreaterThan(quit);
+  expect(quitLegacy).toBeGreaterThan(quit);
+  expect(wait).toBeGreaterThan(quitLegacy);
   expect(move).toBeGreaterThan(wait);
   // A pid that never exits abandons the swap (the app is left as it is).
   expect(script).toContain("swap abandoned");
@@ -64,7 +67,8 @@ test("rollback: no healthy marker within 90 s restores .old, reopens it and mark
 
 test("refuses unsafe inputs", () => {
   expect(() => swapScript({ ...input, appPid: 1 })).toThrow();
-  expect(() => swapScript({ ...input, appId: `x"; rm -rf /` })).toThrow();
+  expect(() => swapScript({ ...input, appIds: ["co.getaftermath", `x"; rm -rf /`] })).toThrow();
+  expect(() => swapScript({ ...input, appIds: [] })).toThrow();
   expect(() => swapScript({ ...input, sha: "abc" })).toThrow();
   expect(() => swapScript({ ...input, appBundle: "relative/Aftermath.app" })).toThrow();
   expect(() => swapScript({ ...input, newBundle: input.appBundle })).toThrow();
