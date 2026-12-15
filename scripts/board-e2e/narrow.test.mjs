@@ -170,6 +170,8 @@ export const ICON_NAMES = [
   "mail",
 ] as const;
 export type IconName = (typeof ICON_NAMES)[number];
+
+export const isIconName = (name: string): name is IconName => (ICON_NAMES as readonly string[]).includes(name);
 `;
 const ICON_NAMES_PATCH = `@@ -4,0 +5,3 @@ export const ICON_NAMES = [
 +  // Sign-in: the Apple logo and an email link.
@@ -304,7 +306,18 @@ export function TabBar() {
   }
   assert.ok(changedNamesOf(TABS_SRC.replace(/export function[\s\S]*$/, ""), TABS_PATCH).includes("TABS"));
   // Looked up by key (`TABS[i]`, `TABS?.[i]`) or named as a type only: inert, as before.
-  for (const use of ["TABS[0]", "TABS?.[0]"]) {
+  // A membership test (`TABS.includes(k)`, `(TABS as readonly string[]).includes(k)`, `.has`,
+  // `.indexOf`) is a lookup by key too (main red 2026-12-15: `isIconName` made a new icon name
+  // select every screen with an icon).
+  for (const use of [
+    "TABS[0]",
+    "TABS?.[0]",
+    'TABS.includes("x")',
+    'TABS?.includes("x")',
+    '(TABS as readonly string[]).includes("x")',
+    'TABS.has("x")',
+    'TABS.indexOf("x")',
+  ]) {
     const src = TABS_SRC.replace("TABS.map((t) => <a key={t}>{t}</a>)", use);
     assert.deepEqual(changedNamesOf(src, TABS_PATCH), [], use);
   }

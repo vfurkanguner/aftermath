@@ -346,8 +346,8 @@ export function changedNamesOf(source, patch, { follow = true } = {}) {
 }
 
 /**
- * Whether a literal table is only looked up in its module (`X[key]`, `X?.[key]`) or named as a
- * type (`typeof X`), and is used there at least once: then a new entry changes nothing that used
+ * Whether a literal table is only looked up in its module (`X[key]`, `X?.[key]`, a membership test
+ * such as `X.includes(key)`) or named as a type (`typeof X`), and is used there at least once: then a new entry changes nothing that used
  * it before. A table that is iterated (`X.map`, `Object.keys(X)`, `...X`, `for (… of X)`) or passed
  * on renders its new entry, so the entry changes it (review of 2026-12-14: a new tab added to
  * `TABS` changed no name, and the screens rendering the tab bar were skipped). One used nowhere
@@ -358,9 +358,12 @@ function onlyLookedUp(table, statements) {
   const name = escapeRegExp(table.name);
   // Not a property of something else (`a.X`), but a spread (`...X`) is a use.
   const use = new RegExp(`(?<![\\w$])(?<!(?<!\\.\\.)\\.)${name}(?![\\w$])`, "g");
-  // `X[key]`, or a membership test (`X.includes(v)`, `(X as readonly string[]).includes(v)`):
-  // a new entry answers only for itself (2026-12-15: a new icon name selected 141 tests).
-  const lookup = new RegExp(`^${name}(?:\\s*(?:\\?\\.)?\\[|(?:\\s+as\\s+[^()]*\\))?\\s*(?:\\?\\.|\\.)(?:includes|indexOf)\\()`);
+  // A key lookup (`X[k]`, `X?.[k]`), or a membership test, also through a cast
+  // (`X.includes(k)`, `(X as readonly string[]).includes(k)`, `.has`, `.indexOf`): main red
+  // 2026-12-15, `isIconName`'s `.includes` made a new icon name select every screen with an icon.
+  const lookup = new RegExp(
+    `^${name}(?:\\s+(?:as|satisfies)\\s+[^()]*?\\))?\\s*(?:\\?\\.\\s*\\[|\\[|(?:\\?\\.|\\.)\\s*(?:includes|has|indexOf)\\s*\\()`,
+  );
   const typeOf = /\btypeof\s+$/;
   let uses = 0;
   for (const s of statements) {
