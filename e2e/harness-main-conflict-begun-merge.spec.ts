@@ -8,7 +8,7 @@
 // conflicts and commit, never to merge again. A later run finds the merge still in progress and picks
 // it up again: nothing is saved over it.
 //
-// How it could fail (written from the code): the resolve run's prompt still says "Run `git merge`";
+// How it could fail (written from the code): the harness's note on the resolve run still says "Run `git merge`";
 // the worktree has no MERGE_HEAD and no `.github/workflows` from main; a later update saves the
 // half-merged tree as "the agent's uncommitted changes"; the card never reaches `main-conflict`.
 import { execFileSync } from "node:child_process";
@@ -100,9 +100,12 @@ test("main-conflict-harness-begins-the-merge-with-mains-workflows", async () => 
     .toBe(true);
   const sent = sentTexts(e, (await pipelineDetail(e, c.id)).card.threadId).filter((t) => t.includes(STARTED_NOTE));
   for (const t of sent) {
-    expect(t).not.toContain(OLD_NOTE);
-    expect(t).toContain(mainSha);
-    expect(t.indexOf(STARTED_NOTE)).toBeLessThan(200);
+    // The harness's note is the message's first paragraph; the steward's own body follows it.
+    expect(t.startsWith("Before anything else:")).toBe(true);
+    const note = t.slice(0, t.indexOf("\n\n") < 0 ? t.length : t.indexOf("\n\n"));
+    expect(note).toContain(STARTED_NOTE);
+    expect(note).not.toContain(OLD_NOTE);
+    expect(note).toContain(mainSha);
   }
 
   // The worktree is mid-merge with main: MERGE_HEAD is main's commit, main's workflow is on disk
