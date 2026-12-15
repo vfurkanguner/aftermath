@@ -47,6 +47,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
 import { acquireSync, LockTimeout, lockTimeoutMs, release } from "./helpers/exclusive-lock.mjs";
+import { powerEventsSince } from "./helpers/power-log.mjs";
 import { pastStop, stopAtFromEnv, TIME_BUDGET_REASON } from "./helpers/stop-at.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 import { sweepStaleIosDevices, sweepStaleIosLogs } from "./helpers/ios-devices.mjs";
@@ -58,10 +59,6 @@ const ALL_ENV = "AFTERMATH_E2E_ALL";
 const CAFFEINATE = "/usr/bin/caffeinate";
 /** -i: no idle sleep, -m: no disk idle sleep, -s: no system sleep on AC. Lid-close on battery still sleeps. */
 const CAFFEINATE_FLAGS = "-ims";
-const PMSET = "/usr/bin/pmset";
-const PMSET_MAX_BUFFER = 256 * 1024 * 1024;
-/** `2026-11-27 11:10:17 +0300 Sleep  ...` / `DarkWake` / `Wake` lines of `pmset -g log`. */
-const POWER_EVENT = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (Sleep|DarkWake|Wake)\s{2,}/;
 
 /** The perf lane's load gate: the 1-minute load under 8 and the 5-minute load under 12. */
 const LOAD_GATE_1MIN = 8;
@@ -367,31 +364,10 @@ const ranLanes = Object.fromEntries(
 const laneRecord = { ...(rerunFailed ? (previous?.lanes ?? {}) : {}), ...ranLanes };
 writeFileSync(LANES_FILE, JSON.stringify({ finishedAt: finishedIso, lanes: laneRecord }, null, 2) + "\n");
 
-/** Set when the power log could not be read on macOS: the run cannot show it did not sleep. */
-let sleepCheck = onMac ? "ok" : "not-mac";
-/** Sleep and wake events the power log recorded since `since`; empty off macOS. */
-function powerEventsSince(since) {
-  if (!onMac) return [];
-  if (!existsSync(PMSET)) {
-    sleepCheck = "unavailable";
-    return [];
-  }
-  const log = spawnSync(PMSET, ["-g", "log"], { encoding: "utf8", maxBuffer: PMSET_MAX_BUFFER });
-  if (log.status !== 0 || typeof log.stdout !== "string") {
-    sleepCheck = "unavailable";
-    return [];
-  }
-  const events = [];
-  for (const line of log.stdout.split("\n")) {
-    const m = POWER_EVENT.exec(line);
-    if (m === null) continue;
-    const at = Date.parse(`${m[1]}T${m[2]}${m[3]}:${m[4]}`);
-    if (at >= since) events.push(line.replace(/\s+/g, " ").trim());
-  }
-  return events;
-}
-
-const slept = powerEventsSince(startedAtMs);
+// The power log's sleep and wake events since the run started (e2e/helpers/power-log.mjs, read as
+// a stream: the log outgrew any buffer). `sleepCheck` is "unavailable" when it could not be read on
+// macOS: the run cannot show it did not sleep.
+const { check: sleepCheck, events: slept } = await powerEventsSince(startedAtMs);
 if (slept.length > 0) {
   console.error(
     [

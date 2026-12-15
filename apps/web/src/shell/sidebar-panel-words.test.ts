@@ -211,6 +211,15 @@ test("selectedBoardId follows the active panel's project, else the panel's proje
   expect(selectedBoardId([], "a", "a")).toBeNull();
 });
 
+test("selectedBoardId names a revealed board over the active panel's project", () => {
+  const ids = ["a", "b"];
+  // Reveal in sidebar on board b's tab while a chat of a is in front: the card names b.
+  expect(selectedBoardId(ids, "a", "a", "b")).toBe("b");
+  // A revealed board that left the workspace falls back as before.
+  expect(selectedBoardId(ids, "a", "a", "gone")).toBe("a");
+  expect(selectedBoardId(ids, "a", "a", null)).toBe("a");
+});
+
 test("boardCountsText reads cards, in progress and need you, leaving out the zeros", () => {
   expect(boardCountsText({ cards: 15, inProgress: 3, needsYou: 2 })).toBe("15 cards · 3 in progress · 2 need you");
   expect(boardCountsText({ cards: 9, inProgress: 1, needsYou: 0 })).toBe("9 cards · 1 in progress");
