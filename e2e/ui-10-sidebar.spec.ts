@@ -236,12 +236,27 @@ test("ui10-sidebar-details", async () => {
     await openPart.focus();
     await page.keyboard.press(" ");
     await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${named}"]`)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
-    // The caret opens the menu from the keyboard too.
+    // Enter on the main part does the same.
+    await row(page, running).click();
+    await openPart.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${named}"]`)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    // The caret opens the menu from the keyboard too: Enter, then Space.
     await switchPart.focus();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("sidebar-boards-menu")).toBeVisible({ timeout: UI_MS });
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    // Escape hands the focus back to the caret, with its keyboard focus ring.
+    await expect(switchPart).toBeFocused({ timeout: UI_MS });
+    expect(await switchPart.evaluate((el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle)).toBe("solid");
+    await page.keyboard.press(" ");
+    await expect(page.getByTestId("sidebar-boards-menu")).toBeVisible({ timeout: UI_MS });
+    await expect(switchPart).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
+    await expect(switchPart).toHaveAttribute("aria-expanded", "false");
     // The Boards menu: one row per project board with its counts, the selected one ticked, then Connect a tracker.
     await switchPart.click();
     const options = page.getByTestId("sidebar-board-option");
