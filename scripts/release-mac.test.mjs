@@ -121,3 +121,20 @@ test("dry run with signing off prints the plan and runs nothing", { skip: proces
   assert.match(result.stdout, /dry run: nothing was run/);
   assert.equal(existsSync(join(ROOT, "apps/desktop/release")), before);
 });
+
+test("dry run with the signing env unset: today's identity (keychain or ad hoc), no notarization, runs nothing", { skip: process.platform !== "darwin" || process.arch !== "arm64" }, () => {
+  const before = existsSync(join(ROOT, "apps/desktop/release"));
+  // No AFTERMATH_*/APPLE_* variable at all: the board's and the manual update's environment.
+  const result = spawnSync(process.execPath, ["scripts/release-mac.mjs", "--dry-run"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /signing (ad hoc|"[^"]+" \((developer-id|local)\)); notarization off/);
+  assert.doesNotMatch(result.stdout, /notarytool|stapler|spctl/);
+  assert.match(result.stdout, /package \(build, sign\): .* scripts\/package\.mjs\n/);
+  assert.match(result.stdout, /sha256: shasum -a 256 apps\/desktop\/release\/Aftermath-.*-arm64\.dmg/);
+  assert.match(result.stdout, /dry run: nothing was run/);
+  assert.equal(existsSync(join(ROOT, "apps/desktop/release")), before);
+});
