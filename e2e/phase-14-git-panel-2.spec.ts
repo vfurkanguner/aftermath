@@ -16,6 +16,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { git } from "./helpers/board";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
+import { openScmFromSidebar } from "./helpers/scm";
 
 const { screenshot, record, writeReport } = p14;
 const tr = newP13Tracker();
@@ -58,12 +59,10 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(() => writeReport());
 
-async function openPanel(page: Page) {
-  // UI 2: Source Control opens from the sidebar's git line (the only project's).
-  await page.getByTestId("project-git").first().click({ timeout: UI_MS });
-  const panel = page.getByTestId("scm-panel");
-  await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
-  return panel;
+async function openPanel(page: Page, projectId: string) {
+  // UI 2: Source Control opens from the sidebar header's git line, which shows in the project's
+  // view only (Sidebar panel v2): the rail starts at All, so pick the project first.
+  return openScmFromSidebar(page, projectId, UI_MS);
 }
 
 const row = (page: Page, group: string, path: string) =>
@@ -78,7 +77,7 @@ test("git-panel-2-hunk-stage-and-draft", async () => {
   const edited = LINES.map((l, i) => (i === 1 ? "export const v2 = 200;" : i === 18 ? "export const v19 = 1900;" : l));
   writeFileSync(join(e.repo, "src/app.ts"), `${edited.join("\n")}\n`);
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await row(page, "changes", "src/app.ts").locator("button").first().click();
   await expect(page.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
 
@@ -119,7 +118,7 @@ test("git-panel-2-history-graph", async () => {
     return repo;
   });
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await page.getByTestId("scm-tab-history").click();
   const rows = page.getByTestId("scm-log-row");
   await expect(rows).toHaveCount(4, { timeout: UI_MS });
@@ -152,7 +151,7 @@ test("git-panel-2-conflict-take-theirs", async () => {
     return repo;
   });
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await expect(page.getByTestId("scm-conflict-banner")).toContainText("Merge branch 'theirs'", { timeout: UI_MS });
   await row(page, "conflicts", "src/app.ts").locator("button").first().click();
   const editor = page.getByTestId("scm-conflict-editor");
@@ -194,7 +193,7 @@ test("git-panel-2-conflict-undo-reopens-the-conflict", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, ENV, conflictedMergeRepo);
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await row(page, "conflicts", "src/app.ts").locator("button").first().click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
@@ -233,7 +232,7 @@ test("git-panel-2-rebase-conflict-names-its-sides", async () => {
     return repo;
   });
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   await row(page, "conflicts", "src/app.ts").locator("button").first().click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
@@ -264,7 +263,7 @@ esac
   chmodSync(bin, 0o755);
   const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   // UI 2: the PR is the panel's "Pull request" view.
   await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
@@ -301,7 +300,7 @@ esac
     return repo;
   });
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   // UI 2: the PR is the panel's "Pull request" view.
   await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
@@ -325,7 +324,7 @@ esac
   chmodSync(bin, 0o755);
   const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
   const page = e.page;
-  await openPanel(page);
+  await openPanel(page, e.projectId);
   // UI 2: the PR is the panel's "Pull request" view.
   await page.getByTestId("scm-tab-pr").click();
   const card = page.getByTestId("scm-pr");
