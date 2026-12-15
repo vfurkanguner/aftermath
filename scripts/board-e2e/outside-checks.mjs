@@ -108,7 +108,8 @@ export const OUTSIDE_CHECKS = [
       return [
         ["sh", ["-c", `ids=$(docker ps -aq ${images.map((i) => `--filter ancestor=${i}`).join(" ")}); [ -z "$ids" ] || docker rm -f $ids`]],
         ["docker", ["rm", "-f", SMOKE_NAME]],
-        ["docker", ["volume", "rm", "-f", SMOKE_VOLUME]],
+        // smoke.sh's CLI stage makes `$VOLUME-cli` too.
+        ["docker", ["volume", "rm", "-f", SMOKE_VOLUME, `${SMOKE_VOLUME}-cli`]],
         ["docker", ["image", "rm", "-f", ...images]],
       ];
     },
@@ -169,10 +170,12 @@ const tailOf = (output) => String(output ?? "").trimEnd().split("\n").slice(-TAI
  */
 export function outsideCheckResult(check, { skipped = null, exit = null, output = "", timedOut = false }) {
   const base = { titlePath: [check.title], file: check.file, check: true };
-  if (skipped !== null) return { ...base, selected: false, status: "skipped", attempts: [{ error: { message: `not run: ${skipped}` } }] };
+  // Review: a check not run is a skipped result the Tests tab lists with its reason (never
+  // `selected: false`: the board drops those), plus a report note (`notRunNote`).
+  if (skipped !== null) return { ...base, status: "skipped", attempts: [{ error: { message: `not run: ${skipped}` } }] };
   const text = String(output ?? "");
   if (exit !== 0 && SANDBOX_REFUSED.some((re) => re.test(text)))
-    return { ...base, selected: false, status: "skipped", attempts: [{ error: { message: `not run: ${SANDBOX_BLOCKED_REASON}\n\n${tailOf(text)}` } }] };
+    return { ...base, status: "skipped", attempts: [{ error: { message: `not run: ${SANDBOX_BLOCKED_REASON}\n\n${tailOf(text)}` } }] };
   if (exit === 0) return { ...base, status: "passed", attempts: [{}] };
   const why = timedOut
     ? `ran out of its ${Math.round(check.limitMs / MIN)} min`
@@ -183,6 +186,22 @@ export function outsideCheckResult(check, { skipped = null, exit = null, output 
     attempts: [{ error: { message: `${check.command("<scratch>")[0]} ${why}\n\n${tailOf(text)}` } }],
   };
 }
+
+/** The report's note for a check that was not run (null when it ran): its title and why, first line. */
+export function notRunNote(result) {
+  if (result.status !== "skipped") return null;
+  const why = String(result.attempts?.[0]?.error?.message ?? "not run").split("\n")[0];
+  return `Check ${result.titlePath.join(" › ")} ${why}: this change's check did not run, so it is unchecked.`;
+}
+
+/**
+ * The env var the board's run tells its suite the smoke's run ids in (comma-separated), so the
+ * leftovers e2e test looks at this run's own Docker names only.
+ */
+export const SMOKE_RUNS_ENV = "AFTERMATH_E2E_SMOKE_RUNS";
+
+/** A fresh run id: lowercase letters, digits and dashes (a Docker tag and a name). */
+export const newRunId = () => `${process.pid}-${Date.now().toString(36)}`;
 
 /** Whether the tool a check needs is there (Xcode's simulator SDK, a reachable Docker daemon). */
 export function toolAvailable(needs, { platform = process.platform, probe = probeCommand } = {}) {
@@ -202,7 +221,7 @@ function probeCommand(command, args) {
  */
 export function runOutsideCheck(
   check,
-  { root, available = toolAvailable, killGraceMs = KILL_GRACE_MS, drainMs = DRAIN_MS, runId = defaultRunId(), cleanupRun = runCleanup },
+  { root, available = toolAvailable, killGraceMs = KILL_GRACE_MS, drainMs = DRAIN_MS, runId = newRunId(), cleanupRun = runCleanup },
 ) {
   if (!available(check.needs)) return Promise.resolve({ skipped: MISSING[check.needs] });
   const scratch = mkdtempSync(join(tmpdir(), `board-e2e-${check.id}-`));
@@ -261,7 +280,6 @@ export function runOutsideCheck(
   });
 }
 
-const defaultRunId = () => `${process.pid}-${Date.now().toString(36)}`;
 
 /** One cleanup step, best effort: its failure (nothing left to remove) is no failure of the check. */
 function runCleanup([command, args], root) {

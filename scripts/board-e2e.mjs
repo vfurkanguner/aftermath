@@ -153,7 +153,15 @@ import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs"
 import { prepareCaptureBrowser } from "./board-e2e/capture-browser.mjs";
 import { LONE_RUN_WORKERS, PARALLEL_RUNS_ENV, WORKERS_ENV, workersEnvOf } from "./board-e2e/workers.mjs";
 import { packagingResult, packagingTriggers, runPackagingCheck } from "./board-e2e/packaging.mjs";
-import { outsideCheckResult, outsideChecksFor, outsideChecksReserveMs, runOutsideCheck } from "./board-e2e/outside-checks.mjs";
+import {
+  SMOKE_RUNS_ENV,
+  newRunId,
+  notRunNote,
+  outsideCheckResult,
+  outsideChecksFor,
+  outsideChecksReserveMs,
+  runOutsideCheck,
+} from "./board-e2e/outside-checks.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
@@ -731,7 +739,21 @@ if (packagingBecause.length > 0) {
   console.log(`\n$ node scripts/check-packaging-externals.mjs${opts.build ? " --no-build" : ""}`);
   checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
 }
-for (const { check } of outsideChecks) checks.push(outsideCheckResult(check, await runOutsideCheck(check, { root })));
+const smokeRuns = [];
+for (const { check } of outsideChecks) {
+  const runId = newRunId();
+  if (check.env !== undefined) smokeRuns.push(runId);
+  const result = outsideCheckResult(check, await runOutsideCheck(check, { root, runId }));
+  checks.push(result);
+  // A check not run is said in the report's notes too, never only in its result.
+  const notRun = notRunNote(result);
+  if (notRun !== null) {
+    notes.push(notRun);
+    console.log(`board-e2e: ${notRun}`);
+  }
+}
+// The suite's leftovers test (e2e/board-outside-checks.spec.ts) looks at these runs' names only.
+if (smokeRuns.length > 0) process.env[SMOKE_RUNS_ENV] = smokeRuns.join(",");
 // Electron fetches its binary on first use: once, here, not in every parallel lane at once.
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);

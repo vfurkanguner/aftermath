@@ -13,6 +13,7 @@ import {
   outsideCheckResult,
   outsideChecksFor,
   outsideChecksReserveMs,
+  notRunNote,
   runOutsideCheck,
   smokeNames,
   toolAvailable,
@@ -77,7 +78,9 @@ test("a check's outcome is one result: a failure fails the card, a missing tool 
 
   const noDocker = outsideCheckResult(smoke, { skipped: MISSING[NEEDS.docker] });
   assert.equal(noDocker.status, "skipped");
-  assert.equal(noDocker.selected, false);
+  // Review: listed in the Tests tab (the board drops `selected: false` results), and noted.
+  assert.notEqual(noDocker.selected, false);
+  assert.match(notRunNote(noDocker), /^Check cloud host smoke in Docker \(infra\/cloud-host\/smoke\.sh\) not run: Docker is not reachable .*unchecked\.$/);
 
   const sandboxed = outsideCheckResult(byId("ios-simulator-build"), {
     exit: 74,
@@ -85,8 +88,12 @@ test("a check's outcome is one result: a failure fails the card, a missing tool 
   });
   assert.equal(sandboxed.status, "skipped");
   assert.ok(sandboxed.attempts[0].error.message.includes(SANDBOX_BLOCKED_REASON));
+  assert.notEqual(sandboxed.selected, false);
+  assert.ok(notRunNote(sandboxed).includes(SANDBOX_BLOCKED_REASON));
 
   const passed = outsideCheckResult(smoke, { exit: 0, output: "ok" });
+  assert.equal(notRunNote(passed), null);
+  assert.equal(notRunNote(failed), null);
   const { doc } = toReportDocument([], { checks: [failed, noDocker, sandboxed, passed] });
   assert.deepEqual(doc.run.summary, { selected: 2, passed: 1, failed: 1, flaky: 0 });
   assert.equal(doc.run.results.length, 4);
@@ -179,7 +186,7 @@ test("the Docker smoke builds its own image tag per run, and removes its contain
   assert.ok(flat[0].includes("--filter ancestor=aftermath-host:smoke-123-abc --filter ancestor=aftermath-host:smoke-123-abc-build"), flat[0]);
   assert.deepEqual(flat.slice(1), [
     "docker rm -f aftermath-smoke-123-abc",
-    "docker volume rm -f aftermath-smoke-123-abc",
+    "docker volume rm -f aftermath-smoke-123-abc aftermath-smoke-123-abc-cli",
     "docker image rm -f aftermath-host:smoke-123-abc aftermath-host:smoke-123-abc-build",
   ]);
 });

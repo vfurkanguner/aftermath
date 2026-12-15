@@ -7,8 +7,9 @@
  *   project: the simulator build; the own-server CLI card's CLI and smoke script: the Docker smoke);
  * - a smoke stopped by its time limit, holding a container, a volume and an image of its run's own
  *   names, leaves none of them behind;
- * - after this run's own smoke check (it runs before the tests when smoke.sh or the CLI changed), no
- *   `aftermath-host:smoke-*` image and no `aftermath-smoke-*` container or volume is left.
+ * - after this run's own smoke check (it runs before the tests when smoke.sh or the CLI changed; the
+ *   board names its runs in `AFTERMATH_E2E_SMOKE_RUNS`), no `aftermath-host:smoke-<run>*` image and
+ *   no `aftermath-smoke-<run>*` container or volume of those runs is left.
  * The Docker tests skip themselves when the daemon does not answer (a sandboxed suite, no Docker).
  */
 import { spawnSync } from "node:child_process";
@@ -119,8 +120,16 @@ test("outside-checks-a-stopped-smoke-leaves-no-container-volume-or-image", async
 });
 
 test("outside-checks-no-smoke-leftovers-after-the-board-check", async () => {
+  // The board's run says which smoke runs it made (`AFTERMATH_E2E_SMOKE_RUNS`): only their names
+  // count, never another card's smoke in flight or one a manual run left.
+  const runs = (process.env.AFTERMATH_E2E_SMOKE_RUNS ?? "").split(",").filter((r) => r !== "");
+  test.skip(runs.length === 0, "this run had no smoke check (its change did not call for one)");
   test.skip(!dockerAnswers(), "Docker does not answer here (no daemon, or the suite runs in a sandbox)");
-  // The board's smoke check (when this card's change called for it) ran before the tests and
-  // cleaned up after itself. A parallel card's smoke in flight would show here too: rare, and named.
-  expect(smokeLeftovers()).toEqual({ images: [], containers: [], volumes: [] });
+  const all = smokeLeftovers(null);
+  const ours = (n: string) => runs.some((r) => n.endsWith(`smoke-${r}`) || n.includes(`smoke-${r}-`));
+  expect({
+    images: all.images.filter(ours),
+    containers: all.containers.filter(ours),
+    volumes: all.volumes.filter(ours),
+  }).toEqual({ images: [], containers: [], volumes: [] });
 });
