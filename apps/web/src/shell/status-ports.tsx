@@ -212,7 +212,7 @@ export function StatusPorts({
         sideOffset={6}
         data-testid="status-ports-popover"
         aria-label={PORTS_TITLE}
-        className="flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-96 flex-col gap-0.5 rounded-xl p-1.5"
+        className="flex w-96 flex-col gap-0.5 rounded-xl p-1.5"
       >
         <div className="flex h-8 shrink-0 items-center gap-2 px-2 text-ui-sm text-text">
           <Icon name="ports" size="sm" />
