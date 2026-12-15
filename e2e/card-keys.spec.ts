@@ -7,6 +7,8 @@
 // - the backfill numbers a database's cards in insert order instead of creation order, or 0080
 //   does not run again cleanly on a database it was undone from;
 // - a renamed project key is refused, or the cards keep the old key;
+// - the board menu's "Card key…" dialog does not show the key, accepts an invalid one, or its
+//   saved key does not reach the board card and the drawer;
 // - searching "KEY-n" does not find (and open) that card.
 //
 // Everything is the real app (no agent turn is started); evidence holds ids, keys and numbers.
@@ -143,4 +145,48 @@ test("card-keys-search-opens-the-card-and-a-renamed-project-key-follows", async 
   expect(await keysOf(e)).toEqual({ "search one": "ZZ-1", "search two": "ZZ-2" });
   await expect(card(e.page, "search two").getByTestId("card-key")).toHaveText("ZZ-2", { timeout: UI_MS });
   evidence("card-keys-search", { key, two: two.id, renamed: "ZZ" });
+});
+
+test("card-keys-edit-the-project-key-in-the-board-menu", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr);
+  const key = (await projectKeyOf(e.page, e.projectId))!;
+  const made = await rpcCard(e.page, e.projectId, "edit key card", { column: "backlog" });
+  await expect(card(e.page, "edit key card").getByTestId("card-key")).toHaveText(`${key}-1`, { timeout: UI_MS });
+
+  // The board's `…` menu › Card key…: the dialog shows the project's key.
+  await e.page.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-card-key-open").click();
+  const dialog = e.page.getByTestId("board-card-key-settings");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  const input = dialog.getByTestId("card-key-settings-key");
+  await expect(input).toHaveValue(key);
+
+  // An invalid key is refused with its reason; nothing changes.
+  await input.fill("1x");
+  await dialog.getByTestId("card-key-settings-save").click();
+  await expect(dialog.getByTestId("card-key-settings-note")).toHaveText("Use 2–10 letters or digits, starting with a letter");
+  expect(await projectKeyOf(e.page, e.projectId)).toBe(key);
+
+  // A valid one (typed lowercase) is saved uppercase.
+  await input.fill("kx");
+  await expect(input).toHaveValue("KX");
+  await dialog.getByTestId("card-key-settings-save").click();
+  await expect(dialog.getByTestId("card-key-settings-note")).toHaveText("Saved.", { timeout: UI_MS });
+  await screenshot(e.page, "card-keys", "key-dialog-saved");
+  await e.page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+
+  // The card keeps its number under the new key: on the board, in the drawer, for the tools.
+  await expect(card(e.page, "edit key card").getByTestId("card-key")).toHaveText("KX-1", { timeout: UI_MS });
+  await card(e.page, "edit key card").getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toHaveAttribute("data-card-id", made.id, { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-card-key")).toHaveText("KX-1", { timeout: UI_MS });
+  await e.page.keyboard.press("Escape");
+  expect(await projectKeyOf(e.page, e.projectId)).toBe("KX");
+  // A new card goes on with the project's sequence.
+  const next = await rpcCard(e.page, e.projectId, "edit key next", { column: "backlog" });
+  expect((next as KeyedCard).key).toBe("KX-2");
+  evidence("card-keys-edit", { from: key, to: "KX", card: made.id });
 });
