@@ -335,6 +335,8 @@ test("drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip",
       expect(v.clipped, `${theme.id}: ${v.id} "${v.text}" reads in full`).toBe(false);
       expect(v.title ?? "", `${theme.id}: ${v.id}'s tooltip names it`).toContain(v.text);
     }
+    // Priority and Type are below the fold: the shot shows every Details value.
+    await drawer.getByTestId("drawer-meta-type").scrollIntoViewIfNeeded();
     await screenshot(e.page, "drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip", theme.scheme);
   }
 
@@ -346,5 +348,6 @@ test("drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip",
   for (const v of await detailValues(drawer)) {
     expect(v.title ?? "", `narrow: ${v.id}'s tooltip names it`).toContain(v.text.replace(/…$/, ""));
   }
+  await drawer.getByTestId("drawer-meta-type").scrollIntoViewIfNeeded();
   await screenshot(e.page, "drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip", "narrow");
 });
