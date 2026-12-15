@@ -19,6 +19,10 @@ import {
   FIX_CARD_OPENED_LINE,
   fixCardDescription,
   fixKey,
+  flakyFixProofLine,
+  flakyFixProofWrite,
+  flakyFixProven,
+  flakyFixTests,
   MAIN_REASON,
   mainCandidates,
   mainQuarantineWrite,
@@ -122,6 +126,23 @@ describe("the rules", () => {
     expect(JSON.parse(json)).toEqual([{ spec: "phase-5-review.spec.ts", title: "drops the card", reason: MAIN_REASON, since: "2026-12-13", runIds: ["n1"] }]);
   });
 
+  test("harness 2026-12-15: a fix card's own tests come from its flaky-fix keys; its run proves the fix only when every repeat passed", () => {
+    expect(flakyFixTests([fixKey(Q_WOBBLY), "flaky:x", fixKey(Q_WOBBLY)])).toEqual([Q_WOBBLY]);
+    expect(flakyFixTests(["flaky:x"])).toEqual([]);
+    const own = (runs: number, passed = runs) => ({ failed: 0, repeated: [{ name: Q_WOBBLY, runs, passed }] });
+    // Its own test ran 20 times, all passing on their first attempt: proven.
+    expect(flakyFixProven(own(20), [Q_WOBBLY], 20)).toBe(true);
+    // One repeat failed (first attempt), or too few runs, or something else failed or was flaky: not proven.
+    expect(flakyFixProven(own(20, 19), [Q_WOBBLY], 20)).toBe(false);
+    expect(flakyFixProven(own(5), [Q_WOBBLY], 20)).toBe(false);
+    expect(flakyFixProven({ ...own(20), failed: 1 }, [Q_WOBBLY], 20)).toBe(false);
+    expect(flakyFixProven({ ...own(20), flaky: [{}] }, [Q_WOBBLY], 20)).toBe(false);
+    // Review: 25 other tests passed but the flaky test never ran (renamed, or not runnable here).
+    expect(flakyFixProven({ failed: 0, repeated: [{ name: Q_WOBBLY, runs: 0, passed: 0 }] }, [Q_WOBBLY], 20)).toBe(false);
+    expect(flakyFixProven({ failed: 0 }, [Q_WOBBLY], 20)).toBe(false);
+    expect(flakyFixProven(own(20), [], 20)).toBe(false);
+  });
+
   test("the fix card asks for the affected tests only, never the whole suite", () => {
     const text = fixCardDescription({ name: Q_WOBBLY, reason: MAIN_REASON, source: "main", runIds: ["n1"] });
     expect(text).toContain("Run only the affected tests");
@@ -173,6 +194,37 @@ const report = (...names: string[]): TestReport => ({
 const template = { agent: "claude" as const, model: "m", permissionMode: "auto" as const, accountId: "claude-default" };
 
 describe("quarantine and fix cards", () => {
+  test("harness 2026-12-15: a merged fix card whose run passed every repeat leaves its test one clean main run short of release", async () => {
+    await boot(
+      Effect.gen(function* () {
+        const opened = yield* mainQuarantineWrite({ projectId, runId: "n1", flaky: [{ name: WOBBLY }], quarantine: [], releaseAfter: 3, template });
+        const fix = yield* card(opened.opened[0] ?? "");
+        const ran = (runs: number, passed: number) => ({ failed: runs - passed, repeated: [{ name: Q_WOBBLY, runs, passed }] });
+        // A run with a failed repeat counts nothing; nor one where the test never ran.
+        expect(yield* flakyFixProofWrite(fix, ran(20, 19), { each: 20, releaseAfter: 3 })).toEqual([]);
+        expect(yield* flakyFixProofWrite(fix, ran(0, 0), { each: 20, releaseAfter: 3 })).toEqual([]);
+        expect((yield* TestQuarantine.list(projectId)).map((r) => r.cleanOnMain)).toEqual([0]);
+        // Every repeat passed: 2 of 3 clean runs counted, with a line on the card.
+        expect(yield* flakyFixProofWrite(fix, ran(20, 20), { each: 20, releaseAfter: 3 })).toEqual([Q_WOBBLY]);
+        expect((yield* TestQuarantine.list(projectId)).map((r) => r.cleanOnMain)).toEqual([2]);
+        expect((yield* CardActivity.list(fix.id, 5)).map((a) => a.text)).toContain(flakyFixProofLine([Q_WOBBLY], 20));
+        // The next clean run on main (the fix merged) releases it.
+        const night = yield* mainQuarantineWrite({
+          projectId,
+          runId: "n2",
+          flaky: [],
+          quarantine: [{ name: Q_WOBBLY, reason: MAIN_REASON, status: "passed" }],
+          releaseAfter: 3,
+          template,
+        });
+        expect(night.released).toEqual([Q_WOBBLY]);
+        expect(yield* TestQuarantine.list(projectId)).toEqual([]);
+        // Another card (no flaky-fix key) never feeds it.
+        expect(yield* flakyFixProofWrite(yield* card("card-1"), ran(20, 20), { each: 20, releaseAfter: 3 })).toEqual([]);
+      }),
+    );
+  });
+
   test("flaky on a second branch within 24 h: quarantined with the reason and the run ids, one low-priority fix card; more flakes open no second", async () => {
     await boot(
       Effect.gen(function* () {

@@ -133,6 +133,69 @@ export const releaseStep = (
   return { counts, released };
 };
 
+/**
+ * The tests a card's `flaky-fix:` keys name (`spec › title`): a "Flaky: …" fix card's own tests,
+ * which its Test stage repeats alone (harness 2026-12-15). None: not such a card.
+ */
+export const flakyFixTests = (followUpKeys: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...new Set(followUpKeys.filter((k) => k.startsWith(FIX_KEY_PREFIX)).map((k) => k.slice(FIX_KEY_PREFIX.length))),
+];
+
+/** What a fix card's test report says of the run, as the proof reads it (`TestReport`'s fields). */
+export interface FlakyProofReport {
+  readonly failed: number;
+  readonly flaky?: ReadonlyArray<unknown>;
+  readonly repeated?: ReadonlyArray<{ readonly name: string; readonly runs: number; readonly passed: number }>;
+}
+
+/**
+ * Whether a flaky fix card's run proved its fix (harness 2026-12-15, review): nothing failed,
+ * nothing passed only on a retry, and each of its tests ran at least `each` times in that run,
+ * every time passing on its first attempt. The count is the test's own (`TestReport.repeated`),
+ * never the run's total of passed tests: a run that left the test out (renamed, or not runnable
+ * here) proves nothing however many other tests passed.
+ */
+export const flakyFixProven = (report: FlakyProofReport, tests: ReadonlyArray<string>, each: number): boolean =>
+  tests.length > 0 &&
+  report.failed === 0 &&
+  (report.flaky?.length ?? 0) === 0 &&
+  tests.every((name) => {
+    const r = report.repeated?.find((x) => x.name === name);
+    return r !== undefined && r.runs >= Math.max(1, each) && r.passed === r.runs;
+  });
+
+/** The card's activity line when its merge carried a proven fix (exact copy). */
+export const flakyFixProofLine = (names: ReadonlyArray<string>, each: number): string =>
+  `Flaky test fix merged: ${names.join("; ")} passed ${each} times in a row here; it leaves quarantine after its next clean run on main`;
+
+/**
+ * A flaky fix card's proof feeds the quarantine (harness 2026-12-15), applied when the card
+ * merges (review: a card sent back or never merged must not shorten its test's release): each of
+ * its tests still quarantined is one clean run on main short of release, so the first clean run on
+ * main with the fix releases it. Released at once, the next branches cut before the fix reached
+ * them would block on it again. `report`: the card's newest test report. Returns the tests counted.
+ */
+export const flakyFixProofWrite = (
+  card: { readonly id: string; readonly projectId: string; readonly followUpKeys: ReadonlyArray<string> },
+  report: FlakyProofReport,
+  p: { readonly each: number; readonly releaseAfter: number },
+) =>
+  Effect.gen(function* () {
+    const tests = flakyFixTests(card.followUpKeys);
+    if (!flakyFixProven(report, tests, p.each)) return [] as ReadonlyArray<string>;
+    const rows = yield* TestQuarantine.list(card.projectId);
+    const counted: string[] = [];
+    for (const name of tests) {
+      const row = rows.find((r) => r.name === name);
+      if (row === undefined) continue;
+      const clean = Math.max(row.cleanOnMain, p.releaseAfter - 1);
+      if (clean !== row.cleanOnMain) yield* TestQuarantine.setCleanOnMain(card.projectId, name, clean);
+      counted.push(name);
+    }
+    if (counted.length > 0) yield* CardActivity.add(card.id, flakyFixProofLine(counted, p.each));
+    return counted as ReadonlyArray<string>;
+  });
+
 /** The list less the tests a card's `flaky-fix:` keys name: that fix card's runs count its test. */
 export const withoutFixedBy = <R extends { readonly name: string }>(rows: ReadonlyArray<R>, followUpKeys: ReadonlyArray<string>): ReadonlyArray<R> => {
   const fixing = new Set(followUpKeys.filter((k) => k.startsWith(FIX_KEY_PREFIX)).map((k) => k.slice(FIX_KEY_PREFIX.length)));

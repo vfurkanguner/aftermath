@@ -3,8 +3,15 @@
 // read the Mac ids from. The server and contracts read them from
 // packages/contracts/src/app-identity.ts; scripts/package.mjs checks the two agree.
 //
-// Changing an id after users install the app resets their macOS grants (Local Network,
-// Accessibility, Screen Recording) and Keychain items: see docs/notes/release-signing.md.
+// Changing an id after users install the app resets their macOS grants and Keychain items. The move
+// from `local.aftermath.desktop` / `local.aftermath.computer-use` did that once: macOS asks again for
+// Local Network (Aftermath), Accessibility and Screen Recording (Aftermath Computer Use), and Keychain
+// items the old signature made may ask once. The data folder (~/Library/Application Support/Aftermath,
+// apps/desktop/src/profile.ts) does not depend on the id; self-update quits the old id too.
+//
+// The iPhone app is `co.getaftermath.ios`, not `co.getaftermath`: the Mac app is a Developer ID app
+// (no App Store record to share), and an App ID is one per team for every platform, so an iPhone
+// `co.getaftermath` would take the id the Mac app needs once it registers one (push, iCloud).
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

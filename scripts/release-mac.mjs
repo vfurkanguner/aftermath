@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A distributable macOS release of Aftermath (owner 2026-12-15): build, package and sign (through
 // scripts/package.mjs, with the identity scripts/signing.mjs picks), notarize, staple, a DMG, and
-// its SHA-256. docs/notes/release-signing.md has the owner's one-time setup.
+// its SHA-256.
 //
 // Usage: node scripts/release-mac.mjs [--skip-build] [--dry-run]    (pnpm release:mac)
 //
