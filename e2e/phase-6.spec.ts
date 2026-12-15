@@ -972,8 +972,11 @@ test("reentry-continues", async () => {
   expect(m4.attachments).toHaveLength(0);
   const final = await cardDetail(page, id);
   expect(final.card.threadId).toBe(threadId);
-  const cardBranches = () => branches(r).filter((b) => b !== "aftermath/hang-blocker");
-  expect(cardBranches()).toEqual(["aftermath/card-write-again"]);
+  // Card keys (2026-12-15): each branch starts with its card's key ("aftermath/aft-2-card-write-again").
+  const keyOf = async (cardId: string) => ((await cardDetail(page, cardId)).card as { key?: string }).key!.toLowerCase();
+  const blockerBranch = `aftermath/${await keyOf(blocker)}-hang-blocker`;
+  const cardBranches = () => branches(r).filter((b) => b !== blockerBranch);
+  expect(cardBranches()).toEqual([`aftermath/${await keyOf(id)}-card-write-again`]);
   await screenshot(page, "reentry-continues", "no-edits");
   evidence("reentry-continues", {
     threadIdsSame: true,
@@ -1073,7 +1076,9 @@ test("relaunch-interrupted-no-autostart", async () => {
   const d = await diag(p2);
   const turnsAfter = await turnsOf(p2, rThread);
   const t = await cardDetail(p2, ids.t);
-  const tHasBranch = branches(r).includes("aftermath/hang-t");
+  // Card keys: the branch it would have taken starts with its key ("aftermath/aft-3-hang-t").
+  const tKey = (t.card as { key?: string }).key!.toLowerCase();
+  const tHasBranch = branches(r).some((b) => b === `aftermath/${tKey}-hang-t` || b.endsWith("-hang-t"));
   expect(quiet).toEqual({ toasts: 0, running: 0, turns: 0 });
   expect(d.board.running).toBe(0);
   expect(turnsAfter).toBe(turnsBefore);

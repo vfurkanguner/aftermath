@@ -264,6 +264,41 @@ export const resolveCardKeys = (input: Readonly<Record<string, unknown>>) =>
     return out ?? input;
   });
 
+/**
+ * Card keys in `board_propose_plan`'s cards: each entry's `cardId` (a re-plan) and the entries of
+ * its `dependsOn` that name an existing card by its key ("AFT-12") become that card's uuid. A
+ * plan's own handles ("1", "2", or any handle an entry uses as its `key`) are left as they are, as
+ * is anything no card holds; the planner checks the rest. Not an array: returned unchanged.
+ */
+export const resolvePlanCardKeys = (cards: unknown) =>
+  Effect.gen(function* () {
+    if (!Array.isArray(cards)) return cards;
+    const handles = new Set(
+      cards.flatMap((c) => (c !== null && typeof c === "object" && "key" in c ? [String((c as { key: unknown }).key)] : [])),
+    );
+    const idOf = (ref: unknown) =>
+      Effect.gen(function* () {
+        if (typeof ref !== "string" || handles.has(ref) || parseCardKey(ref) === null) return ref;
+        return (yield* CardKeys.cardIdByKey(ref)) ?? ref;
+      });
+    const out: unknown[] = [];
+    for (const c of cards) {
+      if (c === null || typeof c !== "object") {
+        out.push(c);
+        continue;
+      }
+      const entry = { ...(c as Record<string, unknown>) };
+      if ("cardId" in entry) entry.cardId = yield* idOf(entry.cardId);
+      if (Array.isArray(entry.dependsOn)) {
+        const deps: unknown[] = [];
+        for (const d of entry.dependsOn) deps.push(yield* idOf(d));
+        entry.dependsOn = deps;
+      }
+      out.push(entry);
+    }
+    return out;
+  });
+
 const cardView = (card: ToolCard, callerThreadId: string, cards?: ReadonlyArray<ToolCard>) => {
   const goal = isGoal(card) && cards !== undefined ? goalStatusOf(childrenOf(cards, card.id)) : null;
   return {
@@ -1342,6 +1377,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             return refused(PLAN_CARDS_JSON);
           }
         }
+        cards = yield* resolvePlanCardKeys(cards).pipe(withDb);
         const result = yield* planner.propose(turn.threadId, { cards, reasons: input.reasons }, caller.label);
         if ("refused" in result) return refused(result.refused);
         const plan = result.plan;
@@ -1684,7 +1720,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             {
               name: "cards",
               description:
-                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's brief as the owner writes them: the goal, why, and done when, with the tests that prove it), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids of the goal's existing cards, it waits on), and on a re-plan only cardId (the id of an existing card that has not started, to adjust it).",
+                "A JSON array of cards, in order. Each card: key (a short handle such as 1, 2, 3), title, description (the card's brief as the owner writes them: the goal, why, and done when, with the tests that prove it), size (S, M or L), dependsOn (an array of the keys of this plan's cards, or the ids or keys (AFT-12) of the goal's existing cards, it waits on), and on a re-plan only cardId (the id or key of an existing card that has not started, to adjust it).",
               required: true,
             },
             { name: "reasons", description: "Why the goal is split so, or why it stays one card.", required: true },

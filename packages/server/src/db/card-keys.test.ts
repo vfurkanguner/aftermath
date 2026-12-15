@@ -6,7 +6,7 @@ import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer, Option } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
-import { resolveCardKeys } from "../kanban/agent-tools.js";
+import { resolveCardKeys, resolvePlanCardKeys } from "../kanban/agent-tools.js";
 import { cardKeyHit } from "../search/query.js";
 import * as CardKeys from "./card-keys.js";
 import * as Cards from "./cards.js";
@@ -222,4 +222,29 @@ test("the backfill stays linear on a large project, and a re-run numbers straggl
   expect([out.late.number, out.first.number, out.next.number]).toEqual([N + 1, 1, N + 2]);
   // Boot with the whole migration list (0081 on 20k cards): seconds, not the quadratic minutes.
   expect(out.tookMs).toBeLessThan(10_000);
+});
+
+test("board_propose_plan: card keys in a plan's cardId and dependsOn become uuids; the plan's own handles stay", async () => {
+  const out = await boot(
+    freshDir(),
+    Effect.gen(function* () {
+      const p = yield* Projects.insertOrGet({ name: "aftermath", path: "/tmp/a" });
+      yield* Cards.insert(base(p.id, "a1"));
+      yield* Cards.insert(base(p.id, "a2"));
+      const plan = yield* resolvePlanCardKeys([
+        { key: "1", title: "x", cardId: "aft-2", dependsOn: ["AFT-1", "2", "AFT-99", "a1"] },
+        // A handle that looks like a key is the plan's own, never a card.
+        { key: "AFT-1", title: "y", dependsOn: ["1"] },
+        { key: "3", title: "z", dependsOn: ["AFT-1"] },
+      ]);
+      const notArray = yield* resolvePlanCardKeys("nope");
+      return { plan, notArray };
+    }),
+  );
+  expect(out.plan).toEqual([
+    { key: "1", title: "x", cardId: "a2", dependsOn: ["AFT-1", "2", "AFT-99", "a1"] },
+    { key: "AFT-1", title: "y", dependsOn: ["1"] },
+    { key: "3", title: "z", dependsOn: ["AFT-1"] },
+  ]);
+  expect(out.notArray).toBe("nope");
 });
