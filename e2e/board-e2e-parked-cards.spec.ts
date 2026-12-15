@@ -11,8 +11,9 @@ import { expect, test } from "@playwright/test";
  * change, read from git at the commits measured that day, and checks what its plan and report say:
  * an affected-tests run (no whole-suite slot), with the reason a boot file or a shared UI file did
  * not trigger the whole suite in the report's notes. Sidebar panel v2 rewrites `addProject` (the
- * helper most tests open a project with), so its run is over 60 % of the suite: it still takes the
- * whole-suite slot, and says which changed file brings the tests in.
+ * helper most tests open a project with), so its affected tests are most of the suite: since
+ * 2026-12-15 (two tiers) it runs a capped subset within the card's budget, never the whole-suite
+ * slot, and says so.
  *
  * No app: the selection is the change. A card's commits that are gone from this clone (garbage
  * collected after a rebase) skip that card, with the reason.
@@ -25,8 +26,11 @@ interface Selection {
   readonly run: ReadonlyArray<{ readonly name: string; readonly count: number }>;
   readonly suite: { readonly tests: number };
   readonly smoke: boolean;
+  /** Set when the affected tests were over the card's budget and were capped. */
+  readonly budget: { readonly affected: number; readonly ran: number } | null;
 }
 interface Select {
+  readonly CARD_TEST_BUDGET: number;
   selectSpecs(input: Record<string, unknown>): Selection;
   selectionNotes(s: Selection): string[];
   wholeSuiteSlotReasons(s: Selection): string[];
@@ -146,18 +150,19 @@ for (const p of PARKED) {
   });
 }
 
-test('parked card "Sidebar panel v2": no whole-suite reason; over 60 % of the suite, it names the helper that brings the tests in', async () => {
+test('parked card "Sidebar panel v2": no whole-suite slot; over the card\'s budget, it runs a capped subset and says so', async () => {
   const base = "bab0d5df66ff00135da71dda14627e2f52f97a40";
   const tip = "c6276ac97106c91b017221af462d2e9b14870bb1";
   test.skip(!hasCommit(base) || !hasCommit(tip), `the card's commits (${tip.slice(0, 10)}) are not in this clone`);
   const sel = await loadSelect();
   const s = selectionAt(sel, base, tip);
   expect(s.whole, "an affected-tests selection: no whole-suite reason").toEqual([]);
-  // It rewrites addProject, which most tests open a project with: really affected, so it loads the
-  // Mac like a whole-suite run and takes that slot, saying which changed file is why.
-  expect(sel.overShare(s)).toBe(true);
-  const reasons = sel.wholeSuiteSlotReasons(s);
-  expect(reasons).toHaveLength(1);
-  expect(reasons[0]).toMatch(/^the affected tests are \d+ % of the suite \(over 60 %\), mostly from e2e\/helpers\/project\.ts \(\d+ tests\)/);
-  expect(sel.selectionNotes(s).some((n) => /takes the whole-suite slot\. Most of it comes from: e2e\/helpers\/project\.ts/.test(n))).toBe(true);
+  // It rewrites addProject, which most tests open a project with. Two tiers (2026-12-15): a card
+  // never takes the whole-suite slot; its affected tests are capped to its budget (the users of
+  // the changed helper first, then the smoke set), and the report says what was left to main.
+  expect(sel.wholeSuiteSlotReasons(s)).toEqual([]);
+  expect(s.budget, "cut to the card's budget").not.toBeNull();
+  expect(sel.testCount(s)).toBeLessThanOrEqual(sel.CARD_TEST_BUDGET);
+  expect(s.run.some((r) => r.name === "phase-1.spec.ts"), "the smoke set runs").toBe(true);
+  expect(sel.selectionNotes(s).some((n) => /^Over the card's test budget: the affected tests are \d+/.test(n))).toBe(true);
 });
