@@ -21,12 +21,12 @@ Agents never write Aftermath's database. The owner, or the main session, sets th
 
 Owner decision 2026-12-09: affected tests only; the whole suite is the nightly's.
 
-- **A changed e2e helper** runs the specs that import it (whole), however many there are.
+- **A changed e2e helper** runs the tests that use what changed in it (the declarations its diff touches, through the helpers that wrap them). A touched declaration that more than 8 specs reach (`SHARED_HELPER_SPECS`: launching the app, seeding, a fake issuer) is shared plumbing: its users are not all re-run. The smoke set runs, plus the tests that name an identifier, key or string of the changed lines (an env variable, an option, a test id; `changedPartTokens`) among those users. Names a helper declares, method names, and words more than a quarter of the users name are left out. 2026-12-15: one line added to `launchApp`'s env (`AFTERMATH_AUTH_URL: "none"`) selected 933 of 993 tests. It now selects the smoke set and the 9 specs that set `AFTERMATH_AUTH_URL` (144 tests).
 - **A changed shared UI component** (`apps/web/src/components/ui/**`) runs the screens that render it, plus the UI audit (`phase-10-audit.spec.ts`). The screens are found like this (`renderSites`):
   - every web app file that imports the component, or a ui component that wraps it, is scanned for `<Name …>` elements;
   - the test ids on those elements select the tests that name them.
 
-  For example, a `button.tsx` change runs about 210 of the suite's tests. A `badge.tsx` change runs 2.
+  For example, a change to `button.tsx`'s own code runs about 210 of the suite's tests. A `badge.tsx` change runs 2. A diff that only adds variants to the component's `cva(…)` table (`size: { row: "…" }`, `addedVariants`) runs only the elements whose tag asks for one of them (`size="row"`): 9 tests instead of 187. A new entry in a table the module only looks up or tests membership of (`X[key]`, `X.includes(v)`: a new icon name) changes no render: only the UI audit runs.
 - **A changed design token** (a `--name:` line in the web app's CSS) runs the UI audit.
 
 A spec pinned by structure always runs: a changed spec, a helper's importers, a shared component's screens, the audit. Specs picked by name only fill the run up to 8 specs (`--max`). The rest are listed in the report as over the cap.
