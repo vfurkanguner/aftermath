@@ -12,6 +12,19 @@ export const focusInSideColumn = (): boolean =>
   document.activeElement?.closest(`#${SIDE_PANEL_ID}`) != null;
 
 /**
+ * ⌘K with focus in the column while it shows the "Open" page: the page's own search takes it (its
+ * field shows the ⌘K hint) and this returns true; anywhere else the Spotlight opens as always.
+ */
+export const focusLauncherSearch = (): boolean => {
+  if (!focusInSideColumn()) return false;
+  const field = document.querySelector<HTMLInputElement>(`#${SIDE_PANEL_ID} [data-testid="side-launcher-search"]`);
+  if (field === null) return false;
+  field.focus();
+  field.select();
+  return true;
+};
+
+/**
  * A closed tab takes its focused control with it (focus drops to the body), by key or by mouse
  * (final review I1): keep the keyboard in the column, on the chat's new active tab, else on the
  * column itself, so the next ⌘W / ⌘T still route here. Focus the user already moved elsewhere

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { matchShortcut } from "@/dock/shortcuts";
+import { focusLauncherSearch } from "@/side/side-keys";
 import { SPOTLIGHT_SHORTCUT_ID } from "./constants";
 import { SpotlightDialog } from "./spotlight-dialog";
 
@@ -78,6 +79,8 @@ export function SpotlightHost() {
       if (matchShortcut(e) !== SPOTLIGHT_SHORTCUT_ID) return;
       e.preventDefault();
       e.stopPropagation();
+      // In the side column's "Open" page, ⌘K is that page's search (its field shows the key).
+      if (!openRef.current && focusLauncherSearch()) return;
       show();
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
